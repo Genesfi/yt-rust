@@ -10,6 +10,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 [![GUI egui](https://img.shields.io/badge/GUI-eframe%20%2F%20egui-3EA6FF.svg)](https://crates.io/crates/egui)
 [![Media libmpv](https://img.shields.io/badge/Player-libmpv%20OpenGL-FF0033.svg)](https://mpv.io/)
 [![RAM Footprint](https://img.shields.io/badge/RAM-200--300%20MB%20Video-2EA043.svg)](#key-features)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 </div>
 
@@ -120,10 +121,14 @@ cargo build --release
 
 Contributions are welcome! Whether improving InnerTube resilience, polishing UI/UX, or tackling items in [ROADMAP.md](ROADMAP.md):
 
-1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, commit format, and PR guidelines.
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, commit format, and PR guidelines (**one PR = one focused change**).
 2. Create a topic branch named after the area you're working on (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`).
 3. Use clear area-prefixed commit messages (e.g. `Playback: ...`, `Shorts: ...`, `Video: ...`, `Memory: ...`, `UI: ...`) instead of generic `feat:`/`fix:` labels.
 4. Make sure `cargo test --locked` and `cargo check --all-targets` pass cleanly before opening a Pull Request.
+
+## License
+
+`yt-rust` is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE) for the full text. Bundled third-party assets retain their respective licenses listed below.
 
 ## Credits & Acknowledgments
 
