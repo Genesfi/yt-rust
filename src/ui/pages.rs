@@ -8,7 +8,7 @@ use crate::innertube;
 use crate::model::{
     AmbientMode, ChannelInfo, HwdecMode, PlaylistPrivacy, PoTokenMode, PreferredQuality,
     SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter,
-    VideoItem, WindowMaterial,
+    ShortsFeedMode, VideoItem, WindowMaterial,
 };
 use crate::theme::{self, icon};
 use crate::ytdlp;
@@ -493,6 +493,51 @@ impl YtApp {
             theme::draw_shorts_icon(ui.painter(), irec.center(), 18.0, theme::YT_RED);
             ui.add_space(4.0);
             ui.label(RichText::new("Shorts").font(theme::bold(20.0)));
+            ui.add_space(10.0);
+            let mut next_mode: Option<ShortsFeedMode> = None;
+            Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(16)
+                .inner_margin(Margin::same(2))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for mode in ShortsFeedMode::ALL {
+                        let selected = self.shorts_feed_mode == mode;
+                        let (fill, fg) = if selected {
+                            (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
+                        } else {
+                            (Color32::TRANSPARENT, theme::TEXT_DIM)
+                        };
+                        let tip = match mode {
+                            ShortsFeedMode::Recommended => {
+                                "YouTube Algorithm: evolving recommendations as you scroll"
+                            }
+                            ShortsFeedMode::Subscriptions => {
+                                "Subscriptions: prioritize Shorts from channels you subscribe to"
+                            }
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(mode.short_label())
+                                        .font(theme::medium(12.0))
+                                        .color(fg),
+                                )
+                                .fill(fill)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(14),
+                            )
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            next_mode = Some(mode);
+                        }
+                    }
+                });
+            if let Some(m) = next_mode {
+                self.set_shorts_feed_mode(m);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add_enabled(
@@ -512,7 +557,9 @@ impl YtApp {
                     .clicked()
                 {
                     self.shorts_loading = true;
-                    let _ = self.backend.tx.send(Request::LoadShorts);
+                    let _ = self.backend.tx.send(Request::LoadShorts {
+                        mode: self.shorts_feed_mode,
+                    });
                 }
                 if let Some(first) = self.shorts_items.first().cloned() {
                     if ui
@@ -2260,6 +2307,11 @@ impl YtApp {
             group,
             "Audio-only mode default spectrum startup background",
         );
+        let m_shorts_mode = settings_match(
+            words,
+            group,
+            "Shorts feed recommendations algorithm subscriptions for you doomscroll",
+        );
         let m_resume = settings_match(words, group, "Auto-resume last watched video tabs startup");
         let m_pot = settings_match(
             words,
@@ -2272,6 +2324,7 @@ impl YtApp {
             && !m_hover
             && !m_autoplay
             && !m_audio_default
+            && !m_shorts_mode
             && !m_resume
             && !m_pot
         {
@@ -2360,6 +2413,31 @@ impl YtApp {
                     } else {
                         self.audio_only_mode = true;
                     }
+                }
+            }
+            if m_shorts_mode {
+                if count > 0 {
+                    settings_divider(ui);
+                }
+                count += 1;
+                let mut picked_mode = self.shorts_feed_mode;
+                settings_row(
+                    ui,
+                    "Shorts recommendation feed",
+                    Some("Choose between YouTube's evolving recommendation algorithm (For You) or subscribed channels first."),
+                    |ui| {
+                        egui::ComboBox::from_id_salt("settings_shorts_feed_mode")
+                            .width(190.0)
+                            .selected_text(picked_mode.label())
+                            .show_ui(ui, |ui| {
+                                for m in ShortsFeedMode::ALL {
+                                    ui.selectable_value(&mut picked_mode, m, m.label());
+                                }
+                            });
+                    },
+                );
+                if picked_mode != self.shorts_feed_mode {
+                    self.set_shorts_feed_mode(picked_mode);
                 }
             }
             if m_resume {
@@ -2925,8 +3003,16 @@ impl YtApp {
                 if count > 0 {
                     settings_divider(ui);
                 }
+                let discovered_dll = crate::mpv::find_libmpv(&self.backend.data_dir);
+                let mpv_ready = self.mpv.is_some() || discovered_dll.is_some();
                 let status_desc = if let Some(mpv) = &self.mpv {
-                    format!("Active: {}", mpv.dll_path.display())
+                    if mpv.is_audio_only() {
+                        format!("Active (Audio-Only headless): {}", mpv.dll_path.display())
+                    } else {
+                        format!("Active: {}", mpv.dll_path.display())
+                    }
+                } else if let Some(path) = discovered_dll {
+                    format!("Standby (loaded on demand): {}", path.display())
                 } else {
                     self.mpv_error
                         .as_deref()
@@ -2934,7 +3020,7 @@ impl YtApp {
                         .to_owned()
                 };
                 settings_row(ui, "libmpv Engine", Some(&status_desc), |ui| {
-                    if self.mpv.is_some() {
+                    if mpv_ready {
                         ui.colored_label(Color32::from_rgb(110, 215, 135), "Ready");
                     } else if self.downloading_mpv {
                         ui.spinner();

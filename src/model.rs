@@ -1308,6 +1308,48 @@ impl SponsorSegment {
     }
 }
 
+/// Recommendation strategy for the Shorts tab & infinite reel queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShortsFeedMode {
+    /// YouTube's native evolving Shorts recommendation algorithm (doomscroll / discovery).
+    #[default]
+    Recommended,
+    /// Prioritize Shorts uploaded by your subscribed channels.
+    Subscriptions,
+}
+
+impl ShortsFeedMode {
+    pub const ALL: [Self; 2] = [Self::Recommended, Self::Subscriptions];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recommended => "YouTube Algorithm",
+            Self::Subscriptions => "Subscriptions",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Recommended => "For You",
+            Self::Subscriptions => "Subscribed",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Recommended => "recommended",
+            Self::Subscriptions => "subscriptions",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "subscriptions" | "subs" => Self::Subscriptions,
+            _ => Self::Recommended,
+        }
+    }
+}
+
 /// Persisted snapshot of active watch tab(s) for crash-safe / restart resume.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LastWatched {
@@ -1401,6 +1443,9 @@ mod tests {
         }
         for s in SpectrumTheme::ALL {
             assert_eq!(SpectrumTheme::from_key(s.key()), s);
+        }
+        for m in super::ShortsFeedMode::ALL {
+            assert_eq!(super::ShortsFeedMode::from_key(m.key()), m);
         }
     }
 }

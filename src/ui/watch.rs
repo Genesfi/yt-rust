@@ -8,7 +8,7 @@ use egui::{
 use crate::audio_viz::NUM_BANDS;
 use crate::backend::Request;
 use crate::model::{
-    LiveChatKind, LiveChatRun, SpectrumTheme, SponsorCategory, VideoItem, WatchData,
+    LiveChatKind, LiveChatRun, ShortsFeedMode, SpectrumTheme, SponsorCategory, VideoItem, WatchData,
 };
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, LiveAmbientSnapshot};
 use crate::theme::{self, icon};
@@ -411,6 +411,9 @@ impl YtApp {
                 }
                 self.open_channel(cid, name);
             }
+            ShortsUiAction::SetFeedMode(mode) => {
+                self.set_shorts_feed_mode(mode);
+            }
         }
     }
 
@@ -481,6 +484,48 @@ impl YtApp {
                         .font(theme::medium(13.0))
                         .color(theme::TEXT_DIM),
                 );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    Frame::new()
+                        .fill(theme::SURFACE)
+                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .corner_radius(16)
+                        .inner_margin(Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for mode in [ShortsFeedMode::Subscriptions, ShortsFeedMode::Recommended] {
+                                let selected = self.shorts_feed_mode == mode;
+                                let (fill, fg) = if selected {
+                                    (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
+                                } else {
+                                    (Color32::TRANSPARENT, theme::TEXT_DIM)
+                                };
+                                let tip = match mode {
+                                    ShortsFeedMode::Recommended => {
+                                        "YouTube Algorithm: evolving recommendations as you scroll"
+                                    }
+                                    ShortsFeedMode::Subscriptions => {
+                                        "Subscriptions: prioritize Shorts from channels you subscribe to"
+                                    }
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(mode.short_label())
+                                                .font(theme::medium(11.5))
+                                                .color(fg),
+                                        )
+                                        .fill(fill)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(14),
+                                    )
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
+                                    action = ShortsUiAction::SetFeedMode(mode);
+                                }
+                            }
+                        });
+                });
             });
             ui.add_space(8.0);
 
@@ -5574,7 +5619,27 @@ impl YtApp {
 
                         let (vrect, vresp) = ui.allocate_exact_size(video_size, Sense::click());
                         ui.painter().rect_filled(vrect, 11.0, Color32::BLACK);
-                        if let Some(mpv) = &self.mpv {
+                        if self.audio_only_mode {
+                            if let Some(w) = &self.watch {
+                                if !w.id.starts_with("local:") {
+                                    let thumb_url =
+                                        format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", w.id);
+                                    theme::paint_image_cover_rounded(ui, &thumb_url, vrect, 11);
+                                }
+                            }
+                            ui.painter().rect_filled(
+                                vrect,
+                                11.0,
+                                Color32::from_rgba_unmultiplied(10, 12, 16, 170),
+                            );
+                            theme::draw_icon_centered(
+                                ui.painter(),
+                                vrect.center(),
+                                icon::HEADPHONES,
+                                28.0,
+                                Color32::from_white_alpha(220),
+                            );
+                        } else if let Some(mpv) = &self.mpv {
                             ui.painter().add(mpv.paint_callback_rounded(vrect, 11.0, 0.0));
                         }
 
@@ -6372,7 +6437,24 @@ impl YtApp {
         let full_rect = ui.available_rect_before_wrap();
         let (vrect, vresp) = ui.allocate_exact_size(full_rect.size(), Sense::click_and_drag());
         ui.painter().rect_filled(vrect, 0.0, Color32::BLACK);
-        if let Some(mpv) = &self.mpv {
+        if self.audio_only_mode {
+            if !w.id.starts_with("local:") {
+                let thumb_url = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", w.id);
+                theme::paint_image_cover_rounded(ui, &thumb_url, vrect, 0);
+            }
+            ui.painter().rect_filled(
+                vrect,
+                0.0,
+                Color32::from_rgba_unmultiplied(10, 12, 16, 170),
+            );
+            theme::draw_icon_centered(
+                ui.painter(),
+                vrect.center(),
+                icon::HEADPHONES,
+                32.0,
+                Color32::from_white_alpha(220),
+            );
+        } else if let Some(mpv) = &self.mpv {
             ui.painter().add(mpv.paint_callback(vrect));
         }
 
@@ -7743,6 +7825,7 @@ enum ShortsUiAction {
     ReturnToVideo,
     GridView,
     OpenChannel(String, String),
+    SetFeedMode(ShortsFeedMode),
 }
 
 fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2) -> bool {

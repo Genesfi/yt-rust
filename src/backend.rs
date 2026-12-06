@@ -12,8 +12,8 @@ use crate::model::{
     AudioTrack, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost, FeedChip,
     LiveChatEmote, LiveChatMessage, NotificationLevel, NotificationMenuItem, PlaylistOption,
     PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality, SearchChannelResult,
-    SearchFilter, SidebarChannel, SponsorSegment, TranscriptCue, UpNextFilterMode, VideoFormat,
-    VideoItem, WatchData,
+    SearchFilter, ShortsFeedMode, SidebarChannel, SponsorSegment, TranscriptCue, UpNextFilterMode,
+    VideoFormat, VideoItem, WatchData,
 };
 use crate::potoken::PoTokenClient;
 use crate::proxy::StreamProxy;
@@ -64,9 +64,13 @@ pub enum Request {
         successor_set_video_id: Option<String>,
     },
     LoadTrending,
-    LoadShorts,
+    LoadShorts {
+        mode: ShortsFeedMode,
+    },
     LoadShortsQueue {
         seed_video_id: String,
+        continuation: Option<String>,
+        mode: ShortsFeedMode,
     },
     LoadChannel {
         channel_id: String,
@@ -317,10 +321,14 @@ pub enum Response {
     },
     ShortsLoaded {
         items: Vec<VideoItem>,
+        continuation: Option<String>,
+        mode: ShortsFeedMode,
     },
     ShortsQueueLoaded {
         seed_video_id: String,
         items: Vec<VideoItem>,
+        continuation: Option<String>,
+        mode: ShortsFeedMode,
     },
     ChannelLoaded {
         channel_id: String,
@@ -710,6 +718,18 @@ impl Backend {
                 }
             }
             None => raw_url.to_owned(),
+        }
+    }
+
+    pub fn cancel_proxy_url(&self, url: &str) {
+        if let Some(p) = &self.proxy {
+            p.cancel_url(url);
+        }
+    }
+
+    pub fn cancel_idle_proxy_sessions(&self) {
+        if let Some(p) = &self.proxy {
+            p.cancel_idle_sessions();
         }
     }
 
@@ -1313,10 +1333,16 @@ impl Backend {
                                 }
                                 wake();
                             }
-                            Request::LoadShorts => {
-                                match innertube::shorts_feed(&http, &cfg, session.as_ref()).await {
-                                    Ok(items) => {
-                                        let _ = resp_tx.send(Response::ShortsLoaded { items });
+                            Request::LoadShorts { mode } => {
+                                match innertube::shorts_feed(&http, &cfg, session.as_ref(), mode)
+                                    .await
+                                {
+                                    Ok((items, continuation)) => {
+                                        let _ = resp_tx.send(Response::ShortsLoaded {
+                                            items,
+                                            continuation,
+                                            mode,
+                                        });
                                     }
                                     Err(e) => {
                                         let _ = resp_tx.send(Response::Error(format!(
@@ -1326,24 +1352,48 @@ impl Backend {
                                 }
                                 wake();
                             }
-                            Request::LoadShortsQueue { seed_video_id } => {
+                            Request::LoadShortsQueue {
+                                seed_video_id,
+                                continuation,
+                                mode,
+                            } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 tokio::spawn(async move {
-                                    if let Ok(items) = innertube::fetch_shorts_sequence(
+                                    let res = innertube::fetch_shorts_sequence(
                                         &http,
-                                        &seed_video_id,
+                                        Some(seed_video_id.as_str()),
+                                        continuation.as_deref(),
                                         &cfg_clone,
                                         sess_clone.as_ref(),
                                     )
-                                    .await
-                                    {
-                                        let _ = resp_tx.send(Response::ShortsQueueLoaded {
-                                            seed_video_id,
-                                            items,
-                                        });
-                                        wake();
-                                    }
+                                    .await;
+                                    // If a continuation token expired or returned empty, re-seed from the currently watched Short
+                                    // so the recommendation stream keeps evolving seamlessly.
+                                    let (items, next_cont) = match res {
+                                        Ok((items, next_cont)) if !items.is_empty() => {
+                                            (items, next_cont)
+                                        }
+                                        _ if continuation.is_some() => {
+                                            innertube::fetch_shorts_sequence(
+                                                &http,
+                                                Some(seed_video_id.as_str()),
+                                                None,
+                                                &cfg_clone,
+                                                sess_clone.as_ref(),
+                                            )
+                                            .await
+                                            .unwrap_or_default()
+                                        }
+                                        _ => (Vec::new(), None),
+                                    };
+                                    let _ = resp_tx.send(Response::ShortsQueueLoaded {
+                                        seed_video_id,
+                                        items,
+                                        continuation: next_cont,
+                                        mode,
+                                    });
+                                    wake();
                                 });
                             }
                             Request::LoadChannel {

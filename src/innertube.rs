@@ -6432,75 +6432,159 @@ pub async fn shorts_feed(
     http: &reqwest::Client,
     cfg: &WebConfig,
     session: Option<&Session>,
-) -> anyhow::Result<Vec<VideoItem>> {
+    mode: crate::model::ShortsFeedMode,
+) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    // 1. Prioritize Shorts from Subscriptions first when signed in
-    if let Some(sess) = session {
-        if let Ok(subs) = subscriptions_feed(http, None, cfg, sess).await {
-            for mut it in subs.items {
-                if it.is_short() && seen.insert(it.id.clone()) {
-                    if is_recent_publish_text(&it.published_text) {
-                        it.is_new = true;
-                    }
-                    out.push(it);
+    let mut continuation: Option<String> = None;
+
+    match mode {
+        crate::model::ShortsFeedMode::Recommended => {
+            // 1. Native seedless Shorts reel sequence (YouTube's evolving personalized Shorts algorithm)
+            if let Ok((seq, cont)) = fetch_shorts_sequence(http, None, None, cfg, session).await {
+                if cont.is_some() {
+                    continuation = cont;
                 }
-            }
-        }
-        if let Ok(home) = home_feed(http, None, None, cfg, Some(sess)).await {
-            for it in home.items {
-                if it.is_short() && seen.insert(it.id.clone()) {
-                    out.push(it);
-                }
-            }
-        }
-    }
-    // 2. Supplement via Shorts search / #shorts query so dedicated Shorts tab is always populated
-    if out.len() < 16 {
-        if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
-            for mut it in sp.items {
-                if seen.insert(it.id.clone()) {
-                    if it.duration_text.is_empty() {
-                        it.duration_text = "Short".to_owned();
-                    }
-                    if it.duration_text == "Short" || it.title.to_ascii_lowercase().contains("#short")
-                    {
-                        it.duration_text = "Short".to_owned();
+                for it in seq {
+                    if seen.insert(it.id.clone()) {
                         out.push(it);
                     }
                 }
             }
+            // 2. Pull algorithmic Shorts directly from personalized Home feed (not subscription-locked)
+            if let Ok(home) = home_feed(http, None, None, cfg, session).await {
+                for it in home.items {
+                    if it.is_short() && seen.insert(it.id.clone()) {
+                        out.push(it);
+                    }
+                }
+            }
+            // 3. If seedless didn't give us a sequence continuation yet, seed from a recommended Home Short
+            if continuation.is_none() || out.len() < 12 {
+                if let Some(seed_id) = out.first().map(|s| s.id.clone()) {
+                    if let Ok((seq, cont)) =
+                        fetch_shorts_sequence(http, Some(&seed_id), None, cfg, session).await
+                    {
+                        if cont.is_some() {
+                            continuation = cont;
+                        }
+                        for it in seq {
+                            if seen.insert(it.id.clone()) {
+                                out.push(it);
+                            }
+                        }
+                    }
+                }
+            }
+            // 4. Fallback for signed-out / sparse Home feeds
+            if out.len() < 12 {
+                if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
+                    for mut it in sp.items {
+                        if seen.insert(it.id.clone()) {
+                            if it.duration_text.is_empty() {
+                                it.duration_text = "Short".to_owned();
+                            }
+                            if it.duration_text == "Short"
+                                || it.title.to_ascii_lowercase().contains("#short")
+                            {
+                                it.duration_text = "Short".to_owned();
+                                out.push(it);
+                            }
+                        }
+                    }
+                }
+                if continuation.is_none() {
+                    if let Some(seed_id) = out.first().map(|s| s.id.clone()) {
+                        if let Ok((seq, cont)) =
+                            fetch_shorts_sequence(http, Some(&seed_id), None, cfg, session).await
+                        {
+                            continuation = cont;
+                            for it in seq {
+                                if seen.insert(it.id.clone()) {
+                                    out.push(it);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-    }
-    if let Some(first_id) = out.first().map(|s| s.id.clone()) {
-        if let Ok(seq) = fetch_shorts_sequence(http, &first_id, cfg, session).await {
-            for it in seq {
-                if seen.insert(it.id.clone()) {
-                    out.push(it);
+        crate::model::ShortsFeedMode::Subscriptions => {
+            // 1. Prioritize Shorts from Subscriptions first when signed in
+            if let Some(sess) = session {
+                if let Ok(subs) = subscriptions_feed(http, None, cfg, sess).await {
+                    for mut it in subs.items {
+                        if it.is_short() && seen.insert(it.id.clone()) {
+                            if is_recent_publish_text(&it.published_text) {
+                                it.is_new = true;
+                            }
+                            out.push(it);
+                        }
+                    }
+                }
+                if let Ok(home) = home_feed(http, None, None, cfg, Some(sess)).await {
+                    for it in home.items {
+                        if it.is_short() && seen.insert(it.id.clone()) {
+                            out.push(it);
+                        }
+                    }
+                }
+            }
+            // 2. Supplement via Shorts search / #shorts query so dedicated Shorts tab is always populated
+            if out.len() < 16 {
+                if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
+                    for mut it in sp.items {
+                        if seen.insert(it.id.clone()) {
+                            if it.duration_text.is_empty() {
+                                it.duration_text = "Short".to_owned();
+                            }
+                            if it.duration_text == "Short"
+                                || it.title.to_ascii_lowercase().contains("#short")
+                            {
+                                it.duration_text = "Short".to_owned();
+                                out.push(it);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(first_id) = out.first().map(|s| s.id.clone()) {
+                if let Ok((seq, cont)) =
+                    fetch_shorts_sequence(http, Some(&first_id), None, cfg, session).await
+                {
+                    continuation = cont;
+                    for it in seq {
+                        if seen.insert(it.id.clone()) {
+                            out.push(it);
+                        }
+                    }
                 }
             }
         }
     }
-    Ok(out)
+    Ok((out, continuation))
 }
 
 pub async fn fetch_shorts_sequence(
     http: &reqwest::Client,
-    seed_video_id: &str,
+    seed_video_id: Option<&str>,
+    continuation: Option<&str>,
     cfg: &WebConfig,
     session: Option<&Session>,
-) -> anyhow::Result<Vec<VideoItem>> {
-    let v = post_web(
-        http,
-        "reel/reel_watch_sequence",
-        json!({ "seedVideoId": seed_video_id }),
-        cfg,
-        session,
-    )
-    .await?;
+) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
+    let body = if let Some(tok) = continuation.filter(|s| !s.is_empty()) {
+        json!({ "continuation": tok })
+    } else if let Some(seed) = seed_video_id.filter(|s| !s.is_empty()) {
+        json!({ "seedVideoId": seed })
+    } else {
+        json!({ "inputType": "REEL_WATCH_INPUT_TYPE_SEEDLESS" })
+    };
+    let v = post_web(http, "reel/reel_watch_sequence", body, cfg, session).await?;
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    seen.insert(seed_video_id.to_owned());
+    if let Some(seed) = seed_video_id {
+        seen.insert(seed.to_owned());
+    }
     if let Some(entries) = v["entries"].as_array() {
         for e in entries {
             let ep = &e["command"]["reelWatchEndpoint"];
@@ -6513,9 +6597,11 @@ pub async fn fetch_shorts_sequence(
             let thumb = pick_thumb(&ep["thumbnail"]["thumbnails"], vid);
             let hdr = &ep["overlay"]["reelPlayerOverlayRenderer"]["reelPlayerHeaderSupportedRenderers"]["reelPlayerHeaderRenderer"];
             let title = text(&hdr["reelTitleText"])
+                .or_else(|| {
+                    text(&ep["overlay"]["reelPlayerOverlayRenderer"]["metapanel"]["reelMetapanelViewModel"]["metadataItems"][0]["reelTitleViewModel"]["title"])
+                })
                 .unwrap_or_else(|| format!("Short {vid}"));
-            let channel = text(&hdr["channelTitleText"])
-                .unwrap_or_default();
+            let channel = text(&hdr["channelTitleText"]).unwrap_or_default();
             let channel_id = hdr["channelNavigationEndpoint"]["browseEndpoint"]["browseId"]
                 .as_str()
                 .filter(|s| s.starts_with("UC"))
@@ -6541,7 +6627,12 @@ pub async fn fetch_shorts_sequence(
             });
         }
     }
-    Ok(out)
+    let next_cont = v["continuationEndpoint"]["continuationCommand"]["token"]
+        .as_str()
+        .or_else(|| v["continuation"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok((out, next_cont))
 }
 
 fn collect_search_channels(

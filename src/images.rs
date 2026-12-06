@@ -17,12 +17,13 @@ use crate::backend::Backend;
 
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const DISK_MAX_FILE: usize = 256 * 1024;
-const DISK_BUDGET: u64 = 64 * 1024 * 1024;
+const DISK_BUDGET: u64 = 48 * 1024 * 1024;
 const MAX_DOWNLOADS: usize = 8;
-const BYTES_BUDGET: usize = 32 * 1024 * 1024;
-const TEXTURE_BUDGET: usize = 64 * 1024 * 1024;
-const BIG: usize = 1024 * 1024;
-const BIG_UNUSED: Duration = Duration::from_secs(30);
+const BYTES_BUDGET: usize = 8 * 1024 * 1024;
+const TEXTURE_BUDGET: usize = 28 * 1024 * 1024;
+const BIG: usize = 512 * 1024;
+const BIG_UNUSED: Duration = Duration::from_secs(15);
+const MAX_THUMB_PIXELS: usize = 640 * 360;
 
 enum Entry {
     Pending,
@@ -271,6 +272,7 @@ impl TextureLoader for Textures {
             }
             Ok(ImagePoll::Pending { size }) => Ok(TexturePoll::Pending { size }),
             Ok(ImagePoll::Ready { image }) => {
+                let image = downscale_if_oversized(image);
                 let size = image.source_size;
                 let handle = ctx.load_texture(uri, image, options);
                 let texture = SizedTexture::new(handle.id(), size);
@@ -346,4 +348,58 @@ impl TextureLoader for Textures {
             .map(|t| t.handle.byte_size())
             .sum()
     }
+}
+
+/// Downscales oversized decoded thumbnails (e.g. 1280x720 -> 640x360) before GPU upload,
+/// cutting RGBA texture RAM and OpenGL driver shadow copies by ~4x while keeping cards crisp.
+fn downscale_if_oversized(image: Arc<egui::ColorImage>) -> Arc<egui::ColorImage> {
+    let [w, h] = image.size;
+    if w == 0 || h == 0 || w * h <= MAX_THUMB_PIXELS {
+        return image;
+    }
+    // Preserve aspect ratio while capping total pixel area near MAX_THUMB_PIXELS.
+    let scale = (MAX_THUMB_PIXELS as f32 / (w * h) as f32).sqrt();
+    let nw = ((w as f32 * scale).round() as usize).clamp(1, w);
+    let nh = ((h as f32 * scale).round() as usize).clamp(1, h);
+    if nw >= w && nh >= h {
+        return image;
+    }
+    let src = &image.pixels;
+    let mut dst = Vec::with_capacity(nw * nh);
+    for y in 0..nh {
+        let y0 = y * h / nh;
+        let y1 = (((y + 1) * h).div_ceil(nh)).min(h).max(y0 + 1);
+        for x in 0..nw {
+            let x0 = x * w / nw;
+            let x1 = (((x + 1) * w).div_ceil(nw)).min(w).max(x0 + 1);
+            let mut r = 0u32;
+            let mut g = 0u32;
+            let mut b = 0u32;
+            let mut a = 0u32;
+            let mut count = 0u32;
+            for sy in y0..y1 {
+                let row = sy * w;
+                for sx in x0..x1 {
+                    let p = src[row + sx];
+                    r += u32::from(p.r());
+                    g += u32::from(p.g());
+                    b += u32::from(p.b());
+                    a += u32::from(p.a());
+                    count += 1;
+                }
+            }
+            let c = count.max(1);
+            dst.push(egui::Color32::from_rgba_premultiplied(
+                (r / c) as u8,
+                (g / c) as u8,
+                (b / c) as u8,
+                (a / c) as u8,
+            ));
+        }
+    }
+    Arc::new(egui::ColorImage {
+        size: [nw, nh],
+        source_size: image.source_size,
+        pixels: dst,
+    })
 }

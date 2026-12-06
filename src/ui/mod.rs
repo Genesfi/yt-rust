@@ -19,9 +19,9 @@ use crate::model::{
     AmbientMode, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost, EqPreset,
     FeedChip, HoverPreviewQuality, HwdecMode, KeyBinding, LastWatched, LiveChatEmote,
     LiveChatMessage, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
-    PoTokenMode, PreferredQuality, SearchChannelResult, SearchFilter, ShortcutConfig, ShortcutSlot,
-    SidebarChannel, SpectrumTheme, SponsorCategory, SponsorSegment, SubtitleColorPreset,
-    TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
+    PoTokenMode, PreferredQuality, SearchChannelResult, SearchFilter, ShortsFeedMode,
+    ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorCategory, SponsorSegment,
+    SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
 };
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, MpvPlayer, PlaybackState};
 use crate::os_media::OsMedia;
@@ -424,6 +424,7 @@ impl PlayerSlot {
 
 pub struct YtApp {
     pub(super) backend: Backend,
+    pub(super) egui_ctx: egui::Context,
     pub(super) mpv: Option<MpvPlayer>,
     pub(super) os_media: Option<OsMedia>,
     pub(super) win_shell: Option<WinShell>,
@@ -618,6 +619,10 @@ pub struct YtApp {
     pub(super) active_player_tab: usize,
     pub(super) bg_player_tab: Option<Box<PlayerSlot>>,
     pub(super) shorts_slot: Box<PlayerSlot>,
+    pub(super) shorts_feed_mode: ShortsFeedMode,
+    pub(super) shorts_sequence_continuation: Option<String>,
+    pub(super) shorts_sequence_loading: bool,
+    pub(super) shorts_left_at: Option<Instant>,
     pub(super) shorts_queue: Vec<VideoItem>,
     pub(super) shorts_idx: usize,
     pub(super) shorts_slide_anim: Option<(i8, Instant)>,
@@ -658,6 +663,7 @@ pub struct YtApp {
     pub(super) hover_preview_candidate: Option<(String, Instant)>,
     pub(super) hover_preview_loading_id: Option<String>,
     pub(super) hover_preview_active_id: Option<String>,
+    pub(super) hover_preview_urls: (String, Option<String>),
     pub(super) hover_preview_duration: f64,
     pub(super) hover_preview_last_hover_at: Option<Instant>,
     pub(super) hover_preview_stopped_at: Option<Instant>,
@@ -777,12 +783,14 @@ impl YtApp {
         let win_shell = WinShell::new(cc, Arc::new(move || tray_wake_ctx.request_repaint()));
 
         let get_proc_address = cc.get_proc_address.clone();
-        let (mpv, mpv_error) = match get_proc_address.clone() {
-            Some(gpa) => match MpvPlayer::new(&backend.data_dir, gpa, cc.egui_ctx.clone()) {
-                Ok(player) => (Some(player), None),
-                Err(e) => (None, Some(format!("{e:#}"))),
-            },
-            None => (None, Some("OpenGL get_proc_address unavailable".to_owned())),
+        // Lazy-initialize libmpv when playback starts so sitting on Home/Search uses 0 MB of libmpv/GL RAM.
+        let mpv: Option<MpvPlayer> = None;
+        let mpv_error = if get_proc_address.is_none() {
+            Some("OpenGL get_proc_address unavailable".to_owned())
+        } else if crate::mpv::find_libmpv(&backend.data_dir).is_none() {
+            Some("libmpv-2.dll not found".to_owned())
+        } else {
+            None
         };
 
         let mut volume = 85.0f64;
@@ -804,6 +812,7 @@ impl YtApp {
         let mut auto_resume_on_start = false;
         let mut theater_mode = false;
         let mut up_next_mode = UpNextFilterMode::All;
+        let mut shorts_feed_mode = ShortsFeedMode::Recommended;
         let mut always_on_top = false;
         let mut close_to_tray = false;
         let mut minimize_to_tray = false;
@@ -963,6 +972,9 @@ impl YtApp {
             if let Some(st) = storage.get_string("audio_spectrum_theme") {
                 audio_spectrum_theme = SpectrumTheme::from_key(&st);
             }
+            if let Some(sfm) = storage.get_string("shorts_feed_mode") {
+                shorts_feed_mode = ShortsFeedMode::from_key(&sfm);
+            }
             if let Some(sc) = storage.get_string("shortcuts") {
                 if let Ok(parsed) = serde_json::from_str::<ShortcutConfig>(&sc) {
                     shortcuts = parsed;
@@ -1051,6 +1063,7 @@ impl YtApp {
 
         let mut app = Self {
             backend,
+            egui_ctx: cc.egui_ctx.clone(),
             mpv,
             os_media,
             win_shell,
@@ -1231,6 +1244,10 @@ impl YtApp {
             active_player_tab: 0,
             bg_player_tab: None,
             shorts_slot: Box::new(PlayerSlot::new(1.0)),
+            shorts_feed_mode,
+            shorts_sequence_continuation: None,
+            shorts_sequence_loading: false,
+            shorts_left_at: None,
             history_feedback_tokens: HashMap::new(),
             active_downloads: Vec::new(),
             channel_avatars: HashMap::new(),
@@ -1270,6 +1287,7 @@ impl YtApp {
             hover_preview_candidate: None,
             hover_preview_loading_id: None,
             hover_preview_active_id: None,
+            hover_preview_urls: (String::new(), None),
             hover_preview_duration: 0.0,
             hover_preview_last_hover_at: None,
             hover_preview_stopped_at: None,
@@ -1948,14 +1966,70 @@ impl YtApp {
         self.toast(format!("Opened in Tab 2: {title}"));
     }
 
+    pub(super) fn cancel_stream_pair(&self, urls: &(String, Option<String>)) {
+        if !urls.0.is_empty() {
+            self.backend.cancel_proxy_url(&urls.0);
+        }
+        if let Some(a) = &urls.1 {
+            if !a.is_empty() {
+                self.backend.cancel_proxy_url(a);
+            }
+        }
+    }
+
+    /// Ensures `self.mpv` exists in the requested mode (`audio_only = true` uses a tiny headless
+    /// `vo=null` instance with zero OpenGL FBO/shader/video-decoder RAM; `false` uses `vo=libmpv`).
+    pub(super) fn ensure_active_mpv(&mut self, audio_only: bool) -> bool {
+        if let Some(mpv) = &self.mpv {
+            if mpv.is_audio_only() == audio_only {
+                return true;
+            }
+            let old = self.mpv.take();
+            self.retire_mpv(old);
+        }
+        let created = if audio_only {
+            MpvPlayer::new_audio_only(&self.backend.data_dir)
+        } else {
+            match self.get_proc_address.clone() {
+                Some(gpa) => MpvPlayer::new(&self.backend.data_dir, gpa, self.egui_ctx.clone()),
+                None => Err(anyhow::anyhow!("OpenGL get_proc_address unavailable")),
+            }
+        };
+        match created {
+            Ok(player) => {
+                player.set_volume(self.volume);
+                player.set_mute(self.muted);
+                if !audio_only {
+                    player.set_hwdec(self.hwdec_mode);
+                }
+                self.configure_mpv_player(&player);
+                self.mpv = Some(player);
+                self.mpv_error = None;
+                true
+            }
+            Err(e) => {
+                self.mpv_error = Some(format!("{e:#}"));
+                false
+            }
+        }
+    }
+
     /// Queue a dropped `MpvPlayer` so its OpenGL FBO/texture/render_context are freed
-    /// with an active GL context during the next paint pass (or `on_exit`).
+    /// with an active GL context during the next paint pass (or immediately off-thread for headless audio-only).
     pub(super) fn retire_mpv(&self, mpv: Option<MpvPlayer>) {
         if let Some(m) = mpv {
             m.stop();
+            if m.is_audio_only() {
+                std::thread::spawn(move || {
+                    drop(m);
+                    crate::mpv::trim_process_memory();
+                });
+                return;
+            }
             if let Ok(mut q) = self.retired_mpv.lock() {
                 q.push(m);
             }
+            self.egui_ctx.request_repaint();
         }
     }
 
@@ -1968,14 +2042,23 @@ impl YtApp {
             return;
         }
         let queue = self.retired_mpv.clone();
+        // Must have a positive rect — egui_glow skips PaintCallbacks when `!callback.rect.is_positive()`.
         let cb = egui::PaintCallback {
-            rect: egui::Rect::NOTHING,
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(1.0)),
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |_info, painter| {
                 let gl = painter.gl();
-                if let Ok(mut q) = queue.lock() {
-                    for mpv in q.drain(..) {
-                        mpv.destroy_gl(Some(gl));
-                    }
+                let drained: Vec<MpvPlayer> = queue
+                    .lock()
+                    .map(|mut q| q.drain(..).collect())
+                    .unwrap_or_default();
+                for mpv in &drained {
+                    mpv.destroy_gl(Some(gl));
+                }
+                if !drained.is_empty() {
+                    std::thread::spawn(move || {
+                        drop(drained);
+                        crate::mpv::trim_process_memory();
+                    });
                 }
             })),
         };
@@ -1986,10 +2069,13 @@ impl YtApp {
         if close_active {
             if let Some(mut bg) = self.bg_player_tab.take() {
                 self.swap_active_with(&mut bg);
+                self.cancel_stream_pair(&bg.active_stream_urls);
                 self.retire_mpv(bg.mpv.take());
                 drop(bg);
                 self.active_player_tab = 0;
             } else {
+                self.cancel_stream_pair(&self.active_stream_urls);
+                self.active_stream_urls = (String::new(), None);
                 let old_mpv = self.mpv.take();
                 self.retire_mpv(old_mpv);
                 self.watch = None;
@@ -2001,10 +2087,12 @@ impl YtApp {
                 }
             }
         } else if let Some(mut bg) = self.bg_player_tab.take() {
+            self.cancel_stream_pair(&bg.active_stream_urls);
             self.retire_mpv(bg.mpv.take());
             drop(bg);
             self.active_player_tab = 0;
         }
+        self.backend.cancel_idle_proxy_sessions();
         if self.watch.is_some() || self.bg_player_tab.is_some() {
             self.flush_last_watched_now();
         } else {
@@ -2088,9 +2176,66 @@ impl YtApp {
         }
     }
 
+    pub(super) fn set_shorts_feed_mode(&mut self, mode: ShortsFeedMode) {
+        if self.shorts_feed_mode == mode {
+            return;
+        }
+        self.shorts_feed_mode = mode;
+        self.shorts_items.clear();
+        self.shorts_queue.clear();
+        self.shorts_idx = 0;
+        self.shorts_sequence_continuation = None;
+        self.shorts_sequence_loading = false;
+        self.shorts_slide_anim = None;
+        self.shorts_outgoing = None;
+        self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
+        self.shorts_slot.active_stream_urls = (String::new(), None);
+        if let Some(m) = &self.shorts_slot.mpv {
+            m.stop();
+        }
+        self.shorts_slot.watch = None;
+        self.shorts_slot.active_watch_id = None;
+        self.shorts_slot.watch_loading = false;
+        self.shorts_slot.playback = PlaybackState::default();
+        self.shorts_loading = true;
+        let _ = self.backend.tx.send(Request::LoadShorts { mode });
+        self.toast(format!("Shorts feed: {}", mode.label()));
+    }
+
+    pub(super) fn maybe_fetch_more_shorts(&mut self, seed_video_id: &str) {
+        if self.shorts_sequence_loading || seed_video_id.is_empty() {
+            return;
+        }
+        let remaining = self
+            .shorts_queue
+            .len()
+            .saturating_sub(self.shorts_idx + 1);
+        let threshold = if self.shorts_feed_mode == ShortsFeedMode::Recommended {
+            5
+        } else {
+            2
+        };
+        if remaining <= threshold {
+            self.shorts_sequence_loading = true;
+            // In Recommended mode, use continuation when available; otherwise re-seed from the
+            // current Short so YouTube's recommendation stream evolves dynamically as you scroll.
+            let continuation = if self.shorts_feed_mode == ShortsFeedMode::Recommended {
+                self.shorts_sequence_continuation.clone()
+            } else {
+                None
+            };
+            let _ = self.backend.tx.send(Request::LoadShortsQueue {
+                seed_video_id: seed_video_id.to_owned(),
+                continuation,
+                mode: self.shorts_feed_mode,
+            });
+        }
+    }
+
     pub(super) fn open_shorts_page(&mut self) {
         self.shorts_grid_view = false;
-        if self.shorts_items.is_empty() {
+        self.shorts_left_at = None;
+        if self.shorts_items.is_empty() && self.shorts_feed_mode == ShortsFeedMode::Subscriptions {
             let from_home = self.prioritized_home_shorts();
             if !from_home.is_empty() {
                 self.shorts_items = from_home;
@@ -2098,7 +2243,9 @@ impl YtApp {
         }
         if !self.shorts_loading && self.shorts_items.is_empty() {
             self.shorts_loading = true;
-            let _ = self.backend.tx.send(Request::LoadShorts);
+            let _ = self.backend.tx.send(Request::LoadShorts {
+                mode: self.shorts_feed_mode,
+            });
         }
         if self.shorts_slot.watch.is_some() || self.shorts_slot.active_watch_id.is_some() {
             if self.page != Page::Shorts {
@@ -2113,9 +2260,18 @@ impl YtApp {
             self.page = Page::Shorts;
             return;
         }
-        if let Some(first) = self.shorts_items.first().cloned() {
-            let list = self.shorts_items.clone();
-            self.open_short(first, list);
+        if let Some(cur) = self
+            .shorts_queue
+            .get(self.shorts_idx)
+            .cloned()
+            .or_else(|| self.shorts_items.first().cloned())
+        {
+            let list = if !self.shorts_queue.is_empty() {
+                self.shorts_queue.clone()
+            } else {
+                self.shorts_items.clone()
+            };
+            self.open_short(cur, list);
         } else {
             if self.page != Page::Shorts {
                 self.prev_page = self.page;
@@ -2179,6 +2335,7 @@ impl YtApp {
         }
         self.page = Page::Shorts;
         self.shorts_grid_view = false;
+        self.shorts_left_at = None;
 
         let mut shorts_only: Vec<VideoItem> = list
             .into_iter()
@@ -2192,10 +2349,10 @@ impl YtApp {
             .position(|x| x.id == item.id)
             .unwrap_or(0);
         self.shorts_queue = shorts_only;
-        let need_seq = self.shorts_queue.len() <= 2;
         let seed = item.id.clone();
 
         self.record_history(item.clone());
+        self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
         if let Some(m) = &self.shorts_slot.mpv {
             m.stop();
         }
@@ -2210,12 +2367,7 @@ impl YtApp {
             sync_history: self.sync_history && !self.history_paused,
         });
         self.trigger_shorts_prefetch();
-        if need_seq {
-            let _ = self
-                .backend
-                .tx
-                .send(Request::LoadShortsQueue { seed_video_id: seed });
-        }
+        self.maybe_fetch_more_shorts(&seed);
     }
 
     fn capture_shorts_outgoing(&mut self) {
@@ -2400,6 +2552,14 @@ impl YtApp {
             !keep_audio && data.hls_url.as_deref() == Some(selected_video_url.as_str());
         let (initial_video_url, initial_audio_url) = if keep_audio {
             if let Some(aud) = self.selected_audio_stream(&data) {
+                if selected_video_url != aud {
+                    self.backend.cancel_proxy_url(&selected_video_url);
+                }
+                if let Some(ref sa) = selected_audio_url {
+                    if sa != &aud {
+                        self.backend.cancel_proxy_url(sa);
+                    }
+                }
                 (aud, None)
             } else {
                 (selected_video_url, selected_audio_url)
@@ -2470,6 +2630,10 @@ impl YtApp {
         };
         self.pending_hls_target_height = target_fmt.map(|f| f.height);
         let suppress_resume_toast = self.start_paused;
+        self.cancel_stream_pair(&self.active_stream_urls);
+        if !is_shorts {
+            self.ensure_active_mpv(keep_audio);
+        }
         if let Some(mpv) = &self.mpv {
             self.configure_mpv_player(mpv);
             mpv.set_live_stream_tuning(data.is_live);
@@ -2478,6 +2642,8 @@ impl YtApp {
                 0.3
             } else if data.is_live {
                 0.35
+            } else if keep_audio {
+                0.6
             } else {
                 1.5
             });
@@ -2616,6 +2782,7 @@ impl YtApp {
         self.scroll_watch_to_top = true;
         self.watch_loading = false;
         self.watch_started_at = None;
+        self.cancel_stream_pair(&self.active_stream_urls);
         self.active_stream_urls = (path_str.clone(), None);
         self.playing_hls_master = false;
         self.pending_hls_target_height = None;
@@ -2714,6 +2881,7 @@ impl YtApp {
             is_members_only: false,
             resume_secs: None,
         });
+        self.ensure_active_mpv(self.audio_only_mode);
         if let Some(mpv) = &self.mpv {
             self.configure_mpv_player(mpv);
             mpv.set_ab_loop(None, None);
@@ -2918,6 +3086,16 @@ impl YtApp {
             self.buffering_since = None;
             self.stable_playback_since = None;
         }
+        let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
+        let audio = if fmt.has_audio {
+            None
+        } else {
+            self.selected_audio_stream(w)
+        };
+        let is_live = w.is_live;
+        let hls_url = w.hls_url.clone();
+
+        self.ensure_active_mpv(false);
 
         if self.playing_hls_master {
             if let Some(mpv) = &self.mpv {
@@ -2933,6 +3111,10 @@ impl YtApp {
                             .max_by_key(|t| t.height)
                     });
                 if let Some(tr) = picked {
+                    self.backend.cancel_proxy_url(&video_url);
+                    if let Some(ref a) = audio {
+                        self.backend.cancel_proxy_url(a);
+                    }
                     mpv.set_vid(Some(tr.id));
                     self.pending_hls_target_height = None;
                     self.selected_format_idx = Some(idx);
@@ -2941,10 +3123,14 @@ impl YtApp {
                     }
                     return;
                 }
-                if let Some(hls) = w.hls_url.as_deref() {
+                if let Some(hls) = hls_url.as_deref() {
+                    self.backend.cancel_proxy_url(&video_url);
+                    if let Some(ref a) = audio {
+                        self.backend.cancel_proxy_url(a);
+                    }
                     let pos = self.playback.time_pos.max(0.0);
                     mpv.set_hls_bitrate((target_bps > 0).then_some(target_bps));
-                    mpv.load_stream(hls, None, (!w.is_live).then_some(pos));
+                    mpv.load_stream(hls, None, (!is_live).then_some(pos));
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
                     self.apply_active_subtitles();
                     self.pending_hls_target_height = Some(target_h);
@@ -2957,20 +3143,16 @@ impl YtApp {
             }
         }
 
-        let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
-        let audio = if fmt.has_audio {
-            None
-        } else {
-            self.selected_audio_stream(w)
-        };
         let pos = self.playback.time_pos.max(0.0);
+        self.cancel_stream_pair(&self.active_stream_urls);
         if let Some(mpv) = &self.mpv {
             mpv.set_hls_bitrate(None);
             mpv.load_stream(
                 &video_url,
                 audio.as_deref(),
-                (!w.is_live).then_some(pos),
+                (!is_live).then_some(pos),
             );
+            mpv.set_speed(self.speed);
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
             self.apply_active_subtitles();
         }
@@ -2989,7 +3171,8 @@ impl YtApp {
 
     fn switch_quality_auto_inner(&mut self, notify_toast: bool, is_manual: bool) {
         let Some(w) = &self.watch else { return };
-        let Some(hls) = w.hls_url.as_deref() else { return };
+        let Some(hls) = w.hls_url.clone() else { return };
+        let is_live = w.is_live;
         if is_manual {
             self.audio_only_mode = false;
             self.abr_initial_format_idx = None;
@@ -3000,17 +3183,20 @@ impl YtApp {
             self.buffering_since = None;
             self.stable_playback_since = None;
         }
+        self.ensure_active_mpv(false);
         if let Some(mpv) = &self.mpv {
             mpv.set_hls_bitrate(None);
             if self.playing_hls_master {
                 mpv.set_vid(None);
             } else {
+                self.cancel_stream_pair(&self.active_stream_urls);
                 let pos = self.playback.time_pos.max(0.0);
-                mpv.load_stream(hls, None, (!w.is_live).then_some(pos));
+                mpv.load_stream(&hls, None, (!is_live).then_some(pos));
+                mpv.set_speed(self.speed);
                 mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
                 self.apply_active_subtitles();
                 self.playing_hls_master = true;
-                self.active_stream_urls = (hls.to_owned(), None);
+                self.active_stream_urls = (hls, None);
             }
         }
         self.pending_hls_target_height = None;
@@ -3030,16 +3216,19 @@ impl YtApp {
     }
 
     pub(super) fn switch_audio_track(&mut self, idx: usize) {
-        let Some(w) = &self.watch else { return };
+        let Some(w) = self.watch.clone() else { return };
         let Some(tr) = w.audio_tracks.get(idx) else { return };
         let label = tr.label.clone();
         self.selected_audio_idx = idx;
         let audio = self.backend.proxy_url(&tr.url, tr.content_length);
         let pos = self.playback.time_pos.max(0.0);
         if self.audio_only_mode {
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.ensure_active_mpv(true);
             if let Some(mpv) = &self.mpv {
                 mpv.load_stream(&audio, None, (!w.is_live).then_some(pos));
                 mpv.set_video_enabled(false);
+                mpv.set_speed(self.speed);
                 mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
                 self.apply_active_subtitles();
             }
@@ -3047,8 +3236,11 @@ impl YtApp {
         } else if let Some(fmt_idx) = self.selected_format_idx {
             if let Some(fmt) = w.video_formats.get(fmt_idx) {
                 let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
+                self.cancel_stream_pair(&self.active_stream_urls);
+                self.ensure_active_mpv(false);
                 if let Some(mpv) = &self.mpv {
                     mpv.load_stream(&video_url, Some(&audio), (!w.is_live).then_some(pos));
+                    mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
                     self.apply_active_subtitles();
                 }
@@ -3241,7 +3433,13 @@ impl YtApp {
                 } else if it.duration_text == "Short" || self.page == Page::Shorts {
                     let list = match self.page {
                         Page::Shorts => self.shorts_items.clone(),
-                        Page::Home => self.prioritized_home_shorts(),
+                        Page::Home => {
+                            if self.shorts_feed_mode == ShortsFeedMode::Subscriptions {
+                                self.prioritized_home_shorts()
+                            } else {
+                                Vec::new()
+                            }
+                        }
                         Page::Subscriptions => self.subs_items.clone(),
                         Page::Trending => self.trending_items.clone(),
                         Page::Channel => self.channel_items.clone(),
@@ -3708,8 +3906,17 @@ impl YtApp {
                     self.ingest_and_request_avatars(&mut items);
                     self.trending_items = items;
                 }
-                Response::ShortsLoaded { mut items } => {
+                Response::ShortsLoaded {
+                    mut items,
+                    continuation,
+                    mode,
+                } => {
+                    if mode != self.shorts_feed_mode {
+                        return;
+                    }
                     self.shorts_loading = false;
+                    self.shorts_sequence_loading = false;
+                    self.shorts_sequence_continuation = continuation;
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
                     self.shorts_items = items.clone();
@@ -3733,12 +3940,24 @@ impl YtApp {
                 Response::ShortsQueueLoaded {
                     seed_video_id,
                     mut items,
+                    continuation,
+                    mode,
                 } => {
-                    if self.shorts_slot.matches_video(&seed_video_id) {
+                    self.shorts_sequence_loading = false;
+                    if mode != self.shorts_feed_mode {
+                        return;
+                    }
+                    if continuation.is_some() {
+                        self.shorts_sequence_continuation = continuation;
+                    }
+                    if self.shorts_slot.matches_video(&seed_video_id) || self.page == Page::Shorts {
                         self.ingest_and_request_avatars(&mut items);
                         for it in items {
                             if !self.shorts_queue.iter().any(|x| x.id == it.id) {
-                                self.shorts_queue.push(it);
+                                self.shorts_queue.push(it.clone());
+                            }
+                            if !self.shorts_items.iter().any(|x| x.id == it.id) {
+                                self.shorts_items.push(it);
                             }
                         }
                         self.trigger_shorts_prefetch();
@@ -3960,11 +4179,13 @@ impl YtApp {
                             }
                         }
                         if let Some(mpv) = &self.hover_preview_mpv {
+                            self.cancel_stream_pair(&self.hover_preview_urls);
                             mpv.set_hwdec(self.hwdec_mode);
                             mpv.set_volume(self.volume);
                             mpv.set_mute(self.hover_preview_muted);
                             let start_at = if is_live { None } else { Some(0.0) };
                             mpv.load_stream(&video_url, audio_url.as_deref(), start_at);
+                            self.hover_preview_urls = (video_url, audio_url);
                             self.hover_preview_active_id = Some(video_id);
                             self.hover_preview_loading_id = None;
                             self.hover_preview_duration = duration_secs;
@@ -4047,6 +4268,10 @@ impl YtApp {
                             } else {
                                 (selected_video_url.clone(), selected_audio_url.clone())
                             };
+                            app.cancel_stream_pair(&app.active_stream_urls);
+                            if !app.shorts_slot.matches_video(&video_id) {
+                                app.ensure_active_mpv(app.audio_only_mode);
+                            }
                             if let Some(mpv) = &app.mpv {
                                 app.configure_mpv_player(mpv);
                                 mpv.load_stream(&vid_url, aud_url.as_deref(), start_at);
@@ -5219,13 +5444,25 @@ impl YtApp {
         let Some(w) = self.watch.clone() else {
             return;
         };
+        let was_paused = self.playback.paused;
+        let pos = self.playback.time_pos.max(0.0);
         if w.id.starts_with("local:") {
-            self.audio_only_mode = !self.audio_only_mode;
-            if let Some(mpv) = &self.mpv {
-                mpv.set_video_enabled(!self.audio_only_mode);
+            let next = !self.audio_only_mode;
+            self.audio_only_mode = next;
+            let path = self.active_stream_urls.0.clone();
+            if self.ensure_active_mpv(next) {
+                if let Some(mpv) = &self.mpv {
+                    mpv.load_stream(&path, None, Some(pos));
+                    mpv.set_video_enabled(!next);
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    if was_paused {
+                        mpv.set_paused(true);
+                    }
+                }
             }
-            self.toast(if self.audio_only_mode {
-                "Audio-Only mode: On"
+            self.toast(if next {
+                "Audio-Only mode: On (lightweight headless audio)"
             } else {
                 "Audio-Only mode: Off"
             });
@@ -5233,26 +5470,50 @@ impl YtApp {
         }
         let next = !self.audio_only_mode;
         self.audio_only_mode = next;
-        let pos = self.playback.time_pos.max(0.0);
         let start_at = (!w.is_live).then_some(pos);
         if next {
-            if let Some(audio) = self.selected_audio_stream(&w) {
+            // Cancel old video proxy sessions & retire OpenGL MpvPlayer -> switch to headless vo=null audio player.
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.active_stream_urls = (String::new(), None);
+            self.backend.cancel_idle_proxy_sessions();
+            let audio_opt = self.selected_audio_stream(&w);
+            self.ensure_active_mpv(true);
+            if let Some(audio) = audio_opt {
                 if let Some(mpv) = &self.mpv {
+                    mpv.set_live_stream_tuning(w.is_live);
                     mpv.set_hls_bitrate(None);
                     mpv.load_stream(&audio, None, start_at);
                     mpv.set_video_enabled(false);
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    self.apply_active_subtitles();
+                    if was_paused {
+                        mpv.set_paused(true);
+                    }
                 }
                 self.playing_hls_master = false;
                 self.active_stream_urls = (audio, None);
-            } else if let Some(mpv) = &self.mpv {
-                mpv.set_video_enabled(false);
+            } else if let Some(hls) = w.hls_url.clone() {
+                if let Some(mpv) = &self.mpv {
+                    mpv.set_live_stream_tuning(w.is_live);
+                    mpv.set_hls_bitrate(Some(160_000));
+                    mpv.load_stream(&hls, None, start_at);
+                    mpv.set_video_enabled(false);
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    if was_paused {
+                        mpv.set_paused(true);
+                    }
+                }
+                self.playing_hls_master = false;
+                self.active_stream_urls = (hls, None);
             }
-            self.toast("Audio-Only mode: On (low bandwidth)");
+            self.toast("Audio-Only mode: On (lightweight headless audio)");
         } else {
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.active_stream_urls = (String::new(), None);
+            self.ensure_active_mpv(false);
             if let Some(mpv) = &self.mpv {
+                mpv.set_live_stream_tuning(w.is_live);
                 mpv.set_video_enabled(true);
             }
             if let Some(idx) = self.selected_format_idx {
@@ -5261,6 +5522,11 @@ impl YtApp {
                 self.switch_quality_auto_inner(false, true);
             } else if !w.video_formats.is_empty() {
                 self.switch_quality_inner(0, false, true);
+            }
+            if was_paused {
+                if let Some(mpv) = &self.mpv {
+                    mpv.set_paused(true);
+                }
             }
             self.toast("Video mode restored");
         }
@@ -6173,6 +6439,22 @@ impl YtApp {
                     mpv.set_paused(true);
                 }
             }
+            if self.page != Page::Shorts && self.shorts_slot.mpv.is_some() {
+                let left_at = *self.shorts_left_at.get_or_insert_with(Instant::now);
+                if left_at.elapsed() >= Duration::from_secs(8) {
+                    self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
+                    self.shorts_slot.active_stream_urls = (String::new(), None);
+                    let old_mpv = self.shorts_slot.mpv.take();
+                    self.retire_mpv(old_mpv);
+                    self.shorts_slot.watch = None;
+                    self.shorts_slot.active_watch_id = None;
+                    self.shorts_slot.watch_loading = false;
+                    self.shorts_slot.playback = PlaybackState::default();
+                    self.shorts_left_at = None;
+                }
+            }
+        } else {
+            self.shorts_left_at = None;
         }
         if self.shorts_slot.watch.is_some() && self.shorts_slot.mpv.is_some() {
             let mut slot = Box::new(PlayerSlot::new(1.0));
@@ -6677,6 +6959,7 @@ impl eframe::App for YtApp {
             "audio_spectrum_theme",
             self.audio_spectrum_theme.key().into(),
         );
+        storage.set_string("shorts_feed_mode", self.shorts_feed_mode.key().into());
         storage.set_string(
             "show_topbar_account_name",
             if self.show_topbar_account_name { "1" } else { "0" }.into(),
@@ -6925,6 +7208,8 @@ impl YtApp {
         }
         self.hover_preview_candidate = None;
         self.hover_preview_active_id = None;
+        self.cancel_stream_pair(&self.hover_preview_urls);
+        self.hover_preview_urls = (String::new(), None);
         self.hover_preview_duration = 0.0;
         self.hover_preview_last_hover_at = None;
         self.hover_preview_playback = PlaybackState::default();
@@ -6963,7 +7248,7 @@ impl YtApp {
             && self.hover_preview_candidate.is_none()
             && self
                 .hover_preview_stopped_at
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(20))
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
         {
             if let Some(m) = self.hover_preview_mpv.take() {
                 self.retire_mpv(Some(m));

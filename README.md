@@ -41,13 +41,13 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 - **2-Tab Session Resume**: Crash-safe persistence (`last_watch.json`) restores both active and background tabs at their exact timestamps on startup or via clickable Home **Continue watching** cards.
 - **YouTube-Style In-App Mini-Player & Queue**: Corner-snapping PiP with on-hover overlay controls (Expand, Close `X`, Play/Pause, Next, timestamp pill), seekbar scrubbing, Windows PiP pop-out, and an expandable **Up next** Queue drawer that auto-lifts when opened and snaps back down when closed.
 - **Hover Video Preview**: Muted auto-playing card previews on Home, Channel, Subscriptions, and Search grids (configurable quality or Off, with mute toggle and automatic idle GPU teardown).
-- **Native 1080p–4K OpenGL Playback (`libmpv`)**: Automatic first-run `libmpv-2.dll` downloader (`shinchiro/mpv-winbuild-cmake`), selectable hardware decoding (`auto-copy` GPU / software fallback), codec/resolution picker (`H.264`, `VP9`, `AV1`), multi-audio track selection, playback speed (`0.5x–2.0x`), closed captions (`.vtt`) + secondary subtitle lane, chapters, storyboard seekbar previews, A-B loop & frame stepping, loudnorm + Equalizer (`Flat`, `Voice Clarity`, `Bass Boost`, `Music`), automatic Windows audio output device switching (`IMMNotificationClient` + `ao-reload`), **Stats for Nerds** (`Ctrl+I`), and GL-thread FBO/texture cleanup with paused-frame render skipping.
-- **Audio-Only Mode & Live Spectrum Visualizer (`src/audio_viz.rs`)**: Switch to audio-only playback over the deep-dimmed video thumbnail with a non-blocking top pill bar and an optional real-time WASAPI loopback FFT spectrum/wave visualizer (**Wave Bars**, **Horizon Wave**, **Aurora Wave**, **Neon Bars**, **Radial Ring**, **Retro LED**).
-- **Parallel HTTP Range Prefetch Proxy (`src/proxy.rs`)**: Prevents single-connection throttling during 1080p+ and 4K adaptive streaming, with instant latest-seek cursor prioritization.
+- **Native 1080p–4K OpenGL Playback (`libmpv`)**: Automatic first-run `libmpv-2.dll` downloader (`shinchiro/mpv-winbuild-cmake`), lazy player startup (0 MB `libmpv`/GL RAM while browsing), auto-retiring idle Shorts & hover-preview players, selectable hardware decoding (`auto-copy` GPU / software fallback with bounded decoder threads & demuxer cache), codec/resolution picker (`H.264`, `VP9`, `AV1`), multi-audio track selection, playback speed (`0.5x–2.0x`), closed captions (`.vtt`) + secondary subtitle lane, chapters, storyboard seekbar previews, A-B loop & frame stepping, loudnorm + Equalizer (`Flat`, `Voice Clarity`, `Bass Boost`, `Music`), automatic Windows audio output device switching (`IMMNotificationClient` + `ao-reload`), **Stats for Nerds** (`Ctrl+I`), and GL-thread FBO/texture cleanup with OS working-set trimming.
+- **Headless Audio-Only Mode & Live Spectrum Visualizer (`src/audio_viz.rs`)**: Switching to Audio-Only retires the OpenGL video pipeline and runs a lightweight headless `libmpv` (`vo=null`, `vid=no`, 4 MiB cache) over the deep-dimmed video thumbnail (including Mini-Player and Windows PiP cover art) with a non-blocking top pill bar and an optional real-time WASAPI loopback FFT spectrum/wave visualizer (**Wave Bars**, **Horizon Wave**, **Aurora Wave**, **Neon Bars**, **Radial Ring**, **Retro LED**).
+- **Bounded Parallel HTTP Range Proxy (`src/proxy.rs`)**: Prevents single-connection throttling during 1080p+ and 4K adaptive streaming with instant latest-seek cursor prioritization, automatic stream cancellation on switch/stop, idle block eviction, and a 20 MB global RAM cap.
 - **DVR Live Streams**: Pinned live-edge scrubber with `-MM:SS` rewind hover timestamps and clickable `● Live` resync badge.
 
 ### Shorts, Search Filters, Windows PiP & Sleep Timer
-- **Polished YouTube Shorts Reel & Shelves**: Horizontal 9:16 **Shorts** shelves on Home and Search results, plus a center-locked rounded vertical **Shorts Reel** viewer (stays centered when opening Sidebar or Comments) with overlaid channel/subscribe header, aligned action rail, right-edge hover navigation arrows, smooth slide transitions with portrait thumbnail buffering preview, wheel debounce, single-pass quality selection, **Grid View**, Like/Dislike, Comments drawer, Share, and Save.
+- **Polished YouTube Shorts Reel & Shelves**: Horizontal 9:16 **Shorts** shelves on Home and Search results, switchable **For You** (YouTube's evolving recommendation algorithm with seedless continuation & dynamic re-seeding) vs **Subscribed** feed mode directly in Shorts Reel, Grid View, and Settings, plus a center-locked rounded vertical **Shorts Reel** viewer (stays centered when opening Sidebar or Comments) with overlaid channel/subscribe header, aligned action rail, right-edge hover navigation arrows, smooth slide transitions with portrait thumbnail buffering preview, wheel debounce, single-pass quality selection, **Grid View**, Like/Dislike, Comments drawer, Share, and Save.
 - **Full YouTube Search & Filters**: Filter tabs (`All`, `Videos`, `Channels`, `Playlists`, `Live`), multi-column Search **Filters** drawer (Upload date, Type, Duration, Sort by), channel & playlist cards, separated Search Shorts shelf, and left-aligned search history + live autocomplete suggestions.
 - **Borderless Windows Floating PiP**: Pop any playing video out into a borderless, always-on-top Windows overlay showing only edge-to-edge video playback with hover-only minimal controls (drag anywhere to move, bottom-right resize handle, scroll wheel volume, double-click / `Esc` to restore).
 - **Sleep Timer with Audio Fade-Out**: Segmented `HH : MM : SS` picker (`^`/`v` arrows, mouse wheel, vertical hold-drag scrubbing, and per-segment typing) plus presets (**Off**, **10 min**–**60 min**, **End of video**) and optional smooth final-10s volume fade-out before pausing.
@@ -84,7 +84,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 | `src/os_media.rs` | Windows SMTC media session & hardware media key handling (`souvlaki`) |
 | `src/auth.rs` & `src/login.rs` | Embedded WebView2 Google OAuth cookie capture & `SAPISIDHASH` request signing |
 | `src/sponsorblock.rs` | SponsorBlock segment skip, DeArrow branding, and Return YouTube Dislike lookups |
-| `src/images.rs` | Pooled HTTP image loader, bounded GPU texture cache, and disk caching |
+| `src/images.rs` | Pooled HTTP image loader, bounded GPU texture cache with oversized thumbnail downscaling, and disk caching |
 | `src/model.rs` & `src/theme.rs` | Data models, theme palette, translucent/acrylic surface helpers, bundled fonts, and crisp procedural/supersampled icons |
 | `build.rs` | Windows `.rc` icon resource & SegmentHeap manifest embedding (`winresource`) |
 
@@ -116,9 +116,10 @@ cargo build --release
 
 Contributions are welcome! Whether improving InnerTube resilience, polishing UI/UX, or tackling items in [ROADMAP.md](ROADMAP.md):
 
-1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, and PR guidelines.
-2. Create a topic branch (`feat/...`, `fix/...`, `docs/...`).
-3. Make sure `cargo test --locked` and `cargo check --all-targets` pass cleanly before opening a Pull Request.
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, commit format, and PR guidelines.
+2. Create a topic branch named after the area you're working on (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`).
+3. Use clear area-prefixed commit messages (e.g. `Playback: ...`, `Shorts: ...`, `Video: ...`, `Memory: ...`, `UI: ...`) instead of generic `feat:`/`fix:` labels.
+4. Make sure `cargo test --locked` and `cargo check --all-targets` pass cleanly before opening a Pull Request.
 
 ## Bundled Assets & Licenses
 

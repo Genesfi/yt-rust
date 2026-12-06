@@ -270,7 +270,15 @@ pub struct MpvPlayer {
     render: Arc<Mutex<Option<RenderContextHolder>>>,
     amb_enabled: Arc<AtomicBool>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
+    audio_only: bool,
     pub dll_path: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MpvMode {
+    Video,
+    Preview,
+    AudioOnly,
 }
 
 // SAFETY: handle calls are thread-safe in libmpv; render is behind a Mutex and used on the GL thread.
@@ -340,7 +348,7 @@ impl MpvPlayer {
         get_proc_address: GlProcAddrFn,
         egui_ctx: egui::Context,
     ) -> anyhow::Result<Self> {
-        Self::new_inner(data_dir, get_proc_address, egui_ctx, false)
+        Self::new_inner(data_dir, Some((get_proc_address, egui_ctx)), MpvMode::Video)
     }
 
     pub fn new_preview(
@@ -348,18 +356,29 @@ impl MpvPlayer {
         get_proc_address: GlProcAddrFn,
         egui_ctx: egui::Context,
     ) -> anyhow::Result<Self> {
-        Self::new_inner(data_dir, get_proc_address, egui_ctx, true)
+        Self::new_inner(data_dir, Some((get_proc_address, egui_ctx)), MpvMode::Preview)
+    }
+
+    /// Creates a lightweight headless `libmpv` instance (`vo=null`, `vid=no`, tiny demuxer cache,
+    /// zero OpenGL render context/FBO allocations) for Audio-Only playback.
+    pub fn new_audio_only(data_dir: &Path) -> anyhow::Result<Self> {
+        Self::new_inner(data_dir, None, MpvMode::AudioOnly)
+    }
+
+    pub fn is_audio_only(&self) -> bool {
+        self.audio_only
     }
 
     fn new_inner(
         data_dir: &Path,
-        get_proc_address: GlProcAddrFn,
-        egui_ctx: egui::Context,
-        is_preview: bool,
+        gl_init: Option<(GlProcAddrFn, egui::Context)>,
+        mode: MpvMode,
     ) -> anyhow::Result<Self> {
         let dll_path = find_libmpv(data_dir)
             .ok_or_else(|| anyhow::anyhow!("libmpv-2.dll not found"))?;
         let vt = Arc::new(MpvVtable::load(&dll_path)?);
+        let is_preview = mode == MpvMode::Preview;
+        let is_audio_only = mode == MpvMode::AudioOnly;
 
         unsafe {
             let handle = (vt.mpv_create)();
@@ -370,34 +389,46 @@ impl MpvPlayer {
                     (vt.mpv_set_option_string)(handle, ck.as_ptr(), cv.as_ptr());
                 }
             };
-            set_opt("vo", "libmpv");
             #[cfg(windows)]
             set_opt("ao", "wasapi,null");
             set_opt("audio-fallback-to-null", "yes");
-            set_opt("secondary-sub-pos", "10");
-            // Use auto-copy hardware decode for H.264/HEVC and multi-thread CPU decode for VP9/AV1.
-            set_opt("hwdec", "auto-copy");
-            set_opt("hwdec-codecs", "h264,hevc");
-            // Disable FFmpeg direct-rendering and OpenGL PBO upload which can crash libmpv/drivers on codec or format changes.
-            set_opt("vd-lavc-dr", "no");
-            set_opt("opengl-pbo", "no");
-            set_opt("vd-lavc-threads", "0");
             set_opt("ytdl", "no");
             set_opt("keep-open", "yes");
-            set_opt("screenshot-format", "png");
             set_opt("cache", "yes");
-            if is_preview {
-                set_opt("demuxer-max-bytes", "20MiB");
-                set_opt("demuxer-max-back-bytes", "4MiB");
-                set_opt("demuxer-readahead-secs", "15");
-                set_opt("cache-pause-wait", "0.5");
-                set_opt("loop-file", "inf");
-                set_opt("mute", "yes");
+            if is_audio_only {
+                set_opt("vo", "null");
+                set_opt("vid", "no");
+                set_opt("video", "no");
+                set_opt("demuxer-max-bytes", "4MiB");
+                set_opt("demuxer-max-back-bytes", "1MiB");
+                set_opt("demuxer-readahead-secs", "30");
+                set_opt("cache-pause-wait", "0.6");
             } else {
-                set_opt("demuxer-max-bytes", "72MiB");
-                set_opt("demuxer-max-back-bytes", "24MiB");
-                set_opt("demuxer-readahead-secs", "60");
-                set_opt("cache-pause-wait", "1.5");
+                set_opt("vo", "libmpv");
+                set_opt("secondary-sub-pos", "10");
+                // Use auto-copy hardware decode for H.264/HEVC and bounded multi-thread CPU decode for VP9/AV1.
+                set_opt("hwdec", "auto-copy");
+                set_opt("hwdec-codecs", "h264,hevc");
+                // Disable FFmpeg direct-rendering and OpenGL PBO upload which can crash libmpv/drivers on codec or format changes.
+                set_opt("vd-lavc-dr", "no");
+                set_opt("opengl-pbo", "no");
+                set_opt("screenshot-format", "png");
+                if is_preview {
+                    set_opt("vd-lavc-threads", "2");
+                    set_opt("demuxer-max-bytes", "8MiB");
+                    set_opt("demuxer-max-back-bytes", "2MiB");
+                    set_opt("demuxer-readahead-secs", "10");
+                    set_opt("cache-pause-wait", "0.5");
+                    set_opt("loop-file", "inf");
+                    set_opt("mute", "yes");
+                } else {
+                    // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM.
+                    set_opt("vd-lavc-threads", "4");
+                    set_opt("demuxer-max-bytes", "28MiB");
+                    set_opt("demuxer-max-back-bytes", "8MiB");
+                    set_opt("demuxer-readahead-secs", "45");
+                    set_opt("cache-pause-wait", "1.5");
+                }
             }
             set_opt("network-timeout", "15");
             set_opt(
@@ -422,6 +453,23 @@ impl MpvPlayer {
                 anyhow::bail!("mpv_initialize failed with code {rc}");
             }
 
+            let amb_enabled = Arc::new(AtomicBool::new(false));
+            let amb_snap = Arc::new(Mutex::new(None));
+
+            if is_audio_only {
+                return Ok(Self {
+                    vt,
+                    handle,
+                    render: Arc::new(Mutex::new(None)),
+                    amb_enabled,
+                    amb_snap,
+                    audio_only: true,
+                    dll_path,
+                });
+            }
+
+            let (get_proc_address, egui_ctx) =
+                gl_init.ok_or_else(|| anyhow::anyhow!("OpenGL init params missing"))?;
             let proc_box = Box::into_raw(Box::new(get_proc_address));
             let wake_box = Box::into_raw(Box::new(egui_ctx));
 
@@ -464,8 +512,6 @@ impl MpvPlayer {
                 wake_box as *mut c_void,
             );
 
-            let amb_enabled = Arc::new(AtomicBool::new(false));
-            let amb_snap = Arc::new(Mutex::new(None));
             Ok(Self {
                 vt: vt.clone(),
                 handle,
@@ -483,6 +529,7 @@ impl MpvPlayer {
                 }))),
                 amb_enabled,
                 amb_snap,
+                audio_only: false,
                 dll_path,
             })
         }
@@ -495,7 +542,7 @@ impl MpvPlayer {
         self.set_property_str("audio-files", "");
         self.set_property_str("sub-files", "");
         self.set_property_str("sub-visibility", "no");
-        self.set_property_str("vid", "auto");
+        self.set_property_str("vid", if self.audio_only { "no" } else { "auto" });
         if let Some(start) = start_at {
             self.set_property_str("start", &format!("{:.2}", start.max(0.0)));
         } else {
@@ -521,13 +568,20 @@ impl MpvPlayer {
             self.set_property_str("cache-pause-wait", "0.35");
             self.set_property_str("demuxer-lavf-o", "live_start_index=-3");
         } else {
-            self.set_property_str("demuxer-readahead-secs", "60");
-            self.set_property_str("cache-pause-wait", "1.5");
+            self.set_property_str(
+                "demuxer-readahead-secs",
+                if self.audio_only { "30" } else { "45" },
+            );
+            self.set_property_str("cache-pause-wait", if self.audio_only { "0.6" } else { "1.5" });
             self.set_property_str("demuxer-lavf-o", "");
         }
     }
 
     pub fn set_vid(&self, id: Option<i64>) {
+        if self.audio_only {
+            self.set_property_str("vid", "no");
+            return;
+        }
         match id {
             Some(vid) => self.set_property_str("vid", &vid.to_string()),
             None => self.set_property_str("vid", "auto"),
@@ -535,7 +589,8 @@ impl MpvPlayer {
     }
 
     pub fn set_video_enabled(&self, enabled: bool) {
-        self.set_property_str("vid", if enabled { "auto" } else { "no" });
+        let on = enabled && !self.audio_only;
+        self.set_property_str("vid", if on { "auto" } else { "no" });
     }
 
     pub fn reload_audio_device(&self, device: &str) {
@@ -979,6 +1034,26 @@ impl Drop for MpvPlayer {
         self.destroy_gl(None);
         unsafe {
             (self.vt.mpv_terminate_destroy)(self.handle);
+        }
+    }
+}
+
+/// Advises the OS to reclaim freed working-set pages after tearing down a `libmpv` instance
+/// or switching to headless Audio-Only mode.
+pub fn trim_process_memory() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut c_void;
+            fn SetProcessWorkingSetSize(
+                h_process: *mut c_void,
+                min_size: usize,
+                max_size: usize,
+            ) -> i32;
+        }
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
     }
 }

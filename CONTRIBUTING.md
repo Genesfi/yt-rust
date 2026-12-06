@@ -54,9 +54,35 @@ cargo build --release --offline
 3. **Avoid duplicated logic** — Reuse helpers in `src/theme.rs`, `src/ui/cards.rs`, and `src/innertube.rs` rather than copy-pasting UI widgets or JSON walkers.
 4. **Tests & warnings** — Keep `cargo test --locked` passing and avoid introducing new compiler warnings (`cargo check` / `cargo clippy`).
 
+### Commit Message Convention
+
+Use **descriptive area-prefixed commits** so git history immediately explains *which part of the app* changed, instead of generic `feat:` / `fix:` prefixes:
+
+```text
+<Area>: <concise summary of the change>
+```
+
+Common areas:
+- `Playback:` — player controls, Audio-Only mode, subtitles, quality/ABR, PiP, audio devices
+- `Video:` — `libmpv` rendering, hardware decoding, Ambilight, codec/stream handling
+- `Shorts:` — Shorts shelves, vertical reel viewer, Shorts feed/recommendation algorithm
+- `Memory:` — RAM/VRAM budgets, `StreamProxy` caching, image/texture eviction, cleanup fixes
+- `UI:` — layout, themes, sidebar, topbar, modals, Settings, keyboard shortcuts
+- `Feed:` / `Search:` / `Channel:` / `Auth:` — InnerTube feeds, search filters, account/PO Token flows
+- `Docs:` — README, roadmap, and contributor documentation
+
+Examples:
+- `Shorts: add For You algorithm vs Subscribed feed mode toggle`
+- `Playback: switch Audio-Only mode to headless libmpv and trim idle RAM`
+- `Video: cap software decoder threads and fix retired GL cleanup leak`
+- `Docs: document Audio-Only headless mode and commit guidelines`
+
+For larger commits touching two closely related areas, combine them cleanly (e.g. `Playback & Shorts: ...`) and group details under area headings in the commit body.
+
 ## Pull Request Checklist
 
-1. Create a focused branch (`feat/...`, `fix/...`, `docs/...`) from `main`.
-2. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `proxy::tests`, `ytdlp::tests`, `os_media::imp::tests`).
-3. Verify `cargo test --locked` passes cleanly.
-4. For UI changes, attach a brief before/after screenshot in the PR description.
+1. Create a focused branch named after the area you're changing (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`) from `main`.
+2. Follow the area-prefixed commit message convention above (`Shorts:`, `Video:`, `Playback:`, `Memory:`, `UI:`, etc.).
+3. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `proxy::tests`, `ytdlp::tests`, `os_media::imp::tests`).
+4. Verify `cargo test --locked` passes cleanly.
+5. For UI changes, attach a brief before/after screenshot in the PR description.

@@ -10,10 +10,15 @@ use tokio::sync::Notify;
 const FIRST_BLOCK: u64 = 64 * 1024;
 const BLOCK_SIZE: u64 = 512 * 1024;
 const WORKERS: usize = 4;
-const PREFETCH_AHEAD: usize = 24;
-const KEEP_BEHIND: usize = 8;
-const MAX_ACTIVE_RETAIN_SPAN: usize = 64;
-const MAX_SESSIONS: usize = 32;
+const PREFETCH_AHEAD: usize = 10;
+const PREFETCH_AHEAD_SMALL: usize = 4;
+const SMALL_STREAM_BYTES: u64 = 15 * 1024 * 1024;
+const INITIAL_OPEN_HEAD_LIMIT: usize = 4;
+const KEEP_BEHIND: usize = 3;
+const MAX_ACTIVE_RETAIN_SPAN: usize = 20;
+const MAX_SESSIONS: usize = 10;
+const MAX_TOTAL_CACHE_BYTES: usize = 20 * 1024 * 1024;
+const IDLE_CLEAR_SECS: u64 = 8;
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
@@ -79,6 +84,7 @@ struct StreamSession {
     user_agent: String,
     size: u64,
     num_blocks: usize,
+    prefetch_ahead: usize,
     blocks: Mutex<HashMap<usize, Vec<u8>>>,
     in_flight: Mutex<HashMap<usize, bool>>,
     cursors: Mutex<HashMap<u64, usize>>,
@@ -87,6 +93,7 @@ struct StreamSession {
     last_cursor: AtomicUsize,
     head_limit: AtomicUsize,
     active_readers: AtomicUsize,
+    ever_read: AtomicBool,
     cancelled: AtomicBool,
     failed: AtomicBool,
     forbidden: AtomicBool,
@@ -96,11 +103,17 @@ struct StreamSession {
 impl StreamSession {
     fn new(url: String, user_agent: String, size: u64, head_limit: usize) -> Self {
         let num_blocks = block_count(size);
+        let prefetch_ahead = if size <= SMALL_STREAM_BYTES {
+            PREFETCH_AHEAD_SMALL
+        } else {
+            PREFETCH_AHEAD
+        };
         Self {
             url,
             user_agent,
             size,
             num_blocks,
+            prefetch_ahead,
             blocks: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashMap::new()),
             cursors: Mutex::new(HashMap::new()),
@@ -109,6 +122,7 @@ impl StreamSession {
             last_cursor: AtomicUsize::new(0),
             head_limit: AtomicUsize::new(head_limit),
             active_readers: AtomicUsize::new(0),
+            ever_read: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             forbidden: AtomicBool::new(false),
@@ -118,7 +132,21 @@ impl StreamSession {
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        self.blocks.lock().unwrap().clear();
         self.notify.notify_waiters();
+    }
+
+    fn cached_bytes(&self) -> usize {
+        self.blocks
+            .lock()
+            .unwrap()
+            .values()
+            .map(Vec::len)
+            .sum()
+    }
+
+    fn clear_blocks(&self) {
+        self.blocks.lock().unwrap().clear();
     }
 
     fn register_cursor(&self, idx: usize) -> u64 {
@@ -164,6 +192,13 @@ impl StreamSession {
         if self.cancelled.load(Ordering::Acquire) || self.failed.load(Ordering::Acquire) {
             return None;
         }
+        // Once a stream was actively read and all readers disconnected (e.g. player stopped or
+        // switched away), stop prefetching new blocks until a reader reconnects.
+        if self.ever_read.load(Ordering::Acquire)
+            && self.active_readers.load(Ordering::Acquire) == 0
+        {
+            return None;
+        }
         let cap = self.head_limit.load(Ordering::Acquire);
         let (primary, other_needs) = {
             let cursors = self.cursors.lock().unwrap();
@@ -179,7 +214,7 @@ impl StreamSession {
 
         // First ensure the primary (newest) reader's immediate block is claimed, then any
         // concurrent reader's immediate block (so simultaneous reads never starve), then prefetch ahead.
-        let primary_end = (primary + PREFETCH_AHEAD).min(cap).min(self.num_blocks);
+        let primary_end = (primary + self.prefetch_ahead).min(cap).min(self.num_blocks);
         if primary < primary_end
             && !blocks.contains_key(&primary)
             && !flight.get(&primary).copied().unwrap_or(false)
@@ -309,7 +344,9 @@ impl StreamProxy {
     }
 
     pub fn register_with_ua(&self, url: &str, size: u64, user_agent: &str) -> String {
-        self.register_inner(url, size, user_agent, usize::MAX)
+        // Prefetch only the first few blocks (~1.5 MiB) until mpv actually opens the stream,
+        // preventing wasted RAM when a registered URL is superseded or unused.
+        self.register_inner(url, size, user_agent, INITIAL_OPEN_HEAD_LIMIT)
     }
 
     /// Registers a stream for background head-only prefetch (first 2 blocks = ~576 KB)
@@ -378,14 +415,38 @@ impl StreamProxy {
                     break;
                 }
             }
+            // Also enforce a hard global RAM ceiling across all proxy sessions.
+            let mut total_bytes: usize = st
+                .sessions
+                .values()
+                .map(|s| s.cached_bytes())
+                .sum();
+            if total_bytes > MAX_TOTAL_CACHE_BYTES {
+                let mut idle_ids: Vec<u64> = st
+                    .sessions
+                    .iter()
+                    .filter(|(_, s)| s.active_readers.load(Ordering::Acquire) == 0)
+                    .map(|(&k, _)| k)
+                    .collect();
+                idle_ids.sort_unstable();
+                for vid in idle_ids {
+                    if total_bytes <= MAX_TOTAL_CACHE_BYTES / 2 {
+                        break;
+                    }
+                    if let Some(old) = st.sessions.remove(&vid) {
+                        total_bytes = total_bytes.saturating_sub(old.cached_bytes());
+                        old.cancel();
+                    }
+                }
+            }
             st.sessions.insert(id, session.clone());
             id
         };
 
         let workers = if head_limit <= 2 {
             2
-        } else if head_limit < usize::MAX {
-            3
+        } else if size <= SMALL_STREAM_BYTES {
+            2
         } else {
             WORKERS
         };
@@ -412,6 +473,30 @@ impl StreamProxy {
             .next()?
             .parse::<u64>()
             .ok()
+    }
+
+    pub fn cancel_url(&self, url: &str) {
+        let Some(id) = self.session_id_from_url(url) else {
+            return;
+        };
+        if let Some(old) = self.state.lock().unwrap().sessions.remove(&id) {
+            old.cancel();
+        }
+    }
+
+    pub fn cancel_idle_sessions(&self) {
+        let mut st = self.state.lock().unwrap();
+        let idle_ids: Vec<u64> = st
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.active_readers.load(Ordering::Acquire) == 0)
+            .map(|(&k, _)| k)
+            .collect();
+        for id in idle_ids {
+            if let Some(old) = st.sessions.remove(&id) {
+                old.cancel();
+            }
+        }
     }
 
     pub fn is_session_forbidden(&self, url: &str) -> bool {
@@ -454,6 +539,7 @@ async fn worker_loop(
     sess: Arc<StreamSession>,
     bandwidth: Arc<BandwidthMeter>,
 ) {
+    let mut idle_since: Option<Instant> = None;
     loop {
         if sess.cancelled.load(Ordering::Acquire) || sess.failed.load(Ordering::Acquire) {
             return;
@@ -463,11 +549,22 @@ async fn worker_loop(
         notified.as_mut().enable();
 
         let Some((idx, a, b)) = sess.claim_next() else {
+            if sess.ever_read.load(Ordering::Acquire)
+                && sess.active_readers.load(Ordering::Acquire) == 0
+            {
+                let since = *idle_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_secs(IDLE_CLEAR_SECS) {
+                    sess.clear_blocks();
+                }
+            } else {
+                idle_since = None;
+            }
             tokio::select! {
                 () = notified => continue,
-                () = tokio::time::sleep(Duration::from_millis(400)) => continue,
+                () = tokio::time::sleep(Duration::from_millis(500)) => continue,
             }
         };
+        idle_since = None;
 
         let expected_len = (b - a + 1) as usize;
         let is_last_block = idx + 1 >= sess.num_blocks;
@@ -631,6 +728,7 @@ async fn handle_conn(
     if sess.head_limit.swap(usize::MAX, Ordering::AcqRel) != usize::MAX {
         sess.notify.notify_waiters();
     }
+    sess.ever_read.store(true, Ordering::Release);
     struct CursorGuard {
         sess: Arc<StreamSession>,
         conn_id: u64,
