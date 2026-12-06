@@ -765,19 +765,27 @@ impl StreamProxy {
 }
 
 async fn fetch_hls_text(http: &HttpPool, url: &str) -> Option<String> {
-    let resp = http
-        .client_for(url)
-        .get(url)
-        .header("User-Agent", VISIONOS_UA)
-        .timeout(Duration::from_secs(8))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+    for ua in [VISIONOS_UA, crate::innertube::WEB_UA] {
+        let Ok(resp) = http
+            .client_for(url)
+            .get(url)
+            .header("User-Agent", ua)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        if let Ok(text) = resp.text().await {
+            if text.trim_start().starts_with("#EXTM3U") {
+                return Some(text);
+            }
+        }
     }
-    let text = resp.text().await.ok()?;
-    text.trim_start().starts_with("#EXTM3U").then_some(text)
+    None
 }
 
 async fn fetch_hls_blob(http: &HttpPool, url: &str) -> Option<PreloadedBlob> {

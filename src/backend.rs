@@ -10,10 +10,10 @@ use crate::auth::Session;
 use crate::innertube::{self, FeedPage, WebConfig};
 use crate::model::{
     AudioTrack, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost, FeedChip,
-    LiveChatEmote, LiveChatMessage, NotificationLevel, NotificationMenuItem, PlaylistOption,
-    PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality, SearchChannelResult,
-    SearchFilter, ShortsFeedMode, SidebarChannel, SponsorSegment, TranscriptCue, UpNextFilterMode,
-    VideoFormat, VideoItem, WatchData,
+    LiveChatEmote, LiveChatMessage, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
+    PlaylistOption, PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality,
+    SearchChannelResult, SearchFilter, ShortsFeedMode, SidebarChannel, SponsorSegment,
+    TranscriptCue, UpNextFilterMode, VideoFormat, VideoItem, WatchData,
 };
 use crate::potoken::PoTokenClient;
 use crate::proxy::StreamProxy;
@@ -443,10 +443,15 @@ pub enum Response {
         next_token: Option<String>,
         send_params: Option<String>,
         emotes: Vec<LiveChatEmote>,
+        view_options: Vec<LiveChatViewOption>,
+        viewer_is_member: Option<bool>,
+        viewer_badge_url: Option<String>,
+        poll_interval_ms: u64,
         is_replay: bool,
     },
     LiveChatSent {
         video_id: String,
+        messages: Vec<LiveChatMessage>,
     },
     CommentActionUpdated {
         video_id: String,
@@ -1727,6 +1732,10 @@ impl Backend {
                                             next_token: page.next_token,
                                             send_params: page.send_params,
                                             emotes: page.emotes,
+                                            view_options: page.view_options,
+                                            viewer_is_member: page.viewer_is_member,
+                                            viewer_badge_url: page.viewer_badge_url,
+                                            poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
                                         });
                                         wake();
@@ -1758,9 +1767,10 @@ impl Backend {
                                     )
                                     .await
                                     {
-                                        Ok(()) => {
+                                        Ok(messages) => {
                                             let _ = resp_tx.send(Response::LiveChatSent {
                                                 video_id,
+                                                messages,
                                             });
                                         }
                                         Err(e) => {
@@ -3011,11 +3021,12 @@ impl Backend {
                                     let jsc_cli = jsc.clone();
                                     let po_mode =
                                         PoTokenMode::from_u8(po_token_mode.load(Ordering::Relaxed));
-                                    match resolve_watch(
+                                    match resolve_watch_inner(
                                         &http,
                                         &data_dir,
                                         &video_id,
                                         effective_quality,
+                                        preferred_height,
                                         &cfg_clone,
                                         sess_clone.as_ref(),
                                         proxy_clone.as_ref(),
@@ -3023,6 +3034,9 @@ impl Backend {
                                         &jsc_cli,
                                         po_mode,
                                         0,
+                                        // On error/manual recovery, bypass anonymous IOS/TV when signed in
+                                        // so a 403-blocked client immediately fails over to WEB+jsc / yt-dlp.
+                                        sess_clone.is_some(),
                                     )
                                     .await
                                     {
@@ -3042,43 +3056,51 @@ impl Backend {
                                                     selected_audio_idx = aidx;
                                                 }
                                             }
-                                            if let Some(h) = preferred_height {
-                                                if let Some(idx) =
-                                                    pick_format_index(&data.video_formats, h)
-                                                {
-                                                    let fmt = &data.video_formats[idx];
-                                                    let ua = if used_ytdlp {
-                                                        proxy_clone
-                                                            .as_ref()
-                                                            .and_then(|p| p.session_user_agent(&selected_video_url))
-                                                    } else {
-                                                        None
-                                                    };
-                                                    let wrap = |url: &str, len: u64| -> String {
-                                                        let is_hls = url.contains(".m3u8")
-                                                            || url.contains("/manifest/hls");
-                                                        match proxy_clone.as_ref() {
-                                                            Some(p) if !is_hls => match ua.as_deref() {
-                                                                Some(u) => p.register_with_ua(url, len, u),
-                                                                None => p.register(url, len),
-                                                            },
-                                                            _ => url.to_owned(),
-                                                        }
-                                                    };
-                                                    selected_format_idx = Some(idx);
-                                                    selected_video_url =
-                                                        wrap(&fmt.url, fmt.content_length);
-                                                    selected_audio_url = if fmt.has_audio {
-                                                        None
-                                                    } else if let Some(tr) =
-                                                        data.audio_tracks.get(selected_audio_idx)
+                                            // Keep proxied HLS master URL intact for live streams (it already
+                                            // enforces `preferred_height` via `?max=` without breaking audio/mux).
+                                            let keep_hls_master = data.is_live
+                                                && (selected_video_url.contains("/h/")
+                                                    || selected_video_url.contains(".m3u8")
+                                                    || selected_video_url.contains("/manifest/hls"));
+                                            if !keep_hls_master {
+                                                if let Some(h) = preferred_height {
+                                                    if let Some(idx) =
+                                                        pick_format_index(&data.video_formats, h)
                                                     {
-                                                        Some(wrap(&tr.url, tr.content_length))
-                                                    } else {
-                                                        data.audio_url.as_deref().map(|u| {
-                                                            wrap(u, data.audio_content_length)
-                                                        })
-                                                    };
+                                                        let fmt = &data.video_formats[idx];
+                                                        let ua = if used_ytdlp {
+                                                            proxy_clone
+                                                                .as_ref()
+                                                                .and_then(|p| p.session_user_agent(&selected_video_url))
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let wrap = |url: &str, len: u64| -> String {
+                                                            let is_hls = url.contains(".m3u8")
+                                                                || url.contains("/manifest/hls");
+                                                            match proxy_clone.as_ref() {
+                                                                Some(p) if !is_hls => match ua.as_deref() {
+                                                                    Some(u) => p.register_with_ua(url, len, u),
+                                                                    None => p.register(url, len),
+                                                                },
+                                                                _ => url.to_owned(),
+                                                            }
+                                                        };
+                                                        selected_format_idx = Some(idx);
+                                                        selected_video_url =
+                                                            wrap(&fmt.url, fmt.content_length);
+                                                        selected_audio_url = if fmt.has_audio {
+                                                            None
+                                                        } else if let Some(tr) =
+                                                            data.audio_tracks.get(selected_audio_idx)
+                                                        {
+                                                            Some(wrap(&tr.url, tr.content_length))
+                                                        } else {
+                                                            data.audio_url.as_deref().map(|u| {
+                                                                wrap(u, data.audio_content_length)
+                                                            })
+                                                        };
+                                                    }
                                                 }
                                             }
                                             let _ = resp_tx.send(Response::StreamRecovered {
@@ -4102,6 +4124,10 @@ async fn probe_and_wrap_web_watch(
         }
     }
     if let Some(hls) = data.hls_url.clone() {
+        // Avoid returning a 403-blocked HLS manifest without falling through to PO / yt-dlp.
+        if !probe_url_ok(http, &hls, innertube::WEB_UA).await {
+            return None;
+        }
         let idx = (quality != PreferredQuality::Best4K)
             .then(|| pick_format_index(&data.video_formats, quality.max_height()))
             .flatten();
@@ -4400,12 +4426,46 @@ async fn resolve_watch_with_height(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
 ) -> anyhow::Result<Response> {
+    resolve_watch_inner(
+        http,
+        data_dir,
+        video_id,
+        quality,
+        height_override,
+        cfg,
+        session,
+        proxy,
+        potoken,
+        jsc,
+        po_mode,
+        prefetch_blocks,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_watch_inner(
+    http: &reqwest::Client,
+    data_dir: &PathBuf,
+    video_id: &str,
+    quality: PreferredQuality,
+    height_override: Option<u32>,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    proxy: Option<&StreamProxy>,
+    potoken: &PoTokenClient,
+    jsc: &crate::jsc::Solver,
+    po_mode: PoTokenMode,
+    prefetch_blocks: usize,
+    force_skip_anon: bool,
+) -> anyhow::Result<Response> {
     let target_h = height_override.unwrap_or_else(|| quality.max_height());
-    let mut blocked_hint = po_mode == PoTokenMode::On;
+    let mut blocked_hint = po_mode == PoTokenMode::On || force_skip_anon;
     let mut strict_auth = false;
     let mut sd_fallback: Option<Response> = None;
 
-    let skip_anon = session.is_some() && anon_recently_bot_blocked();
+    let skip_anon = force_skip_anon || (session.is_some() && anon_recently_bot_blocked());
     if po_mode != PoTokenMode::On && !skip_anon {
         match innertube::watch(http, video_id, cfg, session).await {
             Ok((mut data, client)) => {
@@ -4424,7 +4484,6 @@ async fn resolve_watch_with_height(
                 if use_hls_master {
                     if let Some(hls) = data.hls_url.clone() {
                         let hls_alive = upgraded_from_hls
-                            || data.is_live
                             || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await;
                         if hls_alive {
                             let hint_idx = if quality != PreferredQuality::Best4K {

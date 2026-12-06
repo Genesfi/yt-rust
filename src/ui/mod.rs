@@ -18,7 +18,8 @@ use crate::innertube;
 use crate::model::{
     AmbientMode, AspectMode, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost,
     EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, KeyBinding, LastWatched, LiveChatEmote,
-    LiveChatMessage, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
+    LiveChatMessage, LiveChatViewOption, NotificationMenuItem, PlaylistOption, PlaylistPrivacy,
+    PlaylistSummary,
     PoTokenMode, PreferredQuality, SearchChannelResult, SearchFilter, ShortsFeedMode,
     ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorCategory, SponsorSegment,
     SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
@@ -276,6 +277,12 @@ pub(super) struct PlayerSlot {
     pub live_chat_replay_initial_token: Option<String>,
     pub live_chat_last_replay_pos: f64,
     pub live_chat_emote_picker_open: bool,
+    pub live_chat_view_options: Vec<LiveChatViewOption>,
+    pub live_chat_view_menu_open: bool,
+    pub live_chat_emote_tab: u8,
+    pub live_chat_emote_search: String,
+    pub live_chat_viewer_is_member: Option<bool>,
+    pub live_chat_viewer_badge_url: Option<String>,
     pub right_tab: RightTab,
     pub start_paused: bool,
     pub related_base: Vec<VideoItem>,
@@ -363,6 +370,12 @@ impl PlayerSlot {
             live_chat_replay_initial_token: None,
             live_chat_last_replay_pos: 0.0,
             live_chat_emote_picker_open: false,
+            live_chat_view_options: Vec::new(),
+            live_chat_view_menu_open: false,
+            live_chat_emote_tab: 0,
+            live_chat_emote_search: String::new(),
+            live_chat_viewer_is_member: None,
+            live_chat_viewer_badge_url: None,
             right_tab: RightTab::UpNext,
             start_paused: false,
             related_base: Vec::new(),
@@ -444,6 +457,12 @@ impl PlayerSlot {
         self.live_chat_replay_initial_token = None;
         self.live_chat_last_replay_pos = 0.0;
         self.live_chat_emote_picker_open = false;
+        self.live_chat_view_options.clear();
+        self.live_chat_view_menu_open = false;
+        self.live_chat_emote_tab = 0;
+        self.live_chat_emote_search.clear();
+        self.live_chat_viewer_is_member = None;
+        self.live_chat_viewer_badge_url = None;
         self.related_base.clear();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
@@ -713,6 +732,13 @@ pub struct YtApp {
     pub(super) live_chat_replay_initial_token: Option<String>,
     pub(super) live_chat_last_replay_pos: f64,
     pub(super) live_chat_emote_picker_open: bool,
+    pub(super) live_chat_view_options: Vec<LiveChatViewOption>,
+    pub(super) live_chat_view_menu_open: bool,
+    pub(super) live_chat_emote_tab: u8,
+    pub(super) live_chat_emote_search: String,
+    pub(super) live_chat_viewer_is_member: Option<bool>,
+    pub(super) live_chat_viewer_badge_url: Option<String>,
+    pub(super) watch_right_panel_w: Option<f32>,
     pub(super) right_tab: RightTab,
     pub(super) related_base: Vec<VideoItem>,
     pub(super) up_next_mode: UpNextFilterMode,
@@ -1384,6 +1410,13 @@ impl YtApp {
             live_chat_replay_initial_token: None,
             live_chat_last_replay_pos: 0.0,
             live_chat_emote_picker_open: false,
+            live_chat_view_options: Vec::new(),
+            live_chat_view_menu_open: false,
+            live_chat_emote_tab: 0,
+            live_chat_emote_search: String::new(),
+            live_chat_viewer_is_member: None,
+            live_chat_viewer_badge_url: None,
+            watch_right_panel_w: None,
             shorts_queue: Vec::new(),
             shorts_idx: 0,
             shorts_slide_anim: None,
@@ -2111,6 +2144,27 @@ impl YtApp {
         std::mem::swap(
             &mut self.live_chat_emote_picker_open,
             &mut slot.live_chat_emote_picker_open,
+        );
+        std::mem::swap(
+            &mut self.live_chat_view_options,
+            &mut slot.live_chat_view_options,
+        );
+        std::mem::swap(
+            &mut self.live_chat_view_menu_open,
+            &mut slot.live_chat_view_menu_open,
+        );
+        std::mem::swap(&mut self.live_chat_emote_tab, &mut slot.live_chat_emote_tab);
+        std::mem::swap(
+            &mut self.live_chat_emote_search,
+            &mut slot.live_chat_emote_search,
+        );
+        std::mem::swap(
+            &mut self.live_chat_viewer_is_member,
+            &mut slot.live_chat_viewer_is_member,
+        );
+        std::mem::swap(
+            &mut self.live_chat_viewer_badge_url,
+            &mut slot.live_chat_viewer_badge_url,
         );
         std::mem::swap(&mut self.right_tab, &mut slot.right_tab);
         std::mem::swap(&mut self.start_paused, &mut slot.start_paused);
@@ -3164,6 +3218,12 @@ impl YtApp {
         self.live_chat_replay_initial_token = None;
         self.live_chat_last_replay_pos = 0.0;
         self.live_chat_emote_picker_open = false;
+        self.live_chat_view_options.clear();
+        self.live_chat_view_menu_open = false;
+        self.live_chat_emote_tab = 0;
+        self.live_chat_emote_search.clear();
+        self.live_chat_viewer_is_member = None;
+        self.live_chat_viewer_badge_url = None;
         self.related_base.clear();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
@@ -3290,6 +3350,12 @@ impl YtApp {
         self.live_chat_replay_initial_token = None;
         self.live_chat_last_replay_pos = 0.0;
         self.live_chat_emote_picker_open = false;
+        self.live_chat_view_options.clear();
+        self.live_chat_view_menu_open = false;
+        self.live_chat_emote_tab = 0;
+        self.live_chat_emote_search.clear();
+        self.live_chat_viewer_is_member = None;
+        self.live_chat_viewer_badge_url = None;
         self.related_base.clear();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
@@ -4340,22 +4406,25 @@ impl YtApp {
                                 it.channel_avatar_url = ch_avatar.clone();
                             }
                         }
+                        let mut added_any = !append;
                         if append {
                             for it in items {
                                 if !self.channel_items.iter().any(|x| x.id == it.id) {
                                     self.channel_items.push(it);
+                                    added_any = true;
                                 }
                             }
                             for p in posts {
                                 if !self.channel_posts.iter().any(|x| x.id == p.id) {
                                     self.channel_posts.push(p);
+                                    added_any = true;
                                 }
                             }
                         } else {
                             self.channel_items = items;
                             self.channel_posts = posts;
                         }
-                        self.channel_continuation = continuation;
+                        self.channel_continuation = if added_any { continuation } else { None };
                     }
                 }
                 Response::MixQueueLoaded {
@@ -4424,16 +4493,18 @@ impl YtApp {
                         self.channel_loading = false;
                         self.ingest_resume_metadata(&mut items);
                         self.ingest_and_request_avatars(&mut items);
+                        let mut added_any = !append;
                         if append {
                             for it in items {
                                 if !self.channel_items.iter().any(|x| x.id == it.id) {
                                     self.channel_items.push(it);
+                                    added_any = true;
                                 }
                             }
                         } else {
                             self.channel_items = items;
                         }
-                        self.channel_continuation = continuation;
+                        self.channel_continuation = if added_any { continuation } else { None };
                     }
                 }
                 Response::SearchLoaded {
@@ -4811,19 +4882,39 @@ impl YtApp {
                     next_token,
                     send_params,
                     emotes,
+                    view_options,
+                    viewer_is_member,
+                    viewer_badge_url,
+                    poll_interval_ms,
                     is_replay,
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         if send_params.is_some() {
                             app.live_chat_send_params = send_params;
                         }
+                        if !view_options.is_empty() {
+                            app.live_chat_view_options = view_options;
+                        }
+                        if viewer_is_member.is_some() {
+                            app.live_chat_viewer_is_member = viewer_is_member;
+                        }
+                        if viewer_badge_url.is_some() {
+                            app.live_chat_viewer_badge_url = viewer_badge_url;
+                        }
                         app.live_chat_is_replay |= is_replay;
                         for em in emotes {
-                            if !app
+                            if let Some(existing) = app
                                 .live_chat_emotes
-                                .iter()
-                                .any(|x| x.emoji_id == em.emoji_id)
+                                .iter_mut()
+                                .find(|x| x.emoji_id == em.emoji_id)
                             {
+                                if existing.url.is_none() && em.url.is_some() {
+                                    existing.url = em.url;
+                                }
+                                if existing.is_locked && !em.is_locked {
+                                    existing.is_locked = false;
+                                }
+                            } else {
                                 app.live_chat_emotes.push(em);
                             }
                         }
@@ -4837,12 +4928,28 @@ impl YtApp {
                             app.live_chat.drain(..drop_n);
                         }
                         app.live_chat_token = next_token;
-                        app.live_chat_next_poll = Some(Instant::now() + Duration::from_secs(3));
+                        let wait_ms = if app.live_chat_is_replay {
+                            2500
+                        } else {
+                            poll_interval_ms.clamp(1000, 1800)
+                        };
+                        app.live_chat_next_poll =
+                            Some(Instant::now() + Duration::from_millis(wait_ms));
                     });
                 }
-                Response::LiveChatSent { video_id } => {
+                Response::LiveChatSent { video_id, messages } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
-                        app.live_chat_next_poll = Some(Instant::now());
+                        for m in messages {
+                            if !app.live_chat.iter().any(|x| x.id == m.id) {
+                                app.live_chat.push(m);
+                            }
+                        }
+                        if app.live_chat.len() > 250 {
+                            let drop_n = app.live_chat.len() - 250;
+                            app.live_chat.drain(..drop_n);
+                        }
+                        app.live_chat_next_poll =
+                            Some(Instant::now() + Duration::from_millis(900));
                     });
                 }
                 Response::HistoryRemoved => {
@@ -7623,14 +7730,15 @@ impl YtApp {
                     (&self.live_chat_token, self.live_chat_next_poll)
                 {
                     if Instant::now() >= due {
-                        self.live_chat_next_poll = Some(Instant::now() + Duration::from_secs(4));
+                        self.live_chat_next_poll =
+                            Some(Instant::now() + Duration::from_millis(1800));
                         let _ = self.backend.tx.send(Request::LoadLiveChat {
                             video_id: w.id.clone(),
                             continuation: tok.clone(),
                             replay_offset_ms: None,
                         });
                     } else {
-                        ctx.request_repaint_after(Duration::from_secs(1));
+                        ctx.request_repaint_after(Duration::from_millis(350));
                     }
                 }
             }

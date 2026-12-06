@@ -750,6 +750,8 @@ impl YtApp {
         let mut sticky = ctx
             .data_mut(|d| d.get_temp::<ChannelStickyState>(sticky_id))
             .unwrap_or_default();
+        const CHANNEL_TAB_BAR_H: f32 = 44.0;
+        sticky.tab_bar_h = CHANNEL_TAB_BAR_H;
 
         let page_rect = ui.available_rect_before_wrap();
         let items = self.channel_items.clone();
@@ -781,12 +783,6 @@ impl YtApp {
                             _ => false,
                         }
                 }));
-
-        let active_scroll_y = sticky.pending_scroll_y.unwrap_or(sticky.scroll_y);
-        let clip_tab_bottom_y = (page_rect.top()
-            + (sticky.header_h - active_scroll_y).max(0.0)
-            + sticky.tab_bar_h)
-            .min(page_rect.bottom());
 
         let mut sa = ScrollArea::vertical()
             .id_salt(("channel_page_scroll", cid_key.as_str()))
@@ -901,13 +897,18 @@ impl YtApp {
             });
             measured_header_h = (hdr_resp.response.rect.bottom() - content_top).max(0.0);
 
-            // Reserve exact flow height for the sticky tab + channel search bar rendered on top.
-            ui.allocate_space(Vec2::new(ui.available_width(), sticky.tab_bar_h));
+            // Reserve exact fixed flow height for the sticky tab + channel search bar rendered on top.
+            let tab_slot_top = ui.cursor().top();
+            ui.allocate_space(Vec2::new(ui.available_width(), CHANNEL_TAB_BAR_H));
             ui.add_space(8.0);
 
-            // Hard-clip scrolled chips and video grid below the sticky tab bar so cards never bleed behind or above it.
+            // Hard-clip scrolled chips and video grid below the sticky tab bar using THIS frame's
+            // exact cursor Y (eliminates 1-frame scroll lag / tearing glitches on channel grids).
+            let live_tab_bottom_y = (page_rect.top() + CHANNEL_TAB_BAR_H)
+                .max(tab_slot_top + CHANNEL_TAB_BAR_H)
+                .min(page_rect.bottom());
             let below_tab_rect = Rect::from_min_max(
-                pos2(page_rect.left(), clip_tab_bottom_y),
+                pos2(page_rect.left(), live_tab_bottom_y),
                 page_rect.max,
             );
             ui.set_clip_rect(page_clip.intersect(below_tab_rect));
@@ -968,6 +969,7 @@ impl YtApp {
                     cont.is_some(),
                 );
             }
+            ui.add_space(28.0);
         });
 
         let cur_scroll_y = scroll_out.state.clamped_offset().y;
@@ -1025,7 +1027,7 @@ impl YtApp {
         let sticky_bg = if cur_scroll_y <= 0.5 && theme::is_translucent() {
             Color32::TRANSPARENT
         } else if theme::is_translucent() {
-            theme::chrome_bg()
+            Color32::from_rgba_unmultiplied(16, 16, 20, 232)
         } else {
             theme::BG
         };
@@ -1044,15 +1046,16 @@ impl YtApp {
             Sense::click(),
         );
 
-        let mut measured_tab_bar_h = sticky.tab_bar_h;
         let mut clear_search_requested = false;
-        ui.scope_builder(
+        let mut sticky_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(tab_inner_rect)
                 .layout(Layout::top_down(Align::LEFT)),
-            |ui| {
-                ui.set_clip_rect(ui.clip_rect().intersect(page_rect));
-                let bar_resp = ui.vertical(|ui| {
+        );
+        {
+            let ui = &mut sticky_ui;
+            ui.set_clip_rect(ui.clip_rect().intersect(page_rect));
+            let bar_resp = ui.vertical(|ui| {
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         for tab in &tabs {
@@ -1153,10 +1156,10 @@ impl YtApp {
                         });
                     });
                     ui.add_space(6.0);
-                });
-                measured_tab_bar_h = bar_resp.response.rect.height().max(38.0);
-            },
-        );
+            });
+            let _ = bar_resp;
+        }
+        let measured_tab_bar_h = CHANNEL_TAB_BAR_H;
         if clear_search_requested {
             self.channel_search_input.clear();
             self.channel_search_active.clear();

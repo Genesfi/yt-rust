@@ -632,12 +632,13 @@ pub(super) fn draw_shorts_portrait_grid(
     loading: bool,
 ) -> Option<GridAction> {
     let mut action = None;
-    if !heading.is_empty() || loading {
+    let show_top_spinner = loading && items.is_empty();
+    if !heading.is_empty() || show_top_spinner {
         ui.horizontal(|ui| {
             if !heading.is_empty() {
                 ui.label(RichText::new(heading).font(theme::bold(20.0)));
             }
-            if loading {
+            if show_top_spinner {
                 ui.add_space(8.0);
                 ui.spinner();
             }
@@ -695,12 +696,13 @@ pub(super) fn draw_video_grid_body_with_shorts(
     shorts_shelf_salt: &str,
 ) -> Option<GridAction> {
     let mut action = None;
-    if !heading.is_empty() || loading {
+    let show_top_spinner = loading && items.is_empty();
+    if !heading.is_empty() || show_top_spinner {
         ui.horizontal(|ui| {
             if !heading.is_empty() {
                 ui.label(RichText::new(heading).font(theme::bold(20.0)));
             }
-            if loading {
+            if show_top_spinner {
                 ui.add_space(8.0);
                 ui.spinner();
             }
@@ -745,7 +747,7 @@ fn draw_feed_grid_body_inner(
     split_shorts_shelf: bool,
     action: &mut Option<GridAction>,
 ) {
-    let avail = (ui.available_width() - 8.0).max(200.0);
+    let avail = (ui.available_width() - 14.0).max(200.0);
     let cols = ((avail / 305.0).floor() as usize).clamp(1, 5);
     let spacing = 16.0;
     let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(180.0);
@@ -800,7 +802,18 @@ fn draw_feed_grid_body_inner(
         ui.add_space(18.0);
     }
 
-    if has_more && !loading {
+    if loading && !items.is_empty() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Loading more...")
+                    .font(theme::regular(12.5))
+                    .color(theme::TEXT_DIM),
+            );
+        });
+    } else if has_more && !loading {
         ui.add_space(8.0);
         if ui
             .add(
@@ -827,12 +840,13 @@ fn draw_feed_grid_inner(
     split_shorts_shelf: bool,
 ) -> Option<GridAction> {
     let mut action = None;
-    if !heading.is_empty() || loading {
+    let show_top_spinner = loading && items.is_empty();
+    if !heading.is_empty() || show_top_spinner {
         ui.horizontal(|ui| {
             if !heading.is_empty() {
                 ui.label(RichText::new(heading).font(theme::bold(20.0)));
             }
-            if loading {
+            if show_top_spinner {
                 ui.add_space(8.0);
                 ui.spinner();
             }
@@ -1227,12 +1241,15 @@ fn draw_video_card_row(
     let any_popup_open = egui::Popup::is_any_open(ui.ctx());
 
     ui.horizontal_top(|ui| {
-        for (col_idx, item) in row.iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = spacing;
+        for item in row.iter() {
             let item = *item;
             let card_h = thumb_h + 92.0;
             let (card_rect, card_resp) =
                 ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-            let hovered = card_resp.hovered() || ui.rect_contains_pointer(card_rect);
+            let visible_rect = card_rect.intersect(ui.clip_rect());
+            let hovered = card_resp.hovered()
+                || (visible_rect.is_positive() && ui.rect_contains_pointer(visible_rect));
             let hover_t = ui.ctx().animate_bool_with_time(
                 egui::Id::unique(("card_hover", &item.id)),
                 hovered,
@@ -1531,9 +1548,6 @@ fn draw_video_card_row(
                 *action = Some(GridAction::OpenInSecondTab(item.clone()));
             } else if card_hover_resp.clicked() && !child_clicked_override && action.is_none() {
                 *action = Some(GridAction::Open(item.clone()));
-            }
-            if col_idx + 1 < row.len() {
-                ui.add_space(spacing);
             }
         }
     });

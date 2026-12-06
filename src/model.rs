@@ -619,11 +619,28 @@ pub enum LiveChatKind {
     Membership { header: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveChatEmoteCategory {
+    Channel,
+    YouTube,
+    Standard,
+}
+
 #[derive(Clone, Debug)]
 pub struct LiveChatEmote {
     pub shortcut: String,
     pub emoji_id: String,
     pub url: Option<String>,
+    pub category: LiveChatEmoteCategory,
+    pub is_locked: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveChatViewOption {
+    pub title: String,
+    pub subtitle: String,
+    pub continuation: String,
+    pub selected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -635,6 +652,10 @@ pub struct LiveChatMessage {
     pub runs: Vec<LiveChatRun>,
     pub is_owner: bool,
     pub is_mod: bool,
+    pub is_member: bool,
+    pub is_verified: bool,
+    pub badge_url: Option<String>,
+    pub badge_tooltip: Option<String>,
     pub kind: LiveChatKind,
     pub offset_ms: Option<u64>,
 }

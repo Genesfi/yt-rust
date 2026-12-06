@@ -6,11 +6,12 @@ use serde_json::{Value, json};
 use crate::auth::Session;
 use crate::model::{
     AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
-    CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote, LiveChatKind,
-    LiveChatMessage, LiveChatRun, NotificationLevel, NotificationMenuItem, PlaylistOption,
-    PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter,
-    SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel,
-    StoryboardSpec, TranscriptCue, VideoFormat, VideoItem, WatchData,
+    CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote,
+    LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatRun, LiveChatViewOption,
+    NotificationLevel, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
+    SearchChannelResult, SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy,
+    SearchTypeFilter, SidebarChannel, StoryboardSpec, TranscriptCue, VideoFormat, VideoItem,
+    WatchData,
 };
 
 const ORIGIN: &str = "https://www.youtube.com";
@@ -4047,6 +4048,10 @@ pub struct LiveChatPage {
     pub next_token: Option<String>,
     pub send_params: Option<String>,
     pub emotes: Vec<LiveChatEmote>,
+    pub view_options: Vec<LiveChatViewOption>,
+    pub viewer_is_member: Option<bool>,
+    pub viewer_badge_url: Option<String>,
+    pub poll_interval_ms: u64,
     pub is_replay: bool,
 }
 
@@ -4101,10 +4106,17 @@ fn parse_live_chat_runs(
                 if em["isCustomEmoji"].as_bool().unwrap_or(false) && !alt.is_empty() {
                     if let Some(eid) = em["emojiId"].as_str() {
                         if !emotes_out.iter().any(|e| e.emoji_id == eid) {
+                            let category = if eid.starts_with("UC") {
+                                LiveChatEmoteCategory::Channel
+                            } else {
+                                LiveChatEmoteCategory::YouTube
+                            };
                             emotes_out.push(LiveChatEmote {
                                 shortcut: alt.clone(),
                                 emoji_id: eid.to_owned(),
                                 url: url.clone(),
+                                category,
+                                is_locked: false,
                             });
                         }
                     }
@@ -4120,86 +4132,254 @@ fn parse_live_chat_runs(
     (runs, body)
 }
 
-fn parse_live_chat_badges(r: &Value) -> (bool, bool) {
-    let badges = r["authorBadges"].as_array();
-    let is_owner = badges.is_some_and(|b| {
-        b.iter()
-            .any(|x| x["liveChatAuthorBadgeRenderer"]["icon"]["iconType"] == "OWNER")
-    });
-    let is_mod = badges.is_some_and(|b| {
-        b.iter()
-            .any(|x| x["liveChatAuthorBadgeRenderer"]["icon"]["iconType"] == "MODERATOR")
-    });
-    (is_owner, is_mod)
+struct LiveChatAuthorBadges {
+    is_owner: bool,
+    is_mod: bool,
+    is_member: bool,
+    is_verified: bool,
+    badge_url: Option<String>,
+    badge_tooltip: Option<String>,
 }
 
-fn collect_picker_emotes(v: &Value, out: &mut Vec<LiveChatEmote>) {
+fn parse_live_chat_badges(r: &Value) -> LiveChatAuthorBadges {
+    let mut out = LiveChatAuthorBadges {
+        is_owner: false,
+        is_mod: false,
+        is_member: false,
+        is_verified: false,
+        badge_url: None,
+        badge_tooltip: None,
+    };
+    let Some(badges) = r["authorBadges"].as_array() else {
+        return out;
+    };
+    for b in badges {
+        let br = &b["liveChatAuthorBadgeRenderer"];
+        if !br.is_object() {
+            continue;
+        }
+        let icon_type = br["icon"]["iconType"].as_str().unwrap_or("");
+        let tooltip = br["tooltip"]
+            .as_str()
+            .or_else(|| br["accessibility"]["accessibilityData"]["label"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        match icon_type {
+            "OWNER" => out.is_owner = true,
+            "MODERATOR" => out.is_mod = true,
+            "VERIFIED" | "VERIFIED_ARTIST" => out.is_verified = true,
+            "MEMBER" => out.is_member = true,
+            _ => {}
+        }
+        if let Some(thumb_url) = br["customThumbnail"]["thumbnails"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(|t| t["url"].as_str())
+            .map(normalize_url)
+        {
+            out.is_member = true;
+            if out.badge_url.is_none() {
+                out.badge_url = Some(thumb_url);
+            }
+            if out.badge_tooltip.is_none() {
+                out.badge_tooltip = tooltip.clone();
+            }
+        } else if let Some(ref tip) = tooltip {
+            let low = tip.to_ascii_lowercase();
+            if low.contains("member")
+                || low.contains("anggota")
+                || low.contains("pelanggan")
+                || low.contains("sponsor")
+            {
+                out.is_member = true;
+                if out.badge_tooltip.is_none() {
+                    out.badge_tooltip = Some(tip.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_picker_category_hints(
+    v: &Value,
+    channel_ids: &mut HashSet<String>,
+    locked_ids: &mut HashSet<String>,
+    has_upsell: &mut bool,
+) {
     match v {
         Value::Object(map) => {
-            if let Some(em) = map.get("emoji").filter(|e| e.is_object()) {
-                if em["isCustomEmoji"].as_bool().unwrap_or(false) {
-                    if let Some(eid) = em["emojiId"].as_str() {
-                        let shortcut = em["shortcuts"]
-                            .as_array()
-                            .and_then(|a| a.first())
-                            .and_then(|s| s.as_str())
-                            .unwrap_or(eid)
-                            .to_owned();
-                        let url = em["image"]["thumbnails"]
-                            .as_array()
-                            .and_then(|a| a.last())
-                            .and_then(|t| t["url"].as_str())
-                            .map(normalize_url);
-                        if !out.iter().any(|e| e.emoji_id == eid) {
-                            out.push(LiveChatEmote {
-                                shortcut,
-                                emoji_id: eid.to_owned(),
-                                url,
-                            });
+            if let Some(upsell) = map
+                .get("emojiPickerUpsellCategoryRenderer")
+                .filter(|x| x.is_object())
+            {
+                *has_upsell = true;
+                if let Some(ids) = upsell["emojiIds"].as_array() {
+                    for id in ids.iter().filter_map(|x| x.as_str()) {
+                        channel_ids.insert(id.to_owned());
+                        locked_ids.insert(id.to_owned());
+                    }
+                }
+            }
+            if let Some(cat) = map
+                .get("emojiPickerCategoryRenderer")
+                .filter(|x| x.is_object())
+            {
+                let cat_id = cat["categoryId"].as_str().unwrap_or("");
+                let title_low = text(&cat["title"])
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let is_locked = cat["isLocked"].as_bool().unwrap_or(false)
+                    || cat.get("lockedBadge").is_some();
+                let is_channel = cat_id.starts_with("UC")
+                    || title_low.contains("member")
+                    || title_low.contains("channel")
+                    || title_low.contains("anggota");
+                if let Some(ids) = cat["emojiIds"].as_array() {
+                    for id in ids.iter().filter_map(|x| x.as_str()) {
+                        if is_channel {
+                            channel_ids.insert(id.to_owned());
+                        }
+                        if is_locked {
+                            locked_ids.insert(id.to_owned());
                         }
                     }
                 }
             }
-            if let (Some(eid), Some(thumbs)) = (
-                map.get("emojiId").and_then(|s| s.as_str()),
-                map.get("image").and_then(|i| i["thumbnails"].as_array()),
-            ) {
-                if map
-                    .get("isCustomEmoji")
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(false)
-                {
-                    let shortcut = map
-                        .get("shortcuts")
-                        .and_then(|s| s.as_array())
-                        .and_then(|a| a.first())
-                        .and_then(|s| s.as_str())
-                        .unwrap_or(eid)
-                        .to_owned();
-                    let url = thumbs
-                        .last()
-                        .and_then(|t| t["url"].as_str())
-                        .map(normalize_url);
-                    if !out.iter().any(|e| e.emoji_id == eid) {
-                        out.push(LiveChatEmote {
-                            shortcut,
-                            emoji_id: eid.to_owned(),
-                            url,
-                        });
-                    }
-                }
-            }
             for val in map.values() {
-                collect_picker_emotes(val, out);
+                collect_picker_category_hints(val, channel_ids, locked_ids, has_upsell);
             }
         }
         Value::Array(arr) => {
             for val in arr {
-                collect_picker_emotes(val, out);
+                collect_picker_category_hints(val, channel_ids, locked_ids, has_upsell);
             }
         }
         _ => {}
     }
+}
+
+fn parse_emoji_object(
+    em: &Value,
+    channel_ids: &HashSet<String>,
+    locked_ids: &HashSet<String>,
+) -> Option<LiveChatEmote> {
+    let eid = em["emojiId"].as_str().filter(|s| !s.is_empty())?;
+    let url = em["image"]["thumbnails"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|t| t["url"].as_str())
+        .map(normalize_url);
+    let is_custom = em["isCustomEmoji"].as_bool().unwrap_or(false);
+    // Keep all custom emotes plus standard emojis that have YouTube image thumbnails
+    if !is_custom && url.is_none() {
+        return None;
+    }
+    let shortcut = em["shortcuts"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            if is_custom {
+                em["searchTerms"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|t| format!(":{t}:"))
+            } else {
+                Some(eid.to_owned())
+            }
+        })
+        .unwrap_or_else(|| eid.to_owned());
+    let is_locked = em["isLocked"].as_bool().unwrap_or(false) || locked_ids.contains(eid);
+    let category = if channel_ids.contains(eid) || (is_custom && eid.starts_with("UC")) {
+        LiveChatEmoteCategory::Channel
+    } else if is_custom {
+        LiveChatEmoteCategory::YouTube
+    } else {
+        LiveChatEmoteCategory::Standard
+    };
+    Some(LiveChatEmote {
+        shortcut,
+        emoji_id: eid.to_owned(),
+        url,
+        category,
+        is_locked,
+    })
+}
+
+fn collect_picker_emotes(
+    v: &Value,
+    channel_ids: &HashSet<String>,
+    locked_ids: &HashSet<String>,
+    out: &mut Vec<LiveChatEmote>,
+) {
+    match v {
+        Value::Object(map) => {
+            if let Some(em) = map.get("emoji").filter(|e| e.is_object()) {
+                if let Some(parsed) = parse_emoji_object(em, channel_ids, locked_ids) {
+                    if !out.iter().any(|e| e.emoji_id == parsed.emoji_id) {
+                        out.push(parsed);
+                    }
+                }
+            }
+            if map.contains_key("emojiId") && map.contains_key("image") {
+                if let Some(parsed) = parse_emoji_object(v, channel_ids, locked_ids) {
+                    if !out.iter().any(|e| e.emoji_id == parsed.emoji_id) {
+                        out.push(parsed);
+                    }
+                }
+            }
+            for val in map.values() {
+                collect_picker_emotes(val, channel_ids, locked_ids, out);
+            }
+        }
+        Value::Array(arr) => {
+            for val in arr {
+                collect_picker_emotes(val, channel_ids, locked_ids, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_live_chat_view_options(lc: &Value) -> Vec<LiveChatViewOption> {
+    let mut out = Vec::new();
+    let items = lc["header"]["liveChatHeaderRenderer"]["viewSelector"]
+        ["sortFilterSubMenuRenderer"]["subMenuItems"]
+        .as_array();
+    let Some(arr) = items else {
+        return out;
+    };
+    for it in arr {
+        let Some(title) = it["title"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(cont) = it["continuation"]["reloadContinuationData"]["continuation"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let subtitle = it["subtitle"]
+            .as_str()
+            .or_else(|| it["accessibility"]["accessibilityData"]["label"].as_str())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let selected = it["selected"].as_bool().unwrap_or(false);
+        out.push(LiveChatViewOption {
+            title: title.to_owned(),
+            subtitle,
+            continuation: cont.to_owned(),
+            selected,
+        });
+    }
+    out
 }
 
 fn push_chat_item(
@@ -4222,15 +4402,19 @@ fn push_chat_item(
         if body.is_empty() && runs.is_empty() {
             return;
         }
-        let (is_owner, is_mod) = parse_live_chat_badges(r);
+        let badges = parse_live_chat_badges(r);
         msgs.push(LiveChatMessage {
             id,
             author,
             avatar_url,
             text: body,
             runs,
-            is_owner,
-            is_mod,
+            is_owner: badges.is_owner,
+            is_mod: badges.is_mod,
+            is_member: badges.is_member,
+            is_verified: badges.is_verified,
+            badge_url: badges.badge_url,
+            badge_tooltip: badges.badge_tooltip,
             kind: LiveChatKind::Normal,
             offset_ms,
         });
@@ -4250,15 +4434,19 @@ fn push_chat_item(
             .or_else(|| r["headerBackgroundColor"].as_u64())
             .unwrap_or(0xFF15_65C0) as u32;
         let (runs, body) = parse_live_chat_runs(&r["message"], emotes);
-        let (is_owner, is_mod) = parse_live_chat_badges(r);
+        let badges = parse_live_chat_badges(r);
         msgs.push(LiveChatMessage {
             id,
             author,
             avatar_url,
             text: body,
             runs,
-            is_owner,
-            is_mod,
+            is_owner: badges.is_owner,
+            is_mod: badges.is_mod,
+            is_member: badges.is_member,
+            is_verified: badges.is_verified,
+            badge_url: badges.badge_url,
+            badge_tooltip: badges.badge_tooltip,
             kind: LiveChatKind::SuperChat { amount, bg_color },
             offset_ms,
         });
@@ -4276,15 +4464,50 @@ fn push_chat_item(
             .or_else(|| text(&r["headerPrimaryText"]))
             .unwrap_or_else(|| "Channel Member".to_owned());
         let (runs, body) = parse_live_chat_runs(&r["message"], emotes);
-        let (is_owner, is_mod) = parse_live_chat_badges(r);
+        let badges = parse_live_chat_badges(r);
         msgs.push(LiveChatMessage {
             id,
             author,
             avatar_url,
             text: body,
             runs,
-            is_owner,
-            is_mod,
+            is_owner: badges.is_owner,
+            is_mod: badges.is_mod,
+            is_member: true,
+            is_verified: badges.is_verified,
+            badge_url: badges.badge_url,
+            badge_tooltip: badges.badge_tooltip,
+            kind: LiveChatKind::Membership { header },
+            offset_ms,
+        });
+    } else if let Some(r) = item
+        .get("liveChatSponsorshipsGiftPurchaseAnnouncementRenderer")
+        .filter(|x| x.is_object())
+    {
+        let Some(id) = r["id"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let hdr = &r["header"]["liveChatSponsorshipsHeaderRenderer"];
+        let author = text(&hdr["authorName"]).unwrap_or_else(|| "Member".to_owned());
+        let avatar_url = hdr["authorPhoto"]["thumbnails"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(|t| t["url"].as_str())
+            .map(normalize_url);
+        let header = text(&hdr["primaryText"]).unwrap_or_else(|| "Gifted memberships".to_owned());
+        let badges = parse_live_chat_badges(hdr);
+        msgs.push(LiveChatMessage {
+            id,
+            author,
+            avatar_url,
+            text: String::new(),
+            runs: Vec::new(),
+            is_owner: badges.is_owner,
+            is_mod: badges.is_mod,
+            is_member: true,
+            is_verified: badges.is_verified,
+            badge_url: badges.badge_url,
+            badge_tooltip: badges.badge_tooltip,
             kind: LiveChatKind::Membership { header },
             offset_ms,
         });
@@ -4294,6 +4517,7 @@ fn push_chat_item(
 pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     let lc = &v["continuationContents"]["liveChatContinuation"];
     let mut is_replay = false;
+    let mut poll_interval_ms: u64 = 1300;
     let next_tok = lc["continuations"]
         .as_array()
         .and_then(|arr| {
@@ -4302,10 +4526,23 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
                     is_replay = true;
                     return Some(tok);
                 }
-                c["invalidationContinuationData"]["continuation"]
-                    .as_str()
-                    .or_else(|| c["timedContinuationData"]["continuation"].as_str())
-                    .or_else(|| c["reloadContinuationData"]["continuation"].as_str())
+                if let Some(d) = c.get("invalidationContinuationData").filter(|x| x.is_object()) {
+                    if let Some(ms) = d["timeoutMs"].as_u64() {
+                        poll_interval_ms = ms.clamp(1000, 1800);
+                    }
+                    if let Some(tok) = d["continuation"].as_str() {
+                        return Some(tok);
+                    }
+                }
+                if let Some(d) = c.get("timedContinuationData").filter(|x| x.is_object()) {
+                    if let Some(ms) = d["timeoutMs"].as_u64() {
+                        poll_interval_ms = ms.clamp(1000, 1800);
+                    }
+                    if let Some(tok) = d["continuation"].as_str() {
+                        return Some(tok);
+                    }
+                }
+                c["reloadContinuationData"]["continuation"].as_str()
             })
         })
         .map(str::to_owned);
@@ -4318,8 +4555,51 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
                 .map(str::to_owned)
         });
 
-    let mut emotes = Vec::new();
-    collect_picker_emotes(&lc["actionPanel"], &mut emotes);
+    let view_options = parse_live_chat_view_options(lc);
+
+    let mut channel_ids = HashSet::new();
+    let mut locked_ids = HashSet::new();
+    let mut has_upsell = false;
+    collect_picker_category_hints(
+        &lc["actionPanel"],
+        &mut channel_ids,
+        &mut locked_ids,
+        &mut has_upsell,
+    );
+
+    let mut emotes: Vec<LiveChatEmote> = Vec::new();
+    // 1. Top-level `emojis` array on `liveChatContinuation` holds the FULL YouTube + Channel + Standard emoji catalog
+    if let Some(arr) = lc["emojis"].as_array() {
+        for em in arr {
+            if let Some(parsed) = parse_emoji_object(em, &channel_ids, &locked_ids) {
+                if !emotes.iter().any(|e| e.emoji_id == parsed.emoji_id) {
+                    emotes.push(parsed);
+                }
+            }
+        }
+    }
+    // 2. Also scan actionPanel for any inline custom emotes
+    collect_picker_emotes(&lc["actionPanel"], &channel_ids, &locked_ids, &mut emotes);
+
+    // Detect whether the signed-in viewer is a channel member (from input renderer badges or unlocked channel emotes when no membership upsell is shown)
+    let input_badges =
+        parse_live_chat_badges(&lc["actionPanel"]["liveChatMessageInputRenderer"]);
+    let has_channel_emotes = emotes
+        .iter()
+        .any(|e| e.category == LiveChatEmoteCategory::Channel);
+    let has_unlocked_channel_emotes = emotes
+        .iter()
+        .any(|e| e.category == LiveChatEmoteCategory::Channel && !e.is_locked);
+    let viewer_is_member = if input_badges.is_member
+        || (has_unlocked_channel_emotes && !has_upsell && locked_ids.is_empty())
+    {
+        Some(true)
+    } else if has_upsell || has_channel_emotes {
+        Some(false)
+    } else {
+        None
+    };
+    let viewer_badge_url = input_badges.badge_url;
 
     let mut msgs = Vec::new();
     if let Some(actions) = lc["actions"].as_array() {
@@ -4355,6 +4635,10 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         next_token: next_tok,
         send_params,
         emotes,
+        view_options,
+        viewer_is_member,
+        viewer_badge_url,
+        poll_interval_ms,
         is_replay,
     }
 }
@@ -4369,12 +4653,17 @@ pub fn build_live_chat_segments(message: &str, emotes: &[LiveChatEmote]) -> Vec<
     while !rest.is_empty() {
         if let Some(em) = emotes
             .iter()
-            .find(|e| !e.shortcut.is_empty() && rest.starts_with(&e.shortcut))
+            .filter(|e| !e.is_locked && !e.shortcut.is_empty() && rest.starts_with(&e.shortcut))
+            .max_by_key(|e| e.shortcut.len())
         {
             if !buf.is_empty() {
                 segments.push(json!({ "text": std::mem::take(&mut buf) }));
             }
-            segments.push(json!({ "emojiId": em.emoji_id }));
+            if em.category == LiveChatEmoteCategory::Standard {
+                segments.push(json!({ "text": em.emoji_id }));
+            } else {
+                segments.push(json!({ "emojiId": em.emoji_id }));
+            }
             rest = &rest[em.shortcut.len()..];
         } else if let Some(ch) = rest.chars().next() {
             buf.push(ch);
@@ -4399,12 +4688,12 @@ pub async fn send_live_chat_message(
     emotes: &[LiveChatEmote],
     cfg: &WebConfig,
     session: &Session,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<LiveChatMessage>> {
     let client_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let segments = build_live_chat_segments(message, emotes);
-    post_web(
+    let resp = post_web(
         http,
         "live_chat/send_message",
         json!({
@@ -4418,7 +4707,19 @@ pub async fn send_live_chat_message(
         Some(session),
     )
     .await?;
-    Ok(())
+    let mut echoed = Vec::new();
+    let mut dummy_emotes = Vec::new();
+    if let Some(actions) = resp["actions"].as_array() {
+        for act in actions {
+            push_chat_item(
+                &act["addChatItemAction"]["item"],
+                None,
+                &mut echoed,
+                &mut dummy_emotes,
+            );
+        }
+    }
+    Ok(echoed)
 }
 
 /// Fetch signed-in user display name, avatar, and own channel ID (`UC...`) from account_menu.
@@ -9165,5 +9466,154 @@ mod tests {
         assert_eq!(hm2.len(), 2);
         assert!((hm2[1].0 - 4.0).abs() < 0.01);
         assert!((hm2[1].2 - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parses_live_chat_catalog_emojis_member_badges_and_view_selector() {
+        let v = json!({
+            "continuationContents": {
+                "liveChatContinuation": {
+                    "continuations": [{
+                        "invalidationContinuationData": {
+                            "continuation": "next_tok_1",
+                            "timeoutMs": 1200
+                        }
+                    }],
+                    "header": {
+                        "liveChatHeaderRenderer": {
+                            "viewSelector": {
+                                "sortFilterSubMenuRenderer": {
+                                    "subMenuItems": [
+                                        {
+                                            "title": "Top chat",
+                                            "subtitle": "Some messages may not be visible",
+                                            "selected": true,
+                                            "continuation": { "reloadContinuationData": { "continuation": "top_cont" } }
+                                        },
+                                        {
+                                            "title": "Live chat",
+                                            "subtitle": "All messages are visible",
+                                            "selected": false,
+                                            "continuation": { "reloadContinuationData": { "continuation": "live_cont" } }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "actionPanel": {
+                        "liveChatMessageInputRenderer": {
+                            "authorBadges": [{
+                                "liveChatAuthorBadgeRenderer": {
+                                    "customThumbnail": { "thumbnails": [{ "url": "https://yt3.ggpht.com/member-badge.png" }] },
+                                    "tooltip": "Member (6 months)"
+                                }
+                            }],
+                            "pickers": [{
+                                "emojiPickerRenderer": {
+                                    "categories": [{
+                                        "emojiPickerCategoryRenderer": {
+                                            "categoryId": "UC123456",
+                                            "title": { "simpleText": "Channel emojis" },
+                                            "emojiIds": ["UC123456/emote1"],
+                                            "isLocked": false
+                                        }
+                                    }]
+                                }
+                            }]
+                        }
+                    },
+                    "emojis": [
+                        {
+                            "emojiId": "UC123456/emote1",
+                            "shortcuts": [":purinWave:"],
+                            "isCustomEmoji": true,
+                            "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/e1.png" }] }
+                        },
+                        {
+                            "emojiId": "yt-global-smile",
+                            "shortcuts": [":face-blue-smiling:"],
+                            "isCustomEmoji": true,
+                            "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/yt1.png" }] }
+                        },
+                        {
+                            "emojiId": "😂",
+                            "shortcuts": [":joy:"],
+                            "isCustomEmoji": false,
+                            "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/joy.png" }] }
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "addChatItemAction": {
+                                "item": {
+                                    "liveChatTextMessageRenderer": {
+                                        "id": "m1",
+                                        "authorName": { "simpleText": "@PakDadang12" },
+                                        "message": { "runs": [{ "text": "halo!" }] },
+                                        "authorBadges": [{
+                                            "liveChatAuthorBadgeRenderer": {
+                                                "customThumbnail": { "thumbnails": [{ "url": "https://yt3.ggpht.com/badge6m.png" }] },
+                                                "tooltip": "Member (6 months)"
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "addChatItemAction": {
+                                "item": {
+                                    "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer": {
+                                        "id": "g1",
+                                        "header": {
+                                            "liveChatSponsorshipsHeaderRenderer": {
+                                                "authorName": { "simpleText": "@Gifter" },
+                                                "primaryText": { "runs": [{ "text": "Sent 5 Purin Kokoa gift memberships" }] }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+
+        let page = parse_live_chat_response(&v);
+        assert_eq!(page.poll_interval_ms, 1200);
+        assert_eq!(page.view_options.len(), 2);
+        assert_eq!(page.view_options[0].title, "Top chat");
+        assert_eq!(page.view_options[1].continuation, "live_cont");
+        assert_eq!(page.viewer_is_member, Some(true));
+        assert_eq!(
+            page.viewer_badge_url.as_deref(),
+            Some("https://yt3.ggpht.com/member-badge.png")
+        );
+        assert_eq!(page.emotes.len(), 3);
+        assert_eq!(page.emotes[0].category, LiveChatEmoteCategory::Channel);
+        assert_eq!(page.emotes[1].category, LiveChatEmoteCategory::YouTube);
+        assert_eq!(page.emotes[2].category, LiveChatEmoteCategory::Standard);
+
+        assert_eq!(page.messages.len(), 2);
+        assert!(page.messages[0].is_member);
+        assert_eq!(
+            page.messages[0].badge_url.as_deref(),
+            Some("https://yt3.ggpht.com/badge6m.png")
+        );
+        assert_eq!(
+            page.messages[0].badge_tooltip.as_deref(),
+            Some("Member (6 months)")
+        );
+        assert!(matches!(
+            page.messages[1].kind,
+            LiveChatKind::Membership { .. }
+        ));
+
+        let segs = build_live_chat_segments("hi :purinWave: :joy:", &page.emotes);
+        assert_eq!(segs.len(), 4);
+        assert_eq!(segs[1]["emojiId"], "UC123456/emote1");
+        assert_eq!(segs[3]["text"], "😂");
     }
 }
