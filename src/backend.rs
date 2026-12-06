@@ -380,6 +380,7 @@ pub enum Response {
         selected_audio_url: Option<String>,
         selected_format_idx: Option<usize>,
         used_ytdlp: bool,
+        stream_source: String,
     },
     HoverPreviewReady {
         video_id: String,
@@ -403,6 +404,7 @@ pub enum Response {
         selected_format_idx: Option<usize>,
         selected_audio_idx: usize,
         used_ytdlp: bool,
+        stream_source: String,
         resume_secs: f64,
     },
     StreamRecoverFailed {
@@ -2807,6 +2809,7 @@ impl Backend {
                                             mut selected_audio_url,
                                             mut selected_format_idx,
                                             used_ytdlp,
+                                            stream_source,
                                         }) => {
                                             let mut selected_audio_idx = 0;
                                             if let Some(aid) = preferred_audio_id.as_deref() {
@@ -2867,6 +2870,7 @@ impl Backend {
                                                 selected_format_idx,
                                                 selected_audio_idx,
                                                 used_ytdlp,
+                                                stream_source,
                                                 resume_secs,
                                             });
                                         }
@@ -3475,28 +3479,39 @@ async fn report_history_loop(
     }
 }
 
+/// Populates or upgrades `data.video_formats` from `data.hls_url` when live, when no direct
+/// video formats were returned, or when direct formats are capped at <=360p (e.g. progressive
+/// `itag 18` alongside an HD VisionOS/Safari HLS master manifest).
 async fn populate_hls_variants_if_needed(
     http: &reqwest::Client,
     data: &mut WatchData,
     ua: &str,
-) {
+) -> bool {
     let Some(hls) = data.hls_url.as_deref() else {
-        return;
+        return false;
     };
-    if !data.is_live && !data.video_formats.is_empty() {
-        return;
+    let cur_max_h = max_watch_height(data);
+    if !data.is_live && !data.video_formats.is_empty() && cur_max_h > 360 {
+        return false;
     }
     let (fmts, audio) = innertube::fetch_hls_variants_with_ua(http, hls, ua).await;
-    if !fmts.is_empty() {
+    let hls_max_h = fmts.iter().map(|f| f.height).max().unwrap_or(0);
+    let upgraded = !fmts.is_empty()
+        && (data.is_live || data.video_formats.is_empty() || hls_max_h > cur_max_h);
+    if upgraded {
         data.video_formats = fmts;
     }
-    if (data.is_live || data.audio_tracks.is_empty() || data.video_formats.is_empty())
+    if (data.is_live
+        || data.audio_tracks.is_empty()
+        || data.video_formats.is_empty()
+        || (upgraded && data.video_formats.iter().any(|f| !f.has_audio)))
         && !audio.is_empty()
     {
         data.audio_url = audio.first().map(|t| t.url.clone());
         data.audio_content_length = 0;
         data.audio_tracks = audio;
     }
+    upgraded
 }
 
 fn apply_ytdlp_streams(
@@ -3868,13 +3883,14 @@ async fn resolve_web_native(
     http: &reqwest::Client,
     video_id: &str,
     quality: PreferredQuality,
+    target_h: u32,
     cfg: &WebConfig,
     session: Option<&Session>,
     proxy: Option<&StreamProxy>,
     potoken: &PoTokenClient,
     jsc: &crate::jsc::Solver,
     po_mode: PoTokenMode,
-    need_pot: bool,
+    mut need_pot: bool,
     strict_auth: bool,
     prefetch_blocks: usize,
 ) -> (Option<Response>, Option<serde_json::Value>, Option<(String, crate::potoken::PoTokens)>) {
@@ -3915,7 +3931,7 @@ async fn resolve_web_native(
     let mut sd_fallback: Option<Response> = None;
 
     for use_cookies in attempt_cookies.drain(..) {
-        // Lazily mint anonymous PO token only if signed-in WEB failed/capped and we fall back to anon.
+        // Lazily mint anonymous PO token if signed-in WEB failed/capped and we fall back to anon.
         if !use_cookies && pot.is_none() && need_pot && po_mode == PoTokenMode::Auto {
             if let Some((v, p)) =
                 mint_po_tokens_if_needed(http, cfg, session, potoken, video_id).await
@@ -3944,28 +3960,50 @@ async fn resolve_web_native(
         .await
         {
             Ok(mut data) => {
-                populate_hls_variants_if_needed(http, &mut data, innertube::WEB_UA).await;
+                let upgraded_hls =
+                    populate_hls_variants_if_needed(http, &mut data, innertube::WEB_UA).await;
+                let max_h = max_watch_height(&data);
+                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
                 if let Some((v_url, a_url, idx)) =
-                    probe_and_wrap_web_watch(http, &data, quality, proxy, prefetch_blocks).await
+                    probe_and_wrap_web_watch(http, &data, quality, proxy, attempt_prefetch).await
                 {
-                    let max_h = max_watch_height(&data);
+                    let source = if use_cookies {
+                        if upgraded_hls {
+                            "InnerTube (WEB+jsc auth HLS)"
+                        } else {
+                            "InnerTube (WEB+jsc auth)"
+                        }
+                    } else if attempt_pot.is_some() {
+                        if upgraded_hls {
+                            "InnerTube (WEB+jsc + PO HLS)"
+                        } else {
+                            "InnerTube (WEB+jsc + PO)"
+                        }
+                    } else if upgraded_hls {
+                        "InnerTube (WEB+jsc HLS)"
+                    } else {
+                        "InnerTube (WEB+jsc)"
+                    };
                     let resp = Response::WatchReady {
                         selected_video_url: v_url,
                         selected_audio_url: a_url,
                         selected_format_idx: idx,
                         data: Box::new(data),
                         used_ytdlp: false,
+                        stream_source: source.to_owned(),
                     };
-                    if quality.max_height() > 360 && max_h <= 360 && use_cookies {
+                    if is_sd_capped && use_cookies {
                         log::warn!(
-                            "WEB InnerTube for {video_id} (cookies={use_cookies}) only returned {max_h}p; keeping as SD fallback while trying anonymous / yt-dlp HD"
+                            "WEB InnerTube for {video_id} (cookies={use_cookies}) only returned {max_h}p; keeping as SD fallback while trying anonymous+PO / yt-dlp HD"
                         );
+                        need_pot = true;
                         if sd_fallback.is_none() {
                             sd_fallback = Some(resp);
                         }
                         continue;
                     }
-                    if quality.max_height() > 360 && max_h <= 360 {
+                    if is_sd_capped {
                         log::warn!(
                             "WEB InnerTube for {video_id} (cookies={use_cookies}) only returned {max_h}p; keeping as SD fallback while trying yt-dlp HD"
                         );
@@ -3977,12 +4015,18 @@ async fn resolve_web_native(
                     log::info!("WEB+jsc resolved {video_id} (cookies={use_cookies}, max={max_h}p)");
                     return (Some(resp), next_json, pot.map(|p| (vd, p)));
                 }
+                if use_cookies {
+                    need_pot = true;
+                }
                 log::warn!(
                     "WEB InnerTube stream for {video_id} (cookies={use_cookies}) failed 403 preflight"
                 );
             }
             Err(e) => {
                 log::warn!("WEB InnerTube player for {video_id} (cookies={use_cookies}) failed: {e:#}");
+                if use_cookies {
+                    need_pot = true;
+                }
                 if !use_cookies && pot.is_none() && po_mode == PoTokenMode::Auto {
                     let msg = format!("{e:#}");
                     if ytdlp::needs_potoken_retry(&msg) {
@@ -4004,28 +4048,43 @@ async fn resolve_web_native(
                             )
                             .await
                             {
-                                populate_hls_variants_if_needed(http, &mut data, innertube::WEB_UA)
-                                    .await;
+                                let upgraded_hls = populate_hls_variants_if_needed(
+                                    http,
+                                    &mut data,
+                                    innertube::WEB_UA,
+                                )
+                                .await;
+                                let max_h = max_watch_height(&data);
+                                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                                let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
                                 if let Some((v_url, a_url, idx)) = probe_and_wrap_web_watch(
                                     http,
                                     &data,
                                     quality,
                                     proxy,
-                                    prefetch_blocks,
+                                    attempt_prefetch,
                                 )
                                 .await
                                 {
-                                    return (
-                                        Some(Response::WatchReady {
-                                            selected_video_url: v_url,
-                                            selected_audio_url: a_url,
-                                            selected_format_idx: idx,
-                                            data: Box::new(data),
-                                            used_ytdlp: false,
-                                        }),
-                                        next_json,
-                                        pot.map(|p| (vd, p)),
-                                    );
+                                    let resp = Response::WatchReady {
+                                        selected_video_url: v_url,
+                                        selected_audio_url: a_url,
+                                        selected_format_idx: idx,
+                                        data: Box::new(data),
+                                        used_ytdlp: false,
+                                        stream_source: if upgraded_hls {
+                                            "InnerTube (WEB+jsc + PO HLS)".to_owned()
+                                        } else {
+                                            "InnerTube (WEB+jsc + PO)".to_owned()
+                                        },
+                                    };
+                                    if is_sd_capped {
+                                        if sd_fallback.is_none() {
+                                            sd_fallback = Some(resp);
+                                        }
+                                    } else {
+                                        return (Some(resp), next_json, pot.map(|p| (vd, p)));
+                                    }
                                 }
                             }
                         }
@@ -4087,50 +4146,98 @@ async fn resolve_watch_with_height(
     let target_h = height_override.unwrap_or_else(|| quality.max_height());
     let mut blocked_hint = po_mode == PoTokenMode::On;
     let mut strict_auth = false;
+    let mut sd_fallback: Option<Response> = None;
 
     let skip_anon = session.is_some() && anon_recently_bot_blocked();
     if po_mode != PoTokenMode::On && !skip_anon {
         match innertube::watch(http, video_id, cfg, session).await {
-            Ok(mut data) => {
+            Ok((mut data, client)) => {
                 let had_direct_formats = !data.video_formats.is_empty();
-                populate_hls_variants_if_needed(http, &mut data, innertube::VISIONOS_UA).await;
-                if data.is_live || !had_direct_formats {
+                let upgraded_from_hls =
+                    populate_hls_variants_if_needed(http, &mut data, innertube::VISIONOS_UA).await;
+                let max_h = max_watch_height(&data);
+                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                let use_hls_master = data.is_live || !had_direct_formats || upgraded_from_hls;
+                let source_label = if use_hls_master && data.hls_url.is_some() {
+                    format!("{} HLS", client.label())
+                } else {
+                    client.label().to_owned()
+                };
+
+                if use_hls_master {
                     if let Some(hls) = data.hls_url.clone() {
-                        if po_mode == PoTokenMode::Auto {
-                            potoken.close_if_running();
-                        }
-                        let hint_idx = if quality != PreferredQuality::Best4K {
-                            pick_format_index(&data.video_formats, target_h)
+                        let hls_alive = upgraded_from_hls
+                            || data.is_live
+                            || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await;
+                        if hls_alive {
+                            let hint_idx = if quality != PreferredQuality::Best4K {
+                                pick_format_index(&data.video_formats, target_h)
+                            } else {
+                                None
+                            };
+                            let resp = Response::WatchReady {
+                                selected_video_url: hls,
+                                selected_audio_url: None,
+                                selected_format_idx: hint_idx,
+                                data: Box::new(data),
+                                used_ytdlp: false,
+                                stream_source: source_label.clone(),
+                            };
+                            if is_sd_capped {
+                                log::warn!(
+                                    "{source_label} for {video_id} only returned {max_h}p; keeping as SD fallback while trying WEB+jsc / yt-dlp HD"
+                                );
+                                sd_fallback = Some(resp);
+                            } else {
+                                if po_mode == PoTokenMode::Auto {
+                                    potoken.close_if_running();
+                                }
+                                log::info!("{source_label} resolved {video_id} (max={max_h}p)");
+                                return Ok(resp);
+                            }
                         } else {
-                            None
-                        };
-                        return Ok(Response::WatchReady {
-                            selected_video_url: hls,
-                            selected_audio_url: None,
-                            selected_format_idx: hint_idx,
-                            data: Box::new(data),
-                            used_ytdlp: false,
-                        });
+                            log::warn!(
+                                "{source_label} HLS manifest for {video_id} failed preflight; falling back to WEB+jsc"
+                            );
+                        }
                     }
-                }
-                if let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
+                } else if let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
                     &data,
                     target_h,
                     quality != PreferredQuality::Best4K,
                     proxy,
                     None,
-                    prefetch_blocks,
+                    if is_sd_capped { 0 } else { prefetch_blocks },
                 ) {
-                    if po_mode == PoTokenMode::Auto {
-                        potoken.close_if_running();
+                    if is_sd_capped {
+                        if data.video_formats.iter().all(|f| f.has_audio) {
+                            blocked_hint = true;
+                        }
+                        log::warn!(
+                            "{source_label} for {video_id} only returned {max_h}p; keeping as SD fallback while trying WEB+jsc / yt-dlp HD"
+                        );
+                        sd_fallback = Some(Response::WatchReady {
+                            selected_video_url: v_url,
+                            selected_audio_url: a_url,
+                            selected_format_idx: idx,
+                            data: Box::new(data),
+                            used_ytdlp: false,
+                            stream_source: source_label,
+                        });
+                    } else {
+                        if po_mode == PoTokenMode::Auto {
+                            potoken.close_if_running();
+                        }
+                        log::info!("{source_label} resolved {video_id} (max={max_h}p)");
+                        return Ok(Response::WatchReady {
+                            selected_video_url: v_url,
+                            selected_audio_url: a_url,
+                            selected_format_idx: idx,
+                            data: Box::new(data),
+                            used_ytdlp: false,
+                            stream_source: source_label,
+                        });
                     }
-                    return Ok(Response::WatchReady {
-                        selected_video_url: v_url,
-                        selected_audio_url: a_url,
-                        selected_format_idx: idx,
-                        data: Box::new(data),
-                        used_ytdlp: false,
-                    });
                 }
             }
             Err(inner_err) => {
@@ -4156,6 +4263,7 @@ async fn resolve_watch_with_height(
         http,
         video_id,
         quality,
+        target_h,
         cfg,
         session,
         proxy,
@@ -4167,14 +4275,16 @@ async fn resolve_watch_with_height(
         prefetch_blocks,
     )
     .await;
-    let sd_web_fallback = match web_res {
+    match web_res {
         Some(Response::WatchReady { ref data, .. })
-            if target_h > 360 && max_watch_height(data) <= 360 =>
+            if !data.is_live && target_h > 360 && max_watch_height(data) <= 360 =>
         {
-            web_res
+            if sd_fallback.is_none() {
+                sd_fallback = web_res;
+            }
         }
         Some(resp) => return Ok(resp),
-        None => None,
+        None => {}
     };
 
     log::warn!("Native WEB+jsc fallback unavailable for {video_id}, falling back to yt-dlp");
@@ -4195,18 +4305,27 @@ async fn resolve_watch_with_height(
     {
         Ok(yt) => yt,
         Err(err) => {
-            if let Some(sd) = sd_web_fallback {
-                log::warn!("yt-dlp failed for {video_id} ({err:#}); using SD WEB+jsc fallback");
+            if let Some(sd) = sd_fallback {
+                log::warn!("yt-dlp failed for {video_id} ({err:#}); using SD fallback");
                 return Ok(sd);
             }
             return Err(err);
         }
     };
+    let yt_max_h = ytdlp::max_stream_height(&yt);
     log::info!(
-        "yt-dlp fallback resolved {video_id} (max={}p, formats={})",
-        ytdlp::max_stream_height(&yt),
+        "yt-dlp fallback resolved {video_id} (source={}, max={}p, formats={})",
+        yt.source_label,
+        yt_max_h,
         yt.video_formats.len()
     );
+    if target_h > 360 && yt_max_h == 0 {
+        if let Some(sd) = sd_fallback {
+            log::warn!("yt-dlp returned no sized video formats for {video_id}; using SD fallback");
+            return Ok(sd);
+        }
+    }
+    let yt_source_label = yt.source_label.clone();
     let next_opt = next_json.and_then(|v| innertube::watch_data_from_next(video_id, &v));
     let mut data = next_opt.unwrap_or_else(|| WatchData {
         id: video_id.to_owned(),
@@ -4270,6 +4389,7 @@ async fn resolve_watch_with_height(
         selected_format_idx: fmt_idx,
         data: Box::new(data),
         used_ytdlp: true,
+        stream_source: yt_source_label,
     })
 }
 

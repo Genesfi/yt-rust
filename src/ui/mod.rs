@@ -213,6 +213,7 @@ pub(super) struct PlayerSlot {
     pub transcript_last_active_idx: Option<usize>,
     pub transcript_caption_idx: usize,
     pub used_ytdlp: bool,
+    pub stream_source: String,
     pub sponsor_segments: Vec<SponsorSegment>,
     pub last_skipped_end: f64,
     pub pending_resume: Option<(String, f64, Option<f32>)>,
@@ -291,6 +292,7 @@ impl PlayerSlot {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             used_ytdlp: false,
+            stream_source: String::new(),
             sponsor_segments: Vec::new(),
             last_skipped_end: -1.0,
             pending_resume: None,
@@ -635,6 +637,7 @@ pub struct YtApp {
     pub(super) transcript_last_active_idx: Option<usize>,
     pub(super) transcript_caption_idx: usize,
     pub(super) used_ytdlp: bool,
+    pub(super) stream_source: String,
     pub(super) sponsor_segments: Vec<SponsorSegment>,
     pub(super) last_skipped_end: f64,
 
@@ -1260,6 +1263,7 @@ impl YtApp {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             used_ytdlp: false,
+            stream_source: String::new(),
             sponsor_segments: Vec::new(),
             last_skipped_end: -1.0,
             comments: Vec::new(),
@@ -1919,6 +1923,7 @@ impl YtApp {
             &mut slot.transcript_caption_idx,
         );
         std::mem::swap(&mut self.used_ytdlp, &mut slot.used_ytdlp);
+        std::mem::swap(&mut self.stream_source, &mut slot.stream_source);
         std::mem::swap(&mut self.sponsor_segments, &mut slot.sponsor_segments);
         std::mem::swap(&mut self.last_skipped_end, &mut slot.last_skipped_end);
         std::mem::swap(&mut self.pending_resume, &mut slot.pending_resume);
@@ -2555,6 +2560,7 @@ impl YtApp {
         selected_audio_url: Option<String>,
         selected_format_idx: Option<usize>,
         used_ytdlp: bool,
+        stream_source: String,
         is_shorts: bool,
     ) {
         if let (Some(cid), Some(av)) = (&data.channel_id, &data.channel_avatar_url) {
@@ -2609,6 +2615,7 @@ impl YtApp {
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
         self.used_ytdlp = used_ytdlp;
+        self.stream_source = stream_source;
 
         // Play Shorts directly at the resolved quality (avoid jarring 2x-3x reload stutters).
         let keep_audio = !is_shorts && self.audio_only_mode;
@@ -2881,6 +2888,7 @@ impl YtApp {
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
         self.used_ytdlp = false;
+        self.stream_source.clear();
         self.player_menu = PlayerMenu::None;
         self.last_pointer_move = Instant::now();
         self.comments.clear();
@@ -4268,6 +4276,7 @@ impl YtApp {
                     selected_audio_url,
                     selected_format_idx,
                     used_ytdlp,
+                    stream_source,
                 } => {
                     if self.shorts_slot.matches_video(&data.id) {
                         self.shorts_slot.ensure_short_mpv(
@@ -4288,6 +4297,7 @@ impl YtApp {
                             selected_audio_url,
                             selected_format_idx,
                             used_ytdlp,
+                            stream_source,
                             is_shorts,
                         );
                     });
@@ -4304,6 +4314,7 @@ impl YtApp {
                     selected_format_idx,
                     selected_audio_idx,
                     used_ytdlp,
+                    stream_source,
                     resume_secs,
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
@@ -4321,6 +4332,7 @@ impl YtApp {
                             app.selected_format_idx = selected_format_idx;
                             app.selected_audio_idx = selected_audio_idx;
                             app.used_ytdlp = used_ytdlp;
+                            app.stream_source = stream_source;
                             app.last_error = None;
                             let start_at = (!recovered_is_live).then_some(resume_secs.max(0.0));
                             let (vid_url, aud_url) = if app.audio_only_mode {

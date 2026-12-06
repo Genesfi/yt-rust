@@ -3285,10 +3285,19 @@ impl YtApp {
             ("Dropped", format!("{} frames", self.playback.dropped_frames)),
             (
                 "Source",
-                if self.used_ytdlp {
-                    "yt-dlp fallback".to_owned()
-                } else {
-                    "InnerTube + 4x Range Proxy".to_owned()
+                {
+                    let base = if !self.stream_source.is_empty() {
+                        self.stream_source.as_str()
+                    } else if self.used_ytdlp {
+                        "yt-dlp fallback"
+                    } else {
+                        "InnerTube"
+                    };
+                    if self.active_stream_urls.0.starts_with("http://127.0.0.1") {
+                        format!("{base} + Range Proxy")
+                    } else {
+                        base.to_owned()
+                    }
                 },
             ),
         ];

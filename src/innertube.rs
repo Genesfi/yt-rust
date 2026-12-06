@@ -4569,19 +4569,34 @@ fn is_next_live(next: &Value) -> bool {
         })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerClient {
+    VisionOs,
+    AndroidVr,
+}
+
+impl PlayerClient {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::VisionOs => "InnerTube (VisionOS)",
+            Self::AndroidVr => "InnerTube (Android VR)",
+        }
+    }
+}
+
 pub async fn watch(
     http: &reqwest::Client,
     video_id: &str,
     cfg: &WebConfig,
     session: Option<&Session>,
-) -> anyhow::Result<WatchData> {
+) -> anyhow::Result<(WatchData, PlayerClient)> {
     let next_fut = post_web(http, "next", json!({ "videoId": video_id }), cfg, session);
     let player_fut = fetch_player(http, video_id, cfg, session);
     let (next_res, player_res) = tokio::join!(next_fut, player_fut);
 
-    let player = player_res?;
+    let (player, client) = player_res?;
     let next = next_res.ok();
-    Ok(build_watch_data(video_id, player, next))
+    Ok((build_watch_data(video_id, player, next), client))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5519,11 +5534,8 @@ async fn fetch_player(
     video_id: &str,
     cfg: &WebConfig,
     _session: Option<&Session>,
-) -> anyhow::Result<Value> {
+) -> anyhow::Result<(Value, PlayerClient)> {
     let visitor_data = cfg.visitor_data.as_deref();
-    let mut last_err: Option<anyhow::Error> = None;
-    let mut playable_fallback: Option<Value> = None;
-    let mut non_playable: Option<Value> = None;
 
     // Run both fast direct clients concurrently (~0.3s total instead of sequential timeouts).
     let (vis_res, avr_res) = tokio::join!(
@@ -5531,17 +5543,24 @@ async fn fetch_player(
         player_android_vr(http, video_id, visitor_data),
     );
 
-    for res in [vis_res, avr_res] {
+    select_best_player_response([
+        (PlayerClient::VisionOs, vis_res),
+        (PlayerClient::AndroidVr, avr_res),
+    ])
+}
+
+fn select_best_player_response(
+    results: [(PlayerClient, anyhow::Result<Value>); 2],
+) -> anyhow::Result<(Value, PlayerClient)> {
+    let mut best: Option<((u8, u32), PlayerClient, Value)> = None;
+    let mut last_err: Option<anyhow::Error> = None;
+
+    for (client, res) in results {
         match res {
-            Ok(v) if is_preferred_player_response(&v) => return Ok(v),
-            Ok(v) if has_playable_url(&v) => {
-                if playable_fallback.is_none() {
-                    playable_fallback = Some(v);
-                }
-            }
             Ok(v) => {
-                if non_playable.is_none() {
-                    non_playable = Some(v);
+                let score = player_response_score(&v);
+                if best.as_ref().is_none_or(|(b_score, _, _)| score > *b_score) {
+                    best = Some((score, client, v));
                 }
             }
             Err(e) => {
@@ -5552,8 +5571,8 @@ async fn fetch_player(
         }
     }
 
-    if let Some(v) = playable_fallback.or(non_playable) {
-        return Ok(v);
+    if let Some((_, client, v)) = best {
+        return Ok((v, client));
     }
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All InnerTube player clients failed")))
 }
@@ -5631,6 +5650,58 @@ fn is_noclen_live_tail(f: &Value, url: &str) -> bool {
             || (url.contains("yt_live_broadcast") && url.contains("&live=1")))
 }
 
+fn max_format_video_height(v: &Value, bucket: &str) -> u32 {
+    v["streamingData"][bucket]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|f| {
+                    f["mimeType"]
+                        .as_str()
+                        .is_some_and(|m| m.starts_with("video/"))
+                        && f["url"]
+                            .as_str()
+                            .is_some_and(|u| !is_noclen_live_tail(f, u))
+                })
+                .filter_map(|f| f["height"].as_u64())
+                .map(|h| h as u32)
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+/// Rank InnerTube player responses so HD adaptive (>360p) > HLS manifest > SD adaptive > muxed-only.
+fn player_response_score(v: &Value) -> (u8, u32) {
+    let is_live = v["videoDetails"]["isLive"].as_bool().unwrap_or(false);
+    let has_hls = v["streamingData"]["hlsManifestUrl"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty());
+    let adaptive_h = max_format_video_height(v, "adaptiveFormats");
+    let muxed_h = max_format_video_height(v, "formats");
+    if is_live {
+        if has_hls {
+            return (4, adaptive_h.max(muxed_h));
+        }
+        if adaptive_h > 0 {
+            return (3, adaptive_h);
+        }
+        return (u8::from(muxed_h > 0), muxed_h);
+    }
+    if adaptive_h > 360 {
+        (4, adaptive_h)
+    } else if has_hls {
+        (3, adaptive_h.max(muxed_h))
+    } else if adaptive_h > 0 {
+        (2, adaptive_h)
+    } else if muxed_h > 0 {
+        (1, muxed_h)
+    } else {
+        (0, 0)
+    }
+}
+
+#[cfg(test)]
 fn has_adaptive_video_url(v: &Value) -> bool {
     v["streamingData"]["adaptiveFormats"]
         .as_array()
@@ -5646,6 +5717,7 @@ fn has_adaptive_video_url(v: &Value) -> bool {
         })
 }
 
+#[cfg(test)]
 fn has_playable_url(v: &Value) -> bool {
     let has_adaptive = v["streamingData"]["adaptiveFormats"]
         .as_array()
@@ -5660,6 +5732,7 @@ fn has_playable_url(v: &Value) -> bool {
     has_adaptive || has_hls
 }
 
+#[cfg(test)]
 fn is_preferred_player_response(v: &Value) -> bool {
     let is_live = v["videoDetails"]["isLive"].as_bool().unwrap_or(false);
     if is_live {
@@ -5736,7 +5809,7 @@ async fn player_android_vr(
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
-    let resp: Value = http
+    let mut req = http
         .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
         .header(
             "User-Agent",
@@ -5745,12 +5818,11 @@ async fn player_android_vr(
         .header("X-YouTube-Client-Name", "28")
         .header("X-YouTube-Client-Version", VERSION)
         .timeout(Duration::from_secs(10))
-        .json(&body)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+        .json(&body);
+    if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
+        req = req.header("X-Goog-Visitor-Id", vd);
+    }
+    let resp: Value = req.send().await?.error_for_status()?.json().await?;
     check_playability(&resp)?;
     Ok(resp)
 }
@@ -7615,6 +7687,61 @@ mod tests {
         assert!(!has_adaptive_video_url(&post_live_noclen));
         assert!(has_playable_url(&post_live_noclen));
         assert!(!is_preferred_player_response(&post_live_noclen));
+    }
+
+    #[test]
+    fn selects_hd_or_hls_player_over_360p_only_response() {
+        let vis_360_only = json!({
+            "streamingData": {
+                "formats": [{
+                    "itag": 18,
+                    "height": 360,
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "url": "https://example.com/360.mp4"
+                }]
+            }
+        });
+        let avr_1080 = json!({
+            "streamingData": {
+                "adaptiveFormats": [{
+                    "itag": 137,
+                    "height": 1080,
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "url": "https://example.com/1080.mp4"
+                }]
+            }
+        });
+        let (_, client) = select_best_player_response([
+            (PlayerClient::VisionOs, Ok(vis_360_only.clone())),
+            (PlayerClient::AndroidVr, Ok(avr_1080.clone())),
+        ])
+        .unwrap();
+        assert_eq!(client, PlayerClient::AndroidVr);
+
+        let vis_hls_with_360 = json!({
+            "streamingData": {
+                "formats": [{
+                    "itag": 18,
+                    "height": 360,
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "url": "https://example.com/360.mp4"
+                }],
+                "hlsManifestUrl": "https://manifest.googlevideo.com/master.m3u8"
+            }
+        });
+        let (_, client_hls) = select_best_player_response([
+            (PlayerClient::VisionOs, Ok(vis_hls_with_360.clone())),
+            (PlayerClient::AndroidVr, Ok(vis_360_only)),
+        ])
+        .unwrap();
+        assert_eq!(client_hls, PlayerClient::VisionOs);
+
+        let (_, client_hd_over_hls) = select_best_player_response([
+            (PlayerClient::VisionOs, Ok(vis_hls_with_360)),
+            (PlayerClient::AndroidVr, Ok(avr_1080)),
+        ])
+        .unwrap();
+        assert_eq!(client_hd_over_hls, PlayerClient::AndroidVr);
     }
 
     #[test]

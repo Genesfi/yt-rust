@@ -110,6 +110,7 @@ pub struct YtdlpStreams {
     pub description: String,
     pub duration_secs: f64,
     pub is_live: Option<bool>,
+    pub source_label: String,
 }
 
 pub fn remove_leftover_cookies(data_dir: &Path) {
@@ -469,44 +470,49 @@ pub async fn resolve_video(
         }
     };
 
-    // When authenticated cookies fall back to `web_safari,tv` and YouTube caps formats at 360p
-    // (progressive itag 18 only), try broader yt-dlp client sets before settling for SD.
-    if used_cookie && should_retry_for_hd(&streams, max_height) {
-        if let Some(ref c) = cookie_owned {
-            for client_override in [
-                None,
-                Some("youtube:player_client=tv,web,android_vr"),
-            ] {
-                let bin_hd = bin.clone();
-                let rt_hd = runtime.clone();
-                let dir_hd = data_dir.to_owned();
-                let c_hd = c.clone();
-                let vid_hd = video_id.to_owned();
-                if let Ok(Ok(cand)) = tokio::task::spawn_blocking(move || {
-                    run_ytdlp_with_override(
-                        &bin_hd,
-                        rt_hd.as_deref(),
-                        &dir_hd,
-                        &c_hd,
-                        &vid_hd,
-                        max_height,
-                        client_override,
-                    )
-                })
-                .await
+    // Whenever yt-dlp returns only <=360p (typically progressive itag 18 due to SABR or PO-token
+    // caps) while higher quality was requested, try broader cookieless and cookie-backed client
+    // sets before settling for SD.
+    if should_retry_for_hd(&streams, max_height) {
+        let candidates = build_hd_retry_candidates(
+            prefer_cookies,
+            used_cookie,
+            pot_owned.is_some(),
+            cookie_owned.as_deref(),
+        );
+        for (c_opt, client_override, label) in candidates {
+            let bin_hd = bin.clone();
+            let rt_hd = runtime.clone();
+            let dir_hd = data_dir.to_owned();
+            let vid_hd = video_id.to_owned();
+            if let Ok(Ok(mut cand)) = tokio::task::spawn_blocking(move || {
+                run_ytdlp_with_override(
+                    &bin_hd,
+                    rt_hd.as_deref(),
+                    &dir_hd,
+                    c_opt.as_deref(),
+                    &vid_hd,
+                    max_height,
+                    client_override,
+                    label,
+                )
+            })
+            .await
+            {
+                if max_stream_height(&cand) > max_stream_height(&streams)
+                    && probe_streams_ok(http, &cand).await
                 {
-                    if max_stream_height(&cand) > max_stream_height(&streams)
-                        && probe_streams_ok(http, &cand).await
-                    {
-                        log::info!(
-                            "yt-dlp HD retry upgraded {video_id} from {}p to {}p",
-                            max_stream_height(&streams),
-                            max_stream_height(&cand)
-                        );
-                        streams = cand;
-                        if !should_retry_for_hd(&streams, max_height) {
-                            break;
-                        }
+                    log::info!(
+                        "yt-dlp HD retry ({label}) upgraded {video_id} from {}p to {}p",
+                        max_stream_height(&streams),
+                        max_stream_height(&cand)
+                    );
+                    if cand.source_label.is_empty() {
+                        cand.source_label = label.to_owned();
+                    }
+                    streams = cand;
+                    if !should_retry_for_hd(&streams, max_height) {
+                        break;
                     }
                 }
             }
@@ -515,32 +521,69 @@ pub async fn resolve_video(
 
     if !probe_streams_ok(http, &streams).await {
         log::warn!(
-            "yt-dlp primary stream for {video_id} failed preflight (HTTP 403); falling back to web_safari/tv clients"
+            "yt-dlp primary stream for {video_id} failed preflight (HTTP 403); falling back to alt clients"
         );
-        let data_dir_retry = data_dir.to_owned();
-        let cookie_retry = if used_cookie {
-            cookie_owned
-        } else {
-            cookie_owned.filter(|_| !streams.video_url.contains("c=WEB"))
-        };
-        let vid_retry = video_id.to_owned();
-        let pot_retry = pot_owned.clone();
-        let vd_retry = vd_owned.clone();
-        if let Ok(Ok(alt)) = tokio::task::spawn_blocking(move || {
-            run_ytdlp(
-                &bin,
-                runtime.as_deref(),
-                &data_dir_retry,
-                cookie_retry.as_deref(),
-                &vid_retry,
-                max_height,
-                true,
-                pot_retry.as_ref(),
-                vd_retry.as_deref(),
-            )
-        })
-        .await
-        {
+        let mut alt_candidates: Vec<(Option<String>, Option<&'static str>, &'static str)> =
+            Vec::new();
+        if !prefer_cookies {
+            alt_candidates.push((
+                None,
+                Some("youtube:player_client=android_vr,web_safari,tv"),
+                "yt-dlp (android_vr/web_safari)",
+            ));
+        }
+        if let Some(ref c) = cookie_owned {
+            alt_candidates.push((
+                Some(c.clone()),
+                Some("youtube:player_client=web_safari,tv,mweb,web"),
+                "yt-dlp (cookies: web_safari/tv)",
+            ));
+        }
+        if alt_candidates.is_empty() {
+            alt_candidates.push((
+                None,
+                Some("youtube:player_client=android_vr,web_safari,tv"),
+                "yt-dlp (android_vr/web_safari)",
+            ));
+        }
+        let mut best_alt: Option<YtdlpStreams> = None;
+        for (c_opt, client_override, label) in alt_candidates {
+            let bin_alt = bin.clone();
+            let rt_alt = runtime.clone();
+            let dir_alt = data_dir.to_owned();
+            let vid_alt = video_id.to_owned();
+            if let Ok(Ok(alt)) = tokio::task::spawn_blocking(move || {
+                run_ytdlp_with_override(
+                    &bin_alt,
+                    rt_alt.as_deref(),
+                    &dir_alt,
+                    c_opt.as_deref(),
+                    &vid_alt,
+                    max_height,
+                    client_override,
+                    label,
+                )
+            })
+            .await
+            {
+                if probe_streams_ok(http, &alt).await {
+                    let alt_h = max_stream_height(&alt);
+                    let replace = best_alt
+                        .as_ref()
+                        .is_none_or(|b| alt_h > max_stream_height(b));
+                    if replace {
+                        best_alt = Some(alt);
+                    }
+                    if best_alt
+                        .as_ref()
+                        .is_some_and(|b| !should_retry_for_hd(b, max_height))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(alt) = best_alt {
             return Ok(alt);
         }
     }
@@ -597,16 +640,49 @@ fn should_retry_for_hd(streams: &YtdlpStreams, target_height: u32) -> bool {
     target_height > 360 && max_stream_height(streams) <= 360
 }
 
+fn build_hd_retry_candidates(
+    strict_auth: bool,
+    used_cookie: bool,
+    had_pot: bool,
+    cookie: Option<&str>,
+) -> Vec<(Option<String>, Option<&'static str>, &'static str)> {
+    let mut out = Vec::new();
+    if !strict_auth {
+        out.push((
+            None,
+            Some("youtube:player_client=android_vr,web_safari,tv"),
+            "yt-dlp (android_vr/web_safari)",
+        ));
+        if used_cookie || had_pot {
+            out.push((None, None, "yt-dlp (default)"));
+        }
+    }
+    if let Some(c) = cookie {
+        out.push((Some(c.to_owned()), None, "yt-dlp (cookies: default)"));
+        out.push((
+            Some(c.to_owned()),
+            Some("youtube:player_client=tv,web_safari,web"),
+            "yt-dlp (cookies: tv/web_safari)",
+        ));
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_ytdlp_with_override(
     bin: &Path,
     runtime: Option<&str>,
     data_dir: &Path,
-    cookie: &str,
+    cookie: Option<&str>,
     video_id: &str,
     max_height: u32,
     extractor_arg: Option<&str>,
+    source_label: &str,
 ) -> anyhow::Result<YtdlpStreams> {
-    let jar = TempCookieJar::create(data_dir, cookie)?;
+    let _jar = cookie
+        .map(|c| TempCookieJar::create(data_dir, c))
+        .transpose()?;
+    let jar_path = _jar.as_ref().map(|j| j.path.as_path());
     let cache_dir = data_dir.join("ytdlp-cache");
     let hls_sel = format!(
         "bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/bestvideo[height<={max_height}][protocol^=m3u8]+bestaudio/best[height<={max_height}][protocol^=m3u8]/best"
@@ -619,7 +695,7 @@ fn run_ytdlp_with_override(
         bin,
         runtime,
         &cache_dir,
-        Some(jar.path.as_path()),
+        jar_path,
         video_id,
         &hls_sel,
         &args,
@@ -633,7 +709,9 @@ fn run_ytdlp_with_override(
         anyhow::bail!("{}", msg.trim());
     }
     let v: Value = serde_json::from_slice(&out.stdout)?;
-    parse_ytdlp_streams(&v)
+    let mut parsed = parse_ytdlp_streams(&v)?;
+    parsed.source_label = source_label.to_owned();
+    Ok(parsed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -660,17 +738,26 @@ fn run_ytdlp(
         "bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/bestvideo[height<={max_height}][protocol^=m3u8]+bestaudio/best[height<={max_height}][protocol^=m3u8]/best"
     );
     let pot_arg = (cookie.is_none()).then_some(po_token).flatten().map(|pot| {
-        let mut s = String::from("youtube:player_client=web");
+        let mut s = String::from("youtube:player_client=web_safari,web,android_vr");
         if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
             s.push_str(";visitor_data=");
             s.push_str(vd);
         }
         s.push_str(&format!(
-            ";po_token=web.player+{},web.gvs+{}",
-            pot.player, pot.stream
+            ";po_token=web.player+{},web.gvs+{},web_safari.player+{},web_safari.gvs+{}",
+            pot.player, pot.stream, pot.player, pot.stream
         ));
         s
     });
+    let mut source_label = if prefer_alt_clients {
+        "yt-dlp (android_vr/web_safari)"
+    } else if pot_arg.is_some() {
+        "yt-dlp (web_safari/web + PO)"
+    } else if cookie.is_some() {
+        "yt-dlp (cookies: web_safari/tv)"
+    } else {
+        "yt-dlp (default)"
+    };
     let mut out = if prefer_alt_clients {
         invoke_ytdlp_json(
             bin,
@@ -679,7 +766,7 @@ fn run_ytdlp(
             jar_path,
             video_id,
             &hls_sel,
-            &["--extractor-args", "youtube:player_client=web_safari,tv,android_vr"],
+            &["--extractor-args", "youtube:player_client=android_vr,web_safari,tv"],
         )?
     } else if let Some(ref arg) = pot_arg {
         invoke_ytdlp_json(
@@ -688,7 +775,7 @@ fn run_ytdlp(
             &cache_dir,
             jar_path,
             video_id,
-            &selector,
+            &hls_sel,
             &["--extractor-args", arg],
         )?
     } else if cookie.is_some() {
@@ -699,7 +786,7 @@ fn run_ytdlp(
             jar_path,
             video_id,
             &hls_sel,
-            &["--extractor-args", "youtube:player_client=web_safari,tv"],
+            &["--extractor-args", "youtube:player_client=web_safari,tv,mweb,web"],
         )?
     } else {
         invoke_ytdlp_json(bin, runtime, &cache_dir, jar_path, video_id, &selector, &[])?
@@ -707,6 +794,7 @@ fn run_ytdlp(
     if !out.status.success() && !prefer_alt_clients {
         let err = String::from_utf8_lossy(&out.stderr);
         if err.contains("Requested format is not available") {
+            source_label = "yt-dlp (android_vr/web_safari)";
             out = invoke_ytdlp_json(
                 bin,
                 runtime,
@@ -714,7 +802,7 @@ fn run_ytdlp(
                 jar_path,
                 video_id,
                 &hls_sel,
-                &["--extractor-args", "youtube:player_client=web_safari,tv,android_vr"],
+                &["--extractor-args", "youtube:player_client=android_vr,web_safari,tv"],
             )?;
         }
     }
@@ -731,7 +819,9 @@ fn run_ytdlp(
     }
 
     let v: Value = serde_json::from_slice(&out.stdout)?;
-    parse_ytdlp_streams(&v)
+    let mut parsed = parse_ytdlp_streams(&v)?;
+    parsed.source_label = source_label.to_owned();
+    Ok(parsed)
 }
 
 fn codec_mime(vcodec: &str) -> String {
@@ -977,6 +1067,7 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
         description,
         duration_secs,
         is_live,
+        source_label: "yt-dlp".to_owned(),
     })
 }
 
@@ -1268,9 +1359,25 @@ mod tests {
             description: String::new(),
             duration_secs: 0.0,
             is_live: None,
+            source_label: "yt-dlp".into(),
         };
         assert_eq!(super::max_stream_height(&sd), 360);
         assert!(super::should_retry_for_hd(&sd, 1080));
         assert!(!super::should_retry_for_hd(&sd, 360));
+    }
+
+    #[test]
+    fn hd_retry_candidates_cover_cookieless_and_cookie_clients() {
+        let anon_cands = super::build_hd_retry_candidates(false, false, true, Some("SID=abc"));
+        assert!(anon_cands.iter().any(|(c, arg, _)| {
+            c.is_none()
+                && arg.is_some_and(|a| a.contains("android_vr") && a.contains("web_safari"))
+        }));
+        assert!(anon_cands.iter().any(|(c, arg, _)| c.is_none() && arg.is_none()));
+        assert!(anon_cands.iter().any(|(c, _, _)| c.is_some()));
+
+        let strict_cands = super::build_hd_retry_candidates(true, true, false, Some("SID=abc"));
+        assert!(strict_cands.iter().all(|(c, _, _)| c.is_some()));
+        assert!(!strict_cands.is_empty());
     }
 }
