@@ -253,10 +253,10 @@ impl YtApp {
         if let Some(lw) = self.last_watched.clone() {
             let matches_primary = self.watch.as_ref().is_some_and(|w| w.id == lw.id);
             let matches_second = lw.second_tab.as_ref().is_none_or(|b| {
-                self.bg_player_tab
-                    .as_ref()
-                    .and_then(|s| s.watch.as_ref())
-                    .is_some_and(|w| w.id == b.id)
+                self.bg_player_tabs
+                    .iter()
+                    .filter_map(|s| s.watch.as_ref())
+                    .any(|w| w.id == b.id)
                     || self.watch.as_ref().is_some_and(|w| w.id == b.id)
             });
             let currently_playing_same = matches_primary && matches_second;
@@ -1867,29 +1867,38 @@ impl YtApp {
 
     pub(super) fn draw_settings_page(&mut self, ui: &mut egui::Ui) {
         let total_w = ui.available_width();
-        let wide = total_w >= 760.0;
+        let wide = total_w >= 740.0;
 
         if wide {
-            let rail_w = 224.0_f32;
+            let rail_w = (total_w * 0.24).clamp(204.0, 248.0);
             let total_h = ui.available_height();
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(
                     Vec2::new(rail_w, total_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
-                        self.draw_settings_nav(ui, true);
+                        Frame::new()
+                            .fill(theme::card_fill())
+                            .stroke(Stroke::new(1.0, theme::card_stroke()))
+                            .corner_radius(14)
+                            .inner_margin(Margin::symmetric(12, 14))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                self.draw_settings_nav(ui, true);
+                            });
                     },
                 );
-                ui.add_space(24.0);
-                let content_w = (ui.available_width() - 8.0).max(320.0);
+                ui.add_space(18.0);
+                let avail_content_w = (ui.available_width() - 4.0).max(320.0);
+                let max_body_w = avail_content_w.min(920.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(content_w, total_h),
+                    Vec2::new(avail_content_w, total_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ScrollArea::vertical()
                             .id_salt("settings_content_scroll")
                             .show(ui, |ui| {
-                                ui.set_max_width(720.0);
+                                ui.set_width(max_body_w);
                                 self.draw_settings_groups(ui);
                                 ui.add_space(28.0);
                             });
@@ -1898,11 +1907,12 @@ impl YtApp {
             });
         } else {
             self.draw_settings_nav(ui, false);
-            ui.add_space(12.0);
+            ui.add_space(10.0);
+            let body_w = (ui.available_width() - 4.0).max(260.0);
             ScrollArea::vertical()
                 .id_salt("settings_content_scroll_narrow")
                 .show(ui, |ui| {
-                    ui.set_max_width(720.0);
+                    ui.set_width(body_w);
                     self.draw_settings_groups(ui);
                     ui.add_space(24.0);
                 });
@@ -1910,26 +1920,36 @@ impl YtApp {
     }
 
     fn draw_settings_nav(&mut self, ui: &mut egui::Ui, vertical: bool) {
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Settings")
-                .font(theme::bold(28.0))
-                .color(Color32::WHITE),
-        );
-        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Settings")
+                    .font(theme::bold(if vertical { 22.0 } else { 24.0 }))
+                    .color(Color32::WHITE),
+            );
+            if !vertical {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(self.settings_tab.label())
+                            .font(theme::medium(12.0))
+                            .color(theme::TEXT_DIM),
+                    );
+                });
+            }
+        });
+        ui.add_space(10.0);
 
         // Search input pill
-        let search_h = 36.0;
+        let search_h = 34.0;
         let search_w = if vertical {
             ui.available_width()
         } else {
-            ui.available_width().min(360.0)
+            ui.available_width().min(420.0)
         };
         let (srect, sresp) = ui.allocate_exact_size(Vec2::new(search_w, search_h), Sense::click());
         let search_fill = if theme::is_translucent() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
         } else {
-            theme::SURFACE
+            Color32::from_rgb(20, 20, 23)
         };
         ui.painter()
             .rect_filled(srect, search_h * 0.5, search_fill);
@@ -1937,20 +1957,20 @@ impl YtApp {
             srect,
             search_h * 0.5,
             Stroke::new(1.0, theme::card_stroke()),
-            egui::StrokeKind::Middle,
+            egui::StrokeKind::Inside,
         );
         theme::draw_icon_centered(
             ui.painter(),
-            pos2(srect.left() + 17.0, srect.center().y),
+            pos2(srect.left() + 16.0, srect.center().y),
             icon::SEARCH,
-            14.0,
+            13.5,
             theme::TEXT_DIM,
         );
         let clearable = !self.settings_query.is_empty();
         let inner = Rect::from_min_max(
-            pos2(srect.left() + 33.0, srect.center().y - 10.0),
+            pos2(srect.left() + 32.0, srect.center().y - 10.0),
             pos2(
-                srect.right() - if clearable { 32.0 } else { 12.0 },
+                srect.right() - if clearable { 30.0 } else { 12.0 },
                 srect.center().y + 10.0,
             ),
         );
@@ -1964,18 +1984,18 @@ impl YtApp {
             egui::TextEdit::singleline(&mut self.settings_query)
                 .hint_text(
                     RichText::new("Search settings")
-                        .font(theme::regular(13.0))
+                        .font(theme::regular(12.5))
                         .color(theme::TEXT_FAINT),
                 )
-                .font(theme::regular(13.0))
+                .font(theme::regular(12.5))
                 .frame(Frame::NONE)
                 .align(egui::Align2::LEFT_CENTER)
                 .desired_width(inner.width()),
         );
         if clearable {
             let x_rect = Rect::from_center_size(
-                pos2(srect.right() - 17.0, srect.center().y),
-                Vec2::splat(24.0),
+                pos2(srect.right() - 16.0, srect.center().y),
+                Vec2::splat(22.0),
             );
             let x_resp = ui
                 .interact(x_rect, egui::Id::unique("settings_search_clear"), Sense::click())
@@ -1983,7 +2003,7 @@ impl YtApp {
             if x_resp.hovered() {
                 ui.painter().circle_filled(
                     x_rect.center(),
-                    11.0,
+                    10.0,
                     Color32::from_white_alpha(20),
                 );
             }
@@ -1991,7 +2011,7 @@ impl YtApp {
                 ui.painter(),
                 x_rect.center(),
                 icon::X,
-                13.0,
+                12.5,
                 theme::TEXT_DIM,
             );
             if x_resp.clicked() {
@@ -2009,8 +2029,8 @@ impl YtApp {
         // Per-group vs all-groups search toggle
         if !self.settings_query.trim().is_empty() {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 for (in_group, lbl) in [
                     (false, "All groups"),
                     (true, self.settings_tab.label()),
@@ -2044,9 +2064,10 @@ impl YtApp {
             });
         }
 
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         let filtering = !self.settings_query.trim().is_empty();
         if vertical {
+            ui.spacing_mut().item_spacing.y = 3.0;
             for tab in SettingsTab::ALL {
                 let selected = (!filtering || self.settings_search_in_group) && self.settings_tab == tab;
                 let (rect, resp) =
@@ -2063,23 +2084,52 @@ impl YtApp {
                     0.16,
                 );
                 if hover_t + sel_t > 0.01 {
-                    let alpha = (14.0 * hover_t + 26.0 * sel_t).round() as u8;
-                    ui.painter()
-                        .rect_filled(rect, 10.0, Color32::from_white_alpha(alpha));
+                    let bg = if sel_t > 0.05 {
+                        Color32::from_rgba_unmultiplied(
+                            62,
+                            166,
+                            255,
+                            (28.0 * sel_t + 10.0 * hover_t).round() as u8,
+                        )
+                    } else {
+                        Color32::from_white_alpha((16.0 * hover_t).round() as u8)
+                    };
+                    ui.painter().rect_filled(rect, 9.0, bg);
                 }
+                if sel_t > 0.05 {
+                    let accent = Rect::from_min_size(
+                        pos2(rect.left() + 3.0, rect.center().y - 9.0 * sel_t),
+                        Vec2::new(3.0, 18.0 * sel_t),
+                    );
+                    ui.painter().rect_filled(accent, 1.5, theme::YT_BLUE);
+                }
+                let ico_col = if selected {
+                    theme::YT_BLUE
+                } else if resp.hovered() {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_DIM
+                };
+                theme::draw_icon_centered(
+                    ui.painter(),
+                    pos2(rect.left() + 21.0, rect.center().y),
+                    settings_tab_icon(tab),
+                    15.0,
+                    ico_col,
+                );
                 let text_col = if selected || resp.hovered() {
                     Color32::WHITE
                 } else {
                     theme::TEXT_DIM
                 };
                 ui.painter().text(
-                    pos2(rect.left() + 14.0, rect.center().y),
+                    pos2(rect.left() + 38.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     tab.label(),
                     if selected {
-                        theme::semibold(13.5)
+                        theme::semibold(13.0)
                     } else {
-                        theme::medium(13.5)
+                        theme::medium(13.0)
                     },
                     text_col,
                 );
@@ -2091,22 +2141,30 @@ impl YtApp {
                 }
             }
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                for tab in SettingsTab::ALL {
-                    let selected = (!filtering || self.settings_search_in_group) && self.settings_tab == tab;
-                    let fill = if selected {
-                        Color32::from_white_alpha(32)
-                    } else if theme::is_translucent() {
-                        Color32::from_rgba_unmultiplied(255, 255, 255, 12)
-                    } else {
-                        theme::CHIP
-                    };
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new(tab.label())
-                                    .font(theme::medium(12.5))
+            ScrollArea::horizontal()
+                .id_salt("settings_nav_chips_scroll")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for tab in SettingsTab::ALL {
+                            let selected =
+                                (!filtering || self.settings_search_in_group) && self.settings_tab == tab;
+                            let fill = if selected {
+                                theme::YT_BLUE.gamma_multiply(0.22)
+                            } else if theme::is_translucent() {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+                            } else {
+                                theme::CHIP
+                            };
+                            let lbl = format!("{}  {}", settings_tab_icon(tab), tab.label());
+                            let btn = egui::Button::new(
+                                RichText::new(lbl)
+                                    .font(if selected {
+                                        theme::semibold(12.0)
+                                    } else {
+                                        theme::medium(12.0)
+                                    })
                                     .color(if selected {
                                         Color32::WHITE
                                     } else {
@@ -2114,17 +2172,25 @@ impl YtApp {
                                     }),
                             )
                             .fill(fill)
-                            .corner_radius(14),
-                        )
-                        .clicked()
-                    {
-                        self.settings_tab = tab;
-                        if filtering && !self.settings_search_in_group {
-                            self.settings_query.clear();
+                            .stroke(Stroke::new(
+                                1.0,
+                                if selected {
+                                    theme::YT_BLUE.gamma_multiply(0.65)
+                                } else {
+                                    theme::card_stroke()
+                                },
+                            ))
+                            .corner_radius(16)
+                            .min_size(Vec2::new(0.0, 30.0));
+                            if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                self.settings_tab = tab;
+                                if filtering && !self.settings_search_in_group {
+                                    self.settings_query.clear();
+                                }
+                            }
                         }
-                    }
-                }
-            });
+                    });
+                });
         }
     }
 
@@ -4769,32 +4835,75 @@ fn settings_match(words: &[String], group: &str, text: &str) -> bool {
     words.iter().all(|w| hay.contains(w.as_str()))
 }
 
+fn settings_tab_icon(tab: SettingsTab) -> char {
+    match tab {
+        SettingsTab::Account => icon::CIRCLE_USER,
+        SettingsTab::Playback => icon::PLAY,
+        SettingsTab::Appearance => icon::SPARKLES,
+        SettingsTab::Engine => icon::SETTINGS,
+        SettingsTab::Connections => icon::LINK,
+        SettingsTab::Shortcuts => icon::COMPASS,
+    }
+}
+
+fn settings_group_icon(title: &str) -> char {
+    match title {
+        "Account" => icon::CIRCLE_USER,
+        "Playback" => icon::PLAY,
+        "Appearance" => icon::SPARKLES,
+        "Engine & Storage" | "Engine" => icon::SETTINGS,
+        "Connections" => icon::LINK,
+        "Shortcuts" => icon::COMPASS,
+        _ => icon::SETTINGS,
+    }
+}
+
 fn settings_group_frame(
     ui: &mut egui::Ui,
     title: &str,
     subtitle: Option<&str>,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    ui.label(
-        RichText::new(title)
-            .font(theme::semibold(15.5))
-            .color(Color32::WHITE),
-    );
-    if let Some(sub) = subtitle {
-        ui.label(
-            RichText::new(sub)
-                .font(theme::regular(12.5))
-                .color(theme::TEXT_DIM),
-        );
-    }
-    ui.add_space(10.0);
     Frame::new()
         .fill(theme::card_fill())
         .stroke(Stroke::new(1.0, theme::card_stroke()))
         .corner_radius(14)
-        .inner_margin(Margin::symmetric(18, 14))
+        .inner_margin(Margin::symmetric(18, 16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (badge_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                ui.painter().rect_filled(
+                    badge_rect,
+                    8.0,
+                    theme::YT_BLUE.gamma_multiply(0.16),
+                );
+                theme::draw_icon_centered(
+                    ui.painter(),
+                    badge_rect.center(),
+                    settings_group_icon(title),
+                    15.0,
+                    theme::YT_BLUE,
+                );
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(
+                        RichText::new(title)
+                            .font(theme::semibold(15.5))
+                            .color(Color32::WHITE),
+                    );
+                    if let Some(sub) = subtitle {
+                        ui.label(
+                            RichText::new(sub)
+                                .font(theme::regular(12.0))
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                });
+            });
+            settings_divider(ui);
             add(ui);
         });
 }
@@ -4803,9 +4912,9 @@ fn settings_divider(ui: &mut egui::Ui) {
     ui.add_space(10.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     let line_col = if theme::is_translucent() {
-        Color32::from_white_alpha(22)
+        Color32::from_white_alpha(20)
     } else {
-        theme::BORDER
+        Color32::from_rgb(42, 42, 46)
     };
     ui.painter().rect_filled(rect, 0.0, line_col);
     ui.add_space(10.0);
@@ -4818,7 +4927,33 @@ fn settings_row(
     control: impl FnOnce(&mut egui::Ui),
 ) {
     let total_w = ui.available_width();
-    let label_w = (total_w - 230.0).max(160.0);
+    if total_w < 500.0 {
+        // Fluid vertical stack on narrow windows so controls never clip or overlap
+        ui.vertical(|ui| {
+            ui.set_width(total_w);
+            ui.label(
+                RichText::new(title)
+                    .font(theme::medium(13.5))
+                    .color(Color32::WHITE),
+            );
+            if let Some(d) = desc {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(d)
+                        .font(theme::regular(12.0))
+                        .color(theme::TEXT_DIM),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                control(ui);
+            });
+        });
+        return;
+    }
+
+    let label_w = (total_w * 0.56).clamp(180.0, (total_w - 230.0).max(180.0));
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(label_w, 0.0),
@@ -4826,7 +4961,7 @@ fn settings_row(
             |ui| {
                 ui.label(
                     RichText::new(title)
-                        .font(theme::medium(14.0))
+                        .font(theme::medium(13.5))
                         .color(Color32::WHITE),
                 );
                 if let Some(d) = desc {
@@ -4840,6 +4975,7 @@ fn settings_row(
             },
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             control(ui);
         });
     });

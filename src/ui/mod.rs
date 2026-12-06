@@ -721,7 +721,7 @@ pub struct YtApp {
     pub(super) dropboard_online: bool,
     pub(super) dropboard_last_check: Option<Instant>,
     pub(super) active_player_tab: usize,
-    pub(super) bg_player_tab: Option<Box<PlayerSlot>>,
+    pub(super) bg_player_tabs: Vec<Box<PlayerSlot>>,
     pub(super) shorts_slot: Box<PlayerSlot>,
     pub(super) shorts_feed_mode: ShortsFeedMode,
     pub(super) shorts_sequence_continuation: Option<String>,
@@ -1394,7 +1394,7 @@ impl YtApp {
             shorts_grid_view: false,
             shorts_paused_video: false,
             active_player_tab: 0,
-            bg_player_tab: None,
+            bg_player_tabs: Vec::new(),
             shorts_slot: Box::new(PlayerSlot::new(1.0)),
             shorts_feed_mode,
             shorts_sequence_continuation: None,
@@ -1618,7 +1618,7 @@ impl YtApp {
         let Some(lw) = self.last_watched.clone() else {
             return;
         };
-        if let Some(bg) = self.bg_player_tab.take() {
+        for bg in self.bg_player_tabs.drain(..) {
             if let Some(m) = &bg.mpv {
                 m.stop();
             }
@@ -1707,7 +1707,7 @@ impl YtApp {
                         mpv.load_stream(&path_str, None, start);
                         mpv.set_paused(true);
                     }
-                    self.bg_player_tab = Some(slot);
+                    self.bg_player_tabs.push(slot);
                 }
             } else {
                 if bg_lw.position_secs > 2.0 {
@@ -1718,14 +1718,14 @@ impl YtApp {
                 slot.watch_loading = true;
                 slot.start_paused = true;
                 slot.pending_resume = Some((bg_lw.id.clone(), bg_lw.position_secs, None));
-                self.bg_player_tab = Some(slot);
+                self.bg_player_tabs.push(slot);
                 let _ = self.backend.tx.send(Request::Watch {
                     video_id: bg_lw.id,
                     quality: self.preferred_quality,
                     sync_history: false,
                 });
             }
-            self.active_player_tab = (lw.active_tab as usize).min(1);
+            self.active_player_tab = 0;
         }
 
         if !self.queue.is_empty() {
@@ -1775,9 +1775,9 @@ impl YtApp {
             .as_ref()
             .and_then(|w| build_lw(w, &self.playback));
         let bg_lw = self
-            .bg_player_tab
-            .as_ref()
-            .and_then(|bg| bg.watch.as_ref().and_then(|w| build_lw(w, &bg.playback)));
+            .bg_player_tabs
+            .iter()
+            .find_map(|bg| bg.watch.as_ref().and_then(|w| build_lw(w, &bg.playback)));
 
         let Some(mut primary) = active_lw.or(bg_lw.clone()) else {
             if self.watch.is_some() {
@@ -2119,43 +2119,107 @@ impl YtApp {
         std::mem::swap(&mut self.up_next_loading, &mut slot.up_next_loading);
     }
 
-    pub(super) fn switch_player_tab(&mut self) {
-        let Some(mut bg) = self.bg_player_tab.take() else {
+    pub(super) const MAX_PLAYER_TABS: usize = 8;
+
+    pub(super) fn total_player_tabs(&self) -> usize {
+        1 + self.bg_player_tabs.len()
+    }
+
+    pub(super) fn bg_slot_index_for_tab(&self, tab_idx: usize) -> Option<usize> {
+        bg_index_for_visual_tab(self.active_player_tab, tab_idx, self.bg_player_tabs.len())
+    }
+
+    pub(super) fn tab_index_for_bg_slot(&self, bg_idx: usize) -> usize {
+        visual_tab_for_bg_index(self.active_player_tab, bg_idx)
+    }
+
+    pub(super) fn has_any_bg_watch(&self) -> bool {
+        self.bg_player_tabs.iter().any(|b| b.watch.is_some())
+    }
+
+    pub(super) fn first_bg_watch_tab_idx(&self) -> Option<usize> {
+        self.bg_player_tabs
+            .iter()
+            .position(|b| b.watch.is_some())
+            .map(|bg_idx| self.tab_index_for_bg_slot(bg_idx))
+    }
+
+    pub(super) fn switch_player_tab_to(&mut self, target_tab: usize) {
+        let Some((remove_idx, insert_idx)) =
+            plan_tab_switch(self.active_player_tab, target_tab, self.bg_player_tabs.len())
+        else {
             return;
         };
-        self.swap_active_with(&mut bg);
-        self.bg_player_tab = Some(bg);
-        self.active_player_tab = 1 - self.active_player_tab;
+        let mut slot = self.bg_player_tabs.remove(remove_idx);
+        self.swap_active_with(&mut slot);
+        // Disable hidden video decode on the tab moving into background (audio continues cleanly)
+        if let Some(m) = &slot.mpv {
+            if !slot.audio_only_mode {
+                m.set_video_enabled(false);
+            }
+        }
+        // Re-enable video decode on the newly active tab
+        if let Some(m) = &self.mpv {
+            if !self.audio_only_mode && !self.video_track_hidden {
+                m.set_video_enabled(true);
+            }
+        }
+        self.bg_player_tabs.insert(insert_idx, slot);
+        self.active_player_tab = target_tab;
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
         self.flush_last_watched_now();
     }
 
-    pub(super) fn open_video_in_second_tab(&mut self, ctx: &egui::Context, item: VideoItem) {
-        if self.watch.is_none() && self.bg_player_tab.is_none() {
+    pub(super) fn add_new_player_tab(&mut self) -> bool {
+        if self.total_player_tabs() >= Self::MAX_PLAYER_TABS {
+            self.toast(format!("Maximum {} player tabs reached", Self::MAX_PLAYER_TABS));
+            return false;
+        }
+        let mut slot = Box::new(PlayerSlot::new(1.0));
+        self.swap_active_with(&mut slot);
+        if let Some(m) = &slot.mpv {
+            if !slot.audio_only_mode {
+                m.set_video_enabled(false);
+            }
+        }
+        let insert_idx = self.active_player_tab.min(self.bg_player_tabs.len());
+        self.bg_player_tabs.insert(insert_idx, slot);
+        self.active_player_tab = self.bg_player_tabs.len();
+        self.watch = None;
+        self.active_watch_id = None;
+        self.watch_loading = false;
+        self.watch_scrolled_into_pip = false;
+        true
+    }
+
+    pub(super) fn open_video_in_second_tab(&mut self, _ctx: &egui::Context, item: VideoItem) {
+        if self.watch.is_none() && self.bg_player_tabs.is_empty() {
             self.open_video(item);
             return;
         }
-        if self.bg_player_tab.is_none() {
-            let mut slot = Box::new(PlayerSlot::new(1.0));
-            slot.ensure_mpv(
-                &self.backend.data_dir,
-                &self.get_proc_address,
-                ctx,
-                self.volume,
-                self.hwdec_mode,
-                self.sub_font_size,
-                self.sub_bg_opacity,
-            );
-            self.swap_active_with(&mut slot);
-            self.bg_player_tab = Some(slot);
-            self.active_player_tab = 1;
-        } else if self.active_player_tab == 0 {
-            self.switch_player_tab();
+        if self.watch.is_none() && !self.watch_loading {
+            // Reuse empty active tab
+        } else if let Some(empty_bg_idx) = self
+            .bg_player_tabs
+            .iter()
+            .position(|b| b.watch.is_none() && !b.watch_loading)
+        {
+            let target_tab = self.tab_index_for_bg_slot(empty_bg_idx);
+            self.switch_player_tab_to(target_tab);
+        } else if self.total_player_tabs() < Self::MAX_PLAYER_TABS {
+            self.add_new_player_tab();
+        } else {
+            // At max tabs: switch to last background tab if currently on tab 0, else reuse current
+            let last_tab = self.bg_player_tabs.len();
+            if self.active_player_tab != last_tab {
+                self.switch_player_tab_to(last_tab);
+            }
         }
+        let tab_num = self.active_player_tab + 1;
         let title = item.title.clone();
         self.open_video(item);
-        self.toast(format!("Opened in Tab 2: {title}"));
+        self.toast(format!("Opened in Tab {tab_num}: {title}"));
     }
 
     pub(super) fn cancel_stream_pair(&self, urls: &(String, Option<String>)) {
@@ -2257,35 +2321,47 @@ impl YtApp {
         ctx.layer_painter(egui::LayerId::background()).add(cb);
     }
 
-    pub(super) fn close_player_tab(&mut self, close_active: bool) {
-        if close_active {
-            if let Some(mut bg) = self.bg_player_tab.take() {
-                self.swap_active_with(&mut bg);
-                self.cancel_stream_pair(&bg.active_stream_urls);
-                self.retire_mpv(bg.mpv.take());
-                drop(bg);
-                self.active_player_tab = 0;
+    pub(super) fn close_player_tab_at(&mut self, tab_idx: usize) {
+        if self.bg_player_tabs.is_empty() {
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.active_stream_urls = (String::new(), None);
+            let old_mpv = self.mpv.take();
+            self.retire_mpv(old_mpv);
+            self.watch = None;
+            self.active_watch_id = None;
+            self.watch_loading = false;
+            self.watch_scrolled_into_pip = false;
+            if self.page == Page::Watch {
+                self.page = self.prev_page;
+            }
+        } else if tab_idx == self.active_player_tab {
+            let next_bg_idx = if self.active_player_tab > 0 {
+                (self.active_player_tab - 1).min(self.bg_player_tabs.len() - 1)
             } else {
-                self.cancel_stream_pair(&self.active_stream_urls);
-                self.active_stream_urls = (String::new(), None);
-                let old_mpv = self.mpv.take();
-                self.retire_mpv(old_mpv);
-                self.watch = None;
-                self.active_watch_id = None;
-                self.watch_loading = false;
-                self.watch_scrolled_into_pip = false;
-                if self.page == Page::Watch {
-                    self.page = self.prev_page;
+                0
+            };
+            let mut next = self.bg_player_tabs.remove(next_bg_idx);
+            self.swap_active_with(&mut next);
+            if let Some(m) = &self.mpv {
+                if !self.audio_only_mode && !self.video_track_hidden {
+                    m.set_video_enabled(true);
                 }
             }
-        } else if let Some(mut bg) = self.bg_player_tab.take() {
+            self.cancel_stream_pair(&next.active_stream_urls);
+            self.retire_mpv(next.mpv.take());
+            drop(next);
+            self.active_player_tab = next_bg_idx;
+        } else if let Some(bg_idx) = self.bg_slot_index_for_tab(tab_idx) {
+            let mut bg = self.bg_player_tabs.remove(bg_idx);
             self.cancel_stream_pair(&bg.active_stream_urls);
             self.retire_mpv(bg.mpv.take());
             drop(bg);
-            self.active_player_tab = 0;
+            if tab_idx < self.active_player_tab {
+                self.active_player_tab -= 1;
+            }
         }
         self.backend.cancel_idle_proxy_sessions();
-        if self.watch.is_some() || self.bg_player_tab.is_some() {
+        if self.watch.is_some() || !self.bg_player_tabs.is_empty() {
             self.flush_last_watched_now();
         } else {
             self.clear_last_watched();
@@ -2558,7 +2634,8 @@ impl YtApp {
         if let Some(m) = &self.shorts_slot.mpv {
             m.stop();
         }
-        if self.shorts_idx > 0 && self.shorts_idx % 4 == 0 {
+        self.backend.cancel_idle_proxy_sessions();
+        if self.shorts_idx % 2 == 0 {
             std::thread::spawn(crate::mpv::trim_process_memory);
         }
         self.shorts_slot.playback = PlaybackState::default();
@@ -2664,18 +2741,17 @@ impl YtApp {
         {
             return Some(f(self, false));
         }
-        if self
-            .bg_player_tab
-            .as_ref()
-            .is_some_and(|s| s.matches_video(video_id))
+        if let Some(bg_idx) = self
+            .bg_player_tabs
+            .iter()
+            .position(|s| s.matches_video(video_id))
         {
-            if let Some(mut bg) = self.bg_player_tab.take() {
-                self.swap_active_with(&mut bg);
-                let out = f(self, false);
-                self.swap_active_with(&mut bg);
-                self.bg_player_tab = Some(bg);
-                return Some(out);
-            }
+            let mut bg = self.bg_player_tabs.remove(bg_idx);
+            self.swap_active_with(&mut bg);
+            let out = f(self, false);
+            self.swap_active_with(&mut bg);
+            self.bg_player_tabs.insert(bg_idx, bg);
+            return Some(out);
         }
         if self.shorts_slot.matches_video(video_id) {
             let mut slot = Box::new(PlayerSlot::new(1.0));
@@ -3567,7 +3643,7 @@ impl YtApp {
             }
             patch(&mut w.related);
         }
-        if let Some(bg) = &mut self.bg_player_tab {
+        for bg in &mut self.bg_player_tabs {
             if let Some(w) = &mut bg.watch {
                 if w.channel_avatar_url.is_none() {
                     if let Some(cid) = &w.channel_id {
@@ -4896,13 +4972,12 @@ impl YtApp {
                     channel_id,
                     subscribed,
                 } => {
-                    for w in [
-                        self.watch.as_mut(),
-                        self.bg_player_tab.as_mut().and_then(|b| b.watch.as_mut()),
-                        self.shorts_slot.watch.as_mut(),
-                    ]
-                    .into_iter()
-                    .flatten()
+                    for w in self
+                        .watch
+                        .as_mut()
+                        .into_iter()
+                        .chain(self.bg_player_tabs.iter_mut().filter_map(|b| b.watch.as_mut()))
+                        .chain(self.shorts_slot.watch.as_mut())
                     {
                         if w.channel_id.as_deref() == Some(channel_id.as_str()) {
                             w.is_subscribed = subscribed;
@@ -4968,13 +5043,12 @@ impl YtApp {
                     self.notifications = items;
                 }
                 Response::ChannelNotificationLevelUpdated { channel_id, level } => {
-                    for w in [
-                        self.watch.as_mut(),
-                        self.bg_player_tab.as_mut().and_then(|b| b.watch.as_mut()),
-                        self.shorts_slot.watch.as_mut(),
-                    ]
-                    .into_iter()
-                    .flatten()
+                    for w in self
+                        .watch
+                        .as_mut()
+                        .into_iter()
+                        .chain(self.bg_player_tabs.iter_mut().filter_map(|b| b.watch.as_mut()))
+                        .chain(self.shorts_slot.watch.as_mut())
                     {
                         if w.channel_id.as_deref() == Some(channel_id.as_str()) {
                             w.notifications.level = level;
@@ -5041,13 +5115,12 @@ impl YtApp {
                     thumbnail_url,
                 } => {
                     if let Some(t) = &title {
-                        for w in [
-                            self.watch.as_mut(),
-                            self.bg_player_tab.as_mut().and_then(|b| b.watch.as_mut()),
-                            self.shorts_slot.watch.as_mut(),
-                        ]
-                        .into_iter()
-                        .flatten()
+                        for w in self
+                            .watch
+                            .as_mut()
+                            .into_iter()
+                            .chain(self.bg_player_tabs.iter_mut().filter_map(|b| b.watch.as_mut()))
+                            .chain(self.shorts_slot.watch.as_mut())
                         {
                             if w.id == video_id {
                                 w.title = t.clone();
@@ -5242,7 +5315,7 @@ impl YtApp {
                     self.search_loading = false;
                     self.watch_loading = false;
                     self.watch_loading_since = None;
-                    if let Some(bg) = &mut self.bg_player_tab {
+                    for bg in &mut self.bg_player_tabs {
                         bg.watch_loading = false;
                         bg.watch_loading_since = None;
                     }
@@ -5816,7 +5889,7 @@ impl YtApp {
             let l = self.watch.as_ref().and_then(|w| w.loudness_db);
             mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
         }
-        if let Some(bg) = &self.bg_player_tab {
+        for bg in &self.bg_player_tabs {
             if let Some(mpv) = &bg.mpv {
                 let l = bg.watch.as_ref().and_then(|w| w.loudness_db);
                 mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
@@ -5829,27 +5902,25 @@ impl YtApp {
     }
 
     pub(super) fn reload_audio_devices_all(&self) {
-        for mpv in [
-            self.mpv.as_ref(),
-            self.bg_player_tab.as_ref().and_then(|b| b.mpv.as_ref()),
-            self.shorts_slot.mpv.as_ref(),
-            self.hover_preview_mpv.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
+        for mpv in self
+            .mpv
+            .as_ref()
+            .into_iter()
+            .chain(self.bg_player_tabs.iter().filter_map(|b| b.mpv.as_ref()))
+            .chain(self.shorts_slot.mpv.as_ref())
+            .chain(self.hover_preview_mpv.as_ref())
         {
             mpv.reload_audio_device(&self.audio_device);
         }
     }
 
     pub(super) fn apply_subtitle_style_all(&self) {
-        for mpv in [
-            self.mpv.as_ref(),
-            self.bg_player_tab.as_ref().and_then(|b| b.mpv.as_ref()),
-            self.shorts_slot.mpv.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
+        for mpv in self
+            .mpv
+            .as_ref()
+            .into_iter()
+            .chain(self.bg_player_tabs.iter().filter_map(|b| b.mpv.as_ref()))
+            .chain(self.shorts_slot.mpv.as_ref())
         {
             mpv.set_dual_subtitle_style(
                 self.sub_font_size,
@@ -6157,12 +6228,8 @@ impl YtApp {
             return;
         }
         if self.watch.is_none() {
-            if self
-                .bg_player_tab
-                .as_ref()
-                .is_some_and(|b| b.watch.is_some())
-            {
-                self.switch_player_tab();
+            if let Some(target_tab) = self.first_bg_watch_tab_idx() {
+                self.switch_player_tab_to(target_tab);
             } else {
                 self.toast("Play a video first to pop out Windows PiP");
                 return;
@@ -6516,7 +6583,7 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.set_volume(vol);
         }
-        if let Some(bg) = &self.bg_player_tab {
+        for bg in &self.bg_player_tabs {
             if let Some(mpv) = &bg.mpv {
                 mpv.set_volume(vol);
             }
@@ -6537,7 +6604,7 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.set_paused(true);
         }
-        if let Some(bg) = &self.bg_player_tab {
+        for bg in &self.bg_player_tabs {
             if let Some(mpv) = &bg.mpv {
                 mpv.set_paused(true);
             }
@@ -6735,20 +6802,33 @@ impl YtApp {
         }
         self.was_minimized = minimized;
 
-        // Free video decode RAM & GPU load while window is minimized or hidden in tray (audio keeps playing).
-        let want_video_hidden = (self.hidden_to_tray || self.was_minimized) && !self.win_pip_mode;
-        if want_video_hidden != self.video_track_hidden {
-            self.video_track_hidden = want_video_hidden;
+        // Free video decode RAM & GPU load while window is minimized/hidden OR while on Shorts
+        // (where the main Watch player & background tabs aren't rendered; audio still keeps playing).
+        let window_hidden = (self.hidden_to_tray || self.was_minimized) && !self.win_pip_mode;
+        let want_main_video_hidden = window_hidden || self.page == Page::Shorts;
+        if want_main_video_hidden != self.video_track_hidden {
+            self.video_track_hidden = want_main_video_hidden;
             if let Some(mpv) = &self.mpv {
                 if !self.audio_only_mode {
-                    mpv.set_video_enabled(!want_video_hidden);
+                    mpv.set_video_enabled(!want_main_video_hidden);
                 }
             }
-            if let Some(mpv) = &self.shorts_slot.mpv {
-                mpv.set_video_enabled(!want_video_hidden);
+            for bg in &self.bg_player_tabs {
+                if let Some(mpv) = &bg.mpv {
+                    if !bg.audio_only_mode {
+                        mpv.set_video_enabled(false);
+                    }
+                }
             }
-            if want_video_hidden {
-                crate::mpv::trim_process_memory();
+            if want_main_video_hidden {
+                std::thread::spawn(crate::mpv::trim_process_memory);
+            }
+        }
+        if let Some(mpv) = &self.shorts_slot.mpv {
+            if window_hidden {
+                mpv.set_video_enabled(false);
+            } else if self.page == Page::Shorts {
+                mpv.set_video_enabled(true);
             }
         }
 
@@ -7445,18 +7525,23 @@ impl YtApp {
             }
         }
 
-        if let Some(mut bg) = self.bg_player_tab.take() {
+        let bg_count = self.bg_player_tabs.len();
+        let mut any_bg_playing = false;
+        for idx in 0..bg_count {
+            let mut bg = self.bg_player_tabs.remove(idx);
             if bg.watch.is_some() && bg.mpv.is_some() {
                 self.swap_active_with(&mut bg);
                 self.poll_active_stream_health();
                 self.update_resume_from_active();
-                let bg_playing = !self.playback.paused;
-                self.swap_active_with(&mut bg);
-                if bg_playing {
-                    ctx.request_repaint_after(Duration::from_millis(400));
+                if !self.playback.paused {
+                    any_bg_playing = true;
                 }
+                self.swap_active_with(&mut bg);
             }
-            self.bg_player_tab = Some(bg);
+            self.bg_player_tabs.insert(idx, bg);
+        }
+        if any_bg_playing {
+            ctx.request_repaint_after(Duration::from_millis(400));
         }
 
         if self.watch.is_none() || self.mpv.is_none() {
@@ -7644,11 +7729,11 @@ impl YtApp {
                 .map(|w| w.id.as_str())
                 .filter(|id| !id.starts_with("local:"))
                 .or_else(|| {
-                    self.bg_player_tab
-                        .as_ref()
-                        .and_then(|b| b.watch.as_ref())
+                    self.bg_player_tabs
+                        .iter()
+                        .filter_map(|b| b.watch.as_ref())
                         .map(|w| w.id.as_str())
-                        .filter(|id| !id.starts_with("local:"))
+                        .find(|id| !id.starts_with("local:"))
                 })
                 .or_else(|| {
                     self.home_items
@@ -8028,7 +8113,7 @@ impl eframe::App for YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.destroy_gl(gl);
         }
-        if let Some(bg) = &self.bg_player_tab {
+        for bg in &self.bg_player_tabs {
             if let Some(mpv) = &bg.mpv {
                 mpv.destroy_gl(gl);
             }
@@ -8147,7 +8232,7 @@ impl eframe::App for YtApp {
 
                 if !self.fullscreen
                     && !matches!(self.page, Page::Watch | Page::Shorts)
-                    && (self.watch.is_some() || self.bg_player_tab.is_some())
+                    && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
                 {
                     self.draw_player_tab_bar(ui);
                 }
@@ -8187,8 +8272,7 @@ impl eframe::App for YtApp {
 
         self.end_hover_preview_frame(&ctx);
 
-        let has_video_player = self.watch.is_some()
-            || self.bg_player_tab.as_ref().is_some_and(|b| b.watch.is_some());
+        let has_video_player = self.watch.is_some() || self.has_any_bg_watch();
         if !self.fullscreen
             && has_video_player
             && self.page != Page::Shorts
@@ -8888,6 +8972,86 @@ mod ui_tests {
         assert!((mid - 0.5).abs() < 1e-6);
         assert!(sleep_fade_gain(2.0, 10.0) < mid);
     }
+
+    #[test]
+    fn multi_tab_visual_index_mapping_and_switch_order() {
+        use super::{bg_index_for_visual_tab, plan_tab_switch, visual_tab_for_bg_index};
+        // Tabs visually: [A, B*, C, D] -> active = 1, bg = [A, C, D] (len = 3)
+        let mut active = 1usize;
+        let mut active_val = 'B';
+        let mut bg = vec!['A', 'C', 'D'];
+
+        assert_eq!(bg_index_for_visual_tab(active, 0, bg.len()), Some(0));
+        assert_eq!(bg_index_for_visual_tab(active, 1, bg.len()), None);
+        assert_eq!(bg_index_for_visual_tab(active, 2, bg.len()), Some(1));
+        assert_eq!(bg_index_for_visual_tab(active, 3, bg.len()), Some(2));
+        assert_eq!(visual_tab_for_bg_index(active, 0), 0);
+        assert_eq!(visual_tab_for_bg_index(active, 1), 2);
+        assert_eq!(visual_tab_for_bg_index(active, 2), 3);
+
+        // Switch from 1 (B) -> 3 (D): visual order stays [A, B, C, D*]
+        let (rem, ins) = plan_tab_switch(active, 3, bg.len()).unwrap();
+        let mut slot = bg.remove(rem);
+        std::mem::swap(&mut active_val, &mut slot);
+        bg.insert(ins, slot);
+        active = 3;
+        assert_eq!(active_val, 'D');
+        assert_eq!(bg, vec!['A', 'B', 'C']);
+
+        // Switch from 3 (D) -> 0 (A): visual order stays [A*, B, C, D]
+        let (rem, ins) = plan_tab_switch(active, 0, bg.len()).unwrap();
+        let mut slot = bg.remove(rem);
+        std::mem::swap(&mut active_val, &mut slot);
+        bg.insert(ins, slot);
+        active = 0;
+        assert_eq!(active_val, 'A');
+        assert_eq!(bg, vec!['B', 'C', 'D']);
+        assert_eq!(bg_index_for_visual_tab(active, 0, bg.len()), None);
+    }
+}
+
+pub(super) fn bg_index_for_visual_tab(
+    active_tab: usize,
+    tab_idx: usize,
+    bg_len: usize,
+) -> Option<usize> {
+    if tab_idx == active_tab || tab_idx > bg_len {
+        return None;
+    }
+    Some(if tab_idx < active_tab {
+        tab_idx
+    } else {
+        tab_idx - 1
+    })
+}
+
+pub(super) fn visual_tab_for_bg_index(active_tab: usize, bg_idx: usize) -> usize {
+    if bg_idx < active_tab {
+        bg_idx
+    } else {
+        bg_idx + 1
+    }
+}
+
+pub(super) fn plan_tab_switch(
+    active_tab: usize,
+    target_tab: usize,
+    bg_len: usize,
+) -> Option<(usize, usize)> {
+    if target_tab == active_tab || target_tab > bg_len {
+        return None;
+    }
+    let remove_idx = if target_tab < active_tab {
+        target_tab
+    } else {
+        target_tab - 1
+    };
+    let insert_idx = if active_tab < target_tab {
+        active_tab
+    } else {
+        active_tab - 1
+    };
+    Some((remove_idx, insert_idx))
 }
 
 pub(super) fn sleep_fade_gain(rem_secs: f64, window_secs: f64) -> f64 {

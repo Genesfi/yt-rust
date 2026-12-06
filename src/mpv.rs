@@ -389,6 +389,7 @@ pub struct MpvPlayer {
     amb_enabled: Arc<AtomicBool>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
     audio_only: bool,
+    video_enabled: AtomicBool,
     pub dll_path: PathBuf,
 }
 
@@ -562,10 +563,17 @@ impl MpvPlayer {
                     set_opt("mute", "yes");
                 } else if mode == MpvMode::Short {
                     set_opt("vd-lavc-threads", "2");
-                    set_opt("demuxer-max-bytes", "8MiB");
-                    set_opt("demuxer-max-back-bytes", "1MiB");
-                    set_opt("demuxer-readahead-secs", "16");
+                    set_opt("demuxer-max-bytes", "4MiB");
+                    set_opt("demuxer-max-back-bytes", "512KiB");
+                    set_opt("demuxer-readahead-secs", "10");
+                    set_opt("demuxer-donate-buffer", "no");
                     set_opt("cache-pause-wait", "0.25");
+                    let cache_dir = data_dir.join("playback-cache");
+                    if std::fs::create_dir_all(&cache_dir).is_ok() {
+                        if let Some(cstr) = cache_dir.to_str() {
+                            set_opt("demuxer-cache-dir", cstr);
+                        }
+                    }
                 } else {
                     // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM.
                     set_opt("vd-lavc-threads", "4");
@@ -639,6 +647,7 @@ impl MpvPlayer {
                     amb_enabled,
                     amb_snap,
                     audio_only: true,
+                    video_enabled: AtomicBool::new(false),
                     dll_path,
                 });
             }
@@ -715,6 +724,7 @@ impl MpvPlayer {
                 amb_enabled,
                 amb_snap,
                 audio_only: false,
+                video_enabled: AtomicBool::new(true),
                 dll_path,
             })
         }
@@ -782,6 +792,9 @@ impl MpvPlayer {
 
     pub fn set_video_enabled(&self, enabled: bool) {
         let on = enabled && !self.audio_only;
+        if self.video_enabled.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
         self.set_property_str("vid", if on { "auto" } else { "no" });
     }
 

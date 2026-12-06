@@ -102,25 +102,27 @@ impl YtApp {
                             }
                         }
 
-                        let has_playing = self.watch.is_some()
-                            || self.bg_player_tab.as_ref().is_some_and(|b| b.watch.is_some());
-                        let playing_lbl = if self.bg_player_tab.is_some() {
-                            "Now Playing (2)"
+                        let has_playing = self.watch.is_some() || self.has_any_bg_watch();
+                        let tab_count = self.total_player_tabs();
+                        let playing_lbl = if tab_count > 1 {
+                            format!("Now Playing ({tab_count})")
                         } else {
-                            "Now Playing"
+                            "Now Playing".to_owned()
                         };
                         if has_playing
                             && sidebar_item(
                                 ui,
                                 icon::PLAY,
-                                playing_lbl,
+                                &playing_lbl,
                                 "Playing",
                                 self.page == Page::Watch,
                                 expand_t,
                             )
                         {
-                            if self.watch.is_none() && self.bg_player_tab.is_some() {
-                                self.switch_player_tab();
+                            if self.watch.is_none() {
+                                if let Some(target_tab) = self.first_bg_watch_tab_idx() {
+                                    self.switch_player_tab_to(target_tab);
+                                }
                             }
                             self.page = Page::Watch;
                         }
