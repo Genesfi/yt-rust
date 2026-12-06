@@ -1068,6 +1068,15 @@ impl YtApp {
                     });
                 }
             }
+        } else if !self.watch_loading
+            && self.stream_recovering.is_none()
+            && self.last_error.is_some()
+        {
+            let err_msg = self.last_error.clone().unwrap_or_default();
+            if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
+                self.reload_active_stream();
+            }
+            return open_channel;
         } else if (self.watch_loading || crate::mpv::find_libmpv(&self.backend.data_dir).is_some())
             && self.mpv_error.is_none()
         {
@@ -1087,7 +1096,13 @@ impl YtApp {
             } else {
                 "Loading Shorts..."
             };
-            draw_buffering_overlay(ui, ctx, rect, radius, label);
+            let show_reload = !is_shorts
+                && self
+                    .watch_loading_since
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(6));
+            if draw_buffering_overlay_with_reload(ui, ctx, rect, radius, label, show_reload) {
+                self.reload_active_stream();
+            }
             if is_shorts && radius > 0.5 {
                 ui.painter().rect_stroke(
                     rect,
@@ -1173,7 +1188,9 @@ impl YtApp {
             0.18,
         );
 
-        // Buffering spinner (stop showing once mpv enters idle/aborted state)
+        // Buffering / Stream Error overlays (never show buffering spinner once a terminal stream error is active)
+        let is_recovering = self.stream_recovering.is_some();
+        let has_stream_err = self.last_error.is_some() && !self.watch_loading && !is_recovering;
         let is_initial_wait = self.watch.is_some()
             && !self.audio_only_mode
             && self.playback.video_h == 0
@@ -1184,7 +1201,13 @@ impl YtApp {
                 .shorts_opened_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(550))
             && !self.playback.buffering;
-        if (self.watch_loading || self.playback.buffering || is_initial_wait) && !is_sliding_short
+        if has_stream_err && !is_sliding_short {
+            let err_msg = self.last_error.clone().unwrap_or_default();
+            if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
+                self.reload_active_stream();
+            }
+        } else if (self.watch_loading || is_recovering || self.playback.buffering || is_initial_wait)
+            && !is_sliding_short
         {
             ctx.request_repaint();
             if shorts_grace {
@@ -1192,12 +1215,22 @@ impl YtApp {
             } else {
                 let label = if self.watch_loading {
                     "Resolving stream...".to_owned()
+                } else if is_recovering {
+                    "Reloading stream...".to_owned()
                 } else if self.playback.cache_duration > 0.05 {
                     format!("Buffering · {:.1}s", self.playback.cache_duration)
                 } else {
                     "Buffering...".to_owned()
                 };
-                draw_buffering_overlay(ui, ctx, rect, radius, &label);
+                let show_reload = !is_shorts
+                    && !self.watch_loading
+                    && !is_recovering
+                    && self
+                        .stall_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
+                if draw_buffering_overlay_with_reload(ui, ctx, rect, radius, &label, show_reload) {
+                    self.reload_active_stream();
+                }
             }
         }
 
@@ -3213,35 +3246,6 @@ impl YtApp {
     }
 
     fn draw_stats_for_nerds(&mut self, ui: &mut egui::Ui, video_rect: Rect) {
-        let box_rect = Rect::from_min_size(
-            video_rect.min + vec2(14.0, 14.0),
-            vec2(315.0_f32.min(video_rect.width() - 28.0), 178.0),
-        );
-        ui.painter().rect_filled(
-            box_rect,
-            10.0,
-            Color32::from_rgba_unmultiplied(16, 16, 20, 218),
-        );
-        ui.painter().rect_stroke(
-            box_rect,
-            10.0,
-            Stroke::new(1.0, Color32::from_white_alpha(32)),
-            egui::StrokeKind::Inside,
-        );
-        let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(box_rect.shrink(10.0)));
-        sui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Stats for Nerds")
-                    .font(theme::semibold(12.5))
-                    .color(Color32::WHITE),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button(icon::X.to_string()).clicked() {
-                    self.show_stats_for_nerds = false;
-                }
-            });
-        });
-        sui.add_space(4.0);
         let vid_id = self
             .watch
             .as_ref()
@@ -3277,7 +3281,14 @@ impl YtApp {
         };
         let rows = [
             ("Video ID", vid_id.to_owned()),
-            ("Viewport", format!("{}x{}", video_rect.width().round() as i32, video_rect.height().round() as i32)),
+            (
+                "Viewport",
+                format!(
+                    "{}x{}",
+                    video_rect.width().round() as i32,
+                    video_rect.height().round() as i32
+                ),
+            ),
             ("Stream", res_str),
             ("Codecs", codecs_str),
             ("Hardware Dec", hwdec_str),
@@ -3301,22 +3312,66 @@ impl YtApp {
                 },
             ),
         ];
-        for (k, v) in rows {
-            sui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{k}:"))
-                        .font(theme::semibold(11.0))
-                        .color(theme::TEXT_DIM),
-                );
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(v)
-                            .font(theme::regular(11.0))
+
+        let max_w = 340.0_f32.min((video_rect.width() - 28.0).max(180.0));
+        let max_h = (video_rect.height() - 28.0).max(80.0);
+        let avail_rect = Rect::from_min_size(
+            video_rect.min + vec2(14.0, 14.0),
+            vec2(max_w, max_h),
+        );
+        let mut close_stats = false;
+        let mut container = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(avail_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(16, 16, 20, 224))
+            .stroke(Stroke::new(1.0, Color32::from_white_alpha(34)))
+            .corner_radius(10.0)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(&mut container, |ui| {
+                ui.set_width((max_w - 24.0).max(140.0));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Stats for Nerds")
+                            .font(theme::semibold(12.5))
                             .color(Color32::WHITE),
-                    )
-                    .truncate(),
-                );
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button(icon::X.to_string()).clicked() {
+                            close_stats = true;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                let label_col_w = 90.0_f32.min((max_w - 24.0) * 0.42);
+                for (k, v) in rows {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add_sized(
+                            vec2(label_col_w, 16.0),
+                            egui::Label::new(
+                                RichText::new(format!("{k}:"))
+                                    .font(theme::semibold(11.0))
+                                    .color(theme::TEXT_DIM),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(v)
+                                    .font(theme::regular(11.0))
+                                    .color(Color32::WHITE),
+                            )
+                            .truncate(),
+                        );
+                    });
+                }
             });
+        if close_stats {
+            self.show_stats_for_nerds = false;
         }
     }
 
@@ -3930,6 +3985,10 @@ impl YtApp {
                     }
                     if ui.button("Save Lossless PNG Snapshot").clicked() {
                         app.save_video_snapshot_file();
+                        ui.close();
+                    }
+                    if ui.button("Reload Stream (F5)").clicked() {
+                        app.reload_active_stream();
                         ui.close();
                     }
                     if ui
@@ -6478,17 +6537,73 @@ impl YtApp {
         let hovered = ui.rect_contains_pointer(vrect) || self.player_menu == PlayerMenu::SleepTimer;
         let overlay_alpha = ui.ctx().animate_bool_with_time(
             egui::Id::unique("win_pip_overlay_fade"),
-            hovered || self.seeking_pos.is_some(),
+            hovered || self.seeking_pos.is_some() || self.win_pip_vol_dragging,
             0.14,
         );
 
         let mut exit_pip = false;
         let mut close_video = false;
+        let mut reload_stream = false;
         let mut any_control_hit = false;
+
+        // Buffering / Stream Error indicator inside PiP so failures never look silently black or spin forever
+        let pip_recovering = self.stream_recovering.is_some();
+        let pip_has_err = self.last_error.is_some() && !self.watch_loading && !pip_recovering;
+        let pip_initial_wait = !self.audio_only_mode
+            && self.playback.video_h == 0
+            && !self.playback.paused
+            && !self.playback.idle;
+        if pip_has_err {
+            if draw_stream_error_overlay(ui, vrect, 0.0, "Stream failed") {
+                any_control_hit = true;
+                reload_stream = true;
+            }
+        } else if self.watch_loading || pip_recovering || self.playback.buffering || pip_initial_wait
+        {
+            ctx.request_repaint();
+            let lbl = if self.watch_loading || pip_recovering {
+                "Reloading..."
+            } else {
+                "Buffering..."
+            };
+            let show_reload = !self.watch_loading
+                && !pip_recovering
+                && self
+                    .stall_since
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
+            if draw_buffering_overlay_with_reload(ui, ctx, vrect, 0.0, lbl, show_reload) {
+                any_control_hit = true;
+                reload_stream = true;
+            }
+        }
+
+        // Detect edge/corner resize zones (6px border) so user can resize smoothly from any side/corner
+        let edge_resize_dir = ctx.input(|i| i.pointer.hover_pos()).and_then(|p| {
+            if !vrect.contains(p) {
+                return None;
+            }
+            let edge = 6.0_f32;
+            let left = (p.x - vrect.left()) <= edge;
+            let right = (vrect.right() - p.x) <= edge;
+            let top = (p.y - vrect.top()) <= edge;
+            let bottom = (vrect.bottom() - p.y) <= edge;
+            match (left, right, top, bottom) {
+                (true, _, true, _) => Some(egui::ResizeDirection::NorthWest),
+                (_, true, true, _) => Some(egui::ResizeDirection::NorthEast),
+                (true, _, _, true) => Some(egui::ResizeDirection::SouthWest),
+                (_, true, _, true) => Some(egui::ResizeDirection::SouthEast),
+                (true, _, _, _) => Some(egui::ResizeDirection::West),
+                (_, true, _, _) => Some(egui::ResizeDirection::East),
+                (_, _, true, _) => Some(egui::ResizeDirection::North),
+                (_, _, _, true) => Some(egui::ResizeDirection::South),
+                _ => None,
+            }
+        });
 
         if overlay_alpha > 0.01 {
             let white = Color32::from_white_alpha((245.0 * overlay_alpha).round() as u8);
             let bg_pill = Color32::from_black_alpha((165.0 * overlay_alpha).round() as u8);
+            let compact = vrect.width() < 290.0;
 
             // Top gradient & top-right minimal action pills (Exit PiP / Sleep timer / Close)
             let top_grad = Rect::from_min_max(
@@ -6504,18 +6619,27 @@ impl YtApp {
 
             let top_bar = Rect::from_min_max(
                 pos2(vrect.left() + 8.0, vrect.top() + 8.0),
-                pos2(vrect.right() - 8.0, vrect.top() + 38.0),
+                pos2(vrect.right() - 8.0, vrect.top() + 36.0),
             );
             let mut top_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(top_bar)
                     .layout(Layout::right_to_left(Align::Center)),
             );
-            top_ui.spacing_mut().item_spacing.x = 6.0;
+            top_ui.spacing_mut().item_spacing.x = 5.0;
 
-            let (x_rect, x_resp) = top_ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-            top_ui.painter().circle_filled(x_rect.center(), 13.0, bg_pill);
-            theme::draw_icon_centered(top_ui.painter(), x_rect.center(), icon::X, 13.0, white);
+            let btn_sz = if compact { 24.0 } else { 28.0 };
+            let btn_r = btn_sz * 0.46;
+            let (x_rect, x_resp) =
+                top_ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
+            top_ui.painter().circle_filled(x_rect.center(), btn_r, bg_pill);
+            theme::draw_icon_centered(
+                top_ui.painter(),
+                x_rect.center(),
+                icon::X,
+                if compact { 11.5 } else { 13.0 },
+                white,
+            );
             if x_resp.hovered() {
                 top_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -6525,9 +6649,14 @@ impl YtApp {
             }
 
             let (back_rect, back_resp) =
-                top_ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-            top_ui.painter().circle_filled(back_rect.center(), 13.0, bg_pill);
-            draw_expand_icon(top_ui.painter(), back_rect.center(), 13.5, white);
+                top_ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
+            top_ui.painter().circle_filled(back_rect.center(), btn_r, bg_pill);
+            draw_expand_icon(
+                top_ui.painter(),
+                back_rect.center(),
+                if compact { 12.0 } else { 13.5 },
+                white,
+            );
             if back_resp.hovered() {
                 top_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -6539,39 +6668,55 @@ impl YtApp {
                 exit_pip = true;
             }
 
-            if let Some(rem) = self.sleep_timer_remaining_label() {
-                let txt = format!("Sleep: {rem}");
-                let (srect, sresp) =
-                    top_ui.allocate_exact_size(Vec2::new(88.0, 24.0), Sense::click());
-                top_ui.painter().rect_filled(
-                    srect,
-                    12.0,
-                    Color32::from_rgba_unmultiplied(
-                        24,
-                        28,
-                        36,
-                        (200.0 * overlay_alpha).round() as u8,
-                    ),
-                );
-                top_ui.painter().text(
-                    srect.center(),
-                    Align2::CENTER_CENTER,
-                    txt,
-                    theme::medium(11.0),
-                    theme::YT_BLUE.gamma_multiply(overlay_alpha),
-                );
-                if sresp
-                    .on_hover_text("Click to turn off sleep timer")
-                    .clicked()
-                {
+            if !compact {
+                let (rl_rect, rl_resp) =
+                    top_ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
+                top_ui.painter().circle_filled(rl_rect.center(), btn_r, bg_pill);
+                theme::draw_refresh_icon(top_ui.painter(), rl_rect.center(), 12.5, white);
+                if rl_resp.hovered() {
+                    top_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if rl_resp.on_hover_text("Reload stream (F5)").clicked() {
                     any_control_hit = true;
-                    self.sleep_timer = SleepTimer::Off;
-                    self.toast("Sleep timer turned off");
+                    reload_stream = true;
                 }
             }
 
-            // Bottom gradient & minimal playback bar (seek bar + Play/Pause + Mute + Time + Resize grip)
-            let bot_h = 54.0_f32.min(vrect.height() * 0.45);
+            if !compact {
+                if let Some(rem) = self.sleep_timer_remaining_label() {
+                    let txt = format!("Sleep: {rem}");
+                    let (srect, sresp) =
+                        top_ui.allocate_exact_size(Vec2::new(88.0, 24.0), Sense::click());
+                    top_ui.painter().rect_filled(
+                        srect,
+                        12.0,
+                        Color32::from_rgba_unmultiplied(
+                            24,
+                            28,
+                            36,
+                            (200.0 * overlay_alpha).round() as u8,
+                        ),
+                    );
+                    top_ui.painter().text(
+                        srect.center(),
+                        Align2::CENTER_CENTER,
+                        txt,
+                        theme::medium(11.0),
+                        theme::YT_BLUE.gamma_multiply(overlay_alpha),
+                    );
+                    if sresp
+                        .on_hover_text("Click to turn off sleep timer")
+                        .clicked()
+                    {
+                        any_control_hit = true;
+                        self.sleep_timer = SleepTimer::Off;
+                        self.toast("Sleep timer turned off");
+                    }
+                }
+            }
+
+            // Bottom gradient & playback bar (seek bar + Play/Pause + Mute + Volume slider + Time + Resize grip)
+            let bot_h = 54.0_f32.min(vrect.height() * 0.48);
             let bot_grad = Rect::from_min_max(
                 pos2(vrect.left(), vrect.bottom() - bot_h - 14.0),
                 vrect.right_bottom(),
@@ -6602,7 +6747,10 @@ impl YtApp {
                         pos2(vrect.right() - off - 2.0, vrect.bottom() - 3.0),
                         pos2(vrect.right() - 3.0, vrect.bottom() - off - 2.0),
                     ],
-                    Stroke::new(1.3, Color32::from_white_alpha((150.0 * overlay_alpha).round() as u8)),
+                    Stroke::new(
+                        1.3,
+                        Color32::from_white_alpha((150.0 * overlay_alpha).round() as u8),
+                    ),
                 );
             }
             if grip_resp.drag_started() {
@@ -6615,11 +6763,14 @@ impl YtApp {
             // Seek bar
             if !is_live && dur > 0.5 {
                 let bar_rect = Rect::from_min_max(
-                    pos2(vrect.left() + 10.0, vrect.bottom() - 44.0),
-                    pos2(vrect.right() - 10.0, vrect.bottom() - 30.0),
+                    pos2(vrect.left() + 8.0, vrect.bottom() - 42.0),
+                    pos2(vrect.right() - 8.0, vrect.bottom() - 28.0),
                 );
-                let bar_resp =
-                    ui.interact(bar_rect, egui::Id::unique("win_pip_seek_bar"), Sense::click_and_drag());
+                let bar_resp = ui.interact(
+                    bar_rect,
+                    egui::Id::unique("win_pip_seek_bar"),
+                    Sense::click_and_drag(),
+                );
                 let hot = bar_resp.hovered() || bar_resp.dragged();
                 let track_h = if hot { 4.5 } else { 3.0 };
                 let track = Rect::from_min_max(
@@ -6677,18 +6828,19 @@ impl YtApp {
                 }
             }
 
-            // Minimal bottom controls row
+            // Bottom controls row (Play/Pause + Mute + Volume Slider + Time)
             let ctrl_rect = Rect::from_min_max(
-                pos2(vrect.left() + 8.0, vrect.bottom() - 32.0),
-                pos2(vrect.right() - 22.0, vrect.bottom() - 4.0),
+                pos2(vrect.left() + 6.0, vrect.bottom() - 30.0),
+                pos2(vrect.right() - 20.0, vrect.bottom() - 4.0),
             );
             let mut cui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(ctrl_rect)
                     .layout(Layout::left_to_right(Align::Center)),
             );
-            cui.spacing_mut().item_spacing.x = 4.0;
-            let (prect, presp) = cui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            cui.spacing_mut().item_spacing.x = 3.0;
+            let ctrl_btn = if compact { 23.0 } else { 26.0 };
+            let (prect, presp) = cui.allocate_exact_size(Vec2::splat(ctrl_btn), Sense::click());
             paint_hover_circle(&cui, prect, &presp, overlay_alpha);
             theme::draw_icon_centered(
                 cui.painter(),
@@ -6698,7 +6850,7 @@ impl YtApp {
                 } else {
                     icon::PAUSE
                 },
-                14.0,
+                if compact { 12.5 } else { 14.0 },
                 white,
             );
             if presp.clicked() {
@@ -6706,7 +6858,7 @@ impl YtApp {
                 self.toggle_play_pause();
             }
 
-            let (mrect, mresp) = cui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            let (mrect, mresp) = cui.allocate_exact_size(Vec2::splat(ctrl_btn), Sense::click());
             paint_hover_circle(&cui, mrect, &mresp, overlay_alpha);
             theme::draw_icon_centered(
                 cui.painter(),
@@ -6718,7 +6870,7 @@ impl YtApp {
                 } else {
                     icon::VOLUME_2
                 },
-                14.0,
+                if compact { 12.5 } else { 14.0 },
                 white,
             );
             if mresp.clicked() {
@@ -6729,29 +6881,110 @@ impl YtApp {
                 }
             }
 
+            // Interactive Volume Slider right inside PiP
+            let vol_slider_w = (vrect.width() * 0.21).clamp(46.0, 74.0);
+            let (vs_rect, vs_resp) =
+                cui.allocate_exact_size(Vec2::new(vol_slider_w, 22.0), Sense::click_and_drag());
+            let vs_hot = vs_resp.hovered() || vs_resp.dragged();
+            let track_y = vs_rect.center().y;
+            let track_h = if vs_hot { 3.5 } else { 2.8 };
+            let tr = Rect::from_min_max(
+                pos2(vs_rect.left() + 4.0, track_y - track_h * 0.5),
+                pos2(vs_rect.right() - 4.0, track_y + track_h * 0.5),
+            );
+            cui.painter().rect_filled(
+                tr,
+                1.5,
+                Color32::from_white_alpha((75.0 * overlay_alpha).round() as u8),
+            );
+            let vf = if self.muted {
+                0.0
+            } else {
+                (self.volume / 100.0).clamp(0.0, 1.0) as f32
+            };
+            let vx = tr.left() + tr.width() * vf;
+            cui.painter()
+                .rect_filled(Rect::from_min_max(tr.min, pos2(vx, tr.max.y)), 1.5, white);
+            cui.painter()
+                .circle_filled(pos2(vx, track_y), if vs_hot { 5.0 } else { 4.2 }, white);
+            if vs_hot {
+                cui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if vs_resp.drag_started() || vs_resp.dragged() || vs_resp.clicked() {
+                any_control_hit = true;
+                self.win_pip_vol_dragging = vs_resp.dragged();
+                if let Some(p) = vs_resp.interact_pointer_pos() {
+                    let new_vol =
+                        (((p.x - tr.left()) / tr.width().max(1.0)).clamp(0.0, 1.0) * 100.0) as f64;
+                    self.volume = new_vol;
+                    self.muted = false;
+                    if let Some(m) = &self.mpv {
+                        m.set_mute(false);
+                        m.set_volume(new_vol);
+                    }
+                }
+            } else if vs_resp.drag_stopped() {
+                self.win_pip_vol_dragging = false;
+            }
+            let vol_pct = if self.muted {
+                0
+            } else {
+                self.volume.round() as i32
+            };
+            vs_resp.on_hover_text(format!("Volume: {vol_pct}%"));
+
+            cui.add_space(4.0);
             let time_txt = if is_live {
                 "LIVE".to_owned()
             } else if dur > 0.5 {
-                format!("{} / {}", format_duration(pos), format_duration(dur))
+                if compact {
+                    format_duration(pos)
+                } else {
+                    format!("{} / {}", format_duration(pos), format_duration(dur))
+                }
             } else {
                 String::new()
             };
             if !time_txt.is_empty() {
-                cui.label(
-                    RichText::new(time_txt)
-                        .font(theme::medium(11.5))
-                        .color(if is_live {
-                            theme::YT_RED.gamma_multiply(overlay_alpha)
-                        } else {
-                            white
-                        }),
+                cui.add(
+                    egui::Label::new(
+                        RichText::new(time_txt)
+                            .font(theme::medium(if compact { 10.5 } else { 11.5 }))
+                            .color(if is_live {
+                                theme::YT_RED.gamma_multiply(overlay_alpha)
+                            } else {
+                                white
+                            }),
+                    )
+                    .truncate(),
                 );
             }
+        } else {
+            self.win_pip_vol_dragging = false;
         }
 
-        // Video surface interactions: drag to move window, click to play/pause, double-click to return
+        // Video surface interactions: edge resize, drag to move window, click to play/pause, double-click to return
         if !any_control_hit {
-            if vresp.drag_started() {
+            if let Some(dir) = edge_resize_dir {
+                let cursor = match dir {
+                    egui::ResizeDirection::North | egui::ResizeDirection::South => {
+                        CursorIcon::ResizeVertical
+                    }
+                    egui::ResizeDirection::East | egui::ResizeDirection::West => {
+                        CursorIcon::ResizeHorizontal
+                    }
+                    egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => {
+                        CursorIcon::ResizeNwSe
+                    }
+                    egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => {
+                        CursorIcon::ResizeNeSw
+                    }
+                };
+                ctx.set_cursor_icon(cursor);
+                if vresp.drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+                }
+            } else if vresp.drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             } else if vresp.double_clicked() {
                 exit_pip = true;
@@ -6763,13 +6996,17 @@ impl YtApp {
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 1.0 {
                 self.volume = (self.volume + f64::from(scroll) * 0.12).clamp(0.0, 100.0);
+                self.muted = false;
                 if let Some(m) = &self.mpv {
+                    m.set_mute(false);
                     m.set_volume(self.volume);
                 }
             }
         }
 
-        if close_video {
+        if reload_stream {
+            self.reload_active_stream();
+        } else if close_video {
             self.exit_win_pip(ctx);
             if self.bg_player_tab.is_some() {
                 self.close_player_tab(true);
@@ -6994,20 +7231,34 @@ fn draw_shorts_bottom_shimmer(ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect
     }
 }
 
-fn draw_buffering_overlay(
+fn draw_buffering_overlay_with_reload(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
     rect: Rect,
     radius: f32,
     label: &str,
-) {
+    show_reload: bool,
+) -> bool {
     ui.painter()
         .rect_filled(rect, radius, Color32::from_black_alpha(110));
 
+    let compact = rect.width() < 280.0 || rect.height() < 160.0;
     let c = rect.center();
-    let pill = Rect::from_center_size(c, vec2(190.0, 74.0));
+    let pill_w = if compact {
+        (rect.width() - 28.0).clamp(120.0, 168.0)
+    } else {
+        196.0
+    };
+    let pill_h = if show_reload {
+        if compact { 82.0 } else { 102.0 }
+    } else if compact {
+        56.0
+    } else {
+        74.0
+    };
+    let pill = Rect::from_center_size(c, vec2(pill_w, pill_h));
     ui.painter()
-        .rect_filled(pill, 14.0, Color32::from_black_alpha(205));
+        .rect_filled(pill, 14.0, Color32::from_black_alpha(208));
     ui.painter().rect_stroke(
         pill,
         14.0,
@@ -7016,13 +7267,18 @@ fn draw_buffering_overlay(
     );
 
     let t = ctx.input(|i| i.time) as f32;
-    let spin_center = pos2(c.x, c.y - 11.0);
-    let r = 14.0;
+    let spin_y = if show_reload {
+        pill.top() + if compact { 20.0 } else { 26.0 }
+    } else {
+        c.y - if compact { 9.0 } else { 11.0 }
+    };
+    let spin_center = pos2(c.x, spin_y);
+    let r = if compact { 10.5 } else { 14.0 };
     let start_angle = t * 5.2;
     let sweep = std::f32::consts::PI * 1.35;
 
     ui.painter()
-        .circle_stroke(spin_center, r, Stroke::new(3.0, Color32::from_white_alpha(35)));
+        .circle_stroke(spin_center, r, Stroke::new(2.8, Color32::from_white_alpha(35)));
 
     let steps = 20;
     let pts: Vec<egui::Pos2> = (0..=steps)
@@ -7032,15 +7288,139 @@ fn draw_buffering_overlay(
         })
         .collect();
     ui.painter()
-        .add(egui::Shape::line(pts, Stroke::new(3.0, Color32::WHITE)));
+        .add(egui::Shape::line(pts, Stroke::new(2.8, Color32::WHITE)));
 
+    let label_y = spin_y + r + if compact { 13.0 } else { 15.0 };
     ui.painter().text(
-        pos2(c.x, c.y + 18.0),
+        pos2(c.x, label_y),
         Align2::CENTER_CENTER,
         label,
-        theme::medium(12.5),
+        theme::medium(if compact { 11.0 } else { 12.5 }),
         Color32::from_rgb(230, 230, 230),
     );
+
+    if show_reload {
+        let btn_w = if compact { 82.0 } else { 96.0 };
+        let btn_h = if compact { 22.0 } else { 26.0 };
+        let btn_rect = Rect::from_center_size(
+            pos2(c.x, pill.bottom() - btn_h * 0.5 - 8.0),
+            vec2(btn_w, btn_h),
+        );
+        let resp = ui.interact(
+            btn_rect,
+            egui::Id::unique("buffering_reload_btn"),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let bg = if resp.hovered() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 46)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+        };
+        ui.painter().rect_filled(btn_rect, btn_h * 0.5, bg);
+        ui.painter().rect_stroke(
+            btn_rect,
+            btn_h * 0.5,
+            Stroke::new(1.0, Color32::from_white_alpha(45)),
+            egui::StrokeKind::Inside,
+        );
+        theme::draw_refresh_icon(
+            ui.painter(),
+            pos2(btn_rect.left() + 14.0, btn_rect.center().y),
+            11.0,
+            Color32::WHITE,
+        );
+        ui.painter().text(
+            pos2(btn_rect.left() + 26.0, btn_rect.center().y),
+            Align2::LEFT_CENTER,
+            "Reload",
+            theme::semibold(if compact { 10.5 } else { 11.5 }),
+            Color32::WHITE,
+        );
+        return resp.clicked();
+    }
+    false
+}
+
+fn draw_stream_error_overlay(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    radius: f32,
+    message: &str,
+) -> bool {
+    ui.painter()
+        .rect_filled(rect, radius, Color32::from_black_alpha(165));
+    let compact = rect.width() < 320.0 || rect.height() < 180.0;
+    let card_w = if compact {
+        (rect.width() - 24.0).clamp(140.0, 260.0)
+    } else {
+        (rect.width() - 48.0).clamp(240.0, 390.0)
+    };
+    let card_h = if compact { 82.0 } else { 126.0 };
+    let card_rect = Rect::from_center_size(rect.center(), vec2(card_w, card_h));
+    ui.painter()
+        .rect_filled(card_rect, 12.0, Color32::from_rgba_unmultiplied(22, 18, 20, 236));
+    ui.painter().rect_stroke(
+        card_rect,
+        12.0,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 85, 85, 95)),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut clicked_reload = false;
+    let mut cui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(card_rect.shrink(if compact { 8.0 } else { 14.0 }))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 10.0 };
+    if !compact {
+        cui.label(
+            RichText::new("Playback interrupted")
+                .font(theme::semibold(14.0))
+                .color(Color32::WHITE),
+        );
+    }
+    cui.add(
+        egui::Label::new(
+            RichText::new(message)
+                .font(theme::regular(if compact { 11.0 } else { 12.0 }))
+                .color(Color32::from_rgb(240, 182, 182)),
+        )
+        .truncate(),
+    );
+
+    let btn_w = if compact { 96.0 } else { 132.0 };
+    let btn_h = if compact { 26.0 } else { 32.0 };
+    let (brect, bresp) = cui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+    if bresp.hovered() {
+        cui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if bresp.hovered() {
+        Color32::from_rgb(225, 42, 48)
+    } else {
+        theme::YT_RED
+    };
+    cui.painter().rect_filled(brect, btn_h * 0.5, fill);
+    theme::draw_refresh_icon(
+        cui.painter(),
+        pos2(brect.left() + if compact { 15.0 } else { 18.0 }, brect.center().y),
+        if compact { 11.5 } else { 13.0 },
+        Color32::WHITE,
+    );
+    cui.painter().text(
+        pos2(brect.left() + if compact { 27.0 } else { 32.0 }, brect.center().y),
+        Align2::LEFT_CENTER,
+        if compact { "Reload" } else { "Reload Stream" },
+        theme::semibold(if compact { 11.0 } else { 12.5 }),
+        Color32::WHITE,
+    );
+    if bresp.clicked() {
+        clicked_reload = true;
+    }
+    clicked_reload
 }
 
 fn popover_close_btn(ui: &mut egui::Ui) -> bool {

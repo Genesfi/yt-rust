@@ -96,6 +96,11 @@ pub(super) enum NavEntry {
     Settings,
 }
 
+const MAIN_WIN_MIN_SIZE: egui::Vec2 = egui::vec2(840.0, 540.0);
+const WIN_PIP_DEFAULT_SIZE: egui::Vec2 = egui::vec2(448.0, 252.0);
+const WIN_PIP_MIN_SIZE: egui::Vec2 = egui::vec2(224.0, 126.0);
+const WIN_PIP_MAX_SIZE: egui::Vec2 = egui::vec2(960.0, 540.0);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlayerMenu {
     None,
@@ -177,6 +182,7 @@ pub(super) struct PlayerSlot {
     pub watch: Option<WatchData>,
     pub active_watch_id: Option<String>,
     pub watch_loading: bool,
+    pub watch_loading_since: Option<Instant>,
     pub playback: PlaybackState,
     pub watch_started_at: Option<Instant>,
     pub active_stream_urls: (String, Option<String>),
@@ -184,7 +190,10 @@ pub(super) struct PlayerSlot {
     pub pending_hls_target_height: Option<u32>,
     pub stream_recovery_attempts: u8,
     pub stream_recovering: Option<String>,
+    pub stream_recovering_since: Option<Instant>,
     pub buffering_since: Option<Instant>,
+    pub stall_since: Option<Instant>,
+    pub stall_last_pos: f64,
     pub last_abr_switch_at: Option<Instant>,
     pub stable_playback_since: Option<Instant>,
     pub last_abr_progress_pos: f64,
@@ -256,6 +265,7 @@ impl PlayerSlot {
             watch: None,
             active_watch_id: None,
             watch_loading: false,
+            watch_loading_since: None,
             playback: PlaybackState::default(),
             watch_started_at: None,
             active_stream_urls: (String::new(), None),
@@ -263,7 +273,10 @@ impl PlayerSlot {
             pending_hls_target_height: None,
             stream_recovery_attempts: 0,
             stream_recovering: None,
+            stream_recovering_since: None,
             buffering_since: None,
+            stall_since: None,
+            stall_last_pos: 0.0,
             last_abr_switch_at: None,
             stable_playback_since: None,
             last_abr_progress_pos: 0.0,
@@ -339,6 +352,7 @@ impl PlayerSlot {
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
         self.watch_loading = true;
+        self.watch_loading_since = Some(Instant::now());
         self.start_paused = false;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
@@ -346,7 +360,10 @@ impl PlayerSlot {
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;
         self.stream_recovering = None;
+        self.stream_recovering_since = None;
         self.buffering_since = None;
+        self.stall_since = None;
+        self.stall_last_pos = 0.0;
         self.last_abr_switch_at = None;
         self.stable_playback_since = None;
         self.last_abr_progress_pos = 0.0;
@@ -690,13 +707,17 @@ pub struct YtApp {
     pub(super) active_downloads: Vec<ActiveDownload>,
 
     pub(super) playback: PlaybackState,
+    pub(super) watch_loading_since: Option<Instant>,
     pub(super) watch_started_at: Option<Instant>,
     pub(super) active_stream_urls: (String, Option<String>),
     pub(super) playing_hls_master: bool,
     pub(super) pending_hls_target_height: Option<u32>,
     pub(super) stream_recovery_attempts: u8,
     pub(super) stream_recovering: Option<String>,
+    pub(super) stream_recovering_since: Option<Instant>,
     pub(super) buffering_since: Option<Instant>,
+    pub(super) stall_since: Option<Instant>,
+    pub(super) stall_last_pos: f64,
     pub(super) last_abr_switch_at: Option<Instant>,
     pub(super) stable_playback_since: Option<Instant>,
     pub(super) last_abr_progress_pos: f64,
@@ -736,9 +757,18 @@ pub struct YtApp {
     pub(super) fullscreen: bool,
     pub(super) win_pip_mode: bool,
     pub(super) win_pip_saved_rect: Option<egui::Rect>,
+    pub(super) win_pip_saved_phys_pos: Option<(i32, i32)>,
     pub(super) win_pip_saved_maximized: bool,
     pub(super) win_pip_saved_aot: bool,
     pub(super) win_pip_saved_page: Page,
+    pub(super) win_pip_last_pos: Option<(i32, i32)>,
+    pub(super) win_pip_last_size: Option<[f32; 2]>,
+    pub(super) win_pip_pending_pos: Option<(i32, i32)>,
+    pub(super) win_pip_pending_frames: u8,
+    pub(super) win_pip_entered_at: Option<Instant>,
+    pub(super) win_pip_last_ppp: f32,
+    pub(super) win_pip_monitor_check_at: Option<Instant>,
+    pub(super) win_pip_vol_dragging: bool,
     pub(super) always_on_top: bool,
     pub(super) sleep_timer: SleepTimer,
     pub(super) sleep_fade_enabled: bool,
@@ -902,6 +932,8 @@ impl YtApp {
         let mut saved = Vec::new();
         let mut resume_positions = HashMap::new();
         let mut search_history: Vec<String> = Vec::new();
+        let mut win_pip_last_pos: Option<(i32, i32)> = None;
+        let mut win_pip_last_size: Option<[f32; 2]> = None;
 
         if let Some(storage) = cc.storage {
             if let Some(v) = storage.get_string("volume").and_then(|s| s.parse().ok()) {
@@ -1086,6 +1118,25 @@ impl YtApp {
             if let Some(sh) = storage.get_string("search_history") {
                 if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&sh) {
                     search_history = parsed;
+                }
+            }
+            if let Some(pos_s) = storage.get_string("win_pip_pos") {
+                if let Some((xs, ys)) = pos_s.split_once(',') {
+                    if let (Ok(x), Ok(y)) = (xs.trim().parse::<i32>(), ys.trim().parse::<i32>()) {
+                        win_pip_last_pos = Some((x, y));
+                    }
+                }
+            }
+            if let Some(sz_s) = storage.get_string("win_pip_size") {
+                if let Some((ws, hs)) = sz_s.split_once(',') {
+                    if let (Ok(w), Ok(h)) = (ws.trim().parse::<f32>(), hs.trim().parse::<f32>()) {
+                        if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+                            win_pip_last_size = Some([
+                                w.clamp(WIN_PIP_MIN_SIZE.x, WIN_PIP_MAX_SIZE.x),
+                                h.clamp(WIN_PIP_MIN_SIZE.y, WIN_PIP_MAX_SIZE.y),
+                            ]);
+                        }
+                    }
                 }
             }
         }
@@ -1315,13 +1366,17 @@ impl YtApp {
             dropboard_online: false,
             dropboard_last_check: None,
             playback: PlaybackState::default(),
+            watch_loading_since: None,
             watch_started_at: None,
             active_stream_urls: (String::new(), None),
             playing_hls_master: false,
             pending_hls_target_height: None,
             stream_recovery_attempts: 0,
             stream_recovering: None,
+            stream_recovering_since: None,
             buffering_since: None,
+            stall_since: None,
+            stall_last_pos: 0.0,
             last_abr_switch_at: None,
             stable_playback_since: None,
             last_abr_progress_pos: 0.0,
@@ -1361,9 +1416,18 @@ impl YtApp {
             fullscreen: false,
             win_pip_mode: false,
             win_pip_saved_rect: None,
+            win_pip_saved_phys_pos: None,
             win_pip_saved_maximized: false,
             win_pip_saved_aot: always_on_top,
             win_pip_saved_page: Page::Home,
+            win_pip_last_pos,
+            win_pip_last_size,
+            win_pip_pending_pos: None,
+            win_pip_pending_frames: 0,
+            win_pip_entered_at: None,
+            win_pip_last_ppp: cc.egui_ctx.pixels_per_point(),
+            win_pip_monitor_check_at: None,
+            win_pip_vol_dragging: false,
             always_on_top,
             sleep_timer,
             sleep_fade_enabled,
@@ -1857,6 +1921,7 @@ impl YtApp {
         std::mem::swap(&mut self.watch, &mut slot.watch);
         std::mem::swap(&mut self.active_watch_id, &mut slot.active_watch_id);
         std::mem::swap(&mut self.watch_loading, &mut slot.watch_loading);
+        std::mem::swap(&mut self.watch_loading_since, &mut slot.watch_loading_since);
         std::mem::swap(&mut self.playback, &mut slot.playback);
         std::mem::swap(&mut self.watch_started_at, &mut slot.watch_started_at);
         std::mem::swap(&mut self.active_stream_urls, &mut slot.active_stream_urls);
@@ -1870,7 +1935,13 @@ impl YtApp {
             &mut slot.stream_recovery_attempts,
         );
         std::mem::swap(&mut self.stream_recovering, &mut slot.stream_recovering);
+        std::mem::swap(
+            &mut self.stream_recovering_since,
+            &mut slot.stream_recovering_since,
+        );
         std::mem::swap(&mut self.buffering_since, &mut slot.buffering_since);
+        std::mem::swap(&mut self.stall_since, &mut slot.stall_since);
+        std::mem::swap(&mut self.stall_last_pos, &mut slot.stall_last_pos);
         std::mem::swap(&mut self.last_abr_switch_at, &mut slot.last_abr_switch_at);
         std::mem::swap(&mut self.stable_playback_since, &mut slot.stable_playback_since);
         std::mem::swap(&mut self.last_abr_progress_pos, &mut slot.last_abr_progress_pos);
@@ -2595,6 +2666,7 @@ impl YtApp {
         }
         self.ingest_and_request_avatars(&mut data.related);
         self.watch_loading = false;
+        self.watch_loading_since = None;
         self.selected_audio_idx = 0;
         self.selected_caption_idx = None;
         self.selected_caption_tlang = None;
@@ -2651,6 +2723,8 @@ impl YtApp {
         self.abr_upgrade_attempts = 0;
         self.abr_tried_formats.clear();
         self.buffering_since = None;
+        self.stall_since = None;
+        self.stall_last_pos = 0.0;
         self.last_abr_switch_at = None;
         self.stable_playback_since = None;
         self.last_abr_progress_pos = 0.0;
@@ -2852,6 +2926,7 @@ impl YtApp {
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
         self.watch_loading = false;
+        self.watch_loading_since = None;
         self.watch_started_at = None;
         self.cancel_stream_pair(&self.active_stream_urls);
         self.active_stream_urls = (path_str.clone(), None);
@@ -2859,7 +2934,10 @@ impl YtApp {
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;
         self.stream_recovering = None;
+        self.stream_recovering_since = None;
         self.buffering_since = None;
+        self.stall_since = None;
+        self.stall_last_pos = 0.0;
         self.last_abr_switch_at = None;
         self.stable_playback_since = None;
         self.last_abr_progress_pos = 0.0;
@@ -2971,6 +3049,7 @@ impl YtApp {
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
         self.watch_loading = true;
+        self.watch_loading_since = Some(Instant::now());
         self.start_paused = false;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
@@ -2978,7 +3057,10 @@ impl YtApp {
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;
         self.stream_recovering = None;
+        self.stream_recovering_since = None;
         self.buffering_since = None;
+        self.stall_since = None;
+        self.stall_last_pos = 0.0;
         self.last_abr_switch_at = None;
         self.stable_playback_since = None;
         self.last_abr_progress_pos = 0.0;
@@ -3156,7 +3238,9 @@ impl YtApp {
             self.abr_upgrade_attempts = 0;
             self.abr_tried_formats.clear();
             self.buffering_since = None;
+            self.stall_since = None;
             self.stable_playback_since = None;
+            self.last_error = None;
         }
         let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
         let audio = if fmt.has_audio {
@@ -3253,7 +3337,9 @@ impl YtApp {
             self.abr_upgrade_attempts = 0;
             self.abr_tried_formats.clear();
             self.buffering_since = None;
+            self.stall_since = None;
             self.stable_playback_since = None;
+            self.last_error = None;
         }
         self.ensure_active_mpv(false);
         if let Some(mpv) = &self.mpv {
@@ -4319,6 +4405,7 @@ impl YtApp {
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.stream_recovering = None;
+                        app.stream_recovering_since = None;
                         let mut recovered_is_live = false;
                         if let Some(w) = app.watch.as_mut() {
                             w.video_formats = video_formats;
@@ -4359,14 +4446,24 @@ impl YtApp {
                             app.active_stream_urls = (vid_url, aud_url);
                             app.watch_started_at = Some(Instant::now());
                             app.buffering_since = None;
+                            app.stall_since = None;
+                            app.stall_last_pos = resume_secs.max(0.0);
                             app.stable_playback_since = None;
-                            app.toast("Refreshed expired stream");
+                            app.toast("Stream reloaded");
                         }
                     });
                 }
                 Response::StreamRecoverFailed { video_id, message } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.stream_recovering = None;
+                        app.stream_recovering_since = None;
+                        app.watch_started_at = None;
+                        app.buffering_since = None;
+                        app.stall_since = None;
+                        app.cancel_stream_pair(&app.active_stream_urls);
+                        if let Some(mpv) = &app.mpv {
+                            mpv.stop();
+                        }
                         app.last_error = Some(message);
                     });
                 }
@@ -5058,10 +5155,13 @@ impl YtApp {
                     self.channel_loading = false;
                     self.search_loading = false;
                     self.watch_loading = false;
+                    self.watch_loading_since = None;
                     if let Some(bg) = &mut self.bg_player_tab {
                         bg.watch_loading = false;
+                        bg.watch_loading_since = None;
                     }
                     self.shorts_slot.watch_loading = false;
+                    self.shorts_slot.watch_loading_since = None;
                     self.comments_loading = false;
                     self.post_comments_loading = false;
                     self.active_mix_loading = false;
@@ -5139,6 +5239,7 @@ impl YtApp {
         let mut take_screenshot = false;
         let mut step_short_delta: isize = 0;
         let mut reload_home = false;
+        let mut reload_stream = false;
         let mut exit_pip = false;
         let mut cycle_ab_loop = false;
         let mut set_fullscreen: Option<bool> = None;
@@ -5157,6 +5258,11 @@ impl YtApp {
             }
             if self.page == Page::Home && i.key_pressed(Key::F5) {
                 reload_home = true;
+            }
+            if (self.page == Page::Watch || self.win_pip_mode)
+                && (i.key_pressed(Key::F5) || (i.modifiers.ctrl && i.key_pressed(Key::R)))
+            {
+                reload_stream = true;
             }
             if self.page == Page::Shorts && !self.shorts_grid_view {
                 if i.key_pressed(Key::ArrowUp) {
@@ -5330,6 +5436,9 @@ impl YtApp {
         }
         if reload_home {
             self.reload_home_feed();
+        }
+        if reload_stream {
+            self.reload_active_stream();
         }
         if step_short_delta != 0 {
             self.step_short(step_short_delta);
@@ -5761,6 +5870,23 @@ impl YtApp {
         }
     }
 
+    pub(super) fn effective_pip_bounds(&self, ctx: &egui::Context) -> (egui::Vec2, egui::Vec2) {
+        let monitor_sz = ctx.input(|i| i.viewport().monitor_size);
+        let max_sz = if let Some(ms) = monitor_sz {
+            egui::vec2(
+                WIN_PIP_MAX_SIZE
+                    .x
+                    .min((ms.x * 0.85).max(WIN_PIP_MIN_SIZE.x)),
+                WIN_PIP_MAX_SIZE
+                    .y
+                    .min((ms.y * 0.85).max(WIN_PIP_MIN_SIZE.y)),
+            )
+        } else {
+            WIN_PIP_MAX_SIZE
+        };
+        (WIN_PIP_MIN_SIZE, max_sz)
+    }
+
     pub(super) fn enter_win_pip(&mut self, ctx: &egui::Context) {
         if self.win_pip_mode {
             return;
@@ -5781,7 +5907,10 @@ impl YtApp {
             let vp = i.viewport();
             (vp.outer_rect, vp.maximized.unwrap_or(false), vp.monitor_size)
         });
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let anchor_phys = self.win_shell.as_ref().and_then(|ws| ws.window_rect());
         self.win_pip_saved_rect = outer_rect;
+        self.win_pip_saved_phys_pos = anchor_phys.map(|(l, t, _, _)| (l, t));
         self.win_pip_saved_maximized = maximized;
         self.win_pip_saved_aot = self.always_on_top;
         self.win_pip_saved_page = self.page;
@@ -5796,45 +5925,311 @@ impl YtApp {
         self.watch_scrolled_into_pip = false;
         self.player_menu = PlayerMenu::None;
         self.notifications_open = false;
+        self.win_pip_vol_dragging = false;
 
-        let pip_size = egui::vec2(448.0, 252.0);
-        let target_pos = if let Some(ms) = monitor_size {
-            egui::pos2((ms.x - pip_size.x - 24.0).max(16.0), (ms.y - pip_size.y - 64.0).max(16.0))
+        let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+        let mut pip_size = self
+            .win_pip_last_size
+            .map(|[w, h]| egui::vec2(w, h))
+            .unwrap_or(WIN_PIP_DEFAULT_SIZE);
+        pip_size.x = pip_size.x.clamp(min_sz.x, max_sz.x);
+        pip_size.y = pip_size.y.clamp(min_sz.y, max_sz.y);
+
+        let monitors = self
+            .win_shell
+            .as_ref()
+            .map(|ws| ws.monitor_work_areas())
+            .unwrap_or_default();
+        let target_pos = if !monitors.is_empty() {
+            let size_px = (
+                (pip_size.x * ppp).round().max(1.0) as i32,
+                (pip_size.y * ppp).round().max(1.0) as i32,
+            );
+            if let Some((px, py)) = crate::win_shell::resolve_safe_window_pos(
+                self.win_pip_last_pos,
+                size_px,
+                anchor_phys,
+                &monitors,
+            ) {
+                self.win_pip_last_pos = Some((px, py));
+                self.win_pip_pending_pos = Some((px, py));
+                self.win_pip_pending_frames = if maximized { 3 } else { 2 };
+                egui::pos2(px as f32 / ppp, py as f32 / ppp)
+            } else {
+                egui::pos2(80.0, 80.0)
+            }
+        } else if let Some((lx, ly)) = self.win_pip_last_pos {
+            let mut p = egui::pos2(lx as f32, ly as f32);
+            if let Some(ms) = monitor_size {
+                if p.x + pip_size.x * 0.5 < 0.0
+                    || p.x + pip_size.x * 0.5 > ms.x
+                    || p.y + pip_size.y * 0.5 < 0.0
+                    || p.y + pip_size.y * 0.5 > ms.y
+                {
+                    p.x = p.x.clamp(16.0, (ms.x - pip_size.x - 16.0).max(16.0));
+                    p.y = p.y.clamp(16.0, (ms.y - pip_size.y - 48.0).max(16.0));
+                }
+            }
+            p
+        } else if let Some(ms) = monitor_size {
+            egui::pos2(
+                (ms.x - pip_size.x - 24.0).max(16.0),
+                (ms.y - pip_size.y - 64.0).max(16.0),
+            )
         } else if let Some(r) = outer_rect {
-            egui::pos2((r.right() - pip_size.x - 16.0).max(16.0), (r.bottom() - pip_size.y - 16.0).max(16.0))
+            egui::pos2(
+                (r.right() - pip_size.x - 16.0).max(16.0),
+                (r.bottom() - pip_size.y - 16.0).max(16.0),
+            )
         } else {
             egui::pos2(80.0, 80.0)
         };
+
+        self.win_pip_entered_at = Some(Instant::now());
+        self.win_pip_last_ppp = ppp;
+        self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(700));
+
         if maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+        ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(pip_size));
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(target_pos));
     }
 
+    fn snapshot_win_pip_geometry(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        let settled = self
+            .win_pip_entered_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(350));
+        if !settled || self.win_pip_pending_frames > 0 {
+            return;
+        }
+        let (inner_rect, outer_rect, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.inner_rect, vp.outer_rect, vp.minimized == Some(true))
+        });
+        if minimized {
+            return;
+        }
+        let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+        if let Some(ir) = inner_rect {
+            let sz = ir.size();
+            if sz.x >= min_sz.x - 12.0
+                && sz.y >= min_sz.y - 12.0
+                && sz.x <= max_sz.x + 12.0
+                && sz.y <= max_sz.y + 12.0
+            {
+                self.win_pip_last_size = Some([
+                    sz.x.clamp(WIN_PIP_MIN_SIZE.x, WIN_PIP_MAX_SIZE.x),
+                    sz.y.clamp(WIN_PIP_MIN_SIZE.y, WIN_PIP_MAX_SIZE.y),
+                ]);
+            }
+        }
+        if let Some(ws) = &self.win_shell {
+            if let Some(rect) = ws.window_rect() {
+                let monitors = ws.monitor_work_areas();
+                // Only record live position while it sits on a connected monitor.
+                if monitors.is_empty()
+                    || crate::win_shell::rescue_offscreen_window_pos(rect, &monitors).is_none()
+                {
+                    self.win_pip_last_pos = Some((rect.0, rect.1));
+                }
+            }
+        } else if let Some(or) = outer_rect {
+            self.win_pip_last_pos = Some((or.min.x.round() as i32, or.min.y.round() as i32));
+        }
+    }
+
+    pub(super) fn ensure_pip_on_visible_monitor(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        let Some(ws) = &self.win_shell else {
+            return;
+        };
+        let Some(rect) = ws.window_rect() else {
+            return;
+        };
+        let monitors = ws.monitor_work_areas();
+        if let Some((safe_x, safe_y)) =
+            crate::win_shell::rescue_offscreen_window_pos(rect, &monitors)
+        {
+            ws.set_window_pos(safe_x, safe_y);
+            self.win_pip_last_pos = Some((safe_x, safe_y));
+            let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
+            if let Some([w, h]) = self.win_pip_last_size {
+                let cw = w.clamp(min_sz.x, max_sz.x);
+                let ch = h.clamp(min_sz.y, max_sz.y);
+                if (cw - w).abs() > 1.0 || (ch - h).abs() > 1.0 {
+                    self.win_pip_last_size = Some([cw, ch]);
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(cw, ch)));
+                }
+            }
+            self.toast("Display changed — moved PiP to active screen");
+        }
+    }
+
+    pub(super) fn sync_win_pip_window(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        if self.win_pip_pending_frames > 0 {
+            self.win_pip_pending_frames -= 1;
+            ctx.request_repaint();
+            if self.win_pip_pending_frames == 0 {
+                if let Some((px, py)) = self.win_pip_pending_pos.take() {
+                    if let Some(ws) = &self.win_shell {
+                        ws.set_window_pos(px, py);
+                    }
+                    self.ensure_pip_on_visible_monitor(ctx);
+                }
+            }
+            return;
+        }
+
+        let ppp = ctx.pixels_per_point().max(0.5);
+        if (ppp - self.win_pip_last_ppp).abs() > 0.01 {
+            self.win_pip_last_ppp = ppp;
+            let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
+        }
+
+        let pointer_down = ctx.input(|i| i.pointer.primary_down());
+        if !pointer_down {
+            self.snapshot_win_pip_geometry(ctx);
+            let due = self
+                .win_pip_monitor_check_at
+                .is_none_or(|t| Instant::now() >= t);
+            if due {
+                self.ensure_pip_on_visible_monitor(ctx);
+                self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(1200));
+            }
+        }
+    }
+
     pub(super) fn exit_win_pip(&mut self, ctx: &egui::Context) {
         if !self.win_pip_mode {
             return;
         }
+        self.snapshot_win_pip_geometry(ctx);
         self.win_pip_mode = false;
+        self.win_pip_pending_pos = None;
+        self.win_pip_pending_frames = 0;
+        self.win_pip_entered_at = None;
+        self.win_pip_monitor_check_at = None;
+        self.win_pip_vol_dragging = false;
         self.always_on_top = self.win_pip_saved_aot;
         self.player_menu = PlayerMenu::None;
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MAIN_WIN_MIN_SIZE));
+        ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY));
         ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.always_on_top {
             egui::WindowLevel::AlwaysOnTop
         } else {
             egui::WindowLevel::Normal
         }));
+        let saved_phys_pos = self.win_pip_saved_phys_pos.take();
         if let Some(r) = self.win_pip_saved_rect.take() {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(r.size()));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(r.min));
+            let sz = egui::vec2(
+                r.width().max(MAIN_WIN_MIN_SIZE.x),
+                r.height().max(MAIN_WIN_MIN_SIZE.y),
+            );
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(sz));
+            let mut target_pos = r.min;
+            if let Some(ws) = &self.win_shell {
+                let monitors = ws.monitor_work_areas();
+                if let Some((px, py)) = saved_phys_pos {
+                    let ppp = ctx.pixels_per_point().max(0.5);
+                    let w_px = (sz.x * ppp).round() as i32;
+                    let h_px = (sz.y * ppp).round() as i32;
+                    if let Some((sx, sy)) = crate::win_shell::resolve_safe_window_pos(
+                        Some((px, py)),
+                        (w_px, h_px),
+                        None,
+                        &monitors,
+                    ) {
+                        target_pos = egui::pos2(sx as f32 / ppp, sy as f32 / ppp);
+                    }
+                }
+            }
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(target_pos));
         } else {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
         }
         if self.win_pip_saved_maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+    }
+
+    pub(super) fn reload_active_stream(&mut self) {
+        self.last_error = None;
+        self.stream_recovery_attempts = 0;
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.stable_playback_since = None;
+        self.abr_tried_formats.clear();
+        self.abr_downgraded = false;
+
+        if let Some(w) = self.watch.clone() {
+            if w.id.starts_with("local:") {
+                let path = self.active_stream_urls.0.clone();
+                let pos = self.playback.time_pos.max(0.0);
+                if let Some(mpv) = &self.mpv {
+                    mpv.load_stream(&path, None, Some(pos));
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    self.apply_active_subtitles();
+                }
+                self.watch_started_at = Some(Instant::now());
+                self.toast("Reloaded local media");
+                return;
+            }
+            let resume_secs = if w.is_live {
+                0.0
+            } else {
+                self.seeking_pos
+                    .unwrap_or(self.playback.time_pos)
+                    .max(self.resume_positions.get(&w.id).copied().unwrap_or(0.0))
+                    .max(0.0)
+            };
+            let preferred_height = self
+                .selected_format_idx
+                .and_then(|i| w.video_formats.get(i))
+                .map(|f| f.height);
+            let preferred_audio_id = w
+                .audio_tracks
+                .get(self.selected_audio_idx)
+                .map(|t| t.id.clone());
+
+            self.cancel_stream_pair(&self.active_stream_urls);
+            if let Some(mpv) = &self.mpv {
+                mpv.stop();
+            }
+            self.stream_recovering = Some(w.id.clone());
+            self.stream_recovering_since = Some(Instant::now());
+            self.watch_started_at = None;
+            let _ = self.backend.tx.send(Request::RecoverStream {
+                video_id: w.id,
+                quality: self.preferred_quality,
+                preferred_height,
+                preferred_audio_id,
+                resume_secs,
+            });
+            self.toast("Reloading stream...");
+        } else if let Some(vid_id) = self.active_watch_id.clone() {
+            if !vid_id.starts_with("local:") {
+                self.open_video_id(&vid_id);
+                self.toast("Reloading video...");
+            }
         }
     }
 
@@ -6028,6 +6423,15 @@ impl YtApp {
                     self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(120));
                     self.audio_spectrum.notify_device_changed();
                 }
+                ShellEvent::DisplayChanged => {
+                    if self.win_pip_mode {
+                        self.ensure_pip_on_visible_monitor(ctx);
+                        // Also schedule a follow-up check after Windows finishes settling display topology.
+                        self.win_pip_monitor_check_at =
+                            Some(Instant::now() + Duration::from_millis(450));
+                        ctx.request_repaint_after(Duration::from_millis(450));
+                    }
+                }
                 ShellEvent::Quit => {
                     self.quitting_from_tray = true;
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -6131,7 +6535,77 @@ impl YtApp {
         }
     }
 
+    fn trigger_stream_recovery(&mut self, toast_msg: &str) -> bool {
+        let Some(w) = &self.watch else {
+            return false;
+        };
+        if self.stream_recovery_attempts >= 2 {
+            return false;
+        }
+        self.stream_recovery_attempts += 1;
+        self.stream_recovering = Some(w.id.clone());
+        self.stream_recovering_since = Some(Instant::now());
+        self.watch_started_at = None;
+        self.buffering_since = None;
+        self.stall_since = None;
+        let preferred_height = self
+            .selected_format_idx
+            .and_then(|i| w.video_formats.get(i))
+            .map(|f| f.height);
+        let preferred_audio_id = w
+            .audio_tracks
+            .get(self.selected_audio_idx)
+            .map(|t| t.id.clone());
+        let resume_secs = if w.is_live {
+            0.0
+        } else {
+            self.playback.time_pos.max(0.0)
+        };
+        let _ = self.backend.tx.send(Request::RecoverStream {
+            video_id: w.id.clone(),
+            quality: self.preferred_quality,
+            preferred_height,
+            preferred_audio_id,
+            resume_secs,
+        });
+        self.toast(toast_msg);
+        true
+    }
+
+    fn fail_active_stream(&mut self, msg: &str) {
+        self.watch_started_at = None;
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.stream_recovering = None;
+        self.stream_recovering_since = None;
+        self.cancel_stream_pair(&self.active_stream_urls);
+        if let Some(mpv) = &self.mpv {
+            mpv.stop();
+        }
+        self.last_error = Some(msg.to_owned());
+    }
+
     fn poll_active_stream_health(&mut self) {
+        // Hard timeout for hung initial watch load or stream recovery so spinners never loop forever.
+        if self.watch_loading
+            && self
+                .watch_loading_since
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+        {
+            self.watch_loading = false;
+            self.watch_loading_since = None;
+            self.fail_active_stream("Loading video timed out. Click Reload to try again.");
+            return;
+        }
+        if self.stream_recovering.is_some()
+            && self
+                .stream_recovering_since
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(24))
+        {
+            self.fail_active_stream("Reloading stream timed out. Click Reload to try again.");
+            return;
+        }
+
         if self.watch.is_none() || self.mpv.is_none() {
             return;
         }
@@ -6178,13 +6652,21 @@ impl YtApp {
                 .1
                 .as_deref()
                 .is_some_and(|u| self.backend.is_proxy_failed(u));
-        let start_stalled = self.playback.idle
+        let start_stalled = (self.playback.idle
             && !self.playback.eof
             && self.playback.duration <= 0.0
             && self.playback.video_h == 0
             && self
                 .watch_started_at
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(6));
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(6)))
+            || (!self.playback.paused
+                && !self.playback.eof
+                && self.playback.time_pos <= 0.1
+                && ((self.audio_only_mode && self.playback.duration <= 0.0)
+                    || (!self.audio_only_mode && self.playback.video_h == 0))
+                && self
+                    .watch_started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(12)));
         let mid_eof_drop = !is_live
             && self.playback.eof
             && !was_eof
@@ -6199,36 +6681,75 @@ impl YtApp {
             && self.last_error.is_none()
             && (proxy_failed || start_stalled || mid_eof_drop)
         {
-            if self.stream_recovery_attempts < 2 {
-                if let Some(w) = &self.watch {
-                    self.stream_recovery_attempts += 1;
-                    self.stream_recovering = Some(w.id.clone());
-                    self.watch_started_at = None;
-                    let preferred_height = self
-                        .selected_format_idx
-                        .and_then(|i| w.video_formats.get(i))
-                        .map(|f| f.height);
-                    let preferred_audio_id = w
-                        .audio_tracks
-                        .get(self.selected_audio_idx)
-                        .map(|t| t.id.clone());
-                    let _ = self.backend.tx.send(Request::RecoverStream {
-                        video_id: w.id.clone(),
-                        quality: self.preferred_quality,
-                        preferred_height,
-                        preferred_audio_id,
-                        resume_secs: self.playback.time_pos.max(0.0),
-                    });
-                    self.toast("Stream expired — refreshing...");
-                }
-            } else if start_stalled || proxy_403 || mid_eof_drop {
-                self.watch_started_at = None;
-                self.last_error = Some(
-                    "Stream stopped (HTTP 403 or network error). Try switching quality or reopening."
-                        .to_owned(),
+            if !self.trigger_stream_recovery("Stream interrupted — refreshing...") {
+                self.fail_active_stream(
+                    "Stream stopped (HTTP 403 or network error). Click Reload or switch quality.",
                 );
             }
             return;
+        }
+
+        // Prevent infinite buffering: track continuous stalls for both VOD and Live streams.
+        if !self.watch_loading
+            && is_remote_watch
+            && self.stream_recovering.is_none()
+            && self.last_error.is_none()
+            && self.seeking_pos.is_none()
+            && !self.playback.paused
+            && !self.playback.eof
+            && !self.playback.idle
+        {
+            let stalled_now = self.playback.buffering
+                || (!self.audio_only_mode && self.playback.video_h == 0);
+            if stalled_now {
+                if (self.playback.time_pos - self.stall_last_pos).abs() > 0.25 {
+                    self.stall_last_pos = self.playback.time_pos;
+                    self.stall_since = Some(Instant::now());
+                } else {
+                    let stalled_for = self
+                        .stall_since
+                        .get_or_insert_with(Instant::now)
+                        .elapsed();
+                    let abr_exhausted = !is_live
+                        && self.watch.as_ref().is_some_and(|w| {
+                            pick_abr_fallback_action(
+                                &w.video_formats,
+                                self.selected_format_idx,
+                                &self.abr_tried_formats,
+                                w.hls_url.is_some(),
+                                self.playing_hls_master,
+                            )
+                            .is_none()
+                        });
+                    let hard_limit = if abr_exhausted {
+                        Duration::from_secs(9)
+                    } else {
+                        Duration::from_secs(14)
+                    };
+                    if stalled_for >= hard_limit {
+                        if !self.trigger_stream_recovery("Buffering stalled — refreshing stream...")
+                        {
+                            self.fail_active_stream(
+                                "Playback stalled while buffering. Click Reload or switch quality.",
+                            );
+                        }
+                        return;
+                    }
+                }
+            } else {
+                self.stall_since = None;
+                self.stall_last_pos = self.playback.time_pos;
+                // After steady playback resumes, restore auto-recovery budget for long videos.
+                if self.stream_recovery_attempts > 0
+                    && self
+                        .stable_playback_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(8))
+                {
+                    self.stream_recovery_attempts = 0;
+                }
+            }
+        } else {
+            self.stall_since = None;
         }
 
         self.poll_adaptive_quality(is_remote_watch, is_live);
@@ -7115,6 +7636,12 @@ impl eframe::App for YtApp {
             "sleep_fade_enabled",
             if self.sleep_fade_enabled { "1" } else { "0" }.into(),
         );
+        if let Some((px, py)) = self.win_pip_last_pos {
+            storage.set_string("win_pip_pos", format!("{px},{py}"));
+        }
+        if let Some([pw, ph]) = self.win_pip_last_size {
+            storage.set_string("win_pip_size", format!("{pw:.1},{ph:.1}"));
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
@@ -7153,6 +7680,7 @@ impl eframe::App for YtApp {
 
         if self.win_pip_mode {
             theme::set_backdrop_flags(false, false);
+            self.sync_win_pip_window(&ctx);
             if self.watch.is_none() {
                 self.exit_win_pip(&ctx);
             } else {
@@ -7204,6 +7732,8 @@ impl eframe::App for YtApp {
             )
             .show(ui, |ui| {
                 if let Some(err) = self.last_error.clone() {
+                    let can_reload_stream =
+                        self.watch.is_some() || self.active_watch_id.is_some();
                     Frame::new()
                         .fill(Color32::from_rgb(56, 20, 22))
                         .corner_radius(10)
@@ -7214,6 +7744,23 @@ impl eframe::App for YtApp {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui.small_button("Dismiss").clicked() {
                                         self.last_error = None;
+                                    }
+                                    if can_reload_stream {
+                                        ui.add_space(6.0);
+                                        let rbtn = egui::Button::new(
+                                            egui::RichText::new("Reload")
+                                                .font(theme::semibold(12.0))
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(Color32::from_rgb(175, 42, 48))
+                                        .corner_radius(6);
+                                        if ui
+                                            .add(rbtn)
+                                            .on_hover_text("Reload stream (F5)")
+                                            .clicked()
+                                        {
+                                            self.reload_active_stream();
+                                        }
                                     }
                                 });
                             });

@@ -11,7 +11,153 @@ pub enum ShellEvent {
     Next,
     ToggleAlwaysOnTop,
     AudioOutputChanged,
+    DisplayChanged,
     Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorWorkArea {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub is_primary: bool,
+}
+
+impl MonitorWorkArea {
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
+
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
+    }
+
+    pub fn contains_point(self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    pub fn intersection_area(self, x: i32, y: i32, w: i32, h: i32) -> i64 {
+        let rx0 = x.max(self.left);
+        let ry0 = y.max(self.top);
+        let rx1 = (x + w.max(0)).min(self.right);
+        let ry1 = (y + h.max(0)).min(self.bottom);
+        let iw = (rx1 - rx0).max(0) as i64;
+        let ih = (ry1 - ry0).max(0) as i64;
+        iw * ih
+    }
+
+    pub fn clamp_pos(self, x: i32, y: i32, w: i32, h: i32, margin: i32) -> (i32, i32) {
+        let m_x = if self.width() >= w + margin * 2 {
+            margin
+        } else {
+            0
+        };
+        let m_y = if self.height() >= h + margin * 2 {
+            margin
+        } else {
+            0
+        };
+        let min_x = self.left + m_x;
+        let max_x = (self.right - w - m_x).max(min_x);
+        let min_y = self.top + m_y;
+        let max_y = (self.bottom - h - m_y).max(min_y);
+        (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+    }
+}
+
+/// Resolves a safe `(x, y)` position for a floating PiP window of size `(w, h)` across active monitors.
+/// - Preserves `saved_pos` on its monitor when that monitor is still active.
+/// - Relocates smoothly onto the primary monitor when the previous monitor was disconnected.
+/// - Defaults to bottom-right of the anchor window's monitor (or primary) on first use.
+pub fn resolve_safe_window_pos(
+    saved_pos: Option<(i32, i32)>,
+    size: (i32, i32),
+    anchor_rect: Option<(i32, i32, i32, i32)>,
+    monitors: &[MonitorWorkArea],
+) -> Option<(i32, i32)> {
+    let w = size.0.max(1);
+    let h = size.1.max(1);
+    if monitors.is_empty() {
+        return saved_pos;
+    }
+    let primary = monitors
+        .iter()
+        .copied()
+        .find(|m| m.is_primary)
+        .unwrap_or(monitors[0]);
+
+    if let Some((sx, sy)) = saved_pos {
+        let cx = sx + w / 2;
+        let cy = sy + h / 2;
+        let total_area = (w as i64) * (h as i64);
+        let matched = monitors
+            .iter()
+            .copied()
+            .find(|m| m.contains_point(cx, cy))
+            .or_else(|| {
+                monitors
+                    .iter()
+                    .copied()
+                    .map(|m| (m, m.intersection_area(sx, sy, w, h)))
+                    .filter(|(_, area)| *area * 100 >= total_area * 40)
+                    .max_by_key(|(_, area)| *area)
+                    .map(|(m, _)| m)
+            });
+        return if let Some(mon) = matched {
+            Some(mon.clamp_pos(sx, sy, w, h, 0))
+        } else {
+            // Previous monitor is gone (e.g. secondary display unplugged): relocate onto primary safely.
+            Some(primary.clamp_pos(sx, sy, w, h, 16))
+        };
+    }
+
+    let target_mon = anchor_rect
+        .and_then(|(l, t, r, b)| {
+            let cx = l + (r - l) / 2;
+            let cy = t + (b - t) / 2;
+            monitors.iter().copied().find(|m| m.contains_point(cx, cy))
+        })
+        .unwrap_or(primary);
+
+    let x = target_mon.right - w - 24;
+    let y = target_mon.bottom - h - 24;
+    Some(target_mon.clamp_pos(x, y, w, h, 12))
+}
+
+/// If a live window rect `(left, top, right, bottom)` is no longer sufficiently visible on any active
+/// monitor work area (for example after unplugging monitor 2), returns a safe `(x, y)` on the primary monitor.
+pub fn rescue_offscreen_window_pos(
+    rect: (i32, i32, i32, i32),
+    monitors: &[MonitorWorkArea],
+) -> Option<(i32, i32)> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let (l, t, r, b) = rect;
+    let w = (r - l).max(1);
+    let h = (b - t).max(1);
+    let total_area = (w as i64) * (h as i64);
+    let cx = l + w / 2;
+    let cy = t + h / 2;
+
+    let best_area = monitors
+        .iter()
+        .map(|m| m.intersection_area(l, t, w, h))
+        .max()
+        .unwrap_or(0);
+    let center_on_any = monitors.iter().any(|m| m.contains_point(cx, cy));
+
+    if best_area * 100 >= total_area * 50 || (center_on_any && best_area * 100 >= total_area * 35) {
+        return None;
+    }
+
+    let primary = monitors
+        .iter()
+        .copied()
+        .find(|m| m.is_primary)
+        .unwrap_or(monitors[0]);
+    Some(primary.clamp_pos(l, t, w, h, 16))
 }
 
 #[cfg(windows)]
@@ -36,7 +182,12 @@ mod imp {
     const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
     const WM_GETICON: u32 = 0x007F;
+    const WM_DISPLAYCHANGE: u32 = 0x007E;
     const WM_COMMAND: u32 = 0x0111;
+    const MONITORINFOF_PRIMARY: u32 = 0x0000_0001;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
@@ -146,6 +297,23 @@ mod imp {
     struct Point {
         x: i32,
         y: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: WinRect,
+        rc_work: WinRect,
+        dw_flags: u32,
     }
 
     #[repr(C)]
@@ -297,6 +465,64 @@ mod imp {
             wp: usize,
             lp: isize,
         ) -> isize;
+        fn EnumDisplayMonitors(
+            hdc: *mut c_void,
+            lprc_clip: *const WinRect,
+            lpfn_enum: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut WinRect, isize) -> i32,
+            dw_data: isize,
+        ) -> i32;
+        fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
+        fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut WinRect) -> i32;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn enum_monitors_proc(
+        hmonitor: *mut c_void,
+        _hdc: *mut c_void,
+        _lprc: *mut WinRect,
+        dw_data: isize,
+    ) -> i32 {
+        if dw_data == 0 {
+            return 0;
+        }
+        let mut mi = MonitorInfo {
+            cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+            rc_monitor: WinRect::default(),
+            rc_work: WinRect::default(),
+            dw_flags: 0,
+        };
+        if unsafe { GetMonitorInfoW(hmonitor, &mut mi) } != 0 {
+            let out = unsafe { &mut *(dw_data as *mut Vec<super::MonitorWorkArea>) };
+            out.push(super::MonitorWorkArea {
+                left: mi.rc_work.left,
+                top: mi.rc_work.top,
+                right: mi.rc_work.right,
+                bottom: mi.rc_work.bottom,
+                is_primary: (mi.dw_flags & MONITORINFOF_PRIMARY) != 0,
+            });
+        }
+        1
+    }
+
+    pub fn enumerate_monitor_work_areas() -> Vec<super::MonitorWorkArea> {
+        let mut out: Vec<super::MonitorWorkArea> = Vec::new();
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                enum_monitors_proc,
+                (&mut out as *mut Vec<super::MonitorWorkArea>) as isize,
+            );
+        }
+        out
     }
 
     #[link(name = "kernel32")]
@@ -830,6 +1056,9 @@ mod imp {
             if msg == st.taskbar_created_msg && st.taskbar_created_msg != 0 {
                 st.buttons_need_init.store(true, Ordering::Relaxed);
                 (st.wake)();
+            } else if msg == WM_DISPLAYCHANGE {
+                let _ = st.tx.send(ShellEvent::DisplayChanged);
+                (st.wake)();
             } else if msg == WM_COMMAND {
                 let code = ((wp >> 16) & 0xFFFF) as u16;
                 let id = (wp & 0xFFFF) as u32;
@@ -1275,6 +1504,33 @@ mod imp {
             }
         }
 
+        pub fn window_rect(&self) -> Option<(i32, i32, i32, i32)> {
+            let mut r = WinRect::default();
+            if unsafe { GetWindowRect(self.app_hwnd, &mut r) } != 0 {
+                Some((r.left, r.top, r.right, r.bottom))
+            } else {
+                None
+            }
+        }
+
+        pub fn set_window_pos(&self, x: i32, y: i32) {
+            unsafe {
+                SetWindowPos(
+                    self.app_hwnd,
+                    std::ptr::null_mut(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+
+        pub fn monitor_work_areas(&self) -> Vec<super::MonitorWorkArea> {
+            enumerate_monitor_work_areas()
+        }
+
         pub fn sync_window_material(
             &mut self,
             material: crate::model::WindowMaterial,
@@ -1399,12 +1655,26 @@ mod imp {
 
         pub fn restore_main_window(&self) {}
 
+        pub fn window_rect(&self) -> Option<(i32, i32, i32, i32)> {
+            None
+        }
+
+        pub fn set_window_pos(&self, _x: i32, _y: i32) {}
+
+        pub fn monitor_work_areas(&self) -> Vec<super::MonitorWorkArea> {
+            Vec::new()
+        }
+
         pub fn sync_window_material(
             &mut self,
             _material: crate::model::WindowMaterial,
             _pip_mode: bool,
         ) {
         }
+    }
+
+    pub fn enumerate_monitor_work_areas() -> Vec<super::MonitorWorkArea> {
+        Vec::new()
     }
 
     pub fn windows_backdrop_supported() -> bool {
@@ -1419,3 +1689,83 @@ mod imp {
 pub use imp::WinShell;
 pub use imp::copy_png_to_clipboard;
 pub use imp::windows_backdrop_supported;
+
+#[cfg(test)]
+mod tests {
+    use super::{MonitorWorkArea, rescue_offscreen_window_pos, resolve_safe_window_pos};
+
+    fn dual_monitors() -> Vec<MonitorWorkArea> {
+        vec![
+            MonitorWorkArea {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+                is_primary: true,
+            },
+            MonitorWorkArea {
+                left: 1920,
+                top: 0,
+                right: 3840,
+                bottom: 1040,
+                is_primary: false,
+            },
+        ]
+    }
+
+    fn single_monitor() -> Vec<MonitorWorkArea> {
+        vec![MonitorWorkArea {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+            is_primary: true,
+        }]
+    }
+
+    #[test]
+    fn preserves_pip_position_on_secondary_monitor_when_connected() {
+        let mons = dual_monitors();
+        let pos = resolve_safe_window_pos(Some((3300, 720)), (448, 252), None, &mons);
+        assert_eq!(pos, Some((3300, 720)));
+    }
+
+    #[test]
+    fn relocates_pip_to_primary_when_secondary_monitor_unplugged() {
+        let mons = single_monitor();
+        // Previously on right-hand monitor 2
+        let pos = resolve_safe_window_pos(Some((3300, 720)), (448, 252), None, &mons).unwrap();
+        assert!(pos.0 >= 0 && pos.0 + 448 <= 1920);
+        assert!(pos.1 >= 0 && pos.1 + 252 <= 1040);
+
+        // Previously on left-hand monitor 2 (negative x)
+        let pos_left =
+            resolve_safe_window_pos(Some((-800, 120)), (448, 252), None, &mons).unwrap();
+        assert!(pos_left.0 >= 0 && pos_left.0 + 448 <= 1920);
+        assert_eq!(pos_left.1, 120);
+    }
+
+    #[test]
+    fn rescues_live_pip_window_when_secondary_monitor_disappears() {
+        let mons = single_monitor();
+        // Live window still sitting on disconnected monitor 2
+        let rescued = rescue_offscreen_window_pos((2400, 600, 2848, 852), &mons).unwrap();
+        assert!(rescued.0 >= 0 && rescued.0 + 448 <= 1920);
+        assert!(rescued.1 >= 0 && rescued.1 + 252 <= 1040);
+
+        // Window already visible on primary monitor is left untouched
+        assert_eq!(
+            rescue_offscreen_window_pos((1400, 700, 1848, 952), &mons),
+            None
+        );
+    }
+
+    #[test]
+    fn defaults_first_time_pip_to_bottom_right_of_anchor_monitor() {
+        let mons = dual_monitors();
+        // Anchor window on monitor 2
+        let pos =
+            resolve_safe_window_pos(None, (448, 252), Some((2000, 100, 3200, 900)), &mons).unwrap();
+        assert_eq!(pos, (3840 - 448 - 24, 1040 - 252 - 24));
+    }
+}

@@ -571,7 +571,7 @@ async fn worker_loop(
         let mut ok_data = None;
         let mut try_alt_ua = false;
         let mut saw_403 = false;
-        for attempt in 0..6 {
+        for attempt in 0..4 {
             if sess.cancelled.load(Ordering::Acquire) {
                 sess.release_flight(idx);
                 return;
@@ -591,7 +591,7 @@ async fn worker_loop(
             let res = http
                 .get(&ranged_url)
                 .header("User-Agent", ua)
-                .timeout(Duration::from_secs(12))
+                .timeout(Duration::from_secs(9))
                 .send()
                 .await;
 
