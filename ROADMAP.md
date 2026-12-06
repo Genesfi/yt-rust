@@ -6,21 +6,21 @@ Reference sibling project (for Windows/mpv/UI patterns): `F:\Native Win\ytm-rs`
 
 ---
 
-## Current Status (v0.2.x — Main Branch)
+## Current Status (v0.3.x — Main Branch)
 
-Phases 1–7 are complete (`42/42` unit tests passing via `cargo test --locked`, Windows release binary + CI verified):
+Phases 1–10 are complete (`70/70` unit tests passing via `cargo test --locked`, Windows release binary + CI verified):
 
-- **Playback Engine (`src/mpv.rs`, `src/proxy.rs`, `src/ytdlp.rs`, `src/potoken.rs`, `src/jsc.rs`)**
-  - Dynamic `libmpv-2.dll` loader (`libloading`) with one-click in-app downloader (`shinchiro/mpv-winbuild-cmake`), rendering into `eframe` `Glow` OpenGL FBOs with GL-thread cleanup & paused-frame render skipping.
-  - **Dual-Tab Concurrent Playback (`Tab 1` / `Tab 2`)** + crash-safe `last_watch.json` 2-tab session resume and Home **Continue watching** cards.
-  - `hwdec=auto-copy` (or Software CPU toggle), native WEB `jsc` cipher solver (`src/jsc.rs`), on-demand hidden WebView2 BotGuard **PO Token** minter (`src/potoken.rs`), authenticated InnerTube player fallback, automatic `HTTP 403` URL refresh, and `yt-dlp` fallback (`node` / QuickJS).
-  - Localhost multi-worker `&range=` HTTP prefetch proxy (`StreamProxy`) with latest-seek cursor prioritization.
-  - Codec/resolution selector (`H.264`, `VP9`, `AV1` + live HLS `vid` switching), multi-audio tracks, playback speed (`0.5x–2.0x`), `.vtt` closed captions with styling, chapters, storyboard seekbar scrub preview, hover-auto-hiding overlay controls, Stats for Nerds (`Ctrl+I`), DVR Live edge bar (`● Live` + `-MM:SS`), **Sleep Timer** (presets + manual input), and live-progress `yt-dlp` Downloader + offline playback.
+- **Playback Engine (`src/mpv.rs`, `src/proxy.rs`, `src/ytdlp.rs`, `src/potoken.rs`, `src/jsc.rs`, `src/audio_viz.rs`)**
+  - Event-driven async `libmpv-2.dll` loader (`libloading`, `mpv_observe_property`, `mpv_command_async`) with one-click in-app downloader (`shinchiro/mpv-winbuild-cmake`), OpenGL FBO rendering with stale-frame gating (`file_loaded` + `fresh_frame_ready`), frozen GPU decoder auto-fallback to software decode, Windows keep-display-awake (`SetThreadExecutionState`), `demuxer-cache-dir` disk spill, and automatic `vid=no` suspension for hidden/minimized/background/Shorts decoders.
+  - **Multi-Tab Concurrent Playback (up to 8 Tabs)** with scrollable tab bar, lazy `libmpv` instantiation, middle-click close, background Play/Pause/Mute controls, crash-safe `last_watch.json` session resume, and Home **Continue watching** cards.
+  - `hwdec=auto-copy` (or Software CPU toggle), native WEB `jsc` cipher solver (`src/jsc.rs`), on-demand hidden WebView2 BotGuard **PO Token** minter (`src/potoken.rs`), `PlayerClient::Ios` YouTube Kids fallback, anti-infinite-buffering stall recovery + manual reload (`F5`), live stream auto-rejoin, and `yt-dlp` fallback (`node` / QuickJS).
+  - Localhost multi-worker `&range=` HTTP prefetch proxy (`StreamProxy`, `10 MiB` cap) with single-variant HLS master filtering (`/h/{id}.m3u8`), Shorts opening-segment preloader, IPv4/IPv6 family pinning, 6s `HTTP 403` grace wait, and 3.5-hour watch metadata + hover prefetch cache.
+  - Full `2160p 4K`–`144p` quality ladder with YouTube-style **Settings gear submenus**, **Most Replayed heatmap** + **`Jump ahead`** pill, **Hold-to-2x speed**, GPU **Aspect Ratio** cycling (`Z`), Chapter (`Ctrl+←`/`Ctrl+→`) & Speed (`<`/`>`/`-`/`+`) shortcuts, dual `.vtt` subtitles + auto-translate, interactive Transcript panel (`.txt`/`.srt` export), headless **Audio-Only** mode with WASAPI FFT spectrum visualizer, YouTube static `loudnessDb` gain + `loudnorm` + Equalizer, clean white loading ring & icon-only Play/Pause HUD, auto-sized **Stats for Nerds** (`Ctrl+I`), DVR Live bar, **Sleep Timer** with 10s fade-out, and offline `yt-dlp` Downloader.
 
-- **Shorts, PiP & Desktop Integration (`src/ui/`, `src/win_shell.rs`, `src/os_media.rs`, `src/theme.rs`)**
-  - **YouTube Shorts**: 9:16 horizontal shelves on Home & Search results, plus a rounded center-locked vertical **Shorts Reel** (stays centered with Sidebar/Comments open, overlaid avatar/channel/subscribe/title, right-edge hover arrows, aligned action rail, smooth cubic ease-out slide animation + portrait thumbnail buffering preview, wheel debounce, single-pass quality selection, Grid View, Like/Dislike, Comments, Share, Save).
-  - **In-App Mini-Player & Borderless Windows PiP**: Corner-snapping PiP with on-hover overlay controls and expandable **Up next** Queue drawer (auto-lift + snap-back), plus a borderless always-on-top Windows floating video window.
-  - **Windows 11 Shell & Appearance**: Live-switchable **Solid Dark**, **Acrylic**, **Mica**, and **Mica Alt** (`DwmSetWindowAttribute`), **Ambient Background Mode** (**Soft Blur** / **Tiled Repeat** + cinema glow), searchable categorized Settings, Windows SMTC & hardware media keys, System Tray, Taskbar `ITaskbarList3` preview buttons, customizable keyboard shortcuts, and mouse `XButton1` / `XButton2` navigation.
+- **Shorts, Smart PiP & Desktop Integration (`src/ui/`, `src/win_shell.rs`, `src/os_media.rs`, `src/theme.rs`)**
+  - **YouTube Shorts**: 9:16 horizontal shelves on Home & Search results, switchable **For You** vs **Subscribed** feed mode, and a center-locked vertical **Shorts Reel** with zero-old-frame-flash transitions, 2-ahead preloading, strict non-Short/`> 180s` filtering, Grid View, Like/Dislike, Comments, Share, and Save.
+  - **In-App Mini-Player & Smart Borderless Windows PiP**: Corner-snapping PiP with on-hover overlay controls and expandable **Up next** Queue drawer, plus borderless always-on-top Windows PiP with multi-edge/corner resize (`224×126`–`960×540`), inline hover volume slider, persistent geometry, and smart multi-monitor recovery (`WM_DISPLAYCHANGE` + `EnumDisplayMonitors`).
+  - **Windows 11 Shell & Appearance**: Live-switchable **Solid Dark**, **Acrylic**, **Mica**, and **Mica Alt** (`DwmSetWindowAttribute`), **Video Ambilight (Live)** / **Soft Blur** / **Tiled Repeat** backdrop, responsive icon-navigated searchable Settings (fluid vertical stacking `< 500px`), subtle floating scrollbars, Windows SMTC & hardware media keys, System Tray, Taskbar `ITaskbarList3` preview buttons, customizable keyboard shortcuts, and mouse `XButton1` / `XButton2` navigation.
 
 - **YouTube Account, Discovery & Community (`src/innertube.rs`, `src/auth.rs`, `src/login.rs`, `src/sponsorblock.rs`)**
   - Google WebView2 sign-in with Windows Credential Manager (`keyring`), cookie rotation, and `SAPISIDHASH` request signing.
@@ -31,7 +31,7 @@ Phases 1–7 are complete (`42/42` unit tests passing via `cargo test --locked`,
 
 ---
 
-## Completed Roadmap (v0.1.0 – v0.2.x)
+## Completed Roadmap (v0.1.0 – v0.3.x)
 
 ### Phase 1 — Code Cleanup & Windows Polish
 - [x] Clean up initial `dead_code` warnings & modularize `src/ui/` (`mod.rs`, `topbar.rs`, `sidebar.rs`, `cards.rs`, `pages.rs`, `watch.rs`).
@@ -60,10 +60,6 @@ Phases 1–7 are complete (`42/42` unit tests passing via `cargo test --locked`,
 - [x] **Search Filters, Channels & Shorts Shelf**: `All` / `Videos` / `Channels` / `Playlists` / `Live` tabs, 4-column **Filters** drawer, Channel/Playlist cards, separated Search Shorts 9:16 shelf, and left-aligned search history/suggestions.
 - [x] **Polished Vertical Shorts Reel**: Center-locked rounded 9:16 viewport, right-edge hover arrows, overlaid channel/subscribe/title header, single-pass quality selection, smooth slide transition animation, and thumbnail buffering preview.
 
----
-
-## Next Roadmap (v0.3.0+ — Planned Feature Ideas)
-
 ### Phase 8 — History Controls, Playlist Tools & Radio/Mixes
 - [x] **Watch History Search, Clear & Pause Controls**: In-page Watch History search filter (`FEhistory`), "Clear Watch History" confirmation action, and "Pause Watch History" toggle synced with Google account preferences.
 - [x] **Playlist Privacy & Metadata Editing**: Visibility selector (`Private` / `Unlisted` / `Public`) when creating or editing playlists, inline title/description editing, and search/filter inside large playlists.
@@ -76,10 +72,32 @@ Phases 1–7 are complete (`42/42` unit tests passing via `cargo test --locked`,
 - [x] **Audio-Only Mode, Volume Normalization & Equalizer**: Toggle active tab into low-bandwidth audio-only stream (`vid=no`), enable `libmpv` `loudnorm` loudness equalization, and add multi-band EQ presets (`Flat`, `Voice Clarity`, `Bass Boost`, `Music`).
 - [x] **Theater Mode, Frame Step, A-B Loop & Frame Snapshot**: Full-width Theater watch toggle (`T`), frame-by-frame stepping (`,` / `.` while paused), seekbar **A-B loop** markers for replaying sections, and lossless frame screenshot capture.
 
-### Phase 10 — Batch Downloads, Packaging & Cross-Platform
+### Phase 10 — Engine Stability, Multi-Tab, Smart PiP & YouTube-Style UX
+- [x] **Event-Driven Async `libmpv` & Stream Resilience**: Property observation (`mpv_observe_property`), async commands, frozen GPU decoder software fallback, live stream auto-rejoin, Windows keep-display-awake, anti-infinite-buffering guard + manual stream reload (`F5`), IPv4/IPv6 proxy pinning, single-variant HLS proxy, 3.5h watch/hover prefetch cache, and `PlayerClient::Ios` Kids fallback.
+- [x] **Low RAM & Smooth Shorts Reel**: Automatic `vid=no` suspension on minimized windows, hidden background tabs, and while on Shorts; `demuxer-cache-dir` disk spill; tighter Shorts/proxy/texture budgets; OpenGL stale-frame suppression (`file_loaded` + `fresh_frame_ready`) for zero old-frame flashes; live prefetch validation + 2-ahead Shorts preloading; and strict filtering against non-Short / `> 180s` videos.
+- [x] **Multi-Tab Player (up to 8 Tabs) & Smart Windows PiP**: Scrollable tab strip with middle-click close and lazy `libmpv` creation, plus Windows PiP multi-edge resizing (`224×126`–`960×540`), inline hover volume slider, persistent geometry, and multi-monitor disconnect recovery (`WM_DISPLAYCHANGE`).
+- [x] **YouTube-Style Player & Responsive Settings Polish**: Full `2160p 4K`–`144p` quality ladder, compact Gear Settings submenus, **Most Replayed heatmap** + **`Jump ahead`** pill, Hold-to-2x speed, GPU `AspectMode` (`Z`), Chapter (`Ctrl+←`/`Ctrl+→`) & Speed (`<`/`>`) shortcuts, clean minimal white loading ring & icon-only Play/Pause HUD, hidden intrusive Watch scrollbar, auto-sized Stats for Nerds, and responsive icon-navigated Settings UI.
+
+---
+
+## Next Roadmap (v0.4.0+ — Planned Feature Ideas)
+
+### Phase 11 — Privacy, Content Filtering & Channel Organization
+- [ ] **Subscription Folders / Channel Groups**: Organize subscribed channels into custom folders (e.g. *Tech*, *Music*, *Gaming*, *Podcasts*) with dedicated filtered feeds.
+- [ ] **Incognito Mode**: One-click topbar toggle to browse, search, and watch without recording local history, search history, or sending watchtime pings to YouTube.
+- [ ] **Content Filters & Blocklist**: Global toggle to hide Shorts, filter videos by title keywords (spoiler filter), and block specific channels across Home, Search, and Up Next.
+- [ ] **Backup & Import/Export Data**: Export and import Subscriptions (OPML / YouTube Takeout / FreeTube / NewPipe), Watch Later, History, and Settings as portable JSON.
+
+### Phase 12 — Power-User Audio/Video Tools & Localization
+- [ ] **Custom Multi-Band Equalizer & Volume Boost (up to 200%)**: Interactive multi-band EQ sliders alongside presets plus safe audio gain boost for quiet videos and podcasts.
+- [ ] **A-B Loop Clip Exporter (`ffmpeg`) & Video Bookmarks**: Export marked A-B loop ranges directly to local `.mp4` / `.gif` clips via `ffmpeg`, plus timestamped video bookmarks/notes.
+- [ ] **External Player Handoff & LAN Cast**: Launch the active stream in external `mpv` / `VLC` or cast to DLNA/smart TVs on the local network.
+- [ ] **Multi-Language UI (`i18n`) & Theme Presets**: JSON-based UI localization (starting with English & Bahasa Indonesia) plus OLED Pure Black, Light Mode, and custom accent color presets.
+
+### Phase 13 — Batch Downloads, Packaging & Cross-Platform
 - [ ] **Download Queue & Batch Playlist Downloads**: Multi-item `yt-dlp` download queue with pause/cancel/retry controls, full-playlist batch downloads, and `--embed-subs` / `--embed-thumbnail` toggles.
 - [ ] **Self-Updater & Windows Installer**: GitHub Releases version checker inside Settings with one-click portable update, plus optional Inno Setup / MSIX Windows installer generation in CI.
-- [ ] **Cross-Platform CI & Parity (Linux / macOS)**: Expand `.github/workflows/ci.yml` to verify builds, `souvlaki` MPRIS / Now Playing, keyring backends, and `libmpv` discovery across `ubuntu-latest` and `macos-latest`.
+- [ ] **Zero-Copy 4K60 HDR Tuning & Cross-Platform CI (Linux / macOS)**: Explore `d3d11va` zero-copy/HDR tone-mapping improvements and expand `.github/workflows/ci.yml` to verify builds, `souvlaki` MPRIS / Now Playing, keyring backends, and `libmpv` discovery across `ubuntu-latest` and `macos-latest`.
 
 ---
 
@@ -91,4 +109,4 @@ Phases 1–7 are complete (`42/42` unit tests passing via `cargo test --locked`,
   cargo build --release
   ```
 - First suggested prompt for a new chat:
-  > *"Baca `ROADMAP.md` di repo `yt-rust`, lalu kita kerjakan Phase 8 (Watch History search/clear/pause, Playlist visibility & edit, YouTube Mixes, atau Channel Community Posts)."*
+  > *"Baca `ROADMAP.md` di repo `yt-rust`, lalu kita kerjakan Phase 11 (Subscription Folders, Incognito Mode, Content Filters & Blocklist, atau Import/Export Data)."*

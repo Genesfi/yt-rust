@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **yt-rust**! Contributions of all
 
 ## Finding Something to Work On
 
-- Check [ROADMAP.md](ROADMAP.md) for planned features in **Phase 5–7** (each phase is broken into self-contained tasks).
+- Check [ROADMAP.md](ROADMAP.md) for planned features in **Phase 11–13** (each phase is broken into self-contained tasks).
 - Look through open Issues and Pull Requests on GitHub to avoid duplicated effort.
 - If you want to propose a large change or new architectural direction, feel free to open an Issue first to discuss it.
 
@@ -38,14 +38,15 @@ cargo build --release --offline
 
 - `src/main.rs` — `eframe` OpenGL (`Glow`) bootstrap, custom image/texture loaders (`src/images.rs`), crash/panic logging.
 - `src/ui/` — Modular UI built with `egui`:
-  - `mod.rs` — `YtApp` state, shortcuts, backend event drain, OS media sync.
+  - `mod.rs` — `YtApp` state, multi-tab player management (up to 8 tabs), shortcuts, stream health/recovery, backend event drain, OS media sync.
   - `topbar.rs` / `sidebar.rs` — Chrome navigation, autocomplete search bar, collapsible sidebar.
-  - `pages.rs` / `cards.rs` — Home, Subscriptions, Trending, Channel, Playlists, History, Downloads, Settings, and reusable cards/modals.
-  - `watch.rs` — OpenGL `libmpv` video surface, YouTube-style overlay controls, Live DVR seekbar, Stats for Nerds, PiP mini-player, Shorts view, comments/replies, queue, and Live Chat.
-- `src/innertube.rs` — Direct YouTube InnerTube web/player requests and JSON parsers.
-- `src/backend.rs` — Background Tokio runtime actor, download progress streaming, watchtime history reporting.
-- `src/mpv.rs` — Dynamic `libmpv-2.dll` loader (`libloading`) and FBO render context.
-- `src/proxy.rs` — Localhost 4-worker range-prefetch proxy (`StreamProxy`) with `User-Agent` matching and `307` fallback.
+  - `pages.rs` / `cards.rs` — Home, Subscriptions, Trending, Channel (including Community Posts), Playlists, History, Downloads, responsive Settings, and reusable cards/modals.
+  - `watch.rs` — OpenGL `libmpv` video surface, YouTube-style overlay controls & Settings submenus, Most Replayed heatmap + Jump ahead, Live DVR seekbar, Stats for Nerds, PiP mini-player, smart Windows PiP, Shorts reel, transcripts, comments/replies, queue, and Live Chat.
+- `src/innertube.rs` — Direct YouTube InnerTube web/player requests (including `PlayerClient::Ios` Kids fallback) and JSON parsers (feeds, HLS, heatmaps, transcripts, posts, live chat).
+- `src/backend.rs` — Background Tokio runtime actor, 3.5h watch/hover prefetch cache, Shorts preloading, download progress streaming, watchtime history reporting.
+- `src/mpv.rs` — Event-driven async `libmpv-2.dll` loader (`libloading`, `mpv_observe_property`), FBO render context with stale-frame gating, `loudnessDb`/EQ chains, `AspectMode`, and Windows keep-display-awake.
+- `src/proxy.rs` — Localhost 4-worker range-prefetch proxy (`StreamProxy`), single-variant HLS proxy, Shorts opening-segment preloader, IPv4/IPv6 family pinning, and `307` fallback.
+- `src/win_shell.rs` — System Tray, Taskbar `ITaskbarList3` buttons, `IMMNotificationClient` audio watcher, multi-monitor PiP geometry recovery (`WM_DISPLAYCHANGE`), and DWM Acrylic/Mica.
 - `src/os_media.rs` — Windows SMTC & hardware media key integration via `souvlaki`.
 
 ### Code & UI Guidelines
@@ -84,7 +85,7 @@ For larger commits touching two closely related areas, combine them cleanly (e.g
 1. **One PR = One Change** — Keep every Pull Request strictly scoped to a single bug fix, feature, or refactor. Do not bundle unrelated fixes, formatting sweeps, or multiple separate topics in one PR; split them into separate PRs so each change is easy to review, test, and revert independently.
 2. Create a focused branch named after the area you're changing (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`) from `main`.
 3. Follow the area-prefixed commit message convention above (`Shorts:`, `Video:`, `Playback:`, `Memory:`, `UI:`, etc.).
-4. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `proxy::tests`, `ytdlp::tests`, `os_media::imp::tests`).
+4. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `proxy::tests`, `ytdlp::tests`, `win_shell::tests`, `ui::ui_tests`, `os_media::imp::tests` — currently 70 unit tests).
 5. Verify `cargo test --locked` and `cargo check --all-targets` pass cleanly.
 6. For UI changes, attach a brief before/after screenshot in the PR description.
 
