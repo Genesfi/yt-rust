@@ -101,6 +101,10 @@ pub enum Request {
         quality: PreferredQuality,
         head_blocks: usize,
     },
+    PrefetchWatch {
+        video_id: String,
+        quality: PreferredQuality,
+    },
     ResolveHoverPreview {
         video_id: String,
         max_height: u32,
@@ -723,6 +727,13 @@ impl Backend {
         }
     }
 
+    pub fn proxy_hls_url(&self, raw_url: &str, max_height: u32, is_live: bool) -> String {
+        match &self.proxy {
+            Some(p) => p.register_hls(raw_url, max_height, is_live),
+            None => raw_url.to_owned(),
+        }
+    }
+
     pub fn cancel_proxy_url(&self, url: &str) {
         if let Some(p) = &self.proxy {
             p.cancel_url(url);
@@ -883,6 +894,23 @@ impl Backend {
                     > = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let short_inflight: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>> =
                         Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
+                    let watch_cache: Arc<
+                        tokio::sync::Mutex<
+                            HashMap<
+                                String,
+                                (
+                                    WatchData,
+                                    bool,
+                                    String,
+                                    PreferredQuality,
+                                    std::time::Instant,
+                                ),
+                            >,
+                        >,
+                    > = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+                    let watch_inflight: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>> =
+                        Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
+                    let watch_notify = Arc::new(tokio::sync::Notify::new());
                     let short_notify = Arc::new(tokio::sync::Notify::new());
                     let hover_cache: Arc<
                         tokio::sync::Mutex<
@@ -923,6 +951,9 @@ impl Backend {
                         let short_cache = short_cache.clone();
                         let short_inflight = short_inflight.clone();
                         let short_notify = short_notify.clone();
+                        let watch_cache = watch_cache.clone();
+                        let watch_inflight = watch_inflight.clone();
+                        let watch_notify = watch_notify.clone();
                         let hover_cache = hover_cache.clone();
                         let hover_gen = hover_gen.clone();
 
@@ -2492,6 +2523,68 @@ impl Backend {
                                         let mut cache = short_cache.lock().await;
                                         take_cached_short(&mut cache)
                                     };
+                                    if cached_short.is_none() {
+                                        let build_from_watch_cache = |cache: &HashMap<
+                                            String,
+                                            (
+                                                WatchData,
+                                                bool,
+                                                String,
+                                                PreferredQuality,
+                                                std::time::Instant,
+                                            ),
+                                        >| {
+                                            let (data, used_ytdlp, stream_source, cq, at) =
+                                                cache.get(&video_id)?;
+                                            if *cq != quality
+                                                || at.elapsed()
+                                                    >= std::time::Duration::from_secs(3 * 3600 + 1800)
+                                            {
+                                                return None;
+                                            }
+                                            let data = data.clone();
+                                            let (v_url, a_url, idx, _, _) = select_and_wrap_watch(
+                                                &data,
+                                                quality,
+                                                proxy_clone.as_ref(),
+                                                None,
+                                                0,
+                                            )?;
+                                            Some(Response::WatchReady {
+                                                data: Box::new(data),
+                                                selected_video_url: v_url,
+                                                selected_audio_url: a_url,
+                                                selected_format_idx: idx,
+                                                used_ytdlp: *used_ytdlp,
+                                                stream_source: stream_source.clone(),
+                                            })
+                                        };
+                                        cached_short = {
+                                            let wc = watch_cache.lock().await;
+                                            build_from_watch_cache(&wc)
+                                        };
+                                        if cached_short.is_none()
+                                            && watch_inflight.lock().await.contains(&video_id)
+                                        {
+                                            let deadline = tokio::time::Instant::now()
+                                                + std::time::Duration::from_secs(10);
+                                            loop {
+                                                let notified = watch_notify.notified();
+                                                tokio::pin!(notified);
+                                                if !watch_inflight.lock().await.contains(&video_id) {
+                                                    break;
+                                                }
+                                                if tokio::time::timeout_at(deadline, notified)
+                                                    .await
+                                                    .is_err()
+                                                {
+                                                    break;
+                                                }
+                                            }
+                                            let wc = watch_cache.lock().await;
+                                            cached_short = build_from_watch_cache(&wc);
+                                        }
+                                    }
                                     if cached_short.is_none()
                                         && short_inflight.lock().await.contains(&video_id)
                                     {
@@ -2516,7 +2609,7 @@ impl Backend {
                                     let res = match cached_short {
                                         Some(resp) => Ok(resp),
                                         None => {
-                                            resolve_watch(
+                                            let resolved = resolve_watch(
                                                 &http,
                                                 &data_dir,
                                                 &video_id,
@@ -2529,7 +2622,40 @@ impl Backend {
                                                 po_mode,
                                                 0,
                                             )
-                                            .await
+                                            .await;
+                                            if let Ok(Response::WatchReady {
+                                                ref data,
+                                                used_ytdlp,
+                                                ref stream_source,
+                                                ..
+                                            }) = resolved
+                                            {
+                                                if !data.is_live {
+                                                    let mut wc = watch_cache.lock().await;
+                                                    while wc.len() >= 16 {
+                                                        if let Some(oldest) = wc
+                                                            .iter()
+                                                            .min_by_key(|(_, v)| v.4)
+                                                            .map(|(k, _)| k.clone())
+                                                        {
+                                                            wc.remove(&oldest);
+                                                        } else {
+                                                            break;
+                                                        }
+                                                    }
+                                                    wc.insert(
+                                                        video_id.clone(),
+                                                        (
+                                                            (**data).clone(),
+                                                            used_ytdlp,
+                                                            stream_source.clone(),
+                                                            quality,
+                                                            std::time::Instant::now(),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                            resolved
                                         }
                                     };
                                     match res {
@@ -2643,6 +2769,81 @@ impl Backend {
                                     }
                                     short_inflight.lock().await.remove(&video_id);
                                     short_notify.notify_waiters();
+                                });
+                            }
+                            Request::PrefetchWatch { video_id, quality } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    {
+                                        let wc = watch_cache.lock().await;
+                                        if let Some((_, _, _, cq, at)) = wc.get(&video_id) {
+                                            if *cq == quality
+                                                && at.elapsed()
+                                                    < std::time::Duration::from_secs(3 * 3600 + 1800)
+                                            {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    {
+                                        let mut inf = watch_inflight.lock().await;
+                                        if !inf.insert(video_id.clone()) {
+                                            return;
+                                        }
+                                    }
+                                    let po_cli = potoken.clone();
+                                    let jsc_cli = jsc.clone();
+                                    let po_mode =
+                                        PoTokenMode::from_u8(po_token_mode.load(Ordering::Relaxed));
+                                    // Resolve metadata & URLs only (proxy = None) so hovering uses zero stream bandwidth/RAM.
+                                    if let Ok(Response::WatchReady {
+                                        data,
+                                        used_ytdlp,
+                                        stream_source,
+                                        ..
+                                    }) = resolve_watch(
+                                        &http,
+                                        &data_dir,
+                                        &video_id,
+                                        quality,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                        None,
+                                        &po_cli,
+                                        &jsc_cli,
+                                        po_mode,
+                                        0,
+                                    )
+                                    .await
+                                    {
+                                        if !data.is_live {
+                                            let mut wc = watch_cache.lock().await;
+                                            while wc.len() >= 16 {
+                                                if let Some(oldest) = wc
+                                                    .iter()
+                                                    .min_by_key(|(_, v)| v.4)
+                                                    .map(|(k, _)| k.clone())
+                                                {
+                                                    wc.remove(&oldest);
+                                                } else {
+                                                    break;
+                                                }
+                                            }
+                                            wc.insert(
+                                                video_id.clone(),
+                                                (
+                                                    *data,
+                                                    used_ytdlp,
+                                                    stream_source,
+                                                    quality,
+                                                    std::time::Instant::now(),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    watch_inflight.lock().await.remove(&video_id);
+                                    watch_notify.notify_waiters();
                                 });
                             }
                             Request::CancelHoverPreview => {
@@ -2776,6 +2977,8 @@ impl Backend {
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
                                 tokio::spawn(async move {
+                                    // Always invalidate stale cached URLs when recovering/reloading.
+                                    watch_cache.lock().await.remove(&video_id);
                                     let effective_quality = match preferred_height {
                                         Some(h) if h <= 480 => PreferredQuality::P480,
                                         Some(h) if h <= 720 => PreferredQuality::P720,
@@ -3491,13 +3694,25 @@ async fn populate_hls_variants_if_needed(
         return false;
     };
     let cur_max_h = max_watch_height(data);
-    if !data.is_live && !data.video_formats.is_empty() && cur_max_h > 360 {
+    let cur_tiers: std::collections::HashSet<u32> = data
+        .video_formats
+        .iter()
+        .map(|f| f.quality_class())
+        .collect();
+    // Always inspect HLS when we have fewer than 6 resolution tiers or are below 4K,
+    // so 2160p 4K / 1440p HD / 480p / 240p / 144p are never hidden behind a 3-format fallback.
+    if !data.is_live && cur_tiers.len() >= 6 && cur_max_h >= 2160 {
         return false;
     }
     let (fmts, audio) = innertube::fetch_hls_variants_with_ua(http, hls, ua).await;
     let hls_max_h = fmts.iter().map(|f| f.height).max().unwrap_or(0);
+    let hls_tiers: std::collections::HashSet<u32> =
+        fmts.iter().map(|f| f.quality_class()).collect();
     let upgraded = !fmts.is_empty()
-        && (data.is_live || data.video_formats.is_empty() || hls_max_h > cur_max_h);
+        && (data.is_live
+            || data.video_formats.is_empty()
+            || hls_max_h > cur_max_h
+            || hls_tiers.len() > cur_tiers.len());
     if upgraded {
         data.video_formats = fmts;
     }
@@ -3558,7 +3773,10 @@ fn apply_ytdlp_streams(
             } else {
                 None
             };
-            return (hls, None, hint_idx);
+            let proxied = proxy
+                .map(|p| p.register_hls(&hls, quality.max_height(), true))
+                .unwrap_or(hls);
+            return (proxied, None, hint_idx);
         }
     }
     let fmt_idx = pick_format_index(&data.video_formats, quality.max_height());
@@ -3796,7 +4014,10 @@ fn select_and_wrap_watch_height(
             } else {
                 None
             };
-            return Some((hls.clone(), None, hint_idx, hls, None));
+            let proxied = proxy
+                .map(|p| p.register_hls(&hls, max_height, true))
+                .unwrap_or_else(|| hls.clone());
+            return Some((proxied, None, hint_idx, hls, None));
         }
     }
     if let Some(idx) = pick_format_index(&data.video_formats, max_height) {
@@ -3814,7 +4035,15 @@ fn select_and_wrap_watch_height(
         return Some((v_url, a_url, Some(idx), raw_v, raw_a));
     }
     if let Some(hls) = data.hls_url.clone() {
-        return Some((hls.clone(), None, None, hls, None));
+        let proxied = if let Some(p) = proxy {
+            if prefetch_blocks > 0 && !data.is_live {
+                p.prefetch_hls_short(&hls, max_height);
+            }
+            p.register_hls(&hls, max_height, data.is_live)
+        } else {
+            hls.clone()
+        };
+        return Some((proxied, None, None, hls, None));
     }
     None
 }
@@ -3856,7 +4085,15 @@ async fn probe_and_wrap_web_watch(
         let idx = (quality != PreferredQuality::Best4K)
             .then(|| pick_format_index(&data.video_formats, quality.max_height()))
             .flatten();
-        return Some((hls, None, idx));
+        let proxied = if let Some(p) = proxy {
+            if prefetch_blocks > 0 && !data.is_live {
+                p.prefetch_hls_short(&hls, quality.max_height());
+            }
+            p.register_hls(&hls, quality.max_height(), data.is_live)
+        } else {
+            hls
+        };
+        return Some((proxied, None, idx));
     }
     None
 }
@@ -4175,8 +4412,16 @@ async fn resolve_watch_with_height(
                             } else {
                                 None
                             };
+                            let proxied_hls = if let Some(p) = proxy {
+                                if prefetch_blocks > 0 && !data.is_live && !is_sd_capped {
+                                    p.prefetch_hls_short(&hls, target_h);
+                                }
+                                p.register_hls(&hls, target_h, data.is_live)
+                            } else {
+                                hls
+                            };
                             let resp = Response::WatchReady {
-                                selected_video_url: hls,
+                                selected_video_url: proxied_hls,
                                 selected_audio_url: None,
                                 selected_format_idx: hint_idx,
                                 data: Box::new(data),
@@ -4353,6 +4598,7 @@ async fn resolve_watch_with_height(
         translation_languages: Vec::new(),
         transcript_params: None,
         chapters: Vec::new(),
+        heatmap: Vec::new(),
         storyboard: None,
         comments_token: None,
         live_chat_token: None,
@@ -4361,6 +4607,7 @@ async fn resolve_watch_with_height(
         is_live: false,
         is_members_only: false,
         resume_secs: None,
+        loudness_db: None,
     });
     if let Some(t) = yt.title.as_deref().filter(|s| !s.is_empty()) {
         if data.title.starts_with("Video ") || data.title.is_empty() {

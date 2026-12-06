@@ -4546,6 +4546,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         translation_languages: Vec::new(),
         transcript_params: find_transcript_params(next),
         chapters: Vec::new(),
+        heatmap: parse_heatmap(next),
         storyboard: None,
         comments_token,
         live_chat_token,
@@ -4554,6 +4555,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         is_live: is_next_live(&next),
         is_members_only,
         resume_secs,
+        loudness_db: None,
     })
 }
 
@@ -4573,6 +4575,7 @@ fn is_next_live(next: &Value) -> bool {
 pub enum PlayerClient {
     VisionOs,
     AndroidVr,
+    Ios,
 }
 
 impl PlayerClient {
@@ -4580,6 +4583,7 @@ impl PlayerClient {
         match self {
             Self::VisionOs => "InnerTube (VisionOS)",
             Self::AndroidVr => "InnerTube (Android VR)",
+            Self::Ios => "InnerTube (iOS)",
         }
     }
 }
@@ -4781,6 +4785,7 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
     let translation_languages = parse_translation_languages(&player);
     let transcript_params = next.as_ref().and_then(find_transcript_params);
     let chapters = parse_chapters(&description, duration_secs);
+    let heatmap = next.as_ref().map(parse_heatmap).unwrap_or_default();
     let storyboard = player["storyboards"]["playerStoryboardSpecRenderer"]["spec"]
         .as_str()
         .and_then(parse_storyboard);
@@ -4789,6 +4794,10 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
         .and_then(|n| as_secs_f64(&n["currentVideoEndpoint"]["watchEndpoint"]["startTimeSeconds"]))
         .or_else(|| as_secs_f64(&player["playerConfig"]["playbackStartConfig"]["startSeconds"]))
         .filter(|&s| s > 2.0);
+
+    let loudness_db = player["playerConfig"]["audioConfig"]["loudnessDb"]
+        .as_f64()
+        .filter(|db| db.is_finite());
 
     WatchData {
         id: video_id.to_owned(),
@@ -4816,6 +4825,7 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
         translation_languages,
         transcript_params,
         chapters,
+        heatmap,
         storyboard,
         comments_token,
         live_chat_token,
@@ -4824,6 +4834,7 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
         is_live,
         is_members_only,
         resume_secs,
+        loudness_db,
     }
 }
 
@@ -5488,6 +5499,83 @@ pub fn parse_chapters(description: &str, duration_secs: f64) -> Vec<Chapter> {
     chapters
 }
 
+fn parse_ms_value(v: &Value) -> Option<f64> {
+    v.as_u64()
+        .map(|n| n as f64 / 1000.0)
+        .or_else(|| v.as_f64().map(|n| n / 1000.0))
+        .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()).map(|n| n / 1000.0))
+}
+
+/// Parses YouTube's "Most replayed" heatmap curve from `/youtubei/v1/next` (both modern
+/// `macroMarkersListEntity` mutations and classic `multiMarkersPlayerBarRenderer` heatMarkers).
+pub fn parse_heatmap(next: &Value) -> Vec<(f64, f64, f32)> {
+    let mut out: Vec<(f64, f64, f32)> = Vec::new();
+
+    if let Some(muts) = next["frameworkUpdates"]["entityBatchUpdate"]["mutations"].as_array() {
+        for m in muts {
+            let list = &m["payload"]["macroMarkersListEntity"]["markersList"];
+            if list["markerType"].as_str() != Some("MARKER_TYPE_HEATMAP") {
+                continue;
+            }
+            if let Some(markers) = list["markers"].as_array() {
+                for mk in markers {
+                    let Some(start) = parse_ms_value(&mk["startMillis"]) else {
+                        continue;
+                    };
+                    let dur = parse_ms_value(&mk["durationMillis"]).unwrap_or(0.0);
+                    let score = mk["intensityScoreNormalized"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0) as f32;
+                    if dur > 0.0 {
+                        out.push((start, start + dur, score));
+                    }
+                }
+            }
+        }
+    }
+
+    if out.is_empty() {
+        fn collect_key<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+            match v {
+                Value::Object(map) => {
+                    for (k, val) in map {
+                        if k == key {
+                            out.push(val);
+                        } else {
+                            collect_key(val, key, out);
+                        }
+                    }
+                }
+                Value::Array(arr) => {
+                    for val in arr {
+                        collect_key(val, key, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut heat_nodes = Vec::new();
+        collect_key(next, "heatMarkerRenderer", &mut heat_nodes);
+        for mk in heat_nodes {
+            let Some(start) = parse_ms_value(&mk["timeRangeStartMillis"]) else {
+                continue;
+            };
+            let dur = parse_ms_value(&mk["markerDurationMillis"]).unwrap_or(0.0);
+            let score = mk["heatMarkerIntensityScoreNormalized"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0) as f32;
+            if dur > 0.0 {
+                out.push((start, start + dur, score));
+            }
+        }
+    }
+
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
 fn parse_timestamp(s: &str) -> Option<f64> {
     let parts: Vec<&str> = s.split(':').collect();
     if parts.len() != 2 && parts.len() != 3 {
@@ -5543,10 +5631,62 @@ async fn fetch_player(
         player_android_vr(http, video_id, visitor_data),
     );
 
-    select_best_player_response([
+    match select_best_player_response([
         (PlayerClient::VisionOs, vis_res),
         (PlayerClient::AndroidVr, avr_res),
-    ])
+    ]) {
+        Ok(ok) => Ok(ok),
+        Err(first_err) => {
+            // YouTube Kids and some restricted streams are refused to VisionOS/Android VR
+            // but succeed via the iOS HLS client.
+            match player_ios(http, video_id, visitor_data).await {
+                Ok(v) => Ok((v, PlayerClient::Ios)),
+                Err(_) => Err(first_err),
+            }
+        }
+    }
+}
+
+async fn player_ios(
+    http: &reqwest::Client,
+    video_id: &str,
+    visitor_data: Option<&str>,
+) -> anyhow::Result<Value> {
+    const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    let mut client = json!({
+        "clientName": "IOS",
+        "clientVersion": "20.10.4",
+        "deviceMake": "Apple",
+        "deviceModel": "iPhone16,2",
+        "userAgent": IOS_UA,
+        "osName": "iPhone",
+        "osVersion": "18.3.2.22D82",
+        "hl": "en",
+        "gl": "US",
+    });
+    if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
+        client["visitorData"] = json!(vd);
+    }
+    let body = json!({
+        "context": { "client": client },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    });
+    let mut req = http
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("User-Agent", IOS_UA)
+        .header("X-YouTube-Client-Name", "5")
+        .header("X-YouTube-Client-Version", "20.10.4")
+        .header("Origin", ORIGIN)
+        .timeout(Duration::from_secs(10))
+        .json(&body);
+    if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
+        req = req.header("X-Goog-Visitor-Id", vd);
+    }
+    let resp: Value = req.send().await?.error_for_status()?.json().await?;
+    check_playability(&resp)?;
+    Ok(resp)
 }
 
 fn select_best_player_response(
@@ -8971,5 +9111,65 @@ mod tests {
         let turl2 = translated_vtt_url(&turl, "ja");
         assert!(turl2.contains("tlang=ja"));
         assert!(!turl2.contains("tlang=id"));
+    }
+
+    #[test]
+    fn parses_most_replayed_heatmap_variants() {
+        let modern = json!({
+            "frameworkUpdates": {
+                "entityBatchUpdate": {
+                    "mutations": [{
+                        "payload": {
+                            "macroMarkersListEntity": {
+                                "markersList": {
+                                    "markerType": "MARKER_TYPE_HEATMAP",
+                                    "markers": [
+                                        { "startMillis": "0", "durationMillis": "5000", "intensityScoreNormalized": 0.15 },
+                                        { "startMillis": "5000", "durationMillis": "5000", "intensityScoreNormalized": 0.92 },
+                                        { "startMillis": "10000", "durationMillis": "5000", "intensityScoreNormalized": 0.40 }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let hm = parse_heatmap(&modern);
+        assert_eq!(hm.len(), 3);
+        assert!((hm[1].0 - 5.0).abs() < 0.01);
+        assert!((hm[1].2 - 0.92).abs() < 0.01);
+
+        let classic = json!({
+            "playerOverlays": {
+                "playerOverlayRenderer": {
+                    "decoratedPlayerBarRenderer": {
+                        "decoratedPlayerBarRenderer": {
+                            "playerBar": {
+                                "multiMarkersPlayerBarRenderer": {
+                                    "markersMap": [{
+                                        "key": "HEATSEEKER",
+                                        "value": {
+                                            "heatmap": {
+                                                "heatmapRenderer": {
+                                                    "heatMarkers": [
+                                                        { "heatMarkerRenderer": { "timeRangeStartMillis": 0, "markerDurationMillis": 4000, "heatMarkerIntensityScoreNormalized": 0.2 } },
+                                                        { "heatMarkerRenderer": { "timeRangeStartMillis": 4000, "markerDurationMillis": 4000, "heatMarkerIntensityScoreNormalized": 1.0 } }
+                                                    ]
+                                                }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let hm2 = parse_heatmap(&classic);
+        assert_eq!(hm2.len(), 2);
+        assert!((hm2[1].0 - 4.0).abs() < 0.01);
+        assert!((hm2[1].2 - 1.0).abs() < 0.01);
     }
 }

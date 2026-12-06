@@ -1250,12 +1250,12 @@ fn draw_video_card_row(
                 );
             }
 
-            let can_preview = hover_in.enabled
-                && !item.is_short()
+            let can_hover_meta = !item.is_short()
                 && item.playlist_browse_id.is_none()
                 && item.mix_playlist_id.is_none()
                 && !any_popup_open;
-            if can_preview && hovered {
+            let can_preview = hover_in.enabled && can_hover_meta;
+            if can_hover_meta && hovered {
                 ui.ctx().data_mut(|d| {
                     let mut out = d
                         .get_temp::<HoverPreviewOutput>(hover_output_id())
@@ -1391,7 +1391,8 @@ fn draw_video_card_row(
                                     .color(theme::TEXT),
                             )
                             .wrap(),
-                        );
+                        )
+                        .on_hover_text(&item.title);
                         ui.add_space(2.0);
                         let ch_lbl = ui.add(
                             egui::Label::new(

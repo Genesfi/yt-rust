@@ -393,6 +393,53 @@ impl VideoFormat {
             format!("{}p ({codec})", self.height)
         }
     }
+
+    /// Standard YouTube resolution class (e.g. 2160, 1440, 1080, 720, 480, 360, 240, 144).
+    /// Handles vertical Shorts (e.g. 1080x1920 -> 1080p) and ultrawide crops (e.g. 1920x800 -> 1080p).
+    pub fn quality_class(&self) -> u32 {
+        let short = if self.width > 0 && self.height > 0 {
+            self.width.min(self.height)
+        } else {
+            self.height
+        };
+        let long = self.width.max(self.height);
+        // Check long edge for ultrawide videos (e.g. 3840x1600 is 4K, 1920x816 is 1080p)
+        if short >= 2100 || long >= 3800 {
+            2160
+        } else if short >= 1400 || long >= 2500 {
+            1440
+        } else if short >= 1040 || long >= 1880 {
+            1080
+        } else if short >= 700 || long >= 1240 {
+            720
+        } else if short >= 460 {
+            480
+        } else if short >= 340 {
+            360
+        } else if short >= 220 {
+            240
+        } else {
+            144
+        }
+    }
+
+    /// YouTube-style resolution label + badge (`4K`, `HD`, or `None`).
+    pub fn yt_label(&self) -> (String, Option<&'static str>) {
+        let q = self.quality_class();
+        let text = if self.fps > 45 {
+            format!("{q}p{}", self.fps)
+        } else {
+            format!("{q}p")
+        };
+        let badge = if q >= 2160 {
+            Some("4K")
+        } else if q >= 720 {
+            Some("HD")
+        } else {
+            None
+        };
+        (text, badge)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -408,6 +455,44 @@ pub struct TranscriptCue {
     pub start_secs: f64,
     pub end_secs: f64,
     pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AspectMode {
+    #[default]
+    Original,
+    ZoomFill,
+    Stretch,
+    Wide21x9,
+    Wide18x9,
+    SuperWide32x9,
+}
+
+impl AspectMode {
+    pub const ALL: [Self; 6] = [
+        Self::Original,
+        Self::ZoomFill,
+        Self::Stretch,
+        Self::Wide21x9,
+        Self::Wide18x9,
+        Self::SuperWide32x9,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::ZoomFill => "Zoom to fill",
+            Self::Stretch => "Stretch",
+            Self::Wide21x9 => "21:9 (Ultrawide)",
+            Self::Wide18x9 => "18:9 (2:1)",
+            Self::SuperWide32x9 => "32:9 (Superwide)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&m| m == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -641,6 +726,7 @@ pub struct WatchData {
     pub translation_languages: Vec<(String, String)>,
     pub transcript_params: Option<String>,
     pub chapters: Vec<Chapter>,
+    pub heatmap: Vec<(f64, f64, f32)>,
     pub storyboard: Option<StoryboardSpec>,
     pub comments_token: Option<String>,
     pub live_chat_token: Option<String>,
@@ -649,6 +735,7 @@ pub struct WatchData {
     pub is_live: bool,
     pub is_members_only: bool,
     pub resume_secs: Option<f64>,
+    pub loudness_db: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

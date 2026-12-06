@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,12 @@ pub struct LiveAmbientSnapshot {
 
 pub type GlProcAddrFn = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
 
+const MPV_FORMAT_STRING: c_int = 1;
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
+
+const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
 const MPV_RENDER_PARAM_INVALID: c_int = 0;
 const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
@@ -28,6 +32,56 @@ const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
 
 const MPV_RENDER_UPDATE_FRAME: u64 = 1;
+
+const OBSERVED_PROPS: &[(&str, c_int)] = &[
+    ("time-pos", MPV_FORMAT_DOUBLE),
+    ("duration", MPV_FORMAT_DOUBLE),
+    ("pause", MPV_FORMAT_FLAG),
+    ("paused-for-cache", MPV_FORMAT_FLAG),
+    ("eof-reached", MPV_FORMAT_FLAG),
+    ("idle-active", MPV_FORMAT_FLAG),
+    ("core-idle", MPV_FORMAT_FLAG),
+    ("video-params/w", MPV_FORMAT_DOUBLE),
+    ("video-params/h", MPV_FORMAT_DOUBLE),
+    ("estimated-vf-fps", MPV_FORMAT_DOUBLE),
+    ("container-fps", MPV_FORMAT_DOUBLE),
+    ("frame-drop-count", MPV_FORMAT_DOUBLE),
+    ("hwdec-current", MPV_FORMAT_STRING),
+    ("video-codec", MPV_FORMAT_STRING),
+    ("audio-codec-name", MPV_FORMAT_STRING),
+    ("current-ao", MPV_FORMAT_STRING),
+    ("demuxer-cache-duration", MPV_FORMAT_DOUBLE),
+    ("demuxer-cache-time", MPV_FORMAT_DOUBLE),
+    ("cache-speed", MPV_FORMAT_DOUBLE),
+];
+
+#[cfg(windows)]
+static ACTIVE_PLAYING_PLAYERS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(windows)]
+static ACTIVE_VIDEO_PLAYERS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(windows)]
+fn sync_windows_execution_state() {
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    let playing = ACTIVE_PLAYING_PLAYERS.load(Ordering::Acquire) > 0;
+    let video = ACTIVE_VIDEO_PLAYERS.load(Ordering::Acquire) > 0;
+    let mut flags = ES_CONTINUOUS;
+    if playing {
+        flags |= ES_SYSTEM_REQUIRED;
+        if video {
+            flags |= ES_DISPLAY_REQUIRED;
+        }
+    }
+    unsafe {
+        let _ = SetThreadExecutionState(flags);
+    }
+}
 
 #[repr(C)]
 pub struct MpvHandle {
@@ -68,19 +122,28 @@ struct MpvEvent {
     data: *mut c_void,
 }
 
+#[repr(C)]
+struct MpvEventProperty {
+    name: *const c_char,
+    format: c_int,
+    data: *mut c_void,
+}
+
 struct MpvVtable {
     _lib: Library,
     mpv_create: unsafe extern "C" fn() -> *mut MpvHandle,
     mpv_initialize: unsafe extern "C" fn(*mut MpvHandle) -> c_int,
     mpv_terminate_destroy: unsafe extern "C" fn(*mut MpvHandle),
     mpv_wait_event: unsafe extern "C" fn(*mut MpvHandle, c_double) -> *mut MpvEvent,
+    mpv_wakeup: unsafe extern "C" fn(*mut MpvHandle),
+    mpv_observe_property:
+        unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int,
     mpv_set_option_string:
         unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int,
     mpv_command: unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int,
-    mpv_set_property:
-        unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int,
-    mpv_set_property_string:
-        unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int,
+    mpv_command_async: unsafe extern "C" fn(*mut MpvHandle, u64, *const *const c_char) -> c_int,
+    mpv_set_property_async:
+        unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int, *mut c_void) -> c_int,
     mpv_get_property:
         unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int,
     mpv_get_property_string: unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> *mut c_char,
@@ -126,6 +189,11 @@ impl MpvVtable {
                     mpv_wait_event,
                     unsafe extern "C" fn(*mut MpvHandle, c_double) -> *mut MpvEvent
                 ),
+                mpv_wakeup: sym!(mpv_wakeup, unsafe extern "C" fn(*mut MpvHandle)),
+                mpv_observe_property: sym!(
+                    mpv_observe_property,
+                    unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int
+                ),
                 mpv_set_option_string: sym!(
                     mpv_set_option_string,
                     unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int
@@ -134,13 +202,13 @@ impl MpvVtable {
                     mpv_command,
                     unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int
                 ),
-                mpv_set_property: sym!(
-                    mpv_set_property,
-                    unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int
+                mpv_command_async: sym!(
+                    mpv_command_async,
+                    unsafe extern "C" fn(*mut MpvHandle, u64, *const *const c_char) -> c_int
                 ),
-                mpv_set_property_string: sym!(
-                    mpv_set_property_string,
-                    unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int
+                mpv_set_property_async: sym!(
+                    mpv_set_property_async,
+                    unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int, *mut c_void) -> c_int
                 ),
                 mpv_get_property: sym!(
                     mpv_get_property,
@@ -230,6 +298,7 @@ struct RenderContextHolder {
     amb_last_sample: Option<Instant>,
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
+    presented_frames: Arc<AtomicU64>,
     _proc_box: *mut GlProcAddrFn,
     _wake_box: *mut egui::Context,
 }
@@ -264,10 +333,59 @@ impl MpvRenderHandle {
     }
 }
 
+#[derive(Default)]
+struct ObservedState {
+    pub state: PlaybackState,
+    pub core_idle: bool,
+    pub est_fps: f64,
+    pub container_fps: f64,
+    pub raw_cache_duration: f64,
+    pub raw_cache_time: f64,
+}
+
+impl ObservedState {
+    fn refresh_derived(&mut self) {
+        self.state.fps = if self.est_fps > 0.0 {
+            self.est_fps
+        } else {
+            self.container_fps
+        };
+        self.state.cache_duration = if self.raw_cache_duration.is_finite() && self.raw_cache_duration > 0.0 {
+            self.raw_cache_duration
+        } else if self.raw_cache_time.is_finite() && self.raw_cache_time > 0.0 {
+            (self.raw_cache_time - self.state.time_pos).max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    fn reset_for_load(&mut self, start_at: Option<f64>) {
+        self.state.time_pos = start_at.unwrap_or(0.0).max(0.0);
+        self.state.duration = 0.0;
+        self.state.eof = false;
+        self.state.idle = false;
+        self.state.buffering = false;
+        self.state.video_w = 0;
+        self.state.video_h = 0;
+        self.state.fps = 0.0;
+        self.state.dropped_frames = 0;
+        self.state.cache_duration = 0.0;
+        self.state.cache_speed_bps = 0;
+        self.est_fps = 0.0;
+        self.container_fps = 0.0;
+        self.raw_cache_duration = 0.0;
+        self.raw_cache_time = 0.0;
+    }
+}
+
 pub struct MpvPlayer {
     vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
     render: Arc<Mutex<Option<RenderContextHolder>>>,
+    observed: Arc<Mutex<ObservedState>>,
+    presented_frames: Arc<AtomicU64>,
+    event_stop: Arc<AtomicBool>,
+    event_thread: Option<std::thread::JoinHandle<()>>,
     amb_enabled: Arc<AtomicBool>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
     audio_only: bool,
@@ -405,6 +523,16 @@ impl MpvPlayer {
             set_opt("audio-fallback-to-null", "yes");
             set_opt("ytdl", "no");
             set_opt("keep-open", "yes");
+            set_opt("idle", "yes");
+            set_opt("osc", "no");
+            set_opt("input-default-bindings", "no");
+            set_opt("input-vo-keyboard", "no");
+            set_opt("osd-level", "0");
+            set_opt("sub-auto", "no");
+            set_opt("hr-seek", "yes");
+            set_opt("force-seekable", "yes");
+            set_opt("video-sync", "audio");
+            set_opt("framedrop", "vo");
             set_opt("cache", "yes");
             if is_audio_only {
                 set_opt("vo", "null");
@@ -426,25 +554,31 @@ impl MpvPlayer {
                 set_opt("screenshot-format", "png");
                 if is_preview {
                     set_opt("vd-lavc-threads", "2");
-                    set_opt("demuxer-max-bytes", "8MiB");
-                    set_opt("demuxer-max-back-bytes", "2MiB");
-                    set_opt("demuxer-readahead-secs", "10");
+                    set_opt("demuxer-max-bytes", "6MiB");
+                    set_opt("demuxer-max-back-bytes", "1MiB");
+                    set_opt("demuxer-readahead-secs", "8");
                     set_opt("cache-pause-wait", "0.5");
                     set_opt("loop-file", "inf");
                     set_opt("mute", "yes");
                 } else if mode == MpvMode::Short {
                     set_opt("vd-lavc-threads", "2");
-                    set_opt("demuxer-max-bytes", "10MiB");
-                    set_opt("demuxer-max-back-bytes", "2MiB");
-                    set_opt("demuxer-readahead-secs", "20");
-                    set_opt("cache-pause-wait", "0.3");
+                    set_opt("demuxer-max-bytes", "8MiB");
+                    set_opt("demuxer-max-back-bytes", "1MiB");
+                    set_opt("demuxer-readahead-secs", "16");
+                    set_opt("cache-pause-wait", "0.25");
                 } else {
                     // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM.
                     set_opt("vd-lavc-threads", "4");
-                    set_opt("demuxer-max-bytes", "28MiB");
-                    set_opt("demuxer-max-back-bytes", "8MiB");
-                    set_opt("demuxer-readahead-secs", "45");
-                    set_opt("cache-pause-wait", "1.5");
+                    set_opt("demuxer-max-bytes", "24MiB");
+                    set_opt("demuxer-max-back-bytes", "6MiB");
+                    set_opt("demuxer-readahead-secs", "40");
+                    set_opt("cache-pause-wait", "1.2");
+                    let cache_dir = data_dir.join("playback-cache");
+                    if std::fs::create_dir_all(&cache_dir).is_ok() {
+                        if let Some(cstr) = cache_dir.to_str() {
+                            set_opt("demuxer-cache-dir", cstr);
+                        }
+                    }
                 }
             }
             set_opt("network-timeout", "15");
@@ -470,14 +604,38 @@ impl MpvPlayer {
                 anyhow::bail!("mpv_initialize failed with code {rc}");
             }
 
+            for (idx, (prop, fmt)) in OBSERVED_PROPS.iter().enumerate() {
+                if let Ok(cname) = CString::new(*prop) {
+                    (vt.mpv_observe_property)(handle, idx as u64, cname.as_ptr(), *fmt);
+                }
+            }
+
+            let observed = Arc::new(Mutex::new(ObservedState::default()));
+            let presented_frames = Arc::new(AtomicU64::new(0));
+            let event_stop = Arc::new(AtomicBool::new(false));
             let amb_enabled = Arc::new(AtomicBool::new(false));
             let amb_snap = Arc::new(Mutex::new(None));
+
+            let wake_for_events = gl_init.as_ref().map(|(_, ctx)| ctx.clone());
+            let event_thread = spawn_mpv_event_thread(
+                vt.clone(),
+                handle as usize,
+                observed.clone(),
+                event_stop.clone(),
+                wake_for_events,
+                !is_preview,
+                !is_audio_only,
+            );
 
             if is_audio_only {
                 return Ok(Self {
                     vt,
                     handle,
                     render: Arc::new(Mutex::new(None)),
+                    observed,
+                    presented_frames,
+                    event_stop,
+                    event_thread,
                     amb_enabled,
                     amb_snap,
                     audio_only: true,
@@ -519,6 +677,11 @@ impl MpvPlayer {
             if rrc < 0 || render_ctx.is_null() {
                 drop(Box::from_raw(proc_box));
                 drop(Box::from_raw(wake_box));
+                event_stop.store(true, Ordering::Release);
+                (vt.mpv_wakeup)(handle);
+                if let Some(th) = event_thread {
+                    let _ = th.join();
+                }
                 (vt.mpv_terminate_destroy)(handle);
                 anyhow::bail!("mpv_render_context_create failed with code {rrc}");
             }
@@ -541,9 +704,14 @@ impl MpvPlayer {
                     amb_last_sample: None,
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
                     amb_snap: amb_snap.clone(),
+                    presented_frames: presented_frames.clone(),
                     _proc_box: proc_box,
                     _wake_box: wake_box,
                 }))),
+                observed,
+                presented_frames,
+                event_stop,
+                event_thread,
                 amb_enabled,
                 amb_snap,
                 audio_only: false,
@@ -553,6 +721,9 @@ impl MpvPlayer {
     }
 
     pub fn load_stream(&self, video_url: &str, audio_url: Option<&str>, start_at: Option<f64>) {
+        if let Ok(mut obs) = self.observed.lock() {
+            obs.reset_for_load(start_at);
+        }
         // Tear down the active decoder cleanly before switching codec/format (e.g. H.264 -> VP9)
         self.command(&["stop"]);
         // Clear previous external audio and subtitles before loading
@@ -570,6 +741,10 @@ impl MpvPlayer {
         }
         self.command(&["loadfile", video_url, "replace"]);
         self.set_paused(false);
+    }
+
+    pub fn presented_frames(&self) -> u64 {
+        self.presented_frames.load(Ordering::Relaxed)
     }
 
     pub fn set_hls_bitrate(&self, max_bps: Option<u64>) {
@@ -640,8 +815,28 @@ impl MpvPlayer {
         out
     }
 
-    pub fn set_audio_filters(&self, loudnorm: bool, eq: crate::model::EqPreset) {
-        self.set_property_str("af", &build_mpv_af_chain(loudnorm, eq));
+    pub fn set_audio_filters_with_loudness(
+        &self,
+        loudnorm: bool,
+        eq: crate::model::EqPreset,
+        loudness_db: Option<f64>,
+    ) {
+        self.set_property_str("af", &build_mpv_af_chain_with_loudness(loudnorm, eq, loudness_db));
+    }
+
+    pub fn set_aspect_mode(&self, mode: crate::model::AspectMode) {
+        use crate::model::AspectMode;
+        let (keepaspect, panscan, zoom) = match mode {
+            AspectMode::Original => ("yes", "0.0", "0.0"),
+            AspectMode::ZoomFill => ("yes", "1.0", "0.0"),
+            AspectMode::Stretch => ("no", "0.0", "0.0"),
+            AspectMode::Wide18x9 => ("yes", "0.0", "0.17"),
+            AspectMode::Wide21x9 => ("yes", "0.0", "0.427"),
+            AspectMode::SuperWide32x9 => ("yes", "0.0", "1.0"),
+        };
+        self.set_property_str("keepaspect", keepaspect);
+        self.set_property_str("panscan", panscan);
+        self.set_property_str("video-zoom", zoom);
     }
 
     pub fn video_tracks(&self) -> Vec<MpvVideoTrack> {
@@ -683,13 +878,13 @@ impl MpvPlayer {
     pub fn set_dual_subtitles(&self, primary_url: Option<&str>, secondary_url: Option<&str>) {
         let sub_ids = self.sub_track_ids();
         for id in sub_ids.into_iter().rev() {
-            self.command(&["sub-remove", &id.to_string()]);
+            self.command_sync(&["sub-remove", &id.to_string()]);
         }
         self.set_property_str("sub-files", "");
         match primary_url {
             Some(url) => {
                 self.set_property_str("sub-visibility", "yes");
-                self.command(&["sub-add", url, "select"]);
+                self.command_sync(&["sub-add", url, "select"]);
             }
             None => {
                 self.set_property_str("sub-visibility", "no");
@@ -699,7 +894,7 @@ impl MpvPlayer {
         match secondary_url {
             Some(url) => {
                 let primary_id = self.get_double("sid").map(|v| v as i64);
-                self.command(&["sub-add", url, "auto"]);
+                self.command_sync(&["sub-add", url, "auto"]);
                 let sec_id = self
                     .sub_track_ids()
                     .into_iter()
@@ -857,7 +1052,7 @@ impl MpvPlayer {
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("Invalid screenshot temp path"))?;
         self.set_property_str("screenshot-format", "png");
-        self.command(&["screenshot-to-file", path_str, "video"]);
+        self.command_sync(&["screenshot-to-file", path_str, "video"]);
 
         let mut bytes = Vec::new();
         for _ in 0..20 {
@@ -874,49 +1069,13 @@ impl MpvPlayer {
         Ok(bytes)
     }
 
+    /// Returns the latest playback state pushed by the background `mpv-events` thread.
+    /// Zero FFI calls or libmpv lock waits on the UI thread.
     pub fn poll_state(&self) -> PlaybackState {
-        // Drain libmpv's event queue so internal buffers never stall
-        unsafe {
-            for _ in 0..32 {
-                let ev = (self.vt.mpv_wait_event)(self.handle, 0.0);
-                if ev.is_null() || (*ev).event_id == 0 {
-                    break;
-                }
-            }
-        }
-        let mut st = PlaybackState::default();
-        st.time_pos = self.get_double("time-pos").unwrap_or(0.0);
-        st.duration = self.get_double("duration").unwrap_or(0.0);
-        st.paused = self.get_flag("pause").unwrap_or(false);
-        st.buffering = self.get_flag("paused-for-cache").unwrap_or(false);
-        st.eof = self.get_flag("eof-reached").unwrap_or(false);
-        st.idle = self.get_flag("idle-active").unwrap_or(false);
-        st.video_w = self.get_double("video-params/w").unwrap_or(0.0) as i64;
-        st.video_h = self.get_double("video-params/h").unwrap_or(0.0) as i64;
-        st.fps = self
-            .get_double("estimated-vf-fps")
-            .or_else(|| self.get_double("container-fps"))
-            .unwrap_or(0.0);
-        st.dropped_frames = self.get_double("frame-drop-count").unwrap_or(0.0) as i64;
-        st.hwdec = self.get_string("hwdec-current").unwrap_or_default();
-        st.video_codec = self.get_string("video-codec").unwrap_or_default();
-        st.audio_codec = self.get_string("audio-codec-name").unwrap_or_default();
-        st.current_ao = self.get_string("current-ao").unwrap_or_default();
-        st.cache_duration = self
-            .get_double("demuxer-cache-duration")
-            .filter(|d| d.is_finite() && *d > 0.0)
-            .or_else(|| {
-                self.get_double("demuxer-cache-time")
-                    .filter(|t| t.is_finite())
-                    .map(|t| (t - st.time_pos).max(0.0))
-            })
-            .unwrap_or(0.0);
-        st.cache_speed_bps = self
-            .get_double("cache-speed")
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .map(|bytes_per_sec| (bytes_per_sec * 8.0) as u64)
-            .unwrap_or(0);
-        st
+        self.observed
+            .lock()
+            .map(|g| g.state.clone())
+            .unwrap_or_default()
     }
 
     pub fn render_handle(&self) -> MpvRenderHandle {
@@ -986,14 +1145,36 @@ impl MpvPlayer {
         let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(std::ptr::null());
         unsafe {
+            (self.vt.mpv_command_async)(self.handle, 0, ptrs.as_ptr());
+        }
+    }
+
+    fn command_sync(&self, args: &[&str]) {
+        let cstrings: Vec<CString> = args
+            .iter()
+            .filter_map(|s| CString::new(*s).ok())
+            .collect();
+        if cstrings.len() != args.len() {
+            return;
+        }
+        let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        unsafe {
             (self.vt.mpv_command)(self.handle, ptrs.as_ptr());
         }
     }
 
     fn set_property_str(&self, name: &str, value: &str) {
         if let (Ok(cn), Ok(cv)) = (CString::new(name), CString::new(value)) {
+            let mut val_ptr: *const c_char = cv.as_ptr();
             unsafe {
-                (self.vt.mpv_set_property_string)(self.handle, cn.as_ptr(), cv.as_ptr());
+                (self.vt.mpv_set_property_async)(
+                    self.handle,
+                    0,
+                    cn.as_ptr(),
+                    MPV_FORMAT_STRING,
+                    (&mut val_ptr as *mut *const c_char) as *mut c_void,
+                );
             }
         }
     }
@@ -1001,7 +1182,7 @@ impl MpvPlayer {
     fn set_property(&self, name: &str, format: c_int, data: *mut c_void) {
         if let Ok(cn) = CString::new(name) {
             unsafe {
-                (self.vt.mpv_set_property)(self.handle, cn.as_ptr(), format, data);
+                (self.vt.mpv_set_property_async)(self.handle, 0, cn.as_ptr(), format, data);
             }
         }
     }
@@ -1048,11 +1229,222 @@ impl MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
+        self.event_stop.store(true, Ordering::Release);
         self.destroy_gl(None);
+        self.command(&["quit"]);
+        unsafe {
+            (self.vt.mpv_wakeup)(self.handle);
+        }
+        if let Some(th) = self.event_thread.take() {
+            let _ = th.join();
+        }
         unsafe {
             (self.vt.mpv_terminate_destroy)(self.handle);
         }
     }
+}
+
+fn spawn_mpv_event_thread(
+    vt: Arc<MpvVtable>,
+    handle_addr: usize,
+    observed: Arc<Mutex<ObservedState>>,
+    stop: Arc<AtomicBool>,
+    wake_ctx: Option<egui::Context>,
+    track_awake: bool,
+    has_video_output: bool,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("yt-rust-mpv-events".into())
+        .spawn(move || {
+            let handle = handle_addr as *mut MpvHandle;
+            #[cfg(windows)]
+            let mut counted_playing = false;
+            #[cfg(windows)]
+            let mut counted_video = false;
+
+            #[cfg(windows)]
+            let update_awake = |want_playing: bool,
+                                want_video: bool,
+                                counted_playing: &mut bool,
+                                counted_video: &mut bool| {
+                if !track_awake {
+                    return;
+                }
+                let mut changed = false;
+                if want_playing != *counted_playing {
+                    if want_playing {
+                        ACTIVE_PLAYING_PLAYERS.fetch_add(1, Ordering::AcqRel);
+                    } else {
+                        ACTIVE_PLAYING_PLAYERS.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    *counted_playing = want_playing;
+                    changed = true;
+                }
+                if want_video != *counted_video {
+                    if want_video {
+                        ACTIVE_VIDEO_PLAYERS.fetch_add(1, Ordering::AcqRel);
+                    } else {
+                        ACTIVE_VIDEO_PLAYERS.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    *counted_video = want_video;
+                    changed = true;
+                }
+                if changed {
+                    sync_windows_execution_state();
+                }
+            };
+
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let ev_ptr = unsafe { (vt.mpv_wait_event)(handle, 0.5) };
+                if ev_ptr.is_null() {
+                    continue;
+                }
+                let ev = unsafe { &*ev_ptr };
+                if ev.event_id == MPV_EVENT_SHUTDOWN {
+                    break;
+                }
+                if ev.event_id != MPV_EVENT_PROPERTY_CHANGE || ev.data.is_null() {
+                    continue;
+                }
+                let prop = unsafe { &*(ev.data as *const MpvEventProperty) };
+                let idx = ev.reply_userdata as usize;
+                let Some((name, _)) = OBSERVED_PROPS.get(idx) else {
+                    continue;
+                };
+                let mut should_wake = false;
+                let mut want_playing = false;
+                let mut want_video = false;
+
+                if let Ok(mut g) = observed.lock() {
+                    if !prop.data.is_null() {
+                        match (*name, prop.format) {
+                            ("time-pos", MPV_FORMAT_DOUBLE) => {
+                                let v = unsafe { *(prop.data as *const c_double) };
+                                if v.is_finite() {
+                                    g.state.time_pos = v;
+                                }
+                            }
+                            ("duration", MPV_FORMAT_DOUBLE) => {
+                                let v = unsafe { *(prop.data as *const c_double) };
+                                if v.is_finite() {
+                                    g.state.duration = v;
+                                }
+                            }
+                            ("pause", MPV_FORMAT_FLAG) => {
+                                g.state.paused = unsafe { *(prop.data as *const c_int) } != 0;
+                                should_wake = true;
+                            }
+                            ("paused-for-cache", MPV_FORMAT_FLAG) => {
+                                g.state.buffering = unsafe { *(prop.data as *const c_int) } != 0;
+                                should_wake = true;
+                            }
+                            ("eof-reached", MPV_FORMAT_FLAG) => {
+                                g.state.eof = unsafe { *(prop.data as *const c_int) } != 0;
+                                should_wake = true;
+                            }
+                            ("idle-active", MPV_FORMAT_FLAG) => {
+                                g.state.idle = unsafe { *(prop.data as *const c_int) } != 0;
+                                should_wake = true;
+                            }
+                            ("core-idle", MPV_FORMAT_FLAG) => {
+                                g.core_idle = unsafe { *(prop.data as *const c_int) } != 0;
+                            }
+                            ("video-params/w", MPV_FORMAT_DOUBLE) => {
+                                g.state.video_w = unsafe { *(prop.data as *const c_double) } as i64;
+                                should_wake = true;
+                            }
+                            ("video-params/h", MPV_FORMAT_DOUBLE) => {
+                                g.state.video_h = unsafe { *(prop.data as *const c_double) } as i64;
+                                should_wake = true;
+                            }
+                            ("estimated-vf-fps", MPV_FORMAT_DOUBLE) => {
+                                g.est_fps = unsafe { *(prop.data as *const c_double) };
+                            }
+                            ("container-fps", MPV_FORMAT_DOUBLE) => {
+                                g.container_fps = unsafe { *(prop.data as *const c_double) };
+                            }
+                            ("frame-drop-count", MPV_FORMAT_DOUBLE) => {
+                                g.state.dropped_frames =
+                                    unsafe { *(prop.data as *const c_double) } as i64;
+                            }
+                            ("demuxer-cache-duration", MPV_FORMAT_DOUBLE) => {
+                                g.raw_cache_duration = unsafe { *(prop.data as *const c_double) };
+                            }
+                            ("demuxer-cache-time", MPV_FORMAT_DOUBLE) => {
+                                g.raw_cache_time = unsafe { *(prop.data as *const c_double) };
+                            }
+                            ("cache-speed", MPV_FORMAT_DOUBLE) => {
+                                let bps = unsafe { *(prop.data as *const c_double) };
+                                g.state.cache_speed_bps = if bps.is_finite() && bps > 0.0 {
+                                    (bps * 8.0) as u64
+                                } else {
+                                    0
+                                };
+                            }
+                            (
+                                key @ ("hwdec-current" | "video-codec" | "audio-codec-name"
+                                | "current-ao"),
+                                MPV_FORMAT_STRING,
+                            ) => {
+                                let sptr = unsafe { *(prop.data as *const *const c_char) };
+                                let s = if sptr.is_null() {
+                                    String::new()
+                                } else {
+                                    unsafe { CStr::from_ptr(sptr) }
+                                        .to_string_lossy()
+                                        .into_owned()
+                                };
+                                match key {
+                                    "hwdec-current" => g.state.hwdec = s,
+                                    "video-codec" => g.state.video_codec = s,
+                                    "audio-codec-name" => g.state.audio_codec = s,
+                                    "current-ao" => g.state.current_ao = s,
+                                    _ => {}
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        match *name {
+                            "video-params/w" => g.state.video_w = 0,
+                            "video-params/h" => g.state.video_h = 0,
+                            "hwdec-current" => g.state.hwdec.clear(),
+                            "video-codec" => g.state.video_codec.clear(),
+                            "audio-codec-name" => g.state.audio_codec.clear(),
+                            "demuxer-cache-duration" => g.raw_cache_duration = 0.0,
+                            "demuxer-cache-time" => g.raw_cache_time = 0.0,
+                            _ => {}
+                        }
+                    }
+                    g.refresh_derived();
+                    want_playing = !g.core_idle && !g.state.paused && !g.state.idle;
+                    want_video = want_playing && has_video_output && g.state.video_w > 0;
+                }
+
+                #[cfg(windows)]
+                update_awake(
+                    want_playing,
+                    want_video,
+                    &mut counted_playing,
+                    &mut counted_video,
+                );
+                #[cfg(not(windows))]
+                let _ = (track_awake, has_video_output, want_playing, want_video);
+
+                if should_wake {
+                    if let Some(ctx) = &wake_ctx {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+
+            #[cfg(windows)]
+            update_awake(false, false, &mut counted_playing, &mut counted_video);
+        })
+        .ok()
 }
 
 /// Advises the OS to reclaim freed working-set pages after tearing down a `libmpv` instance
@@ -1148,6 +1540,9 @@ fn render_into_egui(
 
         let flags = (ctx.vt.mpv_render_context_update)(ctx.render_ctx);
         let has_new_frame = (flags & MPV_RENDER_UPDATE_FRAME) != 0;
+        if has_new_frame {
+            ctx.presented_frames.fetch_add(1, Ordering::Relaxed);
+        }
 
         if has_new_frame || needs_alloc {
             // Disable egui's scissor test while mpv renders into the offscreen FBO
@@ -1483,31 +1878,47 @@ pub fn update_smooth_amb_grid(
 }
 
 pub fn build_mpv_af_chain(loudnorm: bool, eq: crate::model::EqPreset) -> String {
+    build_mpv_af_chain_with_loudness(loudnorm, eq, None)
+}
+
+/// Builds the mpv `af` chain. When YouTube provides `loudnessDb`, uses a zero-CPU static
+/// attenuation filter (`volume=-XdB`, matching youtube.com) instead of dynamic `loudnorm`.
+pub fn build_mpv_af_chain_with_loudness(
+    loudnorm: bool,
+    eq: crate::model::EqPreset,
+    loudness_db: Option<f64>,
+) -> String {
     use crate::model::EqPreset;
-    let mut parts: Vec<&'static str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
     match eq {
         EqPreset::Flat => {}
         EqPreset::VoiceClarity => {
-            parts.push("highpass=f=95");
-            parts.push("equalizer=f=250:t=q:w=1.0:g=-2");
-            parts.push("equalizer=f=2200:t=q:w=1.1:g=4.5");
-            parts.push("equalizer=f=4500:t=q:w=1.2:g=3");
+            parts.push("highpass=f=95".into());
+            parts.push("equalizer=f=250:t=q:w=1.0:g=-2".into());
+            parts.push("equalizer=f=2200:t=q:w=1.1:g=4.5".into());
+            parts.push("equalizer=f=4500:t=q:w=1.2:g=3".into());
         }
         EqPreset::BassBoost => {
-            parts.push("equalizer=f=60:t=q:w=1.0:g=5.5");
-            parts.push("equalizer=f=130:t=q:w=1.1:g=4");
-            parts.push("equalizer=f=250:t=q:w=1.2:g=1.5");
+            parts.push("equalizer=f=60:t=q:w=1.0:g=5.5".into());
+            parts.push("equalizer=f=130:t=q:w=1.1:g=4".into());
+            parts.push("equalizer=f=250:t=q:w=1.2:g=1.5".into());
         }
         EqPreset::Music => {
-            parts.push("equalizer=f=65:t=q:w=1.1:g=3.5");
-            parts.push("equalizer=f=250:t=q:w=1.1:g=1");
-            parts.push("equalizer=f=1000:t=q:w=1.0:g=-1");
-            parts.push("equalizer=f=4000:t=q:w=1.2:g=2.5");
-            parts.push("equalizer=f=10000:t=q:w=1.1:g=3.5");
+            parts.push("equalizer=f=65:t=q:w=1.1:g=3.5".into());
+            parts.push("equalizer=f=250:t=q:w=1.1:g=1".into());
+            parts.push("equalizer=f=1000:t=q:w=1.0:g=-1".into());
+            parts.push("equalizer=f=4000:t=q:w=1.2:g=2.5".into());
+            parts.push("equalizer=f=10000:t=q:w=1.1:g=3.5".into());
         }
     }
     if loudnorm {
-        parts.push("loudnorm=I=-16:TP=-1.5:LRA=11");
+        if let Some(db) = loudness_db.filter(|d| d.is_finite()) {
+            if db > 0.0 {
+                parts.push(format!("volume=-{:.2}dB", db.min(24.0)));
+            }
+        } else {
+            parts.push("loudnorm=I=-16:TP=-1.5:LRA=11".into());
+        }
     }
     if parts.is_empty() {
         String::new()
@@ -1545,6 +1956,15 @@ mod tests {
         assert!(voice.ends_with(",loudnorm=I=-16:TP=-1.5:LRA=11]"));
         assert!(build_mpv_af_chain(false, EqPreset::BassBoost).contains("equalizer=f=60"));
         assert!(build_mpv_af_chain(false, EqPreset::Music).contains("equalizer=f=10000"));
+        assert_eq!(
+            super::build_mpv_af_chain_with_loudness(true, EqPreset::Flat, Some(4.5)),
+            "lavfi=[volume=-4.50dB]"
+        );
+        // Quiet tracks (negative loudnessDb) are left untouched like youtube.com.
+        assert_eq!(
+            super::build_mpv_af_chain_with_loudness(true, EqPreset::Flat, Some(-3.2)),
+            ""
+        );
     }
 
     #[test]

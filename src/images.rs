@@ -4,6 +4,7 @@
 //! and evicts offscreen GPU textures beyond a memory budget.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,10 +21,18 @@ const DISK_MAX_FILE: usize = 256 * 1024;
 const DISK_BUDGET: u64 = 48 * 1024 * 1024;
 const MAX_DOWNLOADS: usize = 8;
 const BYTES_BUDGET: usize = 8 * 1024 * 1024;
-const TEXTURE_BUDGET: usize = 28 * 1024 * 1024;
+const TEXTURE_BUDGET: usize = 22 * 1024 * 1024;
+const NAV_TRIM_BUDGET: usize = 12 * 1024 * 1024;
 const BIG: usize = 512 * 1024;
-const BIG_UNUSED: Duration = Duration::from_secs(15);
+const BIG_UNUSED: Duration = Duration::from_secs(12);
 const MAX_THUMB_PIXELS: usize = 640 * 360;
+
+static NAV_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Called on page navigation so off-page GPU/RAM textures are aggressively trimmed once the new page draws.
+pub fn notify_page_navigated() {
+    NAV_GEN.fetch_add(1, Ordering::AcqRel);
+}
 
 enum Entry {
     Pending,
@@ -222,12 +231,15 @@ struct Texture {
     options: TextureOptions,
     size: Vec2,
     last_used: u64,
+    nav_gen: u64,
     drawn: Instant,
 }
 
 #[derive(Default)]
 struct TextureState {
     pass: u64,
+    seen_nav_gen: u64,
+    nav_changed_at: Option<Instant>,
     cache: HashMap<String, Texture>,
 }
 
@@ -255,8 +267,10 @@ impl TextureLoader for Textures {
         {
             let mut state = self.state.lock().unwrap();
             let pass = state.pass;
+            let nav_gen = NAV_GEN.load(Ordering::Acquire);
             if let Some(t) = state.cache.get_mut(uri).filter(|t| t.options == options) {
                 t.last_used = pass;
+                t.nav_gen = nav_gen;
                 t.drawn = Instant::now();
                 return Ok(TexturePoll::Ready {
                     texture: SizedTexture::new(t.handle.id(), t.size),
@@ -285,6 +299,7 @@ impl TextureLoader for Textures {
                 }
                 let mut state = self.state.lock().unwrap();
                 let last_used = state.pass;
+                let nav_gen = NAV_GEN.load(Ordering::Acquire);
                 state.cache.insert(
                     uri.to_owned(),
                     Texture {
@@ -292,6 +307,7 @@ impl TextureLoader for Textures {
                         options,
                         size,
                         last_used,
+                        nav_gen,
                         drawn: Instant::now(),
                     },
                 );
@@ -311,6 +327,11 @@ impl TextureLoader for Textures {
     fn end_pass(&self, pass_index: u64) {
         let mut state = self.state.lock().unwrap();
         state.pass = pass_index;
+        let cur_nav = NAV_GEN.load(Ordering::Acquire);
+        if cur_nav != state.seen_nav_gen {
+            state.seen_nav_gen = cur_nav;
+            state.nav_changed_at = Some(Instant::now());
+        }
         state
             .cache
             .retain(|_, t| t.handle.byte_size() < BIG || t.drawn.elapsed() < BIG_UNUSED);
@@ -319,6 +340,31 @@ impl TextureLoader for Textures {
             .values()
             .map(|t| t.handle.byte_size())
             .sum::<usize>();
+
+        // After navigating to a new page, trim textures from earlier pages down to NAV_TRIM_BUDGET.
+        if let Some(at) = state.nav_changed_at {
+            if at.elapsed() >= Duration::from_millis(1200) {
+                state.nav_changed_at = None;
+                if total > NAV_TRIM_BUDGET {
+                    let mut stale: Vec<(u64, u64, String)> = state
+                        .cache
+                        .iter()
+                        .filter(|(_, t)| t.nav_gen < cur_nav && t.last_used + 2 < pass_index)
+                        .map(|(k, t)| (t.nav_gen, t.last_used, k.clone()))
+                        .collect();
+                    stale.sort_unstable();
+                    for (_, _, uri) in stale {
+                        if total <= NAV_TRIM_BUDGET {
+                            break;
+                        }
+                        if let Some(t) = state.cache.remove(&uri) {
+                            total -= t.handle.byte_size();
+                        }
+                    }
+                }
+            }
+        }
+
         if total <= TEXTURE_BUDGET {
             return;
         }

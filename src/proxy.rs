@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,8 +20,61 @@ const MAX_ACTIVE_RETAIN_SPAN: usize = 20;
 const MAX_SESSIONS: usize = 10;
 const MAX_TOTAL_CACHE_BYTES: usize = 20 * 1024 * 1024;
 const IDLE_CLEAR_SECS: u64 = 8;
+const FRESH_URL_WAIT: Duration = Duration::from_secs(6);
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IpFamily {
+    V4,
+    V6,
+}
+
+/// Extracts the IP address family a `googlevideo.com` URL is bound to (`?ip=...` or `/ip/<addr>/`).
+/// Fetching a stream URL over a different IP family than the one it was signed for causes HTTP 403.
+pub fn ip_family_of_url(url: &str) -> Option<IpFamily> {
+    let ip = url
+        .split(['?', '&'])
+        .find_map(|p| p.strip_prefix("ip="))
+        .or_else(|| url.split_once("/ip/").map(|(_, rest)| rest))?;
+    let ip = ip.split(['/', '&', '?']).next()?;
+    if ip.contains(':') || ip.to_ascii_lowercase().contains("%3a") {
+        Some(IpFamily::V6)
+    } else if !ip.is_empty() && ip.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        Some(IpFamily::V4)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct HttpPool {
+    any: reqwest::Client,
+    v4: reqwest::Client,
+    v6: reqwest::Client,
+}
+
+impl HttpPool {
+    fn new(base: reqwest::Client) -> Self {
+        let v4 = reqwest::Client::builder()
+            .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+            .build()
+            .unwrap_or_else(|_| base.clone());
+        let v6 = reqwest::Client::builder()
+            .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+            .build()
+            .unwrap_or_else(|_| base.clone());
+        Self { any: base, v4, v6 }
+    }
+
+    fn client_for(&self, url: &str) -> &reqwest::Client {
+        match ip_family_of_url(url) {
+            Some(IpFamily::V4) => &self.v4,
+            Some(IpFamily::V6) => &self.v6,
+            None => &self.any,
+        }
+    }
+}
 
 struct BandwidthMeter {
     origin: Instant,
@@ -68,20 +122,107 @@ impl BandwidthMeter {
 #[derive(Clone)]
 pub struct StreamProxy {
     port: u16,
-    http: reqwest::Client,
+    http: HttpPool,
     state: Arc<Mutex<ProxyState>>,
     handle: tokio::runtime::Handle,
     bandwidth: Arc<BandwidthMeter>,
 }
 
+const MAX_HLS_MASTERS: usize = 16;
+const MAX_HLS_PRELOAD_SHORTS: usize = 3;
+const MAX_HLS_PRELOAD_BYTES: usize = 10 * 1024 * 1024;
+const MAX_HLS_SEG_BYTES: usize = 3 * 1024 * 1024;
+
+#[derive(Clone)]
+struct HlsEntry {
+    url: String,
+    is_live: bool,
+    max_height: u32,
+}
+
+#[derive(Clone)]
+struct PreloadedVariant {
+    rewritten_playlist: Arc<str>,
+}
+
+#[derive(Clone)]
+struct PreloadedBlob {
+    bytes: Arc<[u8]>,
+    mime: String,
+}
+
+struct PreloadedShort {
+    master_url: String,
+    variant_ids: Vec<u64>,
+    blob_ids: Vec<u64>,
+    total_bytes: usize,
+}
+
 struct ProxyState {
     next_id: u64,
     sessions: HashMap<u64, Arc<StreamSession>>,
+    hls_entries: HashMap<u64, HlsEntry>,
+    hls_master_cache: VecDeque<(String, Arc<str>)>,
+    /// Upstream variant playlist URL -> local variant ID (for preloaded Shorts)
+    hls_variant_by_url: HashMap<String, u64>,
+    hls_variants: HashMap<u64, PreloadedVariant>,
+    hls_blobs: HashMap<u64, PreloadedBlob>,
+    hls_preloaded_shorts: VecDeque<PreloadedShort>,
+}
+
+impl ProxyState {
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn cache_master(&mut self, url: &str, text: Arc<str>) {
+        if self.hls_master_cache.iter().any(|(u, _)| u == url) {
+            return;
+        }
+        while self.hls_master_cache.len() >= MAX_HLS_MASTERS {
+            self.hls_master_cache.pop_front();
+        }
+        self.hls_master_cache.push_back((url.to_owned(), text));
+    }
+
+    fn get_cached_master(&self, url: &str) -> Option<Arc<str>> {
+        self.hls_master_cache
+            .iter()
+            .find(|(u, _)| u == url)
+            .map(|(_, t)| t.clone())
+    }
+
+    fn evict_preloaded_shorts_to_budget(&mut self, incoming_bytes: usize) {
+        let mut total: usize = self
+            .hls_preloaded_shorts
+            .iter()
+            .map(|s| s.total_bytes)
+            .sum();
+        while self.hls_preloaded_shorts.len() >= MAX_HLS_PRELOAD_SHORTS
+            || total + incoming_bytes > MAX_HLS_PRELOAD_BYTES
+        {
+            let Some(old) = self.hls_preloaded_shorts.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(old.total_bytes);
+            for vid in &old.variant_ids {
+                self.hls_variants.remove(vid);
+            }
+            self.hls_variant_by_url
+                .retain(|_, v| !old.variant_ids.contains(v));
+            for bid in &old.blob_ids {
+                self.hls_blobs.remove(bid);
+            }
+        }
+    }
 }
 
 struct StreamSession {
     url: String,
     user_agent: String,
+    created_at: Instant,
     size: u64,
     num_blocks: usize,
     prefetch_ahead: usize,
@@ -111,6 +252,7 @@ impl StreamSession {
         Self {
             url,
             user_agent,
+            created_at: Instant::now(),
             size,
             num_blocks,
             prefetch_ahead,
@@ -313,23 +455,32 @@ impl StreamProxy {
         let state = Arc::new(Mutex::new(ProxyState {
             next_id: 1,
             sessions: HashMap::new(),
+            hls_entries: HashMap::new(),
+            hls_master_cache: VecDeque::new(),
+            hls_variant_by_url: HashMap::new(),
+            hls_variants: HashMap::new(),
+            hls_blobs: HashMap::new(),
+            hls_preloaded_shorts: VecDeque::new(),
         }));
+        let http_pool = HttpPool::new(http);
         let proxy = Self {
             port,
-            http: http.clone(),
+            http: http_pool.clone(),
             state: state.clone(),
             handle: tokio::runtime::Handle::current(),
             bandwidth: Arc::new(BandwidthMeter::new()),
         };
 
+        let http_for_conn = http_pool;
         tokio::spawn(async move {
             loop {
                 let Ok((socket, _)) = listener.accept().await else {
                     continue;
                 };
                 let state = state.clone();
+                let http = http_for_conn.clone();
                 tokio::spawn(async move {
-                    let _ = handle_conn(socket, state).await;
+                    let _ = handle_conn(socket, state, http, port).await;
                 });
             }
         });
@@ -532,10 +683,409 @@ impl StreamProxy {
             .get(&id)
             .map(|s| s.user_agent.clone())
     }
+
+    /// Registers an HLS master playlist URL so mpv receives a trimmed single-variant manifest
+    /// (1 video variant <= `max_height` + 1 matching audio rendition), avoiding FFmpeg opening
+    /// 30+ unused playlists on startup.
+    pub fn register_hls(&self, url: &str, max_height: u32, is_live: bool) -> String {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return url.to_owned();
+        }
+        if url.starts_with(&format!("http://127.0.0.1:{}/", self.port)) {
+            return url.to_owned();
+        }
+        let id = {
+            let mut st = self.state.lock().unwrap();
+            if st.hls_entries.len() > 128 {
+                let min_keep = st.next_id.saturating_sub(64);
+                st.hls_entries.retain(|k, _| *k >= min_keep);
+            }
+            let id = st.alloc_id();
+            st.hls_entries.insert(
+                id,
+                HlsEntry {
+                    url: url.to_owned(),
+                    is_live,
+                    max_height,
+                },
+            );
+            id
+        };
+        format!("http://127.0.0.1:{}/h/{id}.m3u8?max={max_height}", self.port)
+    }
+
+    /// Preloads an upcoming VOD Short's HLS master playlist, selected video/audio variant playlists,
+    /// init map (`#EXT-X-MAP`), and opening segment into a bounded RAM cache so switching Shorts starts
+    /// with zero network wait.
+    pub fn prefetch_hls_short(&self, master_url: &str, max_height: u32) {
+        if !master_url.starts_with("https://") {
+            return;
+        }
+        {
+            let st = self.state.lock().unwrap();
+            if st
+                .hls_preloaded_shorts
+                .iter()
+                .any(|s| s.master_url == master_url)
+            {
+                return;
+            }
+        }
+        let http = self.http.clone();
+        let state = self.state.clone();
+        let port = self.port;
+        let master_url = master_url.to_owned();
+        self.handle.spawn(async move {
+            let _ = preload_hls_opening(&http, &state, port, &master_url, max_height).await;
+        });
+    }
+}
+
+async fn fetch_hls_text(http: &HttpPool, url: &str) -> Option<String> {
+    let resp = http
+        .client_for(url)
+        .get(url)
+        .header("User-Agent", VISIONOS_UA)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    text.trim_start().starts_with("#EXTM3U").then_some(text)
+}
+
+async fn fetch_hls_blob(http: &HttpPool, url: &str) -> Option<PreloadedBlob> {
+    let resp = http
+        .client_for(url)
+        .get(url)
+        .header("User-Agent", VISIONOS_UA)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    if resp.content_length().is_some_and(|l| l > MAX_HLS_SEG_BYTES as u64) {
+        return None;
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let bytes = resp.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_HLS_SEG_BYTES {
+        return None;
+    }
+    Some(PreloadedBlob {
+        bytes: Arc::from(&bytes[..]),
+        mime,
+    })
+}
+
+async fn preload_hls_opening(
+    http: &HttpPool,
+    state: &Arc<Mutex<ProxyState>>,
+    port: u16,
+    master_url: &str,
+    max_height: u32,
+) -> Option<()> {
+    let master_text = {
+        let cached = state.lock().unwrap().get_cached_master(master_url);
+        match cached {
+            Some(t) => t,
+            None => {
+                let raw = fetch_hls_text(http, master_url).await?;
+                let arc: Arc<str> = Arc::from(raw);
+                state.lock().unwrap().cache_master(master_url, arc.clone());
+                arc
+            }
+        }
+    };
+
+    let selected = select_hls_master(&master_text, max_height)?;
+    let variant_urls = extract_selected_rendition_urls(master_url, &selected);
+    if variant_urls.is_empty() {
+        return None;
+    }
+
+    let mut variant_entries: Vec<(String, String)> = Vec::new();
+    let mut blobs_to_store: Vec<(u64, PreloadedBlob)> = Vec::new();
+    let mut total_bytes = 0usize;
+
+    for vurl in variant_urls {
+        let vtext = fetch_hls_text(http, &vurl).await?;
+        let mut rewritten = String::with_capacity(vtext.len() + 128);
+        let mut cached_first_seg = false;
+        let mut added_blob_for_variant = false;
+
+        for line in vtext.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#EXT-X-MAP:") {
+                if let Some(uri) = hls_attr(trimmed, "URI") {
+                    let abs = resolve_hls_url(&vurl, &uri);
+                    if let Some(blob) = fetch_hls_blob(http, &abs).await {
+                        let bid = state.lock().unwrap().alloc_id();
+                        total_bytes += blob.bytes.len();
+                        blobs_to_store.push((bid, blob));
+                        let local = format!("http://127.0.0.1:{port}/hb/{bid}");
+                        let replaced = trimmed.replacen(&uri, &local, 1);
+                        rewritten.push_str(&replaced);
+                        rewritten.push('\n');
+                        added_blob_for_variant = true;
+                        continue;
+                    }
+                }
+            } else if !cached_first_seg && !trimmed.is_empty() && !trimmed.starts_with('#') {
+                let abs = resolve_hls_url(&vurl, trimmed);
+                if let Some(blob) = fetch_hls_blob(http, &abs).await {
+                    let bid = state.lock().unwrap().alloc_id();
+                    total_bytes += blob.bytes.len();
+                    blobs_to_store.push((bid, blob));
+                    rewritten.push_str(&format!("http://127.0.0.1:{port}/hb/{bid}\n"));
+                    cached_first_seg = true;
+                    added_blob_for_variant = true;
+                    continue;
+                }
+                cached_first_seg = true;
+            }
+            if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                rewritten.push_str(&resolve_hls_url(&vurl, trimmed));
+            } else {
+                rewritten.push_str(trimmed);
+            }
+            rewritten.push('\n');
+        }
+        if added_blob_for_variant {
+            variant_entries.push((vurl, rewritten));
+        }
+    }
+
+    if variant_entries.is_empty() || total_bytes > MAX_HLS_PRELOAD_BYTES {
+        return None;
+    }
+
+    let mut st = state.lock().unwrap();
+    if st
+        .hls_preloaded_shorts
+        .iter()
+        .any(|s| s.master_url == master_url)
+    {
+        return Some(());
+    }
+    st.evict_preloaded_shorts_to_budget(total_bytes);
+    let mut variant_ids = Vec::new();
+    for (vurl, rewritten) in variant_entries {
+        let vid = st.alloc_id();
+        st.hls_variants.insert(
+            vid,
+            PreloadedVariant {
+                rewritten_playlist: Arc::from(rewritten),
+            },
+        );
+        st.hls_variant_by_url.insert(vurl, vid);
+        variant_ids.push(vid);
+    }
+    let mut blob_ids = Vec::new();
+    for (bid, blob) in blobs_to_store {
+        st.hls_blobs.insert(bid, blob);
+        blob_ids.push(bid);
+    }
+    st.hls_preloaded_shorts.push_back(PreloadedShort {
+        master_url: master_url.to_owned(),
+        variant_ids,
+        blob_ids,
+        total_bytes,
+    });
+    Some(())
+}
+
+pub fn hls_attr(line: &str, key: &str) -> Option<String> {
+    let mut search = line;
+    loop {
+        let i = search.find(&format!("{key}="))?;
+        let before = search[..i].chars().last();
+        let rest = &search[i + key.len() + 1..];
+        if matches!(before, Some(':') | Some(',')) {
+            return Some(match rest.strip_prefix('"') {
+                Some(q) => q.split('"').next()?.to_owned(),
+                None => rest.split(',').next()?.to_owned(),
+            });
+        }
+        search = rest;
+    }
+}
+
+pub fn resolve_hls_url(base: &str, uri: &str) -> String {
+    if uri.starts_with("http://") || uri.starts_with("https://") {
+        return uri.to_owned();
+    }
+    url::Url::parse(base)
+        .and_then(|b| b.join(uri))
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| uri.to_owned())
+}
+
+fn extract_selected_rendition_urls(master_url: &str, selected_master: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in selected_master.lines().map(str::trim) {
+        if line.starts_with("#EXT-X-MEDIA:") {
+            if let Some(uri) = hls_attr(line, "URI") {
+                out.push(resolve_hls_url(master_url, &uri));
+            }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            out.push(resolve_hls_url(master_url, line));
+        }
+    }
+    out
+}
+
+/// Filters a YouTube HLS master playlist down to the single best video variant (`<= max_height`)
+/// plus its single default audio rendition, stripping 25+ unused variants and I-frame playlists
+/// so `libmpv`/FFmpeg starts immediately instead of probing every rendition.
+pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !lines.first().is_some_and(|l| l.starts_with("#EXTM3U")) {
+        return None;
+    }
+
+    let mut header = Vec::new();
+    let mut medias = Vec::new();
+    let mut variants: Vec<(&str, &str)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if l.starts_with("#EXT-X-STREAM-INF") {
+            if let Some(u) = lines.get(i + 1).filter(|u| !u.starts_with('#')) {
+                variants.push((l, u));
+                i += 2;
+                continue;
+            }
+        } else if l.starts_with("#EXT-X-MEDIA") {
+            medias.push(l);
+        } else if l.starts_with("#EXT-X-I-FRAME-STREAM-INF") || !l.starts_with('#') {
+            // Skip I-frame trickplay playlists and stray URIs.
+        } else {
+            header.push(l);
+        }
+        i += 1;
+    }
+
+    if variants.is_empty() {
+        return None;
+    }
+
+    let parse_dims = |inf: &str| -> (u32, u32) {
+        hls_attr(inf, "RESOLUTION")
+            .and_then(|r| {
+                let (ws, hs) = r.split_once('x')?;
+                Some((ws.parse::<u32>().ok()?, hs.parse::<u32>().ok()?))
+            })
+            .unwrap_or((0, 0))
+    };
+    let quality_h = |inf: &str| -> u32 {
+        let (w, h) = parse_dims(inf);
+        if w == 0 || h == 0 {
+            return 0;
+        }
+        // For vertical Shorts (e.g. 1080x1920), the quality class is the shorter edge (1080p).
+        w.min(h)
+    };
+    let parse_bw = |inf: &str| -> u64 {
+        hls_attr(inf, "BANDWIDTH")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let parse_fps = |inf: &str| -> u32 {
+        hls_attr(inf, "FRAME-RATE")
+            .and_then(|s| s.parse::<f32>().ok())
+            .map(|f| f.round() as u32)
+            .unwrap_or(30)
+    };
+    let codec_rank = |inf: &str| -> u8 {
+        let c = hls_attr(inf, "CODECS").unwrap_or_default().to_ascii_lowercase();
+        if c.contains("avc1") {
+            3 // Hardware-decoded everywhere on Windows with minimal RAM
+        } else if c.contains("vp9") || c.contains("vp09") {
+            2
+        } else if c.contains("av01") {
+            1
+        } else {
+            0
+        }
+    };
+
+    let cap = if max_height == 0 { u32::MAX } else { max_height };
+    let chosen = variants
+        .iter()
+        .copied()
+        .filter(|(inf, _)| {
+            let h = quality_h(inf);
+            h > 0 && h <= cap
+        })
+        .max_by_key(|(inf, _)| (quality_h(inf), parse_fps(inf), codec_rank(inf), parse_bw(inf)))
+        .or_else(|| {
+            variants
+                .iter()
+                .copied()
+                .filter(|(inf, _)| quality_h(inf) > 0)
+                .min_by_key(|(inf, _)| quality_h(inf))
+        })
+        .unwrap_or(variants[0]);
+
+    let chosen_audio_group = hls_attr(chosen.0, "AUDIO");
+    let chosen_media = chosen_audio_group.as_deref().and_then(|grp| {
+        let group_medias: Vec<&str> = medias
+            .iter()
+            .copied()
+            .filter(|m| {
+                hls_attr(m, "TYPE").as_deref() == Some("AUDIO")
+                    && hls_attr(m, "GROUP-ID").as_deref() == Some(grp)
+            })
+            .collect();
+        group_medias
+            .iter()
+            .copied()
+            .find(|m| {
+                hls_attr(m, "NAME")
+                    .is_some_and(|n| n.to_ascii_lowercase().contains("original"))
+            })
+            .or_else(|| {
+                group_medias
+                    .iter()
+                    .copied()
+                    .find(|m| hls_attr(m, "DEFAULT").as_deref() == Some("YES"))
+            })
+            .or_else(|| group_medias.first().copied())
+    });
+
+    let mut out = String::with_capacity(512);
+    for h in header {
+        out.push_str(h);
+        out.push('\n');
+    }
+    if let Some(m) = chosen_media {
+        out.push_str(m);
+        out.push('\n');
+    }
+    out.push_str(chosen.0);
+    out.push('\n');
+    out.push_str(chosen.1);
+    out.push('\n');
+    Some(out)
 }
 
 async fn worker_loop(
-    http: reqwest::Client,
+    http: HttpPool,
     sess: Arc<StreamSession>,
     bandwidth: Arc<BandwidthMeter>,
 ) {
@@ -589,6 +1139,7 @@ async fn worker_loop(
             };
             let chunk_start = Instant::now();
             let res = http
+                .client_for(&ranged_url)
                 .get(&ranged_url)
                 .header("User-Agent", ua)
                 .timeout(Duration::from_secs(9))
@@ -618,6 +1169,12 @@ async fn worker_loop(
                         try_alt_ua = true;
                         continue;
                     }
+                    // Fresh URLs from some YouTube clients briefly return 403 while propagating;
+                    // retry within FRESH_URL_WAIT before marking the session permanently forbidden.
+                    if sess.created_at.elapsed() < FRESH_URL_WAIT && attempt + 1 < 4 {
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                        continue;
+                    }
                     break;
                 }
                 _ => {}
@@ -643,6 +1200,8 @@ async fn worker_loop(
 async fn handle_conn(
     mut socket: TcpStream,
     state: Arc<Mutex<ProxyState>>,
+    http: HttpPool,
+    port: u16,
 ) -> anyhow::Result<()> {
     let _ = socket.set_nodelay(true);
     let (read_half, mut write_half) = socket.split();
@@ -671,6 +1230,145 @@ async fn handle_conn(
                 range_hdr = Some(v.trim().to_owned());
             }
         }
+    }
+
+    if let Some(rest) = path.strip_prefix("/hb/") {
+        let bid: u64 = rest
+            .split('?')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let blob = state.lock().unwrap().hls_blobs.get(&bid).cloned();
+        if let Some(blob) = blob {
+            let len = blob.bytes.len();
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                blob.mime
+            );
+            let _ = write_half.write_all(hdr.as_bytes()).await;
+            if !method.eq_ignore_ascii_case("HEAD") {
+                let _ = write_half.write_all(&blob.bytes).await;
+            }
+        } else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        }
+        return Ok(());
+    }
+
+    if let Some(rest) = path.strip_prefix("/hv/") {
+        let vid: u64 = rest
+            .split('?')
+            .next()
+            .and_then(|s| s.strip_suffix(".m3u8").or(Some(s)))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let variant = state.lock().unwrap().hls_variants.get(&vid).cloned();
+        if let Some(variant) = variant {
+            let body = variant.rewritten_playlist.as_bytes();
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = write_half.write_all(hdr.as_bytes()).await;
+            if !method.eq_ignore_ascii_case("HEAD") {
+                let _ = write_half.write_all(body).await;
+            }
+        } else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        }
+        return Ok(());
+    }
+
+    if let Some(rest) = path.strip_prefix("/h/") {
+        let (id_part, query_part) = rest.split_once('?').unwrap_or((rest, ""));
+        let hid: u64 = id_part
+            .strip_suffix(".m3u8")
+            .unwrap_or(id_part)
+            .parse()
+            .unwrap_or(0);
+        let entry = state.lock().unwrap().hls_entries.get(&hid).cloned();
+        let Some(entry) = entry else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let query_max = query_part
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("max="))
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(entry.max_height);
+
+        let master_text = if !entry.is_live {
+            let cached = state.lock().unwrap().get_cached_master(&entry.url);
+            match cached {
+                Some(t) => Some(t),
+                None => fetch_hls_text(&http, &entry.url).await.map(|raw| {
+                    let arc: Arc<str> = Arc::from(raw);
+                    state.lock().unwrap().cache_master(&entry.url, arc.clone());
+                    arc
+                }),
+            }
+        } else {
+            fetch_hls_text(&http, &entry.url).await.map(Arc::from)
+        };
+
+        let Some(master_text) = master_text else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+
+        let filtered =
+            select_hls_master(&master_text, query_max).unwrap_or_else(|| master_text.to_string());
+        // Rewrite any variant playlist URI that was preloaded into RAM so mpv gets instant 0ms start.
+        let final_body = {
+            let st = state.lock().unwrap();
+            let mut out = String::with_capacity(filtered.len() + 64);
+            for line in filtered.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("#EXT-X-MEDIA:") {
+                    if let Some(uri) = hls_attr(trimmed, "URI") {
+                        let abs = resolve_hls_url(&entry.url, &uri);
+                        let target = st
+                            .hls_variant_by_url
+                            .get(&abs)
+                            .map(|vid| format!("http://127.0.0.1:{port}/hv/{vid}.m3u8"))
+                            .unwrap_or(abs);
+                        out.push_str(&trimmed.replacen(&uri, &target, 1));
+                        out.push('\n');
+                        continue;
+                    }
+                } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    let abs = resolve_hls_url(&entry.url, trimmed);
+                    if let Some(vid) = st.hls_variant_by_url.get(&abs) {
+                        out.push_str(&format!("http://127.0.0.1:{port}/hv/{vid}.m3u8\n"));
+                    } else {
+                        out.push_str(&abs);
+                        out.push('\n');
+                    }
+                    continue;
+                }
+                out.push_str(trimmed);
+                out.push('\n');
+            }
+            out
+        };
+
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            final_body.len()
+        );
+        let _ = write_half.write_all(hdr.as_bytes()).await;
+        if !method.eq_ignore_ascii_case("HEAD") {
+            let _ = write_half.write_all(final_body.as_bytes()).await;
+        }
+        return Ok(());
     }
 
     let id: u64 = path
@@ -936,5 +1634,62 @@ mod tests {
         let st = proxy.state.lock().unwrap();
         assert!(st.sessions.contains_key(&active_id));
         assert!(st.sessions.len() <= MAX_SESSIONS);
+    }
+
+    #[test]
+    fn filters_hls_master_to_single_variant_and_original_audio() {
+        let sample = "\
+#EXTM3U
+#EXT-X-INDEPENDENT-SEGMENTS
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Spanish\",DEFAULT=NO,URI=\"https://cdn.example/a_es.m3u8\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"English original\",DEFAULT=YES,URI=\"https://cdn.example/a_en.m3u8\"
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=120000,RESOLUTION=320x180,URI=\"https://cdn.example/iframe.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=6500000,RESOLUTION=3840x2160,FRAME-RATE=60.000,CODECS=\"vp09.00.51.08\",AUDIO=\"234\"
+https://cdn.example/v2160.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080,FRAME-RATE=60.000,CODECS=\"avc1.64002a\",AUDIO=\"234\"
+https://cdn.example/v1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720,FRAME-RATE=30.000,CODECS=\"avc1.4d401f\",AUDIO=\"234\"
+https://cdn.example/v720.m3u8
+";
+        let out = select_hls_master(sample, 1080).expect("should select 1080p variant");
+        assert!(out.contains("v1080.m3u8"), "{out}");
+        assert!(!out.contains("v2160.m3u8"), "{out}");
+        assert!(!out.contains("v720.m3u8"), "{out}");
+        assert!(!out.contains("iframe.m3u8"), "{out}");
+        assert!(out.contains("a_en.m3u8"), "{out}");
+        assert!(!out.contains("a_es.m3u8"), "{out}");
+
+        // Vertical Short (1080x1920) is classified as 1080p, not 1920p.
+        let vertical = "\
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1080x1920,FRAME-RATE=30.000,CODECS=\"avc1.64002a\"
+https://cdn.example/short1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=480x854,FRAME-RATE=30.000,CODECS=\"avc1.4d401f\"
+https://cdn.example/short480.m3u8
+";
+        let vout = select_hls_master(vertical, 1080).expect("should pick 1080p vertical Short");
+        assert!(vout.contains("short1080.m3u8"), "{vout}");
+        assert!(!vout.contains("short480.m3u8"), "{vout}");
+    }
+
+    #[test]
+    fn detects_googlevideo_ip_family_from_query_and_hls_path() {
+        assert_eq!(
+            ip_family_of_url("https://rr1.googlevideo.com/videoplayback?expire=1&ip=180.244.10.2&id=x"),
+            Some(IpFamily::V4)
+        );
+        assert_eq!(
+            ip_family_of_url("https://rr1.googlevideo.com/videoplayback?ip=2a02%3A1234%3A%3A1&id=x"),
+            Some(IpFamily::V6)
+        );
+        assert_eq!(
+            ip_family_of_url("https://manifest.googlevideo.com/api/manifest/hls_variant/ip/2a02:1234::1/id/x/index.m3u8"),
+            Some(IpFamily::V6)
+        );
+        assert_eq!(
+            ip_family_of_url("https://manifest.googlevideo.com/api/manifest/hls_playlist/ip/90.231.8.221/itag/96/index.m3u8"),
+            Some(IpFamily::V4)
+        );
+        assert_eq!(ip_family_of_url("https://www.youtube.com/api/timedtext?v=x"), None);
     }
 }

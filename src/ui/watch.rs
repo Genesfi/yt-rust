@@ -1237,6 +1237,29 @@ impl YtApp {
         // Center HUD feedback (Play/Pause/Seek pulse)
         self.draw_hud_feedback(ui, ctx, rect);
 
+        // Hold-to-2x Speed badge at top-center (YouTube style)
+        if self.hold_boost_restore_speed.is_some() {
+            let pill = Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + 30.0),
+                vec2(92.0, 28.0),
+            );
+            ui.painter()
+                .rect_filled(pill, 14.0, Color32::from_black_alpha(195));
+            ui.painter().rect_stroke(
+                pill,
+                14.0,
+                Stroke::new(1.0, Color32::from_white_alpha(38)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                "2x  >>",
+                theme::semibold(12.5),
+                Color32::WHITE,
+            );
+        }
+
         // Stats for Nerds floating card (top-left)
         if self.show_stats_for_nerds {
             self.draw_stats_for_nerds(ui, rect);
@@ -1455,13 +1478,44 @@ impl YtApp {
         let popup_open = self.player_menu != PlayerMenu::None;
         let popup_hit = self.draw_player_popovers(ctx, rect, toggled_menu);
 
-        // Video surface click (toggle pause) & double click (fullscreen), ignoring control hits
-        if !pointer_in_controls && !clicked_overlay && !popup_hit {
+        // Video surface press-and-hold (2x speed), click (toggle pause) & double click (fullscreen)
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let surface_clear = !pointer_in_controls && !clicked_overlay && !popup_hit;
+        if surface_clear && !popup_open && resp.is_pointer_button_down_on() && primary_down {
+            let since = *self.hold_boost_mouse_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(260) {
+                if self.hold_boost_restore_speed.is_none()
+                    && !self.playback.paused
+                    && self.watch.as_ref().is_some_and(|w| !w.is_live)
+                {
+                    self.hold_boost_restore_speed = Some(self.speed);
+                    self.hold_boost_suppress_click = true;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_speed(2.0);
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        } else if !primary_down && self.hold_boost_mouse_since.take().is_some() {
+            if self.hold_boost_space_since.is_none() {
+                if let Some(prev) = self.hold_boost_restore_speed.take() {
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_speed(prev);
+                    }
+                }
+            }
+        }
+
+        if surface_clear {
             if !is_shorts && resp.double_clicked() {
+                self.hold_boost_suppress_click = false;
                 self.toggle_fullscreen(ctx);
                 self.last_pointer_move = Instant::now();
             } else if resp.clicked() {
-                if popup_open {
+                if self.hold_boost_suppress_click {
+                    self.hold_boost_suppress_click = false;
+                } else if popup_open {
                     self.player_menu = PlayerMenu::None;
                 } else if let Some(mpv) = &self.mpv {
                     mpv.toggle_pause();
@@ -1537,6 +1591,19 @@ impl YtApp {
         );
         let h = 3.0 + 2.8 * bar_hot_t;
         let track = Rect::from_center_size(bar_rect.center(), Vec2::new(bar_rect.width(), h));
+
+        // Most Replayed heatmap curve right above the seekbar (YouTube style)
+        if !is_live && dur > 5.0 {
+            if let Some(heatmap) = self
+                .watch
+                .as_ref()
+                .map(|w| w.heatmap.as_slice())
+                .filter(|hm| hm.len() >= 2)
+            {
+                let hm_painter = ui.painter().with_clip_rect(video_rect);
+                draw_seekbar_heatmap(&hm_painter, track, dur, heatmap, bar_hot_t, alpha);
+            }
+        }
 
         cui.painter().rect_filled(
             track,
@@ -2130,7 +2197,7 @@ impl YtApp {
                 };
             }
 
-            // Settings Gear button (opens speed, quality, audio track, stats for nerds)
+            // Settings Gear button (YouTube-style submenu popover)
             let (gear_rect, gear_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
             paint_hover_circle(ui, gear_rect, &gear_resp, alpha);
             theme::draw_icon_centered(
@@ -2138,19 +2205,26 @@ impl YtApp {
                 gear_rect.center(),
                 icon::SETTINGS,
                 17.0,
-                if self.player_menu == PlayerMenu::Settings {
+                if self.player_menu.is_settings_family() {
                     theme::YT_RED.gamma_multiply(alpha)
                 } else {
                     white
                 },
             );
-            // Tiny HD badge on gear if quality >= 720p
-            let is_hd = self
+            // Tiny 4K / HD badge on gear when active quality >= 720p
+            let active_h = self
                 .selected_format_idx
                 .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
-                .is_some_and(|f| f.height >= 720)
-                || (self.selected_format_idx.is_none() && self.playback.video_h >= 720);
-            if is_hd {
+                .map(|f| f.quality_class())
+                .unwrap_or_else(|| self.playback.video_h.max(0) as u32);
+            let qual_badge = if active_h >= 2160 {
+                Some("4K")
+            } else if active_h >= 720 {
+                Some("HD")
+            } else {
+                None
+            };
+            if let Some(badge_txt) = qual_badge {
                 let hd_rect = Rect::from_min_size(
                     pos2(gear_rect.right() - 15.0, gear_rect.top() + 4.0),
                     vec2(14.0, 9.0),
@@ -2163,15 +2237,15 @@ impl YtApp {
                 ui.painter().text(
                     hd_rect.center(),
                     Align2::CENTER_CENTER,
-                    "HD",
+                    badge_txt,
                     theme::bold(6.5),
                     white,
                 );
             }
-            if gear_resp.on_hover_text("Settings (Quality, Speed, Audio, Stats)").clicked() {
+            if gear_resp.on_hover_text("Settings").clicked() {
                 any_interacted = true;
                 toggled_menu = true;
-                self.player_menu = if self.player_menu == PlayerMenu::Settings {
+                self.player_menu = if self.player_menu.is_settings_family() {
                     PlayerMenu::None
                 } else {
                     PlayerMenu::Settings
@@ -2271,6 +2345,76 @@ impl YtApp {
                     any_interacted = true;
                     self.autoplay_next = !self.autoplay_next;
                 }
+
+                // YouTube "Jump ahead" pill (skips ahead to next Most Replayed peak or past sponsor)
+                if !is_live && dur > 20.0 {
+                    let heatmap = self
+                        .watch
+                        .as_ref()
+                        .map(|w| w.heatmap.as_slice())
+                        .unwrap_or(&[]);
+                    if let Some((jump_to, reason)) =
+                        find_jump_ahead_target(pos, dur, heatmap, &self.sponsor_segments)
+                    {
+                        ui.add_space(4.0);
+                        let (ja_rect, ja_resp) =
+                            ui.allocate_exact_size(Vec2::new(104.0, 28.0), Sense::click());
+                        let ja_hover = ui.ctx().animate_bool_with_time(
+                            ja_resp.id,
+                            ja_resp.hovered(),
+                            0.12,
+                        );
+                        if ja_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let pill_bg = Color32::from_rgba_unmultiplied(
+                            30,
+                            30,
+                            34,
+                            ((195.0 + 40.0 * ja_hover) * alpha).round() as u8,
+                        );
+                        ui.painter().rect_filled(ja_rect, 14.0, pill_bg);
+                        ui.painter().rect_stroke(
+                            ja_rect,
+                            14.0,
+                            Stroke::new(
+                                1.0,
+                                Color32::from_white_alpha(((38.0 + 42.0 * ja_hover) * alpha).round() as u8),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        // Small double-arrow fast-forward glyph
+                        let gx = ja_rect.left() + 14.0;
+                        let gy = ja_rect.center().y;
+                        for dx in [-2.5_f32, 2.5_f32] {
+                            let tri = vec![
+                                pos2(gx + dx - 2.2, gy - 3.6),
+                                pos2(gx + dx + 2.6, gy),
+                                pos2(gx + dx - 2.2, gy + 3.6),
+                            ];
+                            ui.painter().add(egui::Shape::convex_polygon(tri, white, Stroke::NONE));
+                        }
+                        ui.painter().text(
+                            pos2(ja_rect.left() + 26.0, gy),
+                            Align2::LEFT_CENTER,
+                            "Jump ahead",
+                            theme::semibold(11.5),
+                            white,
+                        );
+                        let tip = format!("{reason} ({})", format_duration(jump_to));
+                        if ja_resp.on_hover_text(tip).clicked() {
+                            any_interacted = true;
+                            if let Some(m) = &self.mpv {
+                                m.seek_abs(jump_to);
+                                self.playback.time_pos = jump_to;
+                                self.trigger_hud(
+                                    HudIcon::SeekForward,
+                                    format!("Jumped to {}", format_duration(jump_to)),
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -2287,7 +2431,9 @@ impl YtApp {
             return false;
         }
         let mut interacted = false;
-        let menu_w = 352.0_f32.min((video_rect.width() - 24.0).max(260.0));
+        let is_yt_settings = self.player_menu.is_settings_family();
+        let target_w: f32 = if is_yt_settings { 286.0 } else { 352.0 };
+        let menu_w = target_w.min((video_rect.width() - 24.0).max(248.0));
         let max_pop_h = (video_rect.height() - 96.0).clamp(200.0, 560.0);
         let anchor_bottom_right = pos2(
             (video_rect.right() - 14.0).max(video_rect.left() + menu_w + 8.0),
@@ -2299,9 +2445,11 @@ impl YtApp {
             .fixed_pos(anchor_bottom_right)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                let margin_x: i8 = if is_yt_settings { 6 } else { 12 };
+                let margin_y: i8 = if is_yt_settings { 8 } else { 12 };
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(24, 24, 28, 246))
-                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
+                    .fill(Color32::from_rgba_unmultiplied(24, 24, 27, 242))
+                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
                     .corner_radius(12)
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 8],
@@ -2309,117 +2457,260 @@ impl YtApp {
                         spread: 2,
                         color: Color32::from_black_alpha(185),
                     })
-                    .inner_margin(Margin::same(12))
+                    .inner_margin(Margin::symmetric(margin_x, margin_y))
                     .show(ui, |ui| {
-                        let inner_w = menu_w - 24.0;
+                        let inner_w = menu_w - (margin_x as f32) * 2.0;
                         ui.set_width(inner_w);
                         match self.player_menu {
                             PlayerMenu::Settings => {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Player Settings")
-                                            .font(theme::semibold(13.5))
-                                            .color(Color32::WHITE),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if popover_close_btn(ui) {
-                                            self.player_menu = PlayerMenu::None;
-                                        }
-                                    });
-                                });
-                                ui.add_space(6.0);
+                                // YouTube-style compact main settings menu
+                                let audio_only_val = if self.audio_only_mode { "On" } else { "Off" };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::AudioOnly,
+                                    "Audio only (background)",
+                                    audio_only_val,
+                                    self.audio_only_mode,
+                                ) {
+                                    self.toggle_audio_only_mode();
+                                    interacted = true;
+                                }
 
-                                // Playback speed pills: single symmetric 7-pill row
-                                ui.label(
-                                    RichText::new("Playback speed")
-                                        .font(theme::medium(11.5))
-                                        .color(theme::TEXT_DIM),
-                                );
-                                ui.add_space(5.0);
-                                let speeds = [0.5_f64, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-                                let gap = 4.0_f32;
-                                let pill_w = (inner_w - gap * (speeds.len() as f32 - 1.0))
-                                    / speeds.len() as f32;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = gap;
-                                    for s in speeds {
-                                        let active = (self.speed - s).abs() < 0.01;
-                                        let label = if (s - 1.0).abs() < 0.01 {
-                                            "1x".to_owned()
-                                        } else if (s - 2.0).abs() < 0.01 {
-                                            "2x".to_owned()
-                                        } else {
-                                            format!("{s}x")
-                                        };
-                                        if popover_pill_button(
+                                let eq_val = if self.eq_preset == crate::model::EqPreset::Flat
+                                    && !self.loudnorm_enabled
+                                {
+                                    "Off".to_owned()
+                                } else if self.eq_preset == crate::model::EqPreset::Flat {
+                                    "Norm".to_owned()
+                                } else {
+                                    self.eq_preset.label().to_owned()
+                                };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Equalizer,
+                                    "Equalizer",
+                                    &eq_val,
+                                    self.eq_preset != crate::model::EqPreset::Flat,
+                                ) {
+                                    self.player_menu = PlayerMenu::SettingsEqualizer;
+                                    interacted = true;
+                                }
+
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Aspect,
+                                    "Aspect ratio",
+                                    self.aspect_mode.label(),
+                                    self.aspect_mode != crate::model::AspectMode::Original,
+                                ) {
+                                    self.player_menu = PlayerMenu::SettingsAspect;
+                                    interacted = true;
+                                }
+
+                                let amb_val = if self.ambient_glow { "On" } else { "Off" };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Ambient,
+                                    "Ambient mode",
+                                    amb_val,
+                                    self.ambient_glow,
+                                ) {
+                                    self.ambient_glow = !self.ambient_glow;
+                                    interacted = true;
+                                }
+
+                                if let Some(w) = &self.watch {
+                                    if w.audio_tracks.len() > 1 {
+                                        let tr_lbl = w
+                                            .audio_tracks
+                                            .get(self.selected_audio_idx)
+                                            .map(|t| {
+                                                let s = t.label.trim();
+                                                if s.chars().count() > 14 {
+                                                    format!(
+                                                        "{}…",
+                                                        s.chars().take(13).collect::<String>()
+                                                    )
+                                                } else {
+                                                    s.to_owned()
+                                                }
+                                            })
+                                            .unwrap_or_else(|| "Default".to_owned());
+                                        if popover_yt_menu_row(
                                             ui,
-                                            vec2(pill_w, 26.0),
-                                            &label,
-                                            active,
+                                            YtMenuIcon::AudioTrack,
+                                            "Audio track",
+                                            &tr_lbl,
                                             false,
                                         ) {
-                                            self.speed = s;
-                                            if let Some(mpv) = &self.mpv {
-                                                mpv.set_speed(s);
-                                            }
+                                            self.player_menu = PlayerMenu::SettingsAudioTrack;
                                             interacted = true;
                                         }
                                     }
-                                });
-
-                                // Quality list
-                                let mut picked_qual = None;
-                                let mut picked_auto = false;
-                                let mut picked_audio = None;
-                                if let Some(w) = &self.watch {
-                                    if !w.video_formats.is_empty() || w.hls_url.is_some() {
-                                        ui.add_space(8.0);
-                                        ui.separator();
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new("Quality")
-                                                .font(theme::medium(11.5))
-                                                .color(theme::TEXT_DIM),
-                                        );
-                                        ui.add_space(4.0);
-                                        ScrollArea::vertical()
-                                            .id_salt("popover_quality_scroll")
-                                            .max_height(136.0)
-                                            .show(ui, |ui| {
-                                                if w.hls_url.is_some()
-                                                    && popover_option_row(
-                                                        ui,
-                                                        "Auto",
-                                                        self.selected_format_idx.is_none(),
-                                                    )
-                                                {
-                                                    picked_auto = true;
-                                                }
-                                                for (i, f) in w.video_formats.iter().enumerate() {
-                                                    let active = self.selected_format_idx == Some(i);
-                                                    if popover_option_row(ui, &f.label(), active) {
-                                                        picked_qual = Some(i);
-                                                    }
-                                                }
-                                            });
-                                    }
-                                    if w.audio_tracks.len() > 1 {
-                                        ui.add_space(8.0);
-                                        ui.separator();
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new("Audio track")
-                                                .font(theme::medium(11.5))
-                                                .color(theme::TEXT_DIM),
-                                        );
-                                        ui.add_space(4.0);
-                                        for (i, tr) in w.audio_tracks.iter().enumerate() {
-                                            let active = self.selected_audio_idx == i;
-                                            if popover_option_row(ui, &tr.label, active) {
-                                                picked_audio = Some(i);
-                                            }
+                                    if !w.captions.is_empty() {
+                                        let cc_val = self
+                                            .selected_caption_idx
+                                            .and_then(|i| w.captions.get(i))
+                                            .map(|c| c.language_code.to_uppercase())
+                                            .unwrap_or_else(|| "Off".to_owned());
+                                        if popover_yt_menu_row(
+                                            ui,
+                                            YtMenuIcon::Captions,
+                                            "Subtitles/CC",
+                                            &cc_val,
+                                            self.selected_caption_idx.is_some(),
+                                        ) {
+                                            self.player_menu = PlayerMenu::Captions;
+                                            interacted = true;
                                         }
                                     }
+                                }
+
+                                // Clean formatting like "Normal", "1.25x", "1.5x", "2x"
+                                let speed_val = if (self.speed - 1.0).abs() < 0.01 {
+                                    "Normal".to_owned()
+                                } else {
+                                    let s = format!("{:.2}", self.speed);
+                                    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                                    format!("{trimmed}x")
+                                };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Speed,
+                                    "Playback speed",
+                                    &speed_val,
+                                    (self.speed - 1.0).abs() >= 0.01,
+                                ) {
+                                    self.player_menu = PlayerMenu::SettingsSpeed;
+                                    interacted = true;
+                                }
+
+                                let qual_val = if let Some(f) = self
+                                    .selected_format_idx
+                                    .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
+                                {
+                                    let (lbl, badge) = f.yt_label();
+                                    match badge {
+                                        Some("4K") => format!("{lbl} 4K"),
+                                        _ => lbl,
+                                    }
+                                } else if self.playback.video_h > 0 {
+                                    let h = self.playback.video_h;
+                                    let cls = if h >= 2100 {
+                                        2160
+                                    } else if h >= 1400 {
+                                        1440
+                                    } else if h >= 1000 {
+                                        1080
+                                    } else if h >= 680 {
+                                        720
+                                    } else if h >= 440 {
+                                        480
+                                    } else if h >= 320 {
+                                        360
+                                    } else if h >= 210 {
+                                        240
+                                    } else {
+                                        144
+                                    };
+                                    format!("Auto ({cls}p)")
+                                } else {
+                                    "Auto".to_owned()
+                                };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Quality,
+                                    "Quality",
+                                    &qual_val,
+                                    false,
+                                ) {
+                                    self.player_menu = PlayerMenu::SettingsQuality;
+                                    interacted = true;
+                                }
+
+                                let ab_val = match (self.ab_loop_a, self.ab_loop_b) {
+                                    (Some(_), Some(_)) => "Active",
+                                    (Some(_), None) => "A set",
+                                    _ => "Off",
+                                };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Loop,
+                                    "A-B Loop & Frame",
+                                    ab_val,
+                                    self.ab_loop_a.is_some(),
+                                ) {
+                                    self.player_menu = PlayerMenu::SettingsTools;
+                                    interacted = true;
+                                }
+
+                                let stats_val = if self.show_stats_for_nerds { "On" } else { "Off" };
+                                if popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Stats,
+                                    "Stats for Nerds",
+                                    stats_val,
+                                    self.show_stats_for_nerds,
+                                ) {
+                                    self.show_stats_for_nerds = !self.show_stats_for_nerds;
+                                    self.player_menu = PlayerMenu::None;
+                                    interacted = true;
+                                }
+                            }
+                            PlayerMenu::SettingsQuality => {
+                                if popover_submenu_header(ui, "Quality") {
+                                    self.player_menu = PlayerMenu::Settings;
+                                    interacted = true;
+                                }
+                                let mut picked_qual = None;
+                                let mut picked_auto = false;
+                                if let Some(w) = &self.watch {
+                                    let active_tier = self
+                                        .selected_format_idx
+                                        .and_then(|i| w.video_formats.get(i))
+                                        .map(|f| (f.quality_class(), f.fps > 45));
+                                    let tiers = dedup_quality_tiers(&w.video_formats);
+                                    ScrollArea::vertical()
+                                        .id_salt("popover_yt_quality_scroll")
+                                        .max_height((max_pop_h - 56.0).min(340.0))
+                                        .show(ui, |ui| {
+                                            for (orig_idx, qc, hfps) in tiers {
+                                                let f = &w.video_formats[orig_idx];
+                                                let (lbl, badge) = f.yt_label();
+                                                let active = active_tier == Some((qc, hfps));
+                                                let tip = if f.bitrate > 0 {
+                                                    format!(
+                                                        "{} · {:.1} Mbps",
+                                                        f.codec_family(),
+                                                        f.bitrate as f64 / 1_000_000.0
+                                                    )
+                                                } else {
+                                                    f.codec_family().to_owned()
+                                                };
+                                                if popover_quality_row(ui, &lbl, badge, active, &tip)
+                                                {
+                                                    picked_qual = Some(orig_idx);
+                                                }
+                                            }
+                                            if w.hls_url.is_some() {
+                                                let auto_lbl = if self.selected_format_idx.is_none()
+                                                    && self.playback.video_h > 0
+                                                {
+                                                    format!("Auto ({}p)", self.playback.video_h)
+                                                } else {
+                                                    "Auto".to_owned()
+                                                };
+                                                if popover_quality_row(
+                                                    ui,
+                                                    &auto_lbl,
+                                                    None,
+                                                    self.selected_format_idx.is_none(),
+                                                    "Adaptive bitrate (HLS)",
+                                                ) {
+                                                    picked_auto = true;
+                                                }
+                                            }
+                                        });
                                 }
                                 if picked_auto {
                                     self.switch_quality_auto();
@@ -2431,27 +2722,55 @@ impl YtApp {
                                     self.player_menu = PlayerMenu::None;
                                     interacted = true;
                                 }
+                            }
+                            PlayerMenu::SettingsSpeed => {
+                                if popover_submenu_header(ui, "Playback speed") {
+                                    self.player_menu = PlayerMenu::Settings;
+                                    interacted = true;
+                                }
+                                let speeds = [0.25_f64, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+                                for s in speeds {
+                                    let active = (self.speed - s).abs() < 0.01;
+                                    let label = if (s - 1.0).abs() < 0.01 {
+                                        "Normal".to_owned()
+                                    } else {
+                                        let raw = format!("{s:.2}");
+                                        let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+                                        format!("{trimmed}x")
+                                    };
+                                    if popover_quality_row(ui, &label, None, active, "") {
+                                        self.speed = s;
+                                        if let Some(mpv) = &self.mpv {
+                                            mpv.set_speed(s);
+                                        }
+                                        self.player_menu = PlayerMenu::None;
+                                        interacted = true;
+                                    }
+                                }
+                            }
+                            PlayerMenu::SettingsAudioTrack => {
+                                if popover_submenu_header(ui, "Audio track") {
+                                    self.player_menu = PlayerMenu::Settings;
+                                    interacted = true;
+                                }
+                                let mut picked_audio = None;
+                                if let Some(w) = &self.watch {
+                                    for (i, tr) in w.audio_tracks.iter().enumerate() {
+                                        let active = self.selected_audio_idx == i;
+                                        if popover_quality_row(ui, &tr.label, None, active, "") {
+                                            picked_audio = Some(i);
+                                        }
+                                    }
+                                }
                                 if let Some(idx) = picked_audio {
                                     self.switch_audio_track(idx);
                                     self.player_menu = PlayerMenu::None;
                                     interacted = true;
                                 }
-
-                                ui.add_space(6.0);
-                                ui.separator();
-                                ui.add_space(5.0);
-                                ui.label(
-                                    RichText::new("Audio & Equalizer")
-                                        .font(theme::medium(11.5))
-                                        .color(theme::TEXT_DIM),
-                                );
-                                ui.add_space(4.0);
-                                if popover_toggle_row(
-                                    ui,
-                                    "Audio-only mode (low bandwidth)",
-                                    self.audio_only_mode,
-                                ) {
-                                    self.toggle_audio_only_mode();
+                            }
+                            PlayerMenu::SettingsEqualizer => {
+                                if popover_submenu_header(ui, "Equalizer") {
+                                    self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
                                 if popover_toggle_row(
@@ -2468,57 +2787,73 @@ impl YtApp {
                                     });
                                     interacted = true;
                                 }
-                                ui.add_space(5.0);
-                                let eq_gap = 6.0_f32;
-                                let eq_w = (inner_w - eq_gap) * 0.5;
-                                for row in crate::model::EqPreset::ALL.chunks(2) {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = eq_gap;
-                                        for &preset in row {
-                                            let active = self.eq_preset == preset;
-                                            if popover_pill_button(
-                                                ui,
-                                                vec2(eq_w, 27.0),
-                                                preset.label(),
-                                                active,
-                                                false,
-                                            ) {
-                                                self.eq_preset = preset;
-                                                self.apply_audio_filters_all();
-                                                self.toast(format!("Equalizer: {}", preset.label()));
-                                                interacted = true;
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                }
-
-                                ui.add_space(3.0);
+                                ui.add_space(4.0);
                                 ui.separator();
-                                ui.add_space(5.0);
+                                ui.add_space(4.0);
+                                for &preset in &crate::model::EqPreset::ALL {
+                                    let active = self.eq_preset == preset;
+                                    if popover_quality_row(ui, preset.label(), None, active, "") {
+                                        self.eq_preset = preset;
+                                        self.apply_audio_filters_all();
+                                        self.toast(format!("Equalizer: {}", preset.label()));
+                                        interacted = true;
+                                    }
+                                }
+                            }
+                            PlayerMenu::SettingsAspect => {
+                                if popover_submenu_header(ui, "Aspect ratio") {
+                                    self.player_menu = PlayerMenu::Settings;
+                                    interacted = true;
+                                }
+                                for &mode in &crate::model::AspectMode::ALL {
+                                    let active = self.aspect_mode == mode;
+                                    if popover_quality_row(ui, mode.label(), None, active, "Shortcut: Z")
+                                    {
+                                        self.aspect_mode = mode;
+                                        if let Some(m) = &self.mpv {
+                                            m.set_aspect_mode(mode);
+                                        }
+                                        self.player_menu = PlayerMenu::None;
+                                        interacted = true;
+                                    }
+                                }
+                            }
+                            PlayerMenu::SettingsTools => {
+                                if popover_submenu_header(ui, "A-B Loop & Frame Step") {
+                                    self.player_menu = PlayerMenu::Settings;
+                                    interacted = true;
+                                }
+                                ui.add_space(4.0);
                                 let ab_desc = match (self.ab_loop_a, self.ab_loop_b) {
                                     (Some(a), Some(b)) => format!(
-                                        "A-B Loop ({} -> {})",
+                                        "Loop: {} -> {}",
                                         format_duration(a),
                                         format_duration(b)
                                     ),
-                                    (Some(a), None) => format!("A-B Loop (A: {})", format_duration(a)),
-                                    _ => format!("A-B Loop & Frame Step ({})", self.shortcuts.ab_loop.display()),
+                                    (Some(a), None) => format!("Point A: {}", format_duration(a)),
+                                    _ => format!(
+                                        "Press {} to mark A / B",
+                                        self.shortcuts.ab_loop.display()
+                                    ),
                                 };
-                                ui.label(
-                                    RichText::new(ab_desc)
-                                        .font(theme::medium(11.5))
-                                        .color(theme::TEXT_DIM),
-                                );
-                                ui.add_space(4.0);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    if popover_pill_button(ui, vec2(56.0, 26.0), "Set A", false, false)
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new(ab_desc)
+                                            .font(theme::medium(11.5))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if popover_pill_button(ui, vec2(62.0, 28.0), "Set A", false, false)
                                     {
                                         self.set_ab_loop_a(self.playback.time_pos);
                                         interacted = true;
                                     }
-                                    if popover_pill_button(ui, vec2(56.0, 26.0), "Set B", false, false)
+                                    if popover_pill_button(ui, vec2(62.0, 28.0), "Set B", false, false)
                                     {
                                         self.set_ab_loop_b(self.playback.time_pos);
                                         interacted = true;
@@ -2526,7 +2861,7 @@ impl YtApp {
                                     if (self.ab_loop_a.is_some() || self.ab_loop_b.is_some())
                                         && popover_pill_button(
                                             ui,
-                                            vec2(48.0, 26.0),
+                                            vec2(54.0, 28.0),
                                             "Clear",
                                             false,
                                             true,
@@ -2535,19 +2870,20 @@ impl YtApp {
                                         self.clear_ab_loop();
                                         interacted = true;
                                     }
+                                });
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("Frame step")
+                                            .font(theme::medium(11.5))
+                                            .color(theme::TEXT_DIM),
+                                    );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add_sized(
-                                                vec2(38.0, 26.0),
-                                                egui::Button::new(RichText::new("+1f").font(theme::medium(11.0)))
-                                                    .fill(theme::CHIP)
-                                                    .corner_radius(7),
-                                            )
-                                            .on_hover_text(format!(
-                                                "Next frame ({})",
-                                                self.shortcuts.frame_forward.display()
-                                            ))
-                                            .clicked()
+                                        ui.add_space(8.0);
+                                        if popover_pill_button(ui, vec2(48.0, 26.0), "+1f", false, false)
                                         {
                                             if let Some(m) = &self.mpv {
                                                 m.frame_step();
@@ -2555,18 +2891,7 @@ impl YtApp {
                                             }
                                             interacted = true;
                                         }
-                                        if ui
-                                            .add_sized(
-                                                vec2(38.0, 26.0),
-                                                egui::Button::new(RichText::new("-1f").font(theme::medium(11.0)))
-                                                    .fill(theme::CHIP)
-                                                    .corner_radius(7),
-                                            )
-                                            .on_hover_text(format!(
-                                                "Previous frame ({})",
-                                                self.shortcuts.frame_back.display()
-                                            ))
-                                            .clicked()
+                                        if popover_pill_button(ui, vec2(48.0, 26.0), "-1f", false, false)
                                         {
                                             if let Some(m) = &self.mpv {
                                                 m.frame_back_step();
@@ -2576,29 +2901,7 @@ impl YtApp {
                                         }
                                     });
                                 });
-
-                                ui.add_space(6.0);
-                                ui.separator();
                                 ui.add_space(4.0);
-                                if popover_toggle_row(
-                                    ui,
-                                    "Ambient light behind player",
-                                    self.ambient_glow,
-                                ) {
-                                    self.ambient_glow = !self.ambient_glow;
-                                    interacted = true;
-                                }
-                                let stats_key = self.shortcuts.stats_for_nerds.display();
-                                if popover_nav_row(
-                                    ui,
-                                    "Stats for Nerds",
-                                    &stats_key,
-                                    self.show_stats_for_nerds,
-                                ) {
-                                    self.show_stats_for_nerds = !self.show_stats_for_nerds;
-                                    self.player_menu = PlayerMenu::None;
-                                    interacted = true;
-                                }
                             }
                             PlayerMenu::Captions => {
                                 ui.horizontal(|ui| {
@@ -7236,51 +7539,29 @@ fn draw_buffering_overlay_with_reload(
     ctx: &egui::Context,
     rect: Rect,
     radius: f32,
-    label: &str,
+    _label: &str,
     show_reload: bool,
 ) -> bool {
+    // Clean minimal YouTube-style loading ring (no dark pill box, no text clutter)
     ui.painter()
-        .rect_filled(rect, radius, Color32::from_black_alpha(110));
+        .rect_filled(rect, radius, Color32::from_black_alpha(48));
 
     let compact = rect.width() < 280.0 || rect.height() < 160.0;
     let c = rect.center();
-    let pill_w = if compact {
-        (rect.width() - 28.0).clamp(120.0, 168.0)
-    } else {
-        196.0
-    };
-    let pill_h = if show_reload {
-        if compact { 82.0 } else { 102.0 }
-    } else if compact {
-        56.0
-    } else {
-        74.0
-    };
-    let pill = Rect::from_center_size(c, vec2(pill_w, pill_h));
-    ui.painter()
-        .rect_filled(pill, 14.0, Color32::from_black_alpha(208));
-    ui.painter().rect_stroke(
-        pill,
-        14.0,
-        Stroke::new(1.0, Color32::from_white_alpha(28)),
-        egui::StrokeKind::Inside,
-    );
-
     let t = ctx.input(|i| i.time) as f32;
-    let spin_y = if show_reload {
-        pill.top() + if compact { 20.0 } else { 26.0 }
+    ctx.request_repaint();
+
+    let r = if compact { 12.0 } else { 22.0 };
+    let stroke_w = if compact { 2.6 } else { 3.6 };
+    let spin_center = if show_reload {
+        pos2(c.x, c.y - if compact { 12.0 } else { 18.0 })
     } else {
-        c.y - if compact { 9.0 } else { 11.0 }
+        c
     };
-    let spin_center = pos2(c.x, spin_y);
-    let r = if compact { 10.5 } else { 14.0 };
-    let start_angle = t * 5.2;
-    let sweep = std::f32::consts::PI * 1.35;
+    let start_angle = t * 4.8;
+    let sweep = std::f32::consts::PI * (1.28 + 0.34 * (t * 2.2).sin());
 
-    ui.painter()
-        .circle_stroke(spin_center, r, Stroke::new(2.8, Color32::from_white_alpha(35)));
-
-    let steps = 20;
+    let steps = 28;
     let pts: Vec<egui::Pos2> = (0..=steps)
         .map(|k| {
             let a = start_angle + sweep * (k as f32 / steps as f32);
@@ -7288,22 +7569,13 @@ fn draw_buffering_overlay_with_reload(
         })
         .collect();
     ui.painter()
-        .add(egui::Shape::line(pts, Stroke::new(2.8, Color32::WHITE)));
-
-    let label_y = spin_y + r + if compact { 13.0 } else { 15.0 };
-    ui.painter().text(
-        pos2(c.x, label_y),
-        Align2::CENTER_CENTER,
-        label,
-        theme::medium(if compact { 11.0 } else { 12.5 }),
-        Color32::from_rgb(230, 230, 230),
-    );
+        .add(egui::Shape::line(pts, Stroke::new(stroke_w, Color32::WHITE)));
 
     if show_reload {
         let btn_w = if compact { 82.0 } else { 96.0 };
-        let btn_h = if compact { 22.0 } else { 26.0 };
+        let btn_h = if compact { 24.0 } else { 28.0 };
         let btn_rect = Rect::from_center_size(
-            pos2(c.x, pill.bottom() - btn_h * 0.5 - 8.0),
+            pos2(c.x, spin_center.y + r + btn_h * 0.5 + 14.0),
             vec2(btn_w, btn_h),
         );
         let resp = ui.interact(
@@ -7315,15 +7587,15 @@ fn draw_buffering_overlay_with_reload(
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         let bg = if resp.hovered() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 46)
+            Color32::from_rgba_unmultiplied(36, 36, 40, 232)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+            Color32::from_rgba_unmultiplied(20, 20, 24, 204)
         };
         ui.painter().rect_filled(btn_rect, btn_h * 0.5, bg);
         ui.painter().rect_stroke(
             btn_rect,
             btn_h * 0.5,
-            Stroke::new(1.0, Color32::from_white_alpha(45)),
+            Stroke::new(1.0, Color32::from_white_alpha(48)),
             egui::StrokeKind::Inside,
         );
         theme::draw_refresh_icon(
@@ -7540,9 +7812,109 @@ fn popover_toggle_row(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
     resp.clicked()
 }
 
-fn popover_nav_row(ui: &mut egui::Ui, label: &str, badge: &str, active: bool) -> bool {
+#[derive(Clone, Copy)]
+enum YtMenuIcon {
+    AudioOnly,
+    Equalizer,
+    Aspect,
+    Ambient,
+    AudioTrack,
+    Captions,
+    Speed,
+    Quality,
+    Loop,
+    Stats,
+}
+
+fn draw_yt_menu_icon(painter: &egui::Painter, c: egui::Pos2, kind: YtMenuIcon, col: Color32) {
+    let st = Stroke::new(1.45, col);
+    match kind {
+        YtMenuIcon::AudioOnly => {
+            theme::draw_icon_centered(painter, c, icon::HEADPHONES, 15.0, col);
+        }
+        YtMenuIcon::Equalizer | YtMenuIcon::Quality => {
+            // 3 horizontal slider bars with tiny knobs (matches YouTube Settings sliders)
+            let rows = [(-4.2_f32, -2.5_f32), (0.0, 2.5), (4.2, -1.2)];
+            for (dy, kx) in rows {
+                let y = c.y + dy;
+                painter.line_segment([pos2(c.x - 6.5, y), pos2(c.x + 6.5, y)], st);
+                painter.circle_filled(pos2(c.x + kx, y), 2.1, col);
+            }
+        }
+        YtMenuIcon::Aspect => {
+            let r = Rect::from_center_size(c, vec2(13.0, 9.5));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            let inner = Rect::from_center_size(c, vec2(8.5, 13.0));
+            painter.rect_stroke(
+                inner,
+                1.5,
+                Stroke::new(1.1, col.gamma_multiply(0.7)),
+                egui::StrokeKind::Middle,
+            );
+        }
+        YtMenuIcon::Ambient => {
+            // Sunburst / ambient glow icon
+            painter.circle_stroke(c, 3.2, st);
+            for k in 0..8 {
+                let a = (k as f32) * std::f32::consts::FRAC_PI_4;
+                let p0 = pos2(c.x + a.cos() * 5.2, c.y + a.sin() * 5.2);
+                let p1 = pos2(c.x + a.cos() * 7.0, c.y + a.sin() * 7.0);
+                painter.line_segment([p0, p1], Stroke::new(1.3, col));
+            }
+        }
+        YtMenuIcon::AudioTrack => {
+            theme::draw_icon_centered(painter, c, icon::VOLUME_2, 15.0, col);
+        }
+        YtMenuIcon::Captions => {
+            let r = Rect::from_center_size(c, vec2(14.5, 10.5));
+            painter.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
+            painter.text(
+                c,
+                Align2::CENTER_CENTER,
+                "CC",
+                theme::bold(6.5),
+                col,
+            );
+        }
+        YtMenuIcon::Speed => {
+            // Speedometer half-arc + needle
+            let steps = 12;
+            let pts: Vec<egui::Pos2> = (0..=steps)
+                .map(|k| {
+                    let a = std::f32::consts::PI * (1.0 + k as f32 / steps as f32);
+                    pos2(c.x + 6.2 * a.cos(), c.y + 2.5 + 6.2 * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(pts, st));
+            painter.line_segment([pos2(c.x, c.y + 2.5), pos2(c.x + 3.2, c.y - 2.2)], st);
+            painter.circle_filled(pos2(c.x, c.y + 2.5), 1.5, col);
+        }
+        YtMenuIcon::Loop => {
+            let r = Rect::from_center_size(c, vec2(13.0, 9.0));
+            painter.rect_stroke(r, 3.5, st, egui::StrokeKind::Middle);
+            painter.text(c, Align2::CENTER_CENTER, "AB", theme::bold(5.8), col);
+        }
+        YtMenuIcon::Stats => {
+            // Mini bar-chart icon
+            for (dx, h) in [(-4.2_f32, 5.0_f32), (0.0, 9.5), (4.2, 7.0)] {
+                painter.line_segment(
+                    [pos2(c.x + dx, c.y + 5.0), pos2(c.x + dx, c.y + 5.0 - h)],
+                    Stroke::new(2.0, col),
+                );
+            }
+        }
+    }
+}
+
+fn popover_yt_menu_row(
+    ui: &mut egui::Ui,
+    ico: YtMenuIcon,
+    label: &str,
+    value: &str,
+    accent: bool,
+) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
     let hover_t = ui
         .ctx()
         .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
@@ -7552,33 +7924,292 @@ fn popover_nav_row(ui: &mut egui::Ui, label: &str, badge: &str, active: bool) ->
     if hover_t > 0.01 {
         ui.painter().rect_filled(
             rect,
-            7.0,
-            Color32::from_white_alpha((18.0 * hover_t) as u8),
+            8.0,
+            Color32::from_white_alpha((22.0 * hover_t) as u8),
         );
     }
+    draw_yt_menu_icon(
+        ui.painter(),
+        pos2(rect.left() + 18.0, rect.center().y),
+        ico,
+        Color32::from_rgb(235, 235, 238),
+    );
     ui.painter().text(
-        pos2(rect.left() + 8.0, rect.center().y),
+        pos2(rect.left() + 36.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        theme::medium(12.0),
-        theme::TEXT,
+        theme::medium(12.5),
+        Color32::WHITE,
     );
-    let badge_col = if active { theme::YT_BLUE } else { theme::TEXT_DIM };
-    let chevron_x = rect.right() - 10.0;
+    let chevron_x = rect.right() - 12.0;
     ui.painter().text(
-        pos2(chevron_x - 8.0, rect.center().y),
+        pos2(chevron_x - 10.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        badge,
-        theme::medium(11.5),
-        badge_col,
+        value,
+        theme::regular(12.0),
+        if accent {
+            Color32::WHITE
+        } else {
+            theme::TEXT_DIM
+        },
     );
-    let stroke = Stroke::new(1.4, theme::TEXT_DIM);
     let cy = rect.center().y;
+    let stroke = Stroke::new(1.5, theme::TEXT_DIM);
     ui.painter()
-        .line_segment([pos2(chevron_x - 3.0, cy - 3.5), pos2(chevron_x + 1.0, cy)], stroke);
+        .line_segment([pos2(chevron_x - 3.0, cy - 3.8), pos2(chevron_x + 1.2, cy)], stroke);
     ui.painter()
-        .line_segment([pos2(chevron_x + 1.0, cy), pos2(chevron_x - 3.0, cy + 3.5)], stroke);
+        .line_segment([pos2(chevron_x + 1.2, cy), pos2(chevron_x - 3.0, cy + 3.8)], stroke);
     resp.clicked()
+}
+
+fn popover_submenu_header(ui: &mut egui::Ui, title: &str) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            Color32::from_white_alpha((20.0 * hover_t) as u8),
+        );
+    }
+    let cx = rect.left() + 16.0;
+    let cy = rect.center().y;
+    let stroke = Stroke::new(1.7, Color32::WHITE);
+    ui.painter()
+        .line_segment([pos2(cx + 2.5, cy - 4.5), pos2(cx - 2.2, cy)], stroke);
+    ui.painter()
+        .line_segment([pos2(cx - 2.2, cy), pos2(cx + 2.5, cy + 4.5)], stroke);
+    ui.painter().text(
+        pos2(rect.left() + 34.0, cy),
+        Align2::LEFT_CENTER,
+        title,
+        theme::semibold(13.0),
+        Color32::WHITE,
+    );
+    ui.add_space(2.0);
+    let sep_y = ui.cursor().top();
+    ui.painter().line_segment(
+        [pos2(rect.left(), sep_y), pos2(rect.right(), sep_y)],
+        Stroke::new(1.0, Color32::from_white_alpha(24)),
+    );
+    ui.add_space(4.0);
+    resp.clicked()
+}
+
+fn popover_quality_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    badge: Option<&str>,
+    selected: bool,
+    tooltip: &str,
+) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            Color32::from_white_alpha((22.0 * hover_t) as u8),
+        );
+    }
+    if selected {
+        theme::draw_icon_centered(
+            ui.painter(),
+            pos2(rect.left() + 18.0, rect.center().y),
+            icon::CHECK,
+            14.5,
+            Color32::WHITE,
+        );
+    }
+    let font = if selected {
+        theme::semibold(13.0)
+    } else {
+        theme::medium(13.0)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    let text_pos = pos2(rect.left() + 38.0, rect.center().y - galley.size().y * 0.5);
+    let label_right = text_pos.x + galley.size().x;
+    ui.painter().galley(text_pos, galley, Color32::WHITE);
+    if let Some(b) = badge {
+        ui.painter().text(
+            pos2(label_right + 5.0, rect.center().y - 1.5),
+            Align2::LEFT_CENTER,
+            b,
+            theme::bold(9.5),
+            if b == "4K" {
+                Color32::from_rgb(255, 220, 120)
+            } else {
+                theme::TEXT_DIM
+            },
+        );
+    }
+    if !tooltip.is_empty() {
+        resp.on_hover_text(tooltip).clicked()
+    } else {
+        resp.clicked()
+    }
+}
+
+fn dedup_quality_tiers(formats: &[crate::model::VideoFormat]) -> Vec<(usize, u32, bool)> {
+    let mut tiers: Vec<(usize, u32, bool, u64)> = Vec::new();
+    for (idx, f) in formats.iter().enumerate() {
+        let qc = f.quality_class();
+        if qc == 0 {
+            continue;
+        }
+        let hfps = f.fps > 45;
+        let score = f.bitrate.max(1);
+        if let Some(slot) = tiers.iter_mut().find(|t| t.1 == qc && t.2 == hfps) {
+            if score > slot.3 {
+                slot.0 = idx;
+                slot.3 = score;
+            }
+        } else {
+            tiers.push((idx, qc, hfps, score));
+        }
+    }
+    tiers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+    tiers.into_iter().map(|(i, qc, hfps, _)| (i, qc, hfps)).collect()
+}
+
+fn sample_heatmap_intensity(heatmap: &[(f64, f64, f32)], t_secs: f64) -> f32 {
+    if heatmap.is_empty() {
+        return 0.0;
+    }
+    // Smooth cosine interpolation between bucket centers (start_secs, end_secs, intensity)
+    let idx = heatmap.partition_point(|&(s, e, _)| (s + e) * 0.5 < t_secs);
+    if idx == 0 {
+        return heatmap[0].2;
+    }
+    if idx >= heatmap.len() {
+        return heatmap[heatmap.len() - 1].2;
+    }
+    let (s0, e0, v0) = heatmap[idx - 1];
+    let (s1, e1, v1) = heatmap[idx];
+    let c0 = (s0 + e0) * 0.5;
+    let c1 = (s1 + e1) * 0.5;
+    let span = (c1 - c0).max(0.001);
+    let frac = ((t_secs - c0) / span).clamp(0.0, 1.0) as f32;
+    let smooth = 0.5 - 0.5 * (frac * std::f32::consts::PI).cos();
+    v0 + (v1 - v0) * smooth
+}
+
+fn draw_seekbar_heatmap(
+    painter: &egui::Painter,
+    track: Rect,
+    dur: f64,
+    heatmap: &[(f64, f64, f32)],
+    hot_t: f32,
+    alpha: f32,
+) {
+    if dur <= 0.0 || heatmap.len() < 2 || track.width() < 24.0 || alpha <= 0.02 {
+        return;
+    }
+    let samples = ((track.width() / 5.0).round() as usize).clamp(48, 160);
+    let base_y = track.top() - 1.0;
+    let max_h = 22.0 * (0.42 + 0.58 * hot_t);
+    let top_col = Color32::from_white_alpha(((74.0 + 54.0 * hot_t) * alpha).round() as u8);
+    let bot_col = Color32::from_white_alpha(((18.0 + 18.0 * hot_t) * alpha).round() as u8);
+    let line_col = Color32::from_white_alpha(((110.0 + 75.0 * hot_t) * alpha).round() as u8);
+
+    let mut mesh = egui::epaint::Mesh::default();
+    let mut top_pts = Vec::with_capacity(samples + 1);
+    for i in 0..=samples {
+        let frac = i as f32 / samples as f32;
+        let x = track.left() + frac * track.width();
+        let t_secs = frac as f64 * dur;
+        let v = sample_heatmap_intensity(heatmap, t_secs).clamp(0.0, 1.0);
+        let y_top = base_y - v * max_h;
+        top_pts.push(pos2(x, y_top));
+
+        let base_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pos2(x, y_top), top_col);
+        mesh.colored_vertex(pos2(x, base_y), bot_col);
+        if i > 0 {
+            mesh.add_triangle(base_idx - 2, base_idx, base_idx - 1);
+            mesh.add_triangle(base_idx - 1, base_idx, base_idx + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(top_pts, Stroke::new(1.15, line_col)));
+}
+
+fn find_jump_ahead_target(
+    pos: f64,
+    dur: f64,
+    heatmap: &[(f64, f64, f32)],
+    segments: &[crate::model::SponsorSegment],
+) -> Option<(f64, &'static str)> {
+    if dur <= 15.0 {
+        return None;
+    }
+    // 1. Upcoming or active SponsorBlock segment
+    for seg in segments {
+        if seg.end <= dur && pos >= seg.start - 4.0 && pos < seg.end - 2.0 && seg.end > pos + 2.0 {
+            return Some((seg.end, "Skip segment"));
+        }
+    }
+    // 2. Next Most Replayed heatmap peak ahead of current position
+    if heatmap.len() < 4 {
+        return None;
+    }
+    let min_t = pos + 8.0;
+    let max_t = (pos + (dur * 0.45).clamp(45.0, 240.0)).min(dur - 2.0);
+    if min_t >= max_t {
+        return None;
+    }
+    // If viewer is already inside a peak, require dipping below 0.50 first
+    let cur_intensity = sample_heatmap_intensity(heatmap, pos);
+    let mut left_current_peak = cur_intensity < 0.55;
+    let mut i = 0;
+    while i < heatmap.len() {
+        let (start, end, intensity) = heatmap[i];
+        let center = (start + end) * 0.5;
+        if center <= pos {
+            i += 1;
+            continue;
+        }
+        if !left_current_peak {
+            if intensity < 0.50 {
+                left_current_peak = true;
+            }
+            i += 1;
+            continue;
+        }
+        if start > max_t {
+            break;
+        }
+        if start >= min_t && intensity >= 0.65 {
+            // Find the local maximum of this peak cluster
+            let mut best_t = start;
+            let mut best_v = intensity;
+            let mut j = i + 1;
+            while j < heatmap.len() && heatmap[j].2 >= 0.50 && heatmap[j].0 <= max_t + 15.0 {
+                if heatmap[j].2 > best_v {
+                    best_v = heatmap[j].2;
+                    best_t = heatmap[j].0;
+                }
+                j += 1;
+            }
+            return Some((best_t.min(dur - 1.0), "Jump to most replayed"));
+        }
+        i += 1;
+    }
+    None
 }
 
 fn step_timer_segment(val: u32, delta: i32, max_val: u32) -> u32 {
@@ -9131,6 +9762,62 @@ mod watch_timestamp_tests {
         assert_eq!(step_timer_segment(23, 2, 23), 1);
         assert_eq!(step_timer_segment(1, -3, 23), 22);
         assert_eq!(segments_to_secs(1, 10, 5), 4205);
+    }
+
+    #[test]
+    fn jump_ahead_finds_next_heatmap_peak_and_sponsor_skip() {
+        let hm = vec![
+            (0.0, 10.0, 0.2),
+            (10.0, 25.0, 0.3),
+            (25.0, 30.0, 0.72),
+            (30.0, 35.0, 0.95),
+            (35.0, 60.0, 0.45),
+            (60.0, 90.0, 0.20),
+        ];
+        let hit = find_jump_ahead_target(5.0, 120.0, &hm, &[]);
+        assert!(hit.is_some());
+        let (target, _) = hit.unwrap();
+        assert!((target - 30.0).abs() < 0.01);
+
+        // Already at the peak -> should not immediately re-target the same peak
+        assert!(find_jump_ahead_target(30.0, 120.0, &hm, &[]).is_none());
+
+        // SponsorBlock segment takes priority
+        let segs = vec![crate::model::SponsorSegment {
+            start: 10.0,
+            end: 22.0,
+            category: crate::model::SponsorCategory::Sponsor,
+            video_duration: 120.0,
+        }];
+        let sb_hit = find_jump_ahead_target(12.0, 120.0, &hm, &segs).unwrap();
+        assert!((sb_hit.0 - 22.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn dedup_quality_tiers_orders_4k_down_to_144p() {
+        let mk = |h: u32, fps: u32, mime: &str, br: u64| crate::model::VideoFormat {
+            itag: 0,
+            url: String::new(),
+            mime: mime.to_owned(),
+            width: h * 16 / 9,
+            height: h,
+            fps,
+            bitrate: br,
+            content_length: 0,
+            has_audio: false,
+        };
+        let fmts = vec![
+            mk(1080, 30, "video/mp4; codecs=\"avc1.640028\"", 2_000_000),
+            mk(1080, 30, "video/mp4; codecs=\"av01.0.08M.08\"", 3_500_000),
+            mk(2160, 60, "video/webm; codecs=\"vp9\"", 18_000_000),
+            mk(144, 30, "video/mp4; codecs=\"avc1.4d400c\"", 200_000),
+            mk(720, 60, "video/mp4; codecs=\"avc1.640020\"", 4_000_000),
+        ];
+        let tiers = dedup_quality_tiers(&fmts);
+        let classes: Vec<u32> = tiers.iter().map(|t| t.1).collect();
+        assert_eq!(classes, vec![2160, 1080, 720, 144]);
+        // Picked higher-bitrate AV1 over H.264 for 1080p30
+        assert_eq!(tiers[1].0, 1);
     }
 }
 
