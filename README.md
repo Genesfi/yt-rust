@@ -125,8 +125,23 @@ Contributions are welcome! Whether improving InnerTube resilience, polishing UI/
 3. Use clear area-prefixed commit messages (e.g. `Playback: ...`, `Shorts: ...`, `Video: ...`, `Memory: ...`, `UI: ...`) instead of generic `feat:`/`fix:` labels.
 4. Make sure `cargo test --locked` and `cargo check --all-targets` pass cleanly before opening a Pull Request.
 
-## Bundled Assets & Licenses
+## Credits & Acknowledgments
 
-Fonts bundled under `assets/fonts/`:
-- **Inter** (SIL Open Font License 1.1) — `assets/fonts/LICENSE-inter.txt`
-- **Lucide** (ISC License) — `assets/fonts/LICENSE-lucide.txt`
+`yt-rust` builds upon the work of several open-source projects and community services:
+
+- **Media & Stream Resolution**
+  - [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) & [**yt-dlp/ejs**](https://github.com/yt-dlp/ejs) — Fallback stream extraction, offline media downloads, and the bundled JS challenge solver (`assets/ejs/yt.solver.{lib,core}.min.js`).
+  - [**mpv / libmpv**](https://mpv.io/) & [**shinchiro/mpv-winbuild-cmake**](https://github.com/shinchiro/mpv-winbuild-cmake) — Video/audio playback engine and prebuilt Windows `libmpv-2.dll` releases.
+  - [**QuickJS**](https://bellard.org/quickjs/) / [**rquickjs**](https://github.com/DelSkayn/rquickjs) — Embedded JavaScript runtime used for in-process stream challenge solving.
+- **GUI & Windows Integration**
+  - [**egui / eframe**](https://github.com/emilk/egui) — Immediate-mode Rust GUI and OpenGL (`glow`) renderer.
+  - [**wry**](https://github.com/tauri-apps/wry) & [**tao**](https://github.com/tauri-apps/tao) — Embedded WebView2 windowing for Google Sign-In and on-demand BotGuard PO Token minting.
+  - [**souvlaki**](https://github.com/Sinono3/souvlaki) — Windows SMTC media controls and hardware media key integration.
+- **Community APIs**
+  - [**SponsorBlock**](https://sponsor.ajay.app/) & [**DeArrow**](https://dearrow.ajay.app/) — Crowdsourced segment skipping and de-clickbaited titles/thumbnails.
+  - [**Return YouTube Dislike**](https://returnyoutubedislike.com/) — Community dislike count estimates.
+- **Bundled Assets & Licenses**
+  - [**Inter**](https://rsms.me/inter/) (SIL Open Font License 1.1) — `assets/fonts/LICENSE-inter.txt`
+  - [**Lucide**](https://lucide.dev/) (ISC License) — `assets/fonts/LICENSE-lucide.txt`
+
+> **Disclaimer:** `yt-rust` is an independent, unofficial open-source client and is not affiliated with, endorsed by, or sponsored by YouTube or Google LLC.
