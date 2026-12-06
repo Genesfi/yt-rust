@@ -38,7 +38,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 ## Key Features
 
 ### Lightweight Performance & Memory Footprint
-- **~140 MB+ RAM during Video Playback**: Native Rust/`egui` + `libmpv` architecture without an embedded Chromium/Electron browser — keeping regular video playback around **140 MB+ RAM** (and even lighter while browsing or in headless **Audio-Only** mode) via lazy `libmpv` initialization, bounded decoder/demuxer/proxy/texture budgets, oversized thumbnail downscaling, and automatic OS working-set trimming on teardown.
+- **~180 MB+ RAM during Video Playback**: Native Rust/`egui` + `libmpv` architecture without an embedded Chromium/Electron browser — keeping regular video playback around **140 MB+ RAM** (and even lighter while browsing or in headless **Audio-Only** mode) via lazy `libmpv` initialization, bounded decoder/demuxer/proxy/texture budgets, oversized thumbnail downscaling, and automatic OS working-set trimming on teardown.
 
 ### Dual-Tab Player, Mini-Player & Smart Playback
 - **Two Concurrent Player Tabs**: Open a second video directly in **Tab 2**, control play/pause or mute from the tab strip while browsing, and swap instantly between tabs without losing state.
