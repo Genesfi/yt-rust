@@ -9,7 +9,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4.svg?logo=windows)](https://github.com)
 [![GUI egui](https://img.shields.io/badge/GUI-eframe%20%2F%20egui-3EA6FF.svg)](https://crates.io/crates/egui)
 [![Media libmpv](https://img.shields.io/badge/Player-libmpv%20OpenGL-FF0033.svg)](https://mpv.io/)
-[![RAM Footprint](https://img.shields.io/badge/RAM-~140%20MB%2B%20Video-2EA043.svg)](#key-features)
+[![RAM Footprint](https://img.shields.io/badge/RAM-~180%20MB%2B%20Video-2EA043.svg)](#key-features)
 
 </div>
 
