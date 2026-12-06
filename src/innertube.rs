@@ -6692,16 +6692,13 @@ pub async fn shorts_feed(
             if out.len() < 12 {
                 if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
                     for mut it in sp.items {
-                        if seen.insert(it.id.clone()) {
-                            if it.duration_text.is_empty() {
-                                it.duration_text = "Short".to_owned();
-                            }
-                            if it.duration_text == "Short"
-                                || it.title.to_ascii_lowercase().contains("#short")
-                            {
-                                it.duration_text = "Short".to_owned();
-                                out.push(it);
-                            }
+                        let short_dur = parse_timestamp(&it.duration_text)
+                            .is_some_and(|secs| secs > 0.0 && secs <= 180.0);
+                        let is_real_short = it.is_short()
+                            || (short_dur && it.title.to_ascii_lowercase().contains("#short"));
+                        if is_real_short && seen.insert(it.id.clone()) {
+                            it.duration_text = "Short".to_owned();
+                            out.push(it);
                         }
                     }
                 }
@@ -6746,16 +6743,13 @@ pub async fn shorts_feed(
             if out.len() < 16 {
                 if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
                     for mut it in sp.items {
-                        if seen.insert(it.id.clone()) {
-                            if it.duration_text.is_empty() {
-                                it.duration_text = "Short".to_owned();
-                            }
-                            if it.duration_text == "Short"
-                                || it.title.to_ascii_lowercase().contains("#short")
-                            {
-                                it.duration_text = "Short".to_owned();
-                                out.push(it);
-                            }
+                        let short_dur = parse_timestamp(&it.duration_text)
+                            .is_some_and(|secs| secs > 0.0 && secs <= 180.0);
+                        let is_real_short = it.is_short()
+                            || (short_dur && it.title.to_ascii_lowercase().contains("#short"));
+                        if is_real_short && seen.insert(it.id.clone()) {
+                            it.duration_text = "Short".to_owned();
+                            out.push(it);
                         }
                     }
                 }

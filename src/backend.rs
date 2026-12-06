@@ -2497,7 +2497,27 @@ impl Backend {
                                                     && at.elapsed()
                                                         < std::time::Duration::from_secs(5 * 60) =>
                                             {
-                                                Some(resp)
+                                                let urls_live = match (&resp, proxy_clone.as_ref()) {
+                                                    (
+                                                        Response::WatchReady {
+                                                            selected_video_url,
+                                                            selected_audio_url,
+                                                            ..
+                                                        },
+                                                        Some(p),
+                                                    ) => {
+                                                        p.is_url_live(selected_video_url)
+                                                            && selected_audio_url
+                                                                .as_deref()
+                                                                .is_none_or(|a| p.is_url_live(a))
+                                                    }
+                                                    _ => true,
+                                                };
+                                                if urls_live {
+                                                    Some(resp)
+                                                } else {
+                                                    None
+                                                }
                                             }
                                             Some((stale_resp, _, _)) => {
                                                 if let (

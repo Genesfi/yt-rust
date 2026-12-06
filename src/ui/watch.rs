@@ -940,18 +940,22 @@ impl YtApp {
 
         let mut audio_overlay_hit = false;
         if let Some(mpv) = &self.mpv {
-            if is_shorts && (is_sliding_short || self.watch.is_none() || self.playback.video_h == 0)
-            {
-                if let Some(thumb) = self
-                    .shorts_queue
-                    .get(self.shorts_idx)
-                    .map(|q| q.thumbnail_url.clone())
-                    .filter(|u| !u.is_empty())
-                {
+            let has_fresh_frame = mpv.has_fresh_frame();
+            if is_shorts && (is_sliding_short || self.watch.is_none() || !has_fresh_frame) {
+                let thumb = self.shorts_queue.get(self.shorts_idx).map(|q| {
+                    if !q.thumbnail_url.is_empty() {
+                        q.thumbnail_url.clone()
+                    } else {
+                        format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", q.id)
+                    }
+                });
+                if let Some(thumb) = thumb {
                     theme::paint_image_cover_rounded(ui, &thumb, rect, radius.round() as u8);
                 }
             }
-            if self.watch.is_some() && !is_sliding_short && !self.audio_only_mode {
+            if self.watch.is_some() && !self.audio_only_mode {
+                // Always run the GL callback so mpv decodes & uploads frame #1 immediately
+                // (render_into_egui suppresses blitting the stale FBO until fresh_frame_ready is true).
                 ui.painter().add(mpv.paint_callback_rounded(rect, radius, radius));
             }
             if !is_shorts && self.audio_only_mode {
@@ -1204,7 +1208,8 @@ impl YtApp {
         let has_stream_err = self.last_error.is_some() && !self.watch_loading && !is_recovering;
         let is_initial_wait = self.watch.is_some()
             && !self.audio_only_mode
-            && self.playback.video_h == 0
+            && (self.playback.video_h == 0
+                || self.mpv.as_ref().is_some_and(|m| !m.has_fresh_frame()))
             && !self.playback.paused
             && !self.playback.idle;
         let shorts_grace = is_shorts

@@ -2579,14 +2579,16 @@ impl YtApp {
             return;
         }
         let quality = self.shorts_quality();
-        // Prefetch only the immediate next Short (~1.5 MiB head) so swipes stay instant
-        // without stacking multiple proxy buffers in RAM.
-        if let Some(next_item) = self.shorts_queue.get(self.shorts_idx + 1) {
-            let _ = self.backend.tx.send(Request::PrefetchShort {
-                video_id: next_item.id.clone(),
-                quality,
-                head_blocks: 3,
-            });
+        // Prefetch the next 2 Shorts (2 blocks ≈ 1 MiB head each) so rapid consecutive swipes
+        // start instantly without network stalls while keeping total prefetch RAM tiny.
+        for offset in 1..=2 {
+            if let Some(next_item) = self.shorts_queue.get(self.shorts_idx + offset) {
+                let _ = self.backend.tx.send(Request::PrefetchShort {
+                    video_id: next_item.id.clone(),
+                    quality,
+                    head_blocks: if offset == 1 { 3 } else { 2 },
+                });
+            }
         }
     }
 
@@ -2634,8 +2636,7 @@ impl YtApp {
         if let Some(m) = &self.shorts_slot.mpv {
             m.stop();
         }
-        self.backend.cancel_idle_proxy_sessions();
-        if self.shorts_idx % 2 == 0 {
+        if self.shorts_idx > 0 && self.shorts_idx % 2 == 0 {
             std::thread::spawn(crate::mpv::trim_process_memory);
         }
         self.shorts_slot.playback = PlaybackState::default();
@@ -2701,16 +2702,29 @@ impl YtApp {
                     let list = self.shorts_queue.clone();
                     self.open_short(item, list);
                 }
-            } else if let Some(next) = self
-                .shorts_slot
-                .watch
-                .as_ref()
-                .and_then(|w| w.related.first())
-                .cloned()
-            {
+            } else if let Some(next) = self.shorts_slot.watch.as_ref().and_then(|w| {
+                w.related
+                    .iter()
+                    .find(|r| r.is_short() && !self.shorts_queue.iter().any(|q| q.id == r.id))
+                    .cloned()
+            }) {
                 self.capture_shorts_outgoing();
+                self.shorts_queue.push(next.clone());
+                self.shorts_idx = self.shorts_queue.len() - 1;
                 self.shorts_slide_anim = Some((1, Instant::now()));
-                self.open_short(next, Vec::new());
+                let list = self.shorts_queue.clone();
+                self.open_short(next, list);
+            } else {
+                let seed = self
+                    .shorts_queue
+                    .get(self.shorts_idx)
+                    .map(|q| q.id.clone())
+                    .or_else(|| self.shorts_slot.watch.as_ref().map(|w| w.id.clone()))
+                    .unwrap_or_default();
+                if !seed.is_empty() {
+                    self.maybe_fetch_more_shorts(&seed);
+                }
+                self.toast("Loading more Shorts...");
             }
         }
     }

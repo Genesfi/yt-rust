@@ -23,6 +23,10 @@ const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
 const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_START_FILE: c_int = 6;
+const MPV_EVENT_END_FILE: c_int = 7;
+const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
 const MPV_RENDER_PARAM_INVALID: c_int = 0;
@@ -299,6 +303,8 @@ struct RenderContextHolder {
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
     presented_frames: Arc<AtomicU64>,
+    file_loaded: Arc<AtomicBool>,
+    fresh_frame_ready: Arc<AtomicBool>,
     _proc_box: *mut GlProcAddrFn,
     _wake_box: *mut egui::Context,
 }
@@ -384,11 +390,14 @@ pub struct MpvPlayer {
     render: Arc<Mutex<Option<RenderContextHolder>>>,
     observed: Arc<Mutex<ObservedState>>,
     presented_frames: Arc<AtomicU64>,
+    file_loaded: Arc<AtomicBool>,
+    fresh_frame_ready: Arc<AtomicBool>,
     event_stop: Arc<AtomicBool>,
     event_thread: Option<std::thread::JoinHandle<()>>,
     amb_enabled: Arc<AtomicBool>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
     audio_only: bool,
+    is_short: bool,
     video_enabled: AtomicBool,
     pub dll_path: PathBuf,
 }
@@ -620,6 +629,8 @@ impl MpvPlayer {
 
             let observed = Arc::new(Mutex::new(ObservedState::default()));
             let presented_frames = Arc::new(AtomicU64::new(0));
+            let file_loaded = Arc::new(AtomicBool::new(false));
+            let fresh_frame_ready = Arc::new(AtomicBool::new(false));
             let event_stop = Arc::new(AtomicBool::new(false));
             let amb_enabled = Arc::new(AtomicBool::new(false));
             let amb_snap = Arc::new(Mutex::new(None));
@@ -629,6 +640,8 @@ impl MpvPlayer {
                 vt.clone(),
                 handle as usize,
                 observed.clone(),
+                file_loaded.clone(),
+                fresh_frame_ready.clone(),
                 event_stop.clone(),
                 wake_for_events,
                 !is_preview,
@@ -642,11 +655,14 @@ impl MpvPlayer {
                     render: Arc::new(Mutex::new(None)),
                     observed,
                     presented_frames,
+                    file_loaded,
+                    fresh_frame_ready,
                     event_stop,
                     event_thread,
                     amb_enabled,
                     amb_snap,
                     audio_only: true,
+                    is_short: false,
                     video_enabled: AtomicBool::new(false),
                     dll_path,
                 });
@@ -714,16 +730,21 @@ impl MpvPlayer {
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
                     amb_snap: amb_snap.clone(),
                     presented_frames: presented_frames.clone(),
+                    file_loaded: file_loaded.clone(),
+                    fresh_frame_ready: fresh_frame_ready.clone(),
                     _proc_box: proc_box,
                     _wake_box: wake_box,
                 }))),
                 observed,
                 presented_frames,
+                file_loaded,
+                fresh_frame_ready,
                 event_stop,
                 event_thread,
                 amb_enabled,
                 amb_snap,
                 audio_only: false,
+                is_short: mode == MpvMode::Short,
                 video_enabled: AtomicBool::new(true),
                 dll_path,
             })
@@ -731,6 +752,8 @@ impl MpvPlayer {
     }
 
     pub fn load_stream(&self, video_url: &str, audio_url: Option<&str>, start_at: Option<f64>) {
+        self.file_loaded.store(false, Ordering::Release);
+        self.fresh_frame_ready.store(false, Ordering::Release);
         if let Ok(mut obs) = self.observed.lock() {
             obs.reset_for_load(start_at);
         }
@@ -740,7 +763,9 @@ impl MpvPlayer {
         self.set_property_str("audio-files", "");
         self.set_property_str("sub-files", "");
         self.set_property_str("sub-visibility", "no");
-        self.set_property_str("vid", if self.audio_only { "no" } else { "auto" });
+        let want_vid = !self.audio_only;
+        self.video_enabled.store(want_vid, Ordering::Release);
+        self.set_property_str("vid", if want_vid { "auto" } else { "no" });
         if let Some(start) = start_at {
             self.set_property_str("start", &format!("{:.2}", start.max(0.0)));
         } else {
@@ -751,6 +776,10 @@ impl MpvPlayer {
         }
         self.command(&["loadfile", video_url, "replace"]);
         self.set_paused(false);
+    }
+
+    pub fn has_fresh_frame(&self) -> bool {
+        self.fresh_frame_ready.load(Ordering::Acquire)
     }
 
     pub fn presented_frames(&self) -> u64 {
@@ -769,6 +798,10 @@ impl MpvPlayer {
             self.set_property_str("demuxer-readahead-secs", "10");
             self.set_property_str("cache-pause-wait", "0.35");
             self.set_property_str("demuxer-lavf-o", "live_start_index=-3");
+        } else if self.is_short {
+            self.set_property_str("demuxer-readahead-secs", "10");
+            self.set_property_str("cache-pause-wait", "0.25");
+            self.set_property_str("demuxer-lavf-o", "");
         } else {
             self.set_property_str(
                 "demuxer-readahead-secs",
@@ -997,6 +1030,8 @@ impl MpvPlayer {
     }
 
     pub fn stop(&self) {
+        self.file_loaded.store(false, Ordering::Release);
+        self.fresh_frame_ready.store(false, Ordering::Release);
         self.command(&["stop"]);
     }
 
@@ -1261,6 +1296,8 @@ fn spawn_mpv_event_thread(
     vt: Arc<MpvVtable>,
     handle_addr: usize,
     observed: Arc<Mutex<ObservedState>>,
+    file_loaded: Arc<AtomicBool>,
+    fresh_frame_ready: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     wake_ctx: Option<egui::Context>,
     track_awake: bool,
@@ -1318,6 +1355,19 @@ fn spawn_mpv_event_thread(
                 let ev = unsafe { &*ev_ptr };
                 if ev.event_id == MPV_EVENT_SHUTDOWN {
                     break;
+                }
+                if ev.event_id == MPV_EVENT_START_FILE || ev.event_id == MPV_EVENT_END_FILE {
+                    file_loaded.store(false, Ordering::Release);
+                    fresh_frame_ready.store(false, Ordering::Release);
+                    continue;
+                }
+                if ev.event_id == MPV_EVENT_FILE_LOADED || ev.event_id == MPV_EVENT_PLAYBACK_RESTART
+                {
+                    file_loaded.store(true, Ordering::Release);
+                    if let Some(ctx) = &wake_ctx {
+                        ctx.request_repaint();
+                    }
+                    continue;
                 }
                 if ev.event_id != MPV_EVENT_PROPERTY_CHANGE || ev.data.is_null() {
                     continue;
@@ -1584,6 +1634,19 @@ fn render_into_egui(
                 },
             ];
             (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr());
+            if has_new_frame && ctx.file_loaded.load(Ordering::Acquire) {
+                ctx.fresh_frame_ready.store(true, Ordering::Release);
+            }
+        }
+
+        // Never blit a stale FBO texture from the previous video/Short before the new stream
+        // has rendered its first decoded frame (prevents old-frame snap-back after scrolling).
+        if !ctx.fresh_frame_ready.load(Ordering::Acquire) {
+            let draw_target = std::num::NonZeroU32::new(prev_draw_fbo).map(glow::NativeFramebuffer);
+            let read_target = std::num::NonZeroU32::new(prev_read_fbo).map(glow::NativeFramebuffer);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw_target);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read_target);
+            return;
         }
 
         // Hardware-downsample the rendered video frame into a tiny 16x10 FBO for Video Ambilight.

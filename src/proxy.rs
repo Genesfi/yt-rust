@@ -674,6 +674,29 @@ impl StreamProxy {
             .is_some_and(|s| s.failed.load(Ordering::Acquire))
     }
 
+    /// Returns `true` if `url` is either not managed by this proxy OR still points to a live,
+    /// non-cancelled, non-failed proxy session/HLS entry.
+    pub fn is_url_live(&self, url: &str) -> bool {
+        let local_prefix = format!("http://127.0.0.1:{}/", self.port);
+        if !url.starts_with(&local_prefix) {
+            return true;
+        }
+        if let Some(id) = self.session_id_from_url(url) {
+            let st = self.state.lock().unwrap();
+            return st.sessions.get(&id).is_some_and(|s| {
+                !s.cancelled.load(Ordering::Acquire)
+                    && !s.failed.load(Ordering::Acquire)
+                    && !s.forbidden.load(Ordering::Acquire)
+            });
+        }
+        if let Some(rest) = url.strip_prefix(&format!("{local_prefix}h/")) {
+            if let Some(id) = rest.strip_suffix(".m3u8").and_then(|s| s.parse::<u64>().ok()) {
+                return self.state.lock().unwrap().hls_entries.contains_key(&id);
+            }
+        }
+        true
+    }
+
     pub fn session_user_agent(&self, url: &str) -> Option<String> {
         let id = self.session_id_from_url(url)?;
         self.state
