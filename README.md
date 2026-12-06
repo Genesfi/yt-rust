@@ -9,6 +9,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4.svg?logo=windows)](https://github.com)
 [![GUI egui](https://img.shields.io/badge/GUI-eframe%20%2F%20egui-3EA6FF.svg)](https://crates.io/crates/egui)
 [![Media libmpv](https://img.shields.io/badge/Player-libmpv%20OpenGL-FF0033.svg)](https://mpv.io/)
+[![RAM Footprint](https://img.shields.io/badge/RAM-~140%20MB%2B%20Video-2EA043.svg)](#key-features)
 
 </div>
 
@@ -35,6 +36,9 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 ---
 
 ## Key Features
+
+### Lightweight Performance & Memory Footprint
+- **~140 MB+ RAM during Video Playback**: Native Rust/`egui` + `libmpv` architecture without an embedded Chromium/Electron browser — keeping regular video playback around **140 MB+ RAM** (and even lighter while browsing or in headless **Audio-Only** mode) via lazy `libmpv` initialization, bounded decoder/demuxer/proxy/texture budgets, oversized thumbnail downscaling, and automatic OS working-set trimming on teardown.
 
 ### Dual-Tab Player, Mini-Player & Smart Playback
 - **Two Concurrent Player Tabs**: Open a second video directly in **Tab 2**, control play/pause or mute from the tab strip while browsing, and swap instantly between tabs without losing state.
