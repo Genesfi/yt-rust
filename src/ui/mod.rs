@@ -407,11 +407,62 @@ impl PlayerSlot {
         sub_font_size: u32,
         sub_bg_opacity: f32,
     ) {
+        self.ensure_mpv_inner(
+            data_dir,
+            gpa,
+            ctx,
+            volume,
+            hwdec,
+            sub_font_size,
+            sub_bg_opacity,
+            false,
+        );
+    }
+
+    pub fn ensure_short_mpv(
+        &mut self,
+        data_dir: &std::path::Path,
+        gpa: &Option<GlProcAddrFn>,
+        ctx: &egui::Context,
+        volume: f64,
+        hwdec: HwdecMode,
+        sub_font_size: u32,
+        sub_bg_opacity: f32,
+    ) {
+        self.ensure_mpv_inner(
+            data_dir,
+            gpa,
+            ctx,
+            volume,
+            hwdec,
+            sub_font_size,
+            sub_bg_opacity,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_mpv_inner(
+        &mut self,
+        data_dir: &std::path::Path,
+        gpa: &Option<GlProcAddrFn>,
+        ctx: &egui::Context,
+        volume: f64,
+        hwdec: HwdecMode,
+        sub_font_size: u32,
+        sub_bg_opacity: f32,
+        is_short: bool,
+    ) {
         if self.mpv.is_some() {
             return;
         }
         if let Some(gpa) = gpa.clone() {
-            if let Ok(player) = MpvPlayer::new(data_dir, gpa, ctx.clone()) {
+            let created = if is_short {
+                MpvPlayer::new_short(data_dir, gpa, ctx.clone())
+            } else {
+                MpvPlayer::new(data_dir, gpa, ctx.clone())
+            };
+            if let Ok(player) = created {
                 player.set_volume(volume);
                 player.set_mute(self.muted);
                 player.set_hwdec(hwdec);
@@ -2311,15 +2362,14 @@ impl YtApp {
             return;
         }
         let quality = self.shorts_quality();
-        for offset in 1..=2 {
-            if let Some(next_item) = self.shorts_queue.get(self.shorts_idx + offset) {
-                let head_blocks = if offset == 1 { 10 } else { 2 };
-                let _ = self.backend.tx.send(Request::PrefetchShort {
-                    video_id: next_item.id.clone(),
-                    quality,
-                    head_blocks,
-                });
-            }
+        // Prefetch only the immediate next Short (~1.5 MiB head) so swipes stay instant
+        // without stacking multiple proxy buffers in RAM.
+        if let Some(next_item) = self.shorts_queue.get(self.shorts_idx + 1) {
+            let _ = self.backend.tx.send(Request::PrefetchShort {
+                video_id: next_item.id.clone(),
+                quality,
+                head_blocks: 3,
+            });
         }
     }
 
@@ -2348,13 +2398,27 @@ impl YtApp {
             .iter()
             .position(|x| x.id == item.id)
             .unwrap_or(0);
+        // Keep history behind the current Short bounded during long doomscroll sessions.
+        if self.shorts_idx > 24 {
+            let drop_n = self.shorts_idx - 16;
+            shorts_only.drain(..drop_n);
+            self.shorts_idx -= drop_n;
+        }
         self.shorts_queue = shorts_only;
         let seed = item.id.clone();
 
+        if self.watch.is_none() && self.mpv.is_some() {
+            let idle_main = self.mpv.take();
+            self.retire_mpv(idle_main);
+        }
         self.record_history(item.clone());
         self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
+        self.shorts_slot.active_stream_urls = (String::new(), None);
         if let Some(m) = &self.shorts_slot.mpv {
             m.stop();
+        }
+        if self.shorts_idx > 0 && self.shorts_idx % 4 == 0 {
+            std::thread::spawn(crate::mpv::trim_process_memory);
         }
         self.shorts_slot.playback = PlaybackState::default();
         self.shorts_slot.watch = None;
@@ -4206,7 +4270,7 @@ impl YtApp {
                     used_ytdlp,
                 } => {
                     if self.shorts_slot.matches_video(&data.id) {
-                        self.shorts_slot.ensure_mpv(
+                        self.shorts_slot.ensure_short_mpv(
                             &self.backend.data_dir,
                             &self.get_proc_address,
                             ctx,
@@ -6441,9 +6505,10 @@ impl YtApp {
             }
             if self.page != Page::Shorts && self.shorts_slot.mpv.is_some() {
                 let left_at = *self.shorts_left_at.get_or_insert_with(Instant::now);
-                if left_at.elapsed() >= Duration::from_secs(8) {
+                if left_at.elapsed() >= Duration::from_secs(3) {
                     self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
                     self.shorts_slot.active_stream_urls = (String::new(), None);
+                    self.backend.cancel_idle_proxy_sessions();
                     let old_mpv = self.shorts_slot.mpv.take();
                     self.retire_mpv(old_mpv);
                     self.shorts_slot.watch = None;

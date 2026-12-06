@@ -2466,7 +2466,24 @@ impl Backend {
                                             {
                                                 Some(resp)
                                             }
-                                            _ => None,
+                                            Some((stale_resp, _, _)) => {
+                                                if let (
+                                                    Some(p),
+                                                    Response::WatchReady {
+                                                        selected_video_url,
+                                                        selected_audio_url,
+                                                        ..
+                                                    },
+                                                ) = (proxy_clone.as_ref(), stale_resp)
+                                                {
+                                                    p.cancel_url(&selected_video_url);
+                                                    if let Some(a) = selected_audio_url {
+                                                        p.cancel_url(&a);
+                                                    }
+                                                }
+                                                None
+                                            }
+                                            None => None,
                                         }
                                     };
                                     let mut cached_short = {
@@ -2589,13 +2606,32 @@ impl Backend {
                                     .await
                                     {
                                         let mut cache = short_cache.lock().await;
-                                        if cache.len() >= 5 {
+                                        while cache.len() >= 2 {
                                             if let Some(oldest_k) = cache
                                                 .iter()
                                                 .min_by_key(|(_, (_, _, at))| *at)
                                                 .map(|(k, _)| k.clone())
                                             {
-                                                cache.remove(&oldest_k);
+                                                if let Some((evicted_resp, _, _)) =
+                                                    cache.remove(&oldest_k)
+                                                {
+                                                    if let (
+                                                        Some(p),
+                                                        Response::WatchReady {
+                                                            selected_video_url,
+                                                            selected_audio_url,
+                                                            ..
+                                                        },
+                                                    ) = (proxy_clone.as_ref(), evicted_resp)
+                                                    {
+                                                        p.cancel_url(&selected_video_url);
+                                                        if let Some(a) = selected_audio_url {
+                                                            p.cancel_url(&a);
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                break;
                                             }
                                         }
                                         cache.insert(

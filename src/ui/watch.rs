@@ -365,7 +365,7 @@ impl YtApp {
 
     pub(super) fn draw_shorts_player(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.shorts_slot.mpv.is_none() && self.mpv_error.is_none() {
-            self.shorts_slot.ensure_mpv(
+            self.shorts_slot.ensure_short_mpv(
                 &self.backend.data_dir,
                 &self.get_proc_address,
                 ctx,

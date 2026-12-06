@@ -277,6 +277,7 @@ pub struct MpvPlayer {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MpvMode {
     Video,
+    Short,
     Preview,
     AudioOnly,
 }
@@ -351,6 +352,16 @@ impl MpvPlayer {
         Self::new_inner(data_dir, Some((get_proc_address, egui_ctx)), MpvMode::Video)
     }
 
+    /// Creates a compact OpenGL `libmpv` instance tuned for vertical Shorts (15–60s clips):
+    /// smaller demuxer buffer (`10MiB`/`2MiB`), `20s` readahead, and `2` software decode threads.
+    pub fn new_short(
+        data_dir: &Path,
+        get_proc_address: GlProcAddrFn,
+        egui_ctx: egui::Context,
+    ) -> anyhow::Result<Self> {
+        Self::new_inner(data_dir, Some((get_proc_address, egui_ctx)), MpvMode::Short)
+    }
+
     pub fn new_preview(
         data_dir: &Path,
         get_proc_address: GlProcAddrFn,
@@ -421,6 +432,12 @@ impl MpvPlayer {
                     set_opt("cache-pause-wait", "0.5");
                     set_opt("loop-file", "inf");
                     set_opt("mute", "yes");
+                } else if mode == MpvMode::Short {
+                    set_opt("vd-lavc-threads", "2");
+                    set_opt("demuxer-max-bytes", "10MiB");
+                    set_opt("demuxer-max-back-bytes", "2MiB");
+                    set_opt("demuxer-readahead-secs", "20");
+                    set_opt("cache-pause-wait", "0.3");
                 } else {
                     // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM.
                     set_opt("vd-lavc-threads", "4");
