@@ -1,0 +1,170 @@
+name: Nightly Pre-release
+
+on:
+  schedule:
+    # Daily at 18:00 UTC (01:00 WIB / 02:00 WITA), only publishes when `main` has new commits.
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Pre-release tag (leave as 'nightly' for rolling build, or e.g. 'v0.3.3-beta.1')"
+        required: false
+        default: "nightly"
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: nightly-prerelease
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check & Test
+    runs-on: windows-latest
+    outputs:
+      should_build: ${{ steps.gate.outputs.should_build }}
+      tag: ${{ steps.gate.outputs.tag }}
+      short_sha: ${{ steps.gate.outputs.short_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether to build
+        id: gate
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag_name }}".Trim()) { "${{ inputs.tag_name }}".Trim() } else { "nightly" }
+          $head = (git rev-parse HEAD).Trim()
+          $short = (git rev-parse --short HEAD).Trim()
+          $should = "true"
+          if ("${{ github.event_name }}" -eq "schedule" -and $tag -eq "nightly") {
+            $prev = git rev-list -n 1 "refs/tags/nightly" 2>$null
+            if ($prev -and $prev.Trim() -eq $head) {
+              Write-Host "No new commits on main since last nightly ($short); skipping build."
+              $should = "false"
+            }
+          }
+          "should_build=$should" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "short_sha=$short" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.should_build == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.should_build == 'true'
+      - name: Run tests
+        if: steps.gate.outputs.should_build == 'true'
+        run: cargo test --locked
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_suffix: windows-x86_64
+          - label: macOS Apple Silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+            asset_suffix: macos-aarch64
+          - label: macOS Intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            asset_suffix: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        id: pkg_win
+        shell: pwsh
+        run: |
+          $archive = "yt-rust-${{ needs.check.outputs.tag }}-${{ matrix.asset_suffix }}.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/yt-rust.exe" dist/yt-rust.exe
+          if (Test-Path README.md) { Copy-Item README.md dist/README.md }
+          if (Test-Path LICENSE) { Copy-Item LICENSE dist/LICENSE }
+          Compress-Archive -Path dist/* -DestinationPath $archive -Force
+          "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: Package macOS archive
+        if: runner.os == 'macOS'
+        id: pkg_mac
+        run: |
+          ARCHIVE="yt-rust-${{ needs.check.outputs.tag }}-${{ matrix.asset_suffix }}.tar.gz"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/yt-rust" dist/yt-rust
+          chmod +x dist/yt-rust
+          [ -f README.md ] && cp README.md dist/README.md || true
+          [ -f LICENSE ] && cp LICENSE dist/LICENSE || true
+          tar -czf "$ARCHIVE" -C dist .
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.asset_suffix }}
+          path: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_mac.outputs.archive }}
+
+  publish:
+    name: Publish Pre-release
+    needs: [check, build]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Move rolling nightly tag & generate changelog
+        id: meta
+        run: |
+          TAG="${{ needs.check.outputs.tag }}"
+          SHA="${{ needs.check.outputs.short_sha }}"
+          DATE="$(date -u +%Y-%m-%d)"
+          if [ "$TAG" = "nightly" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f nightly HEAD
+            git push -f origin nightly
+            TITLE="Nightly ($DATE · $SHA)"
+          else
+            TITLE="$TAG (Pre-release)"
+          fi
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+          {
+            echo "> **Pre-release build** from \`main\` commit \`$SHA\` ($DATE). For the latest stable release, use the version marked **Latest**."
+            echo ""
+            echo "### Recent Changes"
+            git log -n 10 --pretty=format:"- %s (\`%h\`)"
+            echo ""
+            echo ""
+            echo "### Quick Start"
+            echo "- **Windows (x64)**: Extract \`yt-rust-${TAG}-windows-x86_64.zip\` and run \`yt-rust.exe\`. If \`libmpv-2.dll\` is not installed yet, open **Settings › Engine & Downloads** and click **Download libmpv-2.dll**."
+            echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), extract the \`.tar.gz\`, then run \`./yt-rust\` (if Gatekeeper blocks an unsigned binary, run \`xattr -cr yt-rust\`)."
+          } > release_notes.md
+      - name: Publish GitHub Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          body_path: release_notes.md
+          prerelease: true
+          make_latest: false
+          files: artifacts/*
