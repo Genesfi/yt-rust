@@ -4064,16 +4064,70 @@ async fn resolve_ytdlp_with_potoken(
 
 async fn probe_url_ok(http: &reqwest::Client, url: &str, ua: &str) -> bool {
     if url.contains(".m3u8") || url.contains("/manifest/hls") {
-        return match http
+        let Ok(resp) = http
             .get(url)
             .header("User-Agent", ua)
-            .timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(4))
             .send()
             .await
-        {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => true,
+        else {
+            return false;
         };
+        if !resp.status().is_success() {
+            return false;
+        }
+        let Ok(master_text) = resp.text().await else {
+            return false;
+        };
+        // Master playlists can return 200 OK even when variant playlists or media segments
+        // return HTTP 403 (e.g. WEB+jsc HLS without a valid PO token). Probe 1 variant + 1 segment.
+        let variant_url = master_text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'));
+        let Some(v_line) = variant_url else {
+            return true;
+        };
+        let v_abs = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|b| b.join(v_line).ok())
+            .map_or_else(|| v_line.to_owned(), |u| u.to_string());
+        let Ok(v_resp) = http
+            .get(&v_abs)
+            .header("User-Agent", ua)
+            .timeout(std::time::Duration::from_secs(4))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        if !v_resp.status().is_success() {
+            return false;
+        }
+        let Ok(var_text) = v_resp.text().await else {
+            return false;
+        };
+        if let Some(seg_line) = var_text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let seg_abs = reqwest::Url::parse(&v_abs)
+                .ok()
+                .and_then(|b| b.join(seg_line).ok())
+                .map_or_else(|| seg_line.to_owned(), |u| u.to_string());
+            if let Ok(s_resp) = http
+                .get(&seg_abs)
+                .header("User-Agent", ua)
+                .header("Range", "bytes=0-1023")
+                .timeout(std::time::Duration::from_secs(4))
+                .send()
+                .await
+            {
+                return s_resp.status().is_success() || s_resp.status().as_u16() == 206;
+            }
+        }
+        return true;
     }
     let sep = if url.contains('?') { '&' } else { '?' };
     let probe_url = if url.contains("range=") {
@@ -4238,7 +4292,7 @@ fn anon_recently_bot_blocked() -> bool {
         .lock()
         .ok()
         .and_then(|g| *g)
-        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10 * 60))
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(90))
 }
 
 fn mark_anon_bot_blocked() {
