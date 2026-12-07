@@ -5438,7 +5438,6 @@ async fn resolve_watch_inner(
     // recently been bot-blocked — it resolves direct 1080p/4K adaptive streams in ~0.3-0.5s.
     let skip_anon = force_skip_anon || (session.is_some() && anon_recently_bot_blocked());
     if po_mode != PoTokenMode::On && !skip_anon {
-        match innertube::watch(http, video_id, cfg, session).await {
         let mut watch_res = innertube::watch(yt_http, video_id, cfg, session).await;
         if let Err(ref e) = watch_res {
             let is_connect = e.chain().any(|c| {
@@ -5569,7 +5568,6 @@ async fn resolve_watch_inner(
     }
 
     let (web_res, next_json, minted_pot, hard_err) = resolve_web_native(
-        http,
         yt_http,
         data_dir,
         video_id,
