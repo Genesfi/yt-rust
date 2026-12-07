@@ -765,7 +765,12 @@ impl StreamProxy {
 }
 
 async fn fetch_hls_text(http: &HttpPool, url: &str) -> Option<String> {
-    for ua in [VISIONOS_UA, crate::innertube::WEB_UA] {
+    for ua in [
+        VISIONOS_UA,
+        crate::innertube::WEB_SAFARI_UA,
+        crate::innertube::TV_UA,
+        crate::innertube::WEB_UA,
+    ] {
         let Ok(resp) = http
             .client_for(url)
             .get(url)

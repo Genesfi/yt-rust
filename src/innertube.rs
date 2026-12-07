@@ -16,6 +16,9 @@ use crate::model::{
 
 const ORIGIN: &str = "https://www.youtube.com";
 pub const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+pub const WEB_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+pub const TV_UA: &str = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1";
+const TV_CLIENT_VERSION: &str = "5.20251120";
 const FALLBACK_WEB_VERSION: &str = "2.20261001.00.00";
 pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const CONSENT_COOKIE: &str = "SOCS=CAISAiAD";
@@ -5173,6 +5176,75 @@ pub async fn watch(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub async fn watch_tv_solved(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    jsc: &crate::jsc::Solver,
+    visitor_data: &str,
+    next: Option<Value>,
+    use_cookies: bool,
+) -> anyhow::Result<WatchData> {
+    let js_player = jsc.player(http).await?;
+    let mut player = player_tv(
+        http,
+        video_id,
+        cfg,
+        session.filter(|_| use_cookies),
+        visitor_data,
+        js_player.sts,
+    )
+    .await?;
+    jsc.solve_streaming_data(&js_player, &mut player["streamingData"], None)
+        .await?;
+    let data = build_watch_data(video_id, player, next);
+    anyhow::ensure!(
+        !data.video_formats.is_empty() || data.hls_url.is_some(),
+        "TVHTML5 player returned no playable video formats"
+    );
+    Ok(data)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn watch_web_safari_solved(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    jsc: &crate::jsc::Solver,
+    visitor_data: &str,
+    po_tokens: Option<&crate::potoken::PoTokens>,
+    next: Option<Value>,
+    use_cookies: bool,
+) -> anyhow::Result<WatchData> {
+    let js_player = jsc.player(http).await?;
+    let mut player = player_web_with_ua(
+        http,
+        video_id,
+        cfg,
+        session.filter(|_| use_cookies),
+        visitor_data,
+        js_player.sts,
+        po_tokens.map(|p| p.player.as_str()),
+        WEB_SAFARI_UA,
+    )
+    .await?;
+    jsc.solve_streaming_data(
+        &js_player,
+        &mut player["streamingData"],
+        po_tokens.map(|p| p.stream.as_str()),
+    )
+    .await?;
+    let data = build_watch_data(video_id, player, next);
+    anyhow::ensure!(
+        !data.video_formats.is_empty() || data.hls_url.is_some(),
+        "WEB_SAFARI player returned no playable video formats"
+    );
+    Ok(data)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn watch_web_solved(
     http: &reqwest::Client,
     video_id: &str,
@@ -5185,7 +5257,7 @@ pub async fn watch_web_solved(
     use_cookies: bool,
 ) -> anyhow::Result<WatchData> {
     let js_player = jsc.player(http).await?;
-    let mut player = player_web_with_pot(
+    let mut player = player_web_with_ua(
         http,
         video_id,
         cfg,
@@ -5193,6 +5265,7 @@ pub async fn watch_web_solved(
         visitor_data,
         js_player.sts,
         po_tokens.map(|p| p.player.as_str()),
+        WEB_UA,
     )
     .await?;
     jsc.solve_streaming_data(
@@ -6286,7 +6359,65 @@ fn select_best_player_response(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All InnerTube player clients failed")))
 }
 
-async fn player_web_with_pot(
+async fn player_tv(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    visitor_data: &str,
+    sts: u32,
+) -> anyhow::Result<Value> {
+    let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
+    let mut client = json!({
+        "clientName": "TVHTML5",
+        "clientVersion": TV_CLIENT_VERSION,
+        "deviceMake": "Samsung",
+        "deviceModel": "UKS9800",
+        "osName": "Tizen",
+        "osVersion": "2.4.0",
+        "userAgent": TV_UA,
+        "hl": "en",
+        "gl": gl,
+    });
+    if !visitor_data.is_empty() {
+        client["visitorData"] = json!(visitor_data);
+    }
+    let body = json!({
+        "context": { "client": client },
+        "videoId": video_id,
+        "playbackContext": {
+            "contentPlaybackContext": {
+                "signatureTimestamp": sts,
+            }
+        },
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    });
+    let mut req = http
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("User-Agent", TV_UA)
+        .header("X-YouTube-Client-Name", "7")
+        .header("X-YouTube-Client-Version", TV_CLIENT_VERSION)
+        .header("Origin", ORIGIN)
+        .header("X-Origin", ORIGIN)
+        .header("Referer", format!("{ORIGIN}/tv"))
+        .timeout(Duration::from_secs(10))
+        .json(&body);
+    if !visitor_data.is_empty() {
+        req = req.header("X-Goog-Visitor-Id", visitor_data);
+    }
+    if let Some(s) = session {
+        req = s.sign(req, ORIGIN);
+    } else {
+        req = req.header("Cookie", CONSENT_COOKIE);
+    }
+    let resp: Value = req.send().await?.error_for_status()?.json().await?;
+    check_playability(&resp)?;
+    Ok(resp)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn player_web_with_ua(
     http: &reqwest::Client,
     video_id: &str,
     cfg: &WebConfig,
@@ -6294,13 +6425,14 @@ async fn player_web_with_pot(
     visitor_data: &str,
     sts: u32,
     po_player: Option<&str>,
+    user_agent: &str,
 ) -> anyhow::Result<Value> {
     let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
     let mut client = json!({
         "clientName": "WEB",
         "clientVersion": cfg.client_version,
         "platform": "DESKTOP",
-        "userAgent": WEB_UA,
+        "userAgent": user_agent,
         "hl": "en",
         "gl": gl,
         "mainAppWebInfo": {
@@ -6327,7 +6459,7 @@ async fn player_web_with_pot(
     }
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", WEB_UA)
+        .header("User-Agent", user_agent)
         .header("X-YouTube-Client-Name", "1")
         .header("X-YouTube-Client-Version", &cfg.client_version)
         .header("Origin", ORIGIN)

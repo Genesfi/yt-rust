@@ -726,7 +726,9 @@ impl Backend {
     pub fn proxy_url(&self, raw_url: &str, content_length: u64) -> String {
         match &self.proxy {
             Some(p) => {
-                if raw_url.contains("c=WEB") || raw_url.contains("c=TVHTML5") {
+                if raw_url.contains("c=TVHTML5") {
+                    p.register_with_ua(raw_url, content_length, innertube::TV_UA)
+                } else if raw_url.contains("c=WEB") {
                     p.register_with_ua(raw_url, content_length, innertube::WEB_UA)
                 } else {
                     p.register(raw_url, content_length)
@@ -797,6 +799,19 @@ impl Backend {
                 rt.block_on(async move {
                     let proxy = StreamProxy::start(http.clone()).await.ok();
                     let _ = proxy_tx.send(proxy.clone());
+
+                    // Pre-warm the in-process QuickJS challenge solver immediately in parallel with
+                    // initial web config and account fetches so TVHTML5/WEB fallback is instant.
+                    let jsc = Arc::new(crate::jsc::Solver::new(&dir_clone));
+                    {
+                        let jsc_warm = jsc.clone();
+                        let http_warm = http.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = jsc_warm.warm(&http_warm).await {
+                                log::debug!("jsc warm-up skipped: {e:#}");
+                            }
+                        });
+                    }
 
                     let thumb_cache = Arc::new(Mutex::new(ThumbDiskCache::load(&dir_clone)));
                     let latest_guide_channels: Arc<Mutex<Vec<SidebarChannel>>> =
@@ -894,7 +909,6 @@ impl Backend {
 
                     let shared_session = Arc::new(Mutex::new(session));
                     let potoken = Arc::new(PoTokenClient::new(&dir_clone));
-                    let jsc = Arc::new(crate::jsc::Solver::new(&dir_clone));
                     let po_token_mode = Arc::new(AtomicU8::new(PoTokenMode::Auto.as_u8()));
                     let short_cache: Arc<
                         tokio::sync::Mutex<
@@ -927,15 +941,6 @@ impl Backend {
                         >,
                     > = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let hover_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                    {
-                        let jsc_warm = jsc.clone();
-                        let http_warm = http.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = jsc_warm.warm(&http_warm).await {
-                                log::debug!("jsc warm-up skipped: {e:#}");
-                            }
-                        });
-                    }
                     {
                         let rot_http = http.clone();
                         let rot_sess = shared_session.clone();
@@ -2650,13 +2655,8 @@ impl Backend {
                                                 return None;
                                             }
                                             let data = data.clone();
-                                            let cached_ua = if *used_ytdlp
-                                                || stream_source.contains("WEB")
-                                            {
-                                                Some(innertube::WEB_UA)
-                                            } else {
-                                                None
-                                            };
+                                            let cached_ua =
+                                                stream_ua_for_source(stream_source, *used_ytdlp);
                                             let (v_url, a_url, idx, _, _) = select_and_wrap_watch(
                                                 &data,
                                                 quality,
@@ -4234,30 +4234,43 @@ fn max_watch_height(data: &WatchData) -> u32 {
     data.video_formats.iter().map(|f| f.height).max().unwrap_or(0)
 }
 
-async fn probe_and_wrap_web_watch(
+fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Option<&'static str> {
+    if stream_source.contains("TVHTML5") {
+        Some(innertube::TV_UA)
+    } else if stream_source.contains("WEB_SAFARI") {
+        Some(innertube::WEB_SAFARI_UA)
+    } else if used_ytdlp || stream_source.contains("WEB") {
+        Some(innertube::WEB_UA)
+    } else {
+        None
+    }
+}
+
+async fn probe_and_wrap_solved_watch(
     http: &reqwest::Client,
     data: &WatchData,
     quality: PreferredQuality,
     proxy: Option<&StreamProxy>,
+    ua: &str,
     prefetch_blocks: usize,
 ) -> Option<(String, Option<String>, Option<usize>)> {
     // Select unproxied raw URLs first so preflight HTTP 403s do not trigger speculative proxy prefetches.
     if let Some((_, _, _, raw_v, raw_a)) =
-        select_and_wrap_watch(data, quality, None, Some(innertube::WEB_UA), 0)
+        select_and_wrap_watch(data, quality, None, Some(ua), 0)
     {
         let ok = match raw_a.as_deref() {
             Some(a) => {
                 let (vo, ao) = tokio::join!(
-                    probe_url_ok(http, &raw_v, innertube::WEB_UA),
-                    probe_url_ok(http, a, innertube::WEB_UA),
+                    probe_url_ok(http, &raw_v, ua),
+                    probe_url_ok(http, a, ua),
                 );
                 vo && ao
             }
-            None => probe_url_ok(http, &raw_v, innertube::WEB_UA).await,
+            None => probe_url_ok(http, &raw_v, ua).await,
         };
         if ok {
             if let Some((v_url, a_url, idx, _, _)) =
-                select_and_wrap_watch(data, quality, proxy, Some(innertube::WEB_UA), prefetch_blocks)
+                select_and_wrap_watch(data, quality, proxy, Some(ua), prefetch_blocks)
             {
                 return Some((v_url, a_url, idx));
             }
@@ -4265,7 +4278,7 @@ async fn probe_and_wrap_web_watch(
     }
     if let Some(hls) = data.hls_url.clone() {
         // Avoid returning a 403-blocked HLS manifest without falling through to PO / yt-dlp.
-        if !probe_url_ok(http, &hls, innertube::WEB_UA).await {
+        if !probe_url_ok(http, &hls, ua).await {
             return None;
         }
         let idx = (quality != PreferredQuality::Best4K)
@@ -4317,31 +4330,21 @@ async fn resolve_web_native(
     strict_auth: bool,
     prefetch_blocks: usize,
 ) -> (Option<Response>, Option<serde_json::Value>, Option<(String, crate::potoken::PoTokens)>) {
-    // Only mint an anonymous BotGuard token upfront if signed out (or Always On); when signed in,
-    // authenticated WEB+jsc works directly without stalling on WebView2 PO-token minting.
-    let want_pot = po_mode == PoTokenMode::On
-        || (po_mode == PoTokenMode::Auto && need_pot && session.is_none());
-    let (next_json, js_res, (mut vd, mut pot)) = tokio::join!(
+    let (next_json, js_res) = tokio::join!(
         innertube::fetch_next_json(http, video_id, cfg, session),
         jsc.player(http),
-        async {
-            if want_pot {
-                match mint_po_tokens_if_needed(http, cfg, session, potoken, video_id).await {
-                    Some((v, p)) => (v, Some(p)),
-                    None => (anon_visitor_data(http, cfg, session).await, None),
-                }
-            } else {
-                (anon_visitor_data(http, cfg, session).await, None)
-            }
-        }
     );
 
     if let Err(e) = &js_res {
         log::warn!("jsc solver unavailable ({e:#}); falling back");
-        return (None, next_json, pot.map(|p| (vd, p)));
+        return (None, next_json, None);
     }
 
-    let mut attempt_cookies = if session.is_some() {
+    let mut vd: Option<String> = None;
+    let mut pot: Option<crate::potoken::PoTokens> = None;
+    let mut sd_fallback: Option<Response> = None;
+
+    let cookie_modes: Vec<bool> = if session.is_some() {
         if strict_auth {
             vec![true]
         } else {
@@ -4351,9 +4354,195 @@ async fn resolve_web_native(
         vec![false]
     };
 
-    let mut sd_fallback: Option<Response> = None;
+    // Fast in-process Stage 1 & 2 (skip only when user explicitly forced PO Token = Always On):
+    // 1) TVHTML5 + jsc: does not require PO tokens and solves adaptive HD/4K & live streams in ~0.3-0.5s.
+    // 2) WEB_SAFARI + jsc: serves Safari HLS masters (especially reliable on live streams) without spawning yt-dlp.
+    if po_mode != PoTokenMode::On {
+        for &use_cookies in &cookie_modes {
+            let attempt_vd = if use_cookies {
+                cfg.visitor_data.as_deref().unwrap_or("")
+            } else {
+                if vd.is_none() {
+                    vd = Some(anon_visitor_data(http, cfg, session).await);
+                }
+                vd.as_deref().unwrap_or("")
+            };
+            match innertube::watch_tv_solved(
+                http,
+                video_id,
+                cfg,
+                session,
+                jsc,
+                attempt_vd,
+                next_json.clone(),
+                use_cookies,
+            )
+            .await
+            {
+                Ok(mut data) => {
+                    let upgraded_hls =
+                        populate_hls_variants_if_needed(http, &mut data, innertube::TV_UA).await;
+                    let max_h = max_watch_height(&data);
+                    let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                    let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
+                    if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
+                        http,
+                        &data,
+                        quality,
+                        proxy,
+                        innertube::TV_UA,
+                        attempt_prefetch,
+                    )
+                    .await
+                    {
+                        let source = match (use_cookies, upgraded_hls) {
+                            (true, true) => "InnerTube (TVHTML5+jsc auth HLS)",
+                            (true, false) => "InnerTube (TVHTML5+jsc auth)",
+                            (false, true) => "InnerTube (TVHTML5+jsc HLS)",
+                            (false, false) => "InnerTube (TVHTML5+jsc)",
+                        };
+                        let resp = Response::WatchReady {
+                            selected_video_url: v_url,
+                            selected_audio_url: a_url,
+                            selected_format_idx: idx,
+                            data: Box::new(data),
+                            used_ytdlp: false,
+                            stream_source: source.to_owned(),
+                        };
+                        if is_sd_capped {
+                            log::warn!(
+                                "TVHTML5+jsc for {video_id} (cookies={use_cookies}) only returned {max_h}p; keeping as SD fallback"
+                            );
+                            if sd_fallback.is_none() {
+                                sd_fallback = Some(resp);
+                            }
+                            continue;
+                        }
+                        if po_mode == PoTokenMode::Auto {
+                            potoken.close_if_running();
+                        }
+                        log::info!(
+                            "TVHTML5+jsc resolved {video_id} (cookies={use_cookies}, max={max_h}p)"
+                        );
+                        return (Some(resp), next_json, None);
+                    }
+                    log::warn!(
+                        "TVHTML5+jsc stream for {video_id} (cookies={use_cookies}) failed preflight"
+                    );
+                }
+                Err(e) => {
+                    log::warn!(
+                        "TVHTML5+jsc player for {video_id} (cookies={use_cookies}) failed: {e:#}"
+                    );
+                }
+            }
+        }
 
-    for use_cookies in attempt_cookies.drain(..) {
+        for &use_cookies in &cookie_modes {
+            let attempt_vd = if use_cookies {
+                cfg.visitor_data.as_deref().unwrap_or("")
+            } else {
+                if vd.is_none() {
+                    vd = Some(anon_visitor_data(http, cfg, session).await);
+                }
+                vd.as_deref().unwrap_or("")
+            };
+            match innertube::watch_web_safari_solved(
+                http,
+                video_id,
+                cfg,
+                session,
+                jsc,
+                attempt_vd,
+                None,
+                next_json.clone(),
+                use_cookies,
+            )
+            .await
+            {
+                Ok(mut data) => {
+                    let upgraded_hls =
+                        populate_hls_variants_if_needed(http, &mut data, innertube::WEB_SAFARI_UA)
+                            .await;
+                    let max_h = max_watch_height(&data);
+                    let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                    let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
+                    if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
+                        http,
+                        &data,
+                        quality,
+                        proxy,
+                        innertube::WEB_SAFARI_UA,
+                        attempt_prefetch,
+                    )
+                    .await
+                    {
+                        let source = match (use_cookies, upgraded_hls || data.hls_url.is_some()) {
+                            (true, true) => "InnerTube (WEB_SAFARI+jsc auth HLS)",
+                            (true, false) => "InnerTube (WEB_SAFARI+jsc auth)",
+                            (false, true) => "InnerTube (WEB_SAFARI+jsc HLS)",
+                            (false, false) => "InnerTube (WEB_SAFARI+jsc)",
+                        };
+                        let resp = Response::WatchReady {
+                            selected_video_url: v_url,
+                            selected_audio_url: a_url,
+                            selected_format_idx: idx,
+                            data: Box::new(data),
+                            used_ytdlp: false,
+                            stream_source: source.to_owned(),
+                        };
+                        if is_sd_capped {
+                            log::warn!(
+                                "WEB_SAFARI+jsc for {video_id} (cookies={use_cookies}) only returned {max_h}p; keeping as SD fallback"
+                            );
+                            if sd_fallback.is_none() {
+                                sd_fallback = Some(resp);
+                            }
+                            continue;
+                        }
+                        if po_mode == PoTokenMode::Auto {
+                            potoken.close_if_running();
+                        }
+                        log::info!(
+                            "WEB_SAFARI+jsc resolved {video_id} (cookies={use_cookies}, max={max_h}p)"
+                        );
+                        return (Some(resp), next_json, None);
+                    }
+                    log::warn!(
+                        "WEB_SAFARI+jsc stream for {video_id} (cookies={use_cookies}) failed preflight"
+                    );
+                }
+                Err(e) => {
+                    log::warn!(
+                        "WEB_SAFARI+jsc player for {video_id} (cookies={use_cookies}) failed: {e:#}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Stage 3: WEB + jsc (with PO Token if required or forced).
+    let want_pot = po_mode == PoTokenMode::On
+        || (po_mode == PoTokenMode::Auto && need_pot && session.is_none());
+    let mut vd = if want_pot {
+        match mint_po_tokens_if_needed(http, cfg, session, potoken, video_id).await {
+            Some((v, p)) => {
+                pot = Some(p);
+                v
+            }
+            None => match vd {
+                Some(existing) => existing,
+                None => anon_visitor_data(http, cfg, session).await,
+            },
+        }
+    } else {
+        match vd {
+            Some(existing) => existing,
+            None => anon_visitor_data(http, cfg, session).await,
+        }
+    };
+
+    for use_cookies in cookie_modes {
         // Lazily mint anonymous PO token if signed-in WEB failed/capped and we fall back to anon.
         if !use_cookies && pot.is_none() && need_pot && po_mode == PoTokenMode::Auto {
             if let Some((v, p)) =
@@ -4388,8 +4577,15 @@ async fn resolve_web_native(
                 let max_h = max_watch_height(&data);
                 let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
                 let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
-                if let Some((v_url, a_url, idx)) =
-                    probe_and_wrap_web_watch(http, &data, quality, proxy, attempt_prefetch).await
+                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
+                    http,
+                    &data,
+                    quality,
+                    proxy,
+                    innertube::WEB_UA,
+                    attempt_prefetch,
+                )
+                .await
                 {
                     let source = if use_cookies {
                         if upgraded_hls {
@@ -4480,11 +4676,12 @@ async fn resolve_web_native(
                                 let max_h = max_watch_height(&data);
                                 let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
                                 let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
-                                if let Some((v_url, a_url, idx)) = probe_and_wrap_web_watch(
+                                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
                                     http,
                                     &data,
                                     quality,
                                     proxy,
+                                    innertube::WEB_UA,
                                     attempt_prefetch,
                                 )
                                 .await
@@ -4716,7 +4913,7 @@ async fn resolve_watch_inner(
                 if blocked_hint {
                     mark_anon_bot_blocked();
                 }
-                log::warn!("InnerTube watch failed ({inner_msg}), trying native WEB+jsc");
+                log::warn!("InnerTube watch failed ({inner_msg}), trying native TVHTML5/WEB_SAFARI/WEB+jsc");
             }
         }
     } else if skip_anon {
@@ -4751,7 +4948,7 @@ async fn resolve_watch_inner(
         None => {}
     };
 
-    log::warn!("Native WEB+jsc fallback unavailable for {video_id}, falling back to yt-dlp");
+    log::warn!("Native TVHTML5/WEB_SAFARI/WEB+jsc fallback unavailable for {video_id}, falling back to yt-dlp");
     let yt = match resolve_ytdlp_with_potoken(
         http,
         data_dir,
@@ -5197,6 +5394,30 @@ mod tests {
                 "Tirta PengPengPeng",
             ),
             "Tips Jaga Jantung Tidur Dr. Tirta"
+        );
+    }
+
+    #[test]
+    fn maps_stream_source_to_expected_user_agent() {
+        assert_eq!(
+            stream_ua_for_source("InnerTube (TVHTML5+jsc auth)", false),
+            Some(innertube::TV_UA)
+        );
+        assert_eq!(
+            stream_ua_for_source("InnerTube (WEB_SAFARI+jsc auth HLS)", false),
+            Some(innertube::WEB_SAFARI_UA)
+        );
+        assert_eq!(
+            stream_ua_for_source("InnerTube (WEB+jsc auth)", false),
+            Some(innertube::WEB_UA)
+        );
+        assert_eq!(
+            stream_ua_for_source("yt-dlp", true),
+            Some(innertube::WEB_UA)
+        );
+        assert_eq!(
+            stream_ua_for_source("InnerTube (VisionOS)", false),
+            None
         );
     }
 }
