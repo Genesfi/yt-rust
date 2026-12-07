@@ -14,25 +14,47 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 
 </div>
 
+<p align="center">
+  <img src="assets/screenshots/watch-ambilight.jpg" alt="yt-rust Watch Player with Live Video Ambilight" width="94%" />
+</p>
+
 ---
 
 ## Screenshots
 
-| 2-Tab Watch Player & Controls | Vertical YouTube Shorts Reel | Home Feed, 2 Tabs & In-App PiP |
-| :---: | :---: | :---: |
-| ![2-Tab Watch Player](assets/screenshots/two-tab-watch.jpg) | ![Vertical YouTube Shorts Reel](assets/screenshots/shorts-reel.jpg) | ![Home Feed, Dual Tabs & Floating PiP](assets/screenshots/home-shorts-tabs.jpg) |
+### Highlights
 
-| Expanded Sidebar & Subscriptions | Livestream & Interactive Live Chat | Comments Sort, Post & Replies |
-| :---: | :---: | :---: |
-| ![Watch Page with Expanded Sidebar](assets/screenshots/watch-sidebar.jpg) | ![Livestream and Live Chat](assets/screenshots/live-chat.jpg) | ![Comments Sort and Replies](assets/screenshots/comments-replies.png) |
+| Home Feed, Multi-Tab & Floating PiP | Vertical YouTube Shorts Reel |
+| :---: | :---: |
+| ![Home Feed, Multi-Tab and Floating PiP](assets/screenshots/home-shorts-tabs.jpg) | ![Vertical YouTube Shorts Reel](assets/screenshots/shorts-reel.jpg) |
 
-| Search Filters, Channels & Shorts Shelf | Sticky Channel Tabs & Video Grid | Mini-Player Hover Controls & Queue |
-| :---: | :---: | :---: |
-| ![Search Filters, Channels and Shorts Shelf](assets/screenshots/search-filters-shorts.jpg) | ![Sticky Channel Tabs and Grid](assets/screenshots/channel-sticky-pip.jpg) | ![Mini-Player Hover Controls and Queue](assets/screenshots/mini-player-queue.jpg) |
+| Appearance, Live Ambilight & PiP | Sticky Channel Tabs & Video Grid |
+| :---: | :---: |
+| ![Appearance Settings and Live Video Ambilight](assets/screenshots/settings-appearance.jpg) | ![Sticky Channel Tabs and Grid](assets/screenshots/channel-sticky-pip.jpg) |
 
-| Live Video Ambilight & Drag Pills | Appearance, Spectrum & Floating PiP | Player Settings Popover |
-| :---: | :---: | :---: |
-| ![Live Video Ambilight and Up Next Chips](assets/screenshots/watch-ambilight.jpg) | ![Appearance Settings and Live Video Ambilight](assets/screenshots/settings-appearance.jpg) | ![Player Settings Popover](assets/screenshots/player-settings.png) |
+### Live Chat, Player Settings & Mini-Player Queue
+
+<p align="center">
+  <img src="assets/screenshots/live-chat.jpg" alt="Interactive Live Chat, Member Badges and Emoji Picker" height="360" />
+  &nbsp;&nbsp;
+  <img src="assets/screenshots/player-settings.png" alt="Player Settings Popover" height="360" />
+  &nbsp;&nbsp;
+  <img src="assets/screenshots/mini-player-queue.jpg" alt="Mini-Player Hover Controls and Queue" height="360" />
+</p>
+
+<details>
+<summary><strong>More screenshots</strong> (Multi-Tab Player, Expanded Sidebar, Search Filters &amp; Comments)</summary>
+<br />
+
+| Multi-Tab Watch Player & Controls | Expanded Sidebar & Subscriptions |
+| :---: | :---: |
+| ![Multi-Tab Watch Player](assets/screenshots/two-tab-watch.jpg) | ![Watch Page with Expanded Sidebar](assets/screenshots/watch-sidebar.jpg) |
+
+| Search Filters, Channels & Shorts Shelf | Comments Sort, Post & Replies |
+| :---: | :---: |
+| ![Search Filters, Channels and Shorts Shelf](assets/screenshots/search-filters-shorts.jpg) | ![Comments Sort and Replies](assets/screenshots/comments-replies.png) |
+
+</details>
 
 ---
 

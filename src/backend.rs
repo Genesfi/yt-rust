@@ -145,6 +145,9 @@ pub enum Request {
         continuation: String,
         replay_offset_ms: Option<u64>,
     },
+    RefreshLiveChat {
+        video_id: String,
+    },
     SendLiveChat {
         video_id: String,
         params: String,
@@ -442,6 +445,7 @@ pub enum Response {
         messages: Vec<LiveChatMessage>,
         next_token: Option<String>,
         send_params: Option<String>,
+        restricted_message: Option<String>,
         emotes: Vec<LiveChatEmote>,
         view_options: Vec<LiveChatViewOption>,
         viewer_is_member: Option<bool>,
@@ -1731,6 +1735,36 @@ impl Backend {
                                             messages: page.messages,
                                             next_token: page.next_token,
                                             send_params: page.send_params,
+                                            restricted_message: page.restricted_message,
+                                            emotes: page.emotes,
+                                            view_options: page.view_options,
+                                            viewer_is_member: page.viewer_is_member,
+                                            viewer_badge_url: page.viewer_badge_url,
+                                            poll_interval_ms: page.poll_interval_ms,
+                                            is_replay: page.is_replay,
+                                        });
+                                        wake();
+                                    }
+                                });
+                            }
+                            Request::RefreshLiveChat { video_id } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    if let Ok(page) = innertube::refresh_live_chat(
+                                        &http,
+                                        &video_id,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                    )
+                                    .await
+                                    {
+                                        let _ = resp_tx.send(Response::LiveChatLoaded {
+                                            video_id,
+                                            messages: page.messages,
+                                            next_token: page.next_token,
+                                            send_params: page.send_params,
+                                            restricted_message: page.restricted_message,
                                             emotes: page.emotes,
                                             view_options: page.view_options,
                                             viewer_is_member: page.viewer_is_member,
@@ -2212,7 +2246,7 @@ impl Backend {
                                     .await;
                                     match menu_res {
                                         Ok((items, unseen_count, seen_params))
-                                            if !items.is_empty() =>
+                                            if items.len() >= 8 =>
                                         {
                                             let _ = resp_tx.send(Response::NotificationsLoaded {
                                                 items,
@@ -2220,7 +2254,12 @@ impl Backend {
                                                 seen_params,
                                             });
                                         }
-                                        native_empty_or_err => {
+                                        native_sparse_or_err => {
+                                            let (native_items, native_unseen, native_seen_params) =
+                                                match native_sparse_or_err {
+                                                    Ok((it, un, sp)) => (it, un, sp),
+                                                    Err(_) => (Vec::new(), 0, None),
+                                                };
                                             let sub_res = innertube::subscriptions_feed(
                                                 &http, None, &cfg_clone, &s,
                                             )
@@ -2237,7 +2276,7 @@ impl Backend {
                                                     let seed = std::time::SystemTime::now()
                                                         .duration_since(std::time::UNIX_EPOCH)
                                                         .map_or(1, |d| d.as_nanos() as u64);
-                                                    let (mut items, unseen_count) =
+                                                    let (mut sub_notifs, sub_unseen) =
                                                         innertube::build_subscription_notifications(
                                                             &page.items,
                                                             &guide,
@@ -2245,7 +2284,7 @@ impl Backend {
                                                             &av_map,
                                                             seed,
                                                         );
-                                                    let missing_cids: Vec<String> = items
+                                                    let missing_cids: Vec<String> = sub_notifs
                                                         .iter()
                                                         .filter(|n| n.channel_avatar_url.is_none())
                                                         .filter_map(|n| n.channel_id.clone())
@@ -2260,7 +2299,7 @@ impl Backend {
                                                             )
                                                             .await;
                                                         if !fetched.is_empty() {
-                                                            for n in &mut items {
+                                                            for n in &mut sub_notifs {
                                                                 if n.channel_avatar_url.is_none() {
                                                                     if let Some(cid) =
                                                                         &n.channel_id
@@ -2281,23 +2320,61 @@ impl Backend {
                                                             tc.save(&dir_save);
                                                         }
                                                     }
+                                                    let mut merged = native_items;
+                                                    let existing_vids: std::collections::HashSet<
+                                                        String,
+                                                    > = merged
+                                                        .iter()
+                                                        .filter_map(|n| n.video_id.clone())
+                                                        .collect();
+                                                    let had_native = !merged.is_empty();
+                                                    for sn in sub_notifs {
+                                                        if sn
+                                                            .video_id
+                                                            .as_ref()
+                                                            .is_some_and(|v| {
+                                                                existing_vids.contains(v)
+                                                            })
+                                                        {
+                                                            continue;
+                                                        }
+                                                        merged.push(sn);
+                                                    }
+                                                    // Merge into a single unified chronological feed:
+                                                    // active Live streams first, then newest uploads/memberships
+                                                    // by publish age (so 8-day-old membership alerts don't bury
+                                                    // fresh uploads from minutes ago).
+                                                    for item in &mut merged {
+                                                        item.section = None;
+                                                    }
+                                                    merged.sort_by_key(|n| {
+                                                        let age = innertube::publish_age_minutes(
+                                                            &n.sent_time_text,
+                                                        )
+                                                        .unwrap_or(u64::MAX / 2);
+                                                        let active_live =
+                                                            n.is_live && age <= 12 * 60;
+                                                        (!active_live, age)
+                                                    });
                                                     let _ = resp_tx.send(
                                                         Response::NotificationsLoaded {
-                                                            items,
-                                                            unseen_count,
-                                                            seen_params: None,
+                                                            items: merged,
+                                                            unseen_count: if had_native {
+                                                                native_unseen
+                                                            } else {
+                                                                sub_unseen
+                                                            },
+                                                            seen_params: native_seen_params,
                                                         },
                                                     );
                                                 }
                                                 Err(sub_err) => {
-                                                    if let Ok((items, unseen_count, seen_params)) =
-                                                        native_empty_or_err
-                                                    {
+                                                    if !native_items.is_empty() {
                                                         let _ = resp_tx.send(
                                                             Response::NotificationsLoaded {
-                                                                items,
-                                                                unseen_count,
-                                                                seen_params,
+                                                                items: native_items,
+                                                                unseen_count: native_unseen,
+                                                                seen_params: native_seen_params,
                                                             },
                                                         );
                                                     } else {
@@ -2568,16 +2645,23 @@ impl Backend {
                                                 cache.get(&video_id)?;
                                             if *cq != quality
                                                 || at.elapsed()
-                                                    >= std::time::Duration::from_secs(3 * 3600 + 1800)
+                                                    >= std::time::Duration::from_secs(30 * 60)
                                             {
                                                 return None;
                                             }
                                             let data = data.clone();
+                                            let cached_ua = if *used_ytdlp
+                                                || stream_source.contains("WEB")
+                                            {
+                                                Some(innertube::WEB_UA)
+                                            } else {
+                                                None
+                                            };
                                             let (v_url, a_url, idx, _, _) = select_and_wrap_watch(
                                                 &data,
                                                 quality,
                                                 proxy_clone.as_ref(),
-                                                None,
+                                                cached_ua,
                                                 0,
                                             )?;
                                             Some(Response::WatchReady {
@@ -2810,7 +2894,7 @@ impl Backend {
                                         if let Some((_, _, _, cq, at)) = wc.get(&video_id) {
                                             if *cq == quality
                                                 && at.elapsed()
-                                                    < std::time::Duration::from_secs(3 * 3600 + 1800)
+                                                    < std::time::Duration::from_secs(30 * 60)
                                             {
                                                 return;
                                             }
@@ -3009,6 +3093,8 @@ impl Backend {
                                 tokio::spawn(async move {
                                     // Always invalidate stale cached URLs when recovering/reloading.
                                     watch_cache.lock().await.remove(&video_id);
+                                    short_cache.lock().await.remove(&video_id);
+                                    hover_cache.lock().await.remove(&video_id);
                                     let effective_quality = match preferred_height {
                                         Some(h) if h <= 480 => PreferredQuality::P480,
                                         Some(h) if h <= 720 => PreferredQuality::P720,

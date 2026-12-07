@@ -283,6 +283,7 @@ pub(super) struct PlayerSlot {
     pub live_chat_emote_search: String,
     pub live_chat_viewer_is_member: Option<bool>,
     pub live_chat_viewer_badge_url: Option<String>,
+    pub live_chat_restricted_msg: Option<String>,
     pub right_tab: RightTab,
     pub start_paused: bool,
     pub related_base: Vec<VideoItem>,
@@ -376,6 +377,7 @@ impl PlayerSlot {
             live_chat_emote_search: String::new(),
             live_chat_viewer_is_member: None,
             live_chat_viewer_badge_url: None,
+            live_chat_restricted_msg: None,
             right_tab: RightTab::UpNext,
             start_paused: false,
             related_base: Vec::new(),
@@ -463,6 +465,7 @@ impl PlayerSlot {
         self.live_chat_emote_search.clear();
         self.live_chat_viewer_is_member = None;
         self.live_chat_viewer_badge_url = None;
+        self.live_chat_restricted_msg = None;
         self.related_base.clear();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
@@ -738,6 +741,7 @@ pub struct YtApp {
     pub(super) live_chat_emote_search: String,
     pub(super) live_chat_viewer_is_member: Option<bool>,
     pub(super) live_chat_viewer_badge_url: Option<String>,
+    pub(super) live_chat_restricted_msg: Option<String>,
     pub(super) watch_right_panel_w: Option<f32>,
     pub(super) right_tab: RightTab,
     pub(super) related_base: Vec<VideoItem>,
@@ -1416,6 +1420,7 @@ impl YtApp {
             live_chat_emote_search: String::new(),
             live_chat_viewer_is_member: None,
             live_chat_viewer_badge_url: None,
+            live_chat_restricted_msg: None,
             watch_right_panel_w: None,
             shorts_queue: Vec::new(),
             shorts_idx: 0,
@@ -2165,6 +2170,10 @@ impl YtApp {
         std::mem::swap(
             &mut self.live_chat_viewer_badge_url,
             &mut slot.live_chat_viewer_badge_url,
+        );
+        std::mem::swap(
+            &mut self.live_chat_restricted_msg,
+            &mut slot.live_chat_restricted_msg,
         );
         std::mem::swap(&mut self.right_tab, &mut slot.right_tab);
         std::mem::swap(&mut self.start_paused, &mut slot.start_paused);
@@ -3224,6 +3233,7 @@ impl YtApp {
         self.live_chat_emote_search.clear();
         self.live_chat_viewer_is_member = None;
         self.live_chat_viewer_badge_url = None;
+        self.live_chat_restricted_msg = None;
         self.related_base.clear();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
@@ -3288,7 +3298,11 @@ impl YtApp {
         self.watch_loading_since = Some(Instant::now());
         self.start_paused = false;
         self.watch_started_at = None;
-        self.active_stream_urls = (String::new(), None);
+        let prev_urls = std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
+        self.cancel_stream_pair(&prev_urls);
+        if let Some(mpv) = &self.mpv {
+            mpv.stop();
+        }
         self.playing_hls_master = false;
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;
@@ -3356,6 +3370,7 @@ impl YtApp {
         self.live_chat_emote_search.clear();
         self.live_chat_viewer_is_member = None;
         self.live_chat_viewer_badge_url = None;
+        self.live_chat_restricted_msg = None;
         self.related_base.clear();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
@@ -4678,12 +4693,29 @@ impl YtApp {
                             } else {
                                 (selected_video_url.clone(), selected_audio_url.clone())
                             };
+                            let is_hls_master = vid_url.contains(".m3u8")
+                                || vid_url.contains("/manifest/hls")
+                                || vid_url.contains("/h/");
+                            app.playing_hls_master = is_hls_master;
+                            let target_fmt_meta: Option<(u32, u64)> = if is_hls_master {
+                                app.selected_format_idx.and_then(|i| {
+                                    app.watch
+                                        .as_ref()
+                                        .and_then(|w| w.video_formats.get(i))
+                                        .map(|f| (f.height, f.bitrate))
+                                })
+                            } else {
+                                None
+                            };
+                            app.pending_hls_target_height = target_fmt_meta.map(|(h, _)| h);
                             app.cancel_stream_pair(&app.active_stream_urls);
                             if !app.shorts_slot.matches_video(&video_id) {
                                 app.ensure_active_mpv(app.audio_only_mode);
                             }
                             if let Some(mpv) = &app.mpv {
                                 app.configure_mpv_player(mpv);
+                                mpv.set_live_stream_tuning(recovered_is_live);
+                                mpv.set_hls_bitrate(target_fmt_meta.map(|(_, bps)| bps));
                                 mpv.load_stream(&vid_url, aud_url.as_deref(), start_at);
                                 mpv.set_video_enabled(!app.audio_only_mode);
                                 mpv.set_speed(app.speed);
@@ -4881,6 +4913,7 @@ impl YtApp {
                     messages,
                     next_token,
                     send_params,
+                    restricted_message,
                     emotes,
                     view_options,
                     viewer_is_member,
@@ -4891,6 +4924,16 @@ impl YtApp {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         if send_params.is_some() {
                             app.live_chat_send_params = send_params;
+                            app.live_chat_restricted_msg = None;
+                        } else if let Some(msg) = restricted_message {
+                            app.live_chat_send_params = None;
+                            let keep_existing = app
+                                .live_chat_restricted_msg
+                                .as_ref()
+                                .is_some_and(|cur| cur.len() > msg.len() && cur.contains(&msg));
+                            if !keep_existing {
+                                app.live_chat_restricted_msg = Some(msg);
+                            }
                         }
                         if !view_options.is_empty() {
                             app.live_chat_view_options = view_options;
@@ -5112,6 +5155,20 @@ impl YtApp {
                     for ch in &mut self.search_channels {
                         if ch.id == channel_id {
                             ch.is_subscribed = subscribed;
+                        }
+                    }
+                    if subscribed {
+                        // If viewing a Subscribers-only livestream, fetch a fresh live chat token
+                        // via `next` so YouTube re-evaluates eligibility & unlocks the composer.
+                        if let Some(w) = &self.watch {
+                            if w.channel_id.as_deref() == Some(channel_id.as_str())
+                                && self.live_chat_send_params.is_none()
+                                && !self.live_chat_is_replay
+                            {
+                                let _ = self.backend.tx.send(Request::RefreshLiveChat {
+                                    video_id: w.id.clone(),
+                                });
+                            }
                         }
                     }
                     self.toast(if subscribed {
@@ -6663,10 +6720,13 @@ impl YtApp {
                 .get(self.selected_audio_idx)
                 .map(|t| t.id.clone());
 
-            self.cancel_stream_pair(&self.active_stream_urls);
-            if let Some(mpv) = &self.mpv {
-                mpv.stop();
-            }
+            let prev_urls =
+                std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
+            self.cancel_stream_pair(&prev_urls);
+            // Retire and recreate libmpv on manual reload so any wedged demuxer/decoder state
+            // resets cleanly without requiring a full app restart.
+            let old_mpv = self.mpv.take();
+            self.retire_mpv(old_mpv);
             self.stream_recovering = Some(w.id.clone());
             self.stream_recovering_since = Some(Instant::now());
             self.watch_started_at = None;
@@ -7026,6 +7086,15 @@ impl YtApp {
             return false;
         }
         self.stream_recovery_attempts += 1;
+        // On the 2nd automatic recovery attempt, retire and recreate libmpv cleanly
+        // so wedged demuxer/HTTP/hwdec states recover automatically without app restart.
+        if self.stream_recovery_attempts >= 2 {
+            let prev_urls =
+                std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
+            self.cancel_stream_pair(&prev_urls);
+            let old_mpv = self.mpv.take();
+            self.retire_mpv(old_mpv);
+        }
         self.stream_recovering = Some(w.id.clone());
         self.stream_recovering_since = Some(Instant::now());
         self.watch_started_at = None;
@@ -7176,9 +7245,22 @@ impl YtApp {
                 return;
             }
             if !self.trigger_stream_recovery("Stream interrupted — refreshing...") {
-                self.fail_active_stream(
-                    "Stream stopped (HTTP 403 or network error). Click Reload or switch quality.",
+                log::warn!(
+                    "stream failed: proxy_403={proxy_403} proxy_failed={proxy_failed} start_stalled={start_stalled} mid_eof={mid_eof_drop} idle={} vh={} dur={:.1} pos={:.1} src={}",
+                    self.playback.idle,
+                    self.playback.video_h,
+                    self.playback.duration,
+                    self.playback.time_pos,
+                    self.stream_source
                 );
+                let msg = if proxy_403 {
+                    "Stream stopped (HTTP 403). Click Reload or switch quality."
+                } else if start_stalled {
+                    "Stream failed to start in time. Click Reload or switch quality."
+                } else {
+                    "Stream stopped (HTTP 403 or network error). Click Reload or switch quality."
+                };
+                self.fail_active_stream(msg);
             }
             return;
         }

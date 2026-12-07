@@ -5182,11 +5182,22 @@ impl YtApp {
             let can_send = !self.live_chat_is_replay
                 && self.signed_in
                 && self.live_chat_send_params.is_some();
+            let show_restricted_bar = !can_send
+                && !self.live_chat_is_replay
+                && (!self.signed_in
+                    || self.live_chat_restricted_msg.is_some()
+                    || !self.live_chat.is_empty());
             let draft_lines = self.live_chat_draft.lines().count().clamp(1, 4) as f32;
             let draft_wrap_est =
                 ((self.live_chat_draft.chars().count() as f32 / 34.0).ceil()).clamp(1.0, 4.0);
+            let restricted_is_detailed = self
+                .live_chat_restricted_msg
+                .as_deref()
+                .is_some_and(|s| s.chars().count() > 36);
             let composer_h = if can_send {
                 68.0 + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
+            } else if show_restricted_bar {
+                if restricted_is_detailed { 84.0 } else { 50.0 }
             } else {
                 0.0
             };
@@ -5521,8 +5532,8 @@ impl YtApp {
                             }
                         });
 
-                    // 3. Categorized Emoji Picker + Multiline Auto-Growing Composer
-                    if can_send {
+                    // 3. Categorized Emoji Picker + Multiline Auto-Growing Composer (or Restricted Banner)
+                    if !self.live_chat_is_replay && self.signed_in {
                         if let Some(params) = self.live_chat_send_params.clone() {
                             if self.live_chat_emote_picker_open && !self.live_chat_emotes.is_empty()
                             {
@@ -6016,7 +6027,162 @@ impl YtApp {
                                         }
                                     }
                                 });
+                        } else if self.live_chat_restricted_msg.is_some()
+                            || !self.live_chat.is_empty()
+                        {
+                            let restricted = self.live_chat_restricted_msg.clone().unwrap_or_else(
+                                || {
+                                    if !w.is_subscribed {
+                                        "Subscribers-only or restricted chat".to_owned()
+                                    } else {
+                                        "Chat is currently restricted (wait timer or members-only)"
+                                            .to_owned()
+                                    }
+                                },
+                            );
+                            ui.add_space(6.0);
+                            Frame::new()
+                                .fill(Color32::from_rgb(20, 20, 24))
+                                .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
+                                .corner_radius(10)
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let low = restricted.to_ascii_lowercase();
+                                    let is_members_only =
+                                        low.contains("member") || low.contains("anggota");
+                                    let show_sub_btn = !w.is_subscribed
+                                        && w.channel_id.is_some()
+                                        && !is_members_only;
+                                    let draw_actions = |ui: &mut egui::Ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let ref_btn = ui.add(
+                                            egui::Button::new(
+                                                RichText::new("Refresh")
+                                                    .font(theme::medium(11.0))
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .fill(theme::CHIP)
+                                            .corner_radius(12)
+                                            .min_size(vec2(58.0, 26.0)),
+                                        );
+                                        if ref_btn.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if ref_btn
+                                            .on_hover_text(
+                                                "Fetch fresh live chat state (unlocks after subscribing)",
+                                            )
+                                            .clicked()
+                                        {
+                                            let _ = self.backend.tx.send(
+                                                Request::RefreshLiveChat {
+                                                    video_id: w.id.clone(),
+                                                },
+                                            );
+                                            self.status_toast = Some((
+                                                "Refreshing live chat...".to_owned(),
+                                                Instant::now(),
+                                            ));
+                                        }
+                                        if show_sub_btn {
+                                            if let Some(cid) = w.channel_id.clone() {
+                                                let sub_btn = ui.add(
+                                                    egui::Button::new(
+                                                        RichText::new("Subscribe")
+                                                            .font(theme::semibold(11.0))
+                                                            .color(Color32::from_rgb(15, 15, 15)),
+                                                    )
+                                                    .fill(Color32::from_rgb(241, 241, 241))
+                                                    .corner_radius(12)
+                                                    .min_size(vec2(74.0, 26.0)),
+                                                );
+                                                if sub_btn.hovered() {
+                                                    ui.ctx()
+                                                        .set_cursor_icon(CursorIcon::PointingHand);
+                                                }
+                                                if sub_btn.clicked() {
+                                                    let _ = self.backend.tx.send(
+                                                        Request::SetSubscribe {
+                                                            channel_id: cid,
+                                                            subscribe: true,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    };
+
+                                    if restricted.chars().count() > 36 {
+                                        // Detailed YouTube restriction message (e.g. "...subscribed for 1 minute or longer")
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&restricted)
+                                                    .font(theme::regular(11.5))
+                                                    .color(theme::TEXT_DIM),
+                                            )
+                                            .wrap(),
+                                        );
+                                        ui.add_space(6.0);
+                                        ui.allocate_ui_with_layout(
+                                            vec2(ui.available_width(), 26.0),
+                                            Layout::right_to_left(Align::Center),
+                                            draw_actions,
+                                        );
+                                    } else {
+                                        // Single-line compact bar: exact vertical center alignment with buttons
+                                        ui.horizontal(|ui| {
+                                            let right_reserve =
+                                                if show_sub_btn { 148.0 } else { 68.0 };
+                                            let msg_w =
+                                                (ui.available_width() - right_reserve).max(90.0);
+                                            let mut job = egui::text::LayoutJob::default();
+                                            job.wrap.max_width = msg_w;
+                                            job.append(
+                                                &restricted,
+                                                0.0,
+                                                egui::TextFormat {
+                                                    font_id: theme::medium(11.5),
+                                                    color: theme::TEXT_DIM,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                            let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                            let row_h = galley.size().y.max(26.0);
+                                            let (trect, _) = ui.allocate_exact_size(
+                                                vec2(msg_w, row_h),
+                                                Sense::hover(),
+                                            );
+                                            let ty =
+                                                trect.center().y - galley.size().y * 0.5;
+                                            ui.painter().galley(
+                                                pos2(trect.left(), ty),
+                                                galley,
+                                                theme::TEXT_DIM,
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                draw_actions,
+                                            );
+                                        });
+                                    }
+                                });
                         }
+                    } else if !self.live_chat_is_replay && !self.signed_in {
+                        ui.add_space(6.0);
+                        Frame::new()
+                            .fill(Color32::from_rgb(20, 20, 24))
+                            .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(10, 7))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("Sign in to participate in live chat")
+                                        .font(theme::medium(11.5))
+                                        .color(theme::TEXT_DIM),
+                                );
+                            });
                     }
                 });
 

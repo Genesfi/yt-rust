@@ -2975,19 +2975,24 @@ pub async fn set_subscribe(
     cfg: &WebConfig,
     session: &Session,
 ) -> anyhow::Result<()> {
-    let endpoint = if subscribe {
-        "subscription/subscribe"
+    let (endpoint, body) = if subscribe {
+        // Include standard non-kids web subscribe params (`EgIIAhgA`) so YouTube does not
+        // tag the subscription as a restricted "Made for Kids" sub (which forces bell=Off
+        // and blocks participation in Subscribers-only live chat).
+        (
+            "subscription/subscribe",
+            json!({
+                "channelIds": [channel_id],
+                "params": "EgIIAhgA",
+            }),
+        )
     } else {
-        "subscription/unsubscribe"
+        (
+            "subscription/unsubscribe",
+            json!({ "channelIds": [channel_id] }),
+        )
     };
-    post_web(
-        http,
-        endpoint,
-        json!({ "channelIds": [channel_id] }),
-        cfg,
-        Some(session),
-    )
-    .await?;
+    post_web(http, endpoint, body, cfg, Some(session)).await?;
     Ok(())
 }
 
@@ -3494,36 +3499,50 @@ pub fn parse_notifications_menu(v: &Value) -> (Vec<NotificationMenuItem>, u32, O
     (items, unseen_hint.unwrap_or(unread_fallback), seen_params)
 }
 
-fn find_notification_continuation(v: &Value) -> Option<String> {
-    match v {
-        Value::Object(map) => {
-            if let Some(tok) = map
-                .get("nextContinuationData")
-                .or_else(|| map.get("reloadContinuationData"))
-                .and_then(|c| c.get("continuation"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                return Some(tok.to_owned());
-            }
-            if let Some(tok) = map
-                .get("continuationCommand")
-                .and_then(|c| c.get("token"))
-                .and_then(|s| s.as_str())
-                .filter(|s| !s.is_empty())
-            {
-                return Some(tok.to_owned());
-            }
-            for child in map.values() {
-                if let Some(tok) = find_notification_continuation(child) {
-                    return Some(tok);
+/// Collects next-page continuation tokens from a `notification/get_notification_menu` payload
+/// while explicitly skipping `reloadContinuationData` (which merely reloads Page 1 / Important).
+fn find_notification_continuations(v: &Value) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(map) => {
+                if let Some(tok) = map
+                    .get("nextContinuationData")
+                    .and_then(|c| c.get("continuation"))
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    if !out.iter().any(|x| x == tok) {
+                        out.push(tok.to_owned());
+                    }
+                }
+                if let Some(tok) = map
+                    .get("continuationCommand")
+                    .and_then(|c| c.get("token"))
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    if !out.iter().any(|x| x == tok) {
+                        out.push(tok.to_owned());
+                    }
+                }
+                for (k, child) in map {
+                    if k == "reloadContinuationData" {
+                        continue;
+                    }
+                    walk(child, out);
                 }
             }
-            None
+            Value::Array(arr) => {
+                for child in arr {
+                    walk(child, out);
+                }
+            }
+            _ => {}
         }
-        Value::Array(arr) => arr.iter().find_map(find_notification_continuation),
-        _ => None,
     }
+    let mut out = Vec::new();
+    walk(v, &mut out);
+    out
 }
 
 pub async fn fetch_notifications_menu(
@@ -3540,24 +3559,66 @@ pub async fn fetch_notifications_menu(
     )
     .await?;
     let (mut items, unseen, mut seen_params) = parse_notifications_menu(&v);
-    if items.len() < 8 {
-        if let Some(tok) = find_notification_continuation(&v) {
+    let mut seen_keys: HashSet<String> = items
+        .iter()
+        .map(|n| format!("{}:{}", n.video_id.as_deref().unwrap_or(""), n.message))
+        .collect();
+
+    // Fetch next-page continuation(s) (e.g. "More notifications" after "Important" section).
+    let mut pending_tokens: Vec<String> = find_notification_continuations(&v);
+    let mut tried_tokens: HashSet<String> = HashSet::new();
+    let mut pages_fetched = 0usize;
+    while !pending_tokens.is_empty() && items.len() < 30 && pages_fetched < 3 {
+        let tok = pending_tokens.remove(0);
+        if !tried_tokens.insert(tok.clone()) {
+            continue;
+        }
+        pages_fetched += 1;
+
+        // Modern InnerTube expects `"continuation"` in the JSON body; fall back to `"ctoken"`
+        // only if `"continuation"` yields zero new items.
+        let mut added = 0usize;
+        let mut next_payload: Option<Value> = None;
+        for body in [
+            json!({
+                "notificationsMenuRequestType": "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX",
+                "continuation": tok,
+            }),
+            json!({
+                "notificationsMenuRequestType": "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX",
+                "ctoken": tok,
+            }),
+        ] {
             if let Ok(v2) = post_web(
                 http,
                 "notification/get_notification_menu",
-                json!({
-                    "notificationsMenuRequestType": "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX",
-                    "ctoken": tok,
-                }),
+                body,
                 cfg,
                 Some(session),
             )
             .await
             {
                 let (more, _, sp2) = parse_notifications_menu(&v2);
-                items.extend(more);
                 if seen_params.is_none() {
                     seen_params = sp2;
+                }
+                for it in more {
+                    let key = format!("{}:{}", it.video_id.as_deref().unwrap_or(""), it.message);
+                    if seen_keys.insert(key) {
+                        items.push(it);
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    next_payload = Some(v2);
+                    break;
+                }
+            }
+        }
+        if let Some(v2) = next_payload {
+            for next_tok in find_notification_continuations(&v2) {
+                if !tried_tokens.contains(&next_tok) && !pending_tokens.contains(&next_tok) {
+                    pending_tokens.push(next_tok);
                 }
             }
         }
@@ -4047,12 +4108,42 @@ pub struct LiveChatPage {
     pub messages: Vec<LiveChatMessage>,
     pub next_token: Option<String>,
     pub send_params: Option<String>,
+    pub restricted_message: Option<String>,
     pub emotes: Vec<LiveChatEmote>,
     pub view_options: Vec<LiveChatViewOption>,
     pub viewer_is_member: Option<bool>,
     pub viewer_badge_url: Option<String>,
     pub poll_interval_ms: u64,
     pub is_replay: bool,
+}
+
+pub fn extract_live_chat_token_from_next(next: &Value) -> Option<String> {
+    next["contents"]["twoColumnWatchNextResults"]["conversationBar"]["liveChatRenderer"]
+        ["continuations"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find_map(|c| {
+                c["reloadContinuationData"]["continuation"]
+                    .as_str()
+                    .or_else(|| c["invalidationContinuationData"]["continuation"].as_str())
+                    .or_else(|| c["timedContinuationData"]["continuation"].as_str())
+            })
+        })
+        .map(str::to_owned)
+}
+
+pub async fn refresh_live_chat(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<LiveChatPage> {
+    let next = fetch_next_json(http, video_id, cfg, session)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("failed to refresh watch metadata for live chat"))?;
+    let tok = extract_live_chat_token_from_next(&next)
+        .ok_or_else(|| anyhow::anyhow!("live chat token unavailable"))?;
+    fetch_live_chat(http, &tok, None, cfg, session).await
 }
 
 pub async fn fetch_live_chat(
@@ -4207,6 +4298,7 @@ fn collect_picker_category_hints(
     channel_ids: &mut HashSet<String>,
     locked_ids: &mut HashSet<String>,
     has_upsell: &mut bool,
+    has_unlocked_picker_channel_cat: &mut bool,
 ) {
     match v {
         Value::Object(map) => {
@@ -4236,6 +4328,9 @@ fn collect_picker_category_hints(
                     || title_low.contains("member")
                     || title_low.contains("channel")
                     || title_low.contains("anggota");
+                if is_channel && !is_locked {
+                    *has_unlocked_picker_channel_cat = true;
+                }
                 if let Some(ids) = cat["emojiIds"].as_array() {
                     for id in ids.iter().filter_map(|x| x.as_str()) {
                         if is_channel {
@@ -4248,12 +4343,24 @@ fn collect_picker_category_hints(
                 }
             }
             for val in map.values() {
-                collect_picker_category_hints(val, channel_ids, locked_ids, has_upsell);
+                collect_picker_category_hints(
+                    val,
+                    channel_ids,
+                    locked_ids,
+                    has_upsell,
+                    has_unlocked_picker_channel_cat,
+                );
             }
         }
         Value::Array(arr) => {
             for val in arr {
-                collect_picker_category_hints(val, channel_ids, locked_ids, has_upsell);
+                collect_picker_category_hints(
+                    val,
+                    channel_ids,
+                    locked_ids,
+                    has_upsell,
+                    has_unlocked_picker_channel_cat,
+                );
             }
         }
         _ => {}
@@ -4514,6 +4621,160 @@ fn push_chat_item(
     }
 }
 
+fn clean_restricted_message(raw: String) -> String {
+    let mut s = raw.trim().to_owned();
+    for suffix in [
+        "Learn more.",
+        "Learn more",
+        "Pelajari lebih lanjut.",
+        "Pelajari lebih lanjut",
+    ] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_owned();
+        }
+    }
+    s
+}
+
+fn find_live_chat_restricted_message(v: &Value) -> Option<String> {
+    fn walk_panel(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(r) = map
+                    .get("liveChatRestrictedParticipationRenderer")
+                    .filter(|x| x.is_object())
+                {
+                    let base = text(&r["message"])
+                        .or_else(|| text(&r["button"]["buttonRenderer"]["text"]))
+                        .or_else(|| {
+                            r["button"]["buttonRenderer"]["accessibility"]["label"]
+                                .as_str()
+                                .map(str::to_owned)
+                        })
+                        .map(clean_restricted_message)
+                        .filter(|s| !s.is_empty());
+                    // YouTube often puts the exact wait-duration ("subscribed for 1 minute or longer")
+                    // inside `onClickCommand.showLiveChatTooltipCommand.tooltip.tooltipRenderer.{text,detailsText}`.
+                    let tooltip = r
+                        .get("onClickCommand")
+                        .and_then(|c| c.get("showLiveChatTooltipCommand"))
+                        .and_then(|c| c.get("tooltip"))
+                        .and_then(|t| t.get("tooltipRenderer"))
+                        .and_then(|tr| {
+                            text(&tr["detailsText"]).or_else(|| text(&tr["text"]))
+                        })
+                        .map(clean_restricted_message)
+                        .filter(|s| !s.is_empty());
+                    if let Some(tip) = tooltip {
+                        return Some(tip);
+                    }
+                    if let Some(m) = base {
+                        return Some(m);
+                    }
+                }
+                if let Some(m) = map
+                    .get("disabledChatMessage")
+                    .and_then(text)
+                    .map(clean_restricted_message)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(m);
+                }
+                for val in map.values() {
+                    if let Some(found) = walk_panel(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(arr) => arr.iter().find_map(walk_panel),
+            _ => None,
+        }
+    }
+
+    fn walk_engagement(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(r) = map
+                    .get("liveChatViewerEngagementMessageRenderer")
+                    .filter(|x| x.is_object())
+                {
+                    if let Some(m) = text(&r["message"])
+                        .map(clean_restricted_message)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let low = m.to_ascii_lowercase();
+                        if low.contains("subscriber")
+                            || low.contains("subscribe")
+                            || low.contains("member")
+                            || low.contains("anggota")
+                            || low.contains("khusus")
+                            || low.contains("only mode")
+                            || low.contains("slow mode")
+                            || low.contains("restricted")
+                            || low.contains("mode lambat")
+                            || low.contains("tidak dapat mengirim")
+                            || low.contains("can't send")
+                        {
+                            return Some(m);
+                        }
+                    }
+                }
+                for val in map.values() {
+                    if let Some(found) = walk_engagement(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(arr) => arr.iter().find_map(walk_engagement),
+            _ => None,
+        }
+    }
+
+    let panel_msg = walk_panel(&v["actionPanel"]).or_else(|| walk_panel(v));
+    let engagement_msg = walk_engagement(&v["actions"]);
+    // Prefer the richer detailed message (e.g. includes "for 1 minute or longer") when available.
+    match (engagement_msg, panel_msg) {
+        (Some(eng), Some(pan)) => {
+            if eng.len() >= pan.len() {
+                Some(eng)
+            } else {
+                Some(pan)
+            }
+        }
+        (Some(eng), None) => Some(eng),
+        (None, Some(pan)) => Some(pan),
+        (None, None) => None,
+    }
+}
+
+/// Recursively finds `sendLiveChatMessageEndpoint.params` inside `actionPanel` OR inside
+/// `actions` (`replaceLiveChatRendererAction`, which YouTube sends mid-stream when
+/// Subscribers-only mode unlocks after waiting out the timer).
+fn find_send_live_chat_params(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(p) = map
+                .get("sendLiveChatMessageEndpoint")
+                .and_then(|e| e.get("params"))
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                return Some(p.to_owned());
+            }
+            for child in map.values() {
+                if let Some(found) = find_send_live_chat_params(child) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_send_live_chat_params),
+        _ => None,
+    }
+}
+
 pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     let lc = &v["continuationContents"]["liveChatContinuation"];
     let mut is_replay = false;
@@ -4546,25 +4807,26 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
             })
         })
         .map(str::to_owned);
-    let send_params = find_nested_str(&lc["actionPanel"], "sendLiveChatMessageEndpoint")
-        .map(str::to_owned)
-        .or_else(|| {
-            lc["actionPanel"]["liveChatMessageInputRenderer"]["sendButton"]["buttonRenderer"]
-                ["serviceEndpoint"]["sendLiveChatMessageEndpoint"]["params"]
-                .as_str()
-                .map(str::to_owned)
-        });
+    let send_params = find_send_live_chat_params(&lc["actionPanel"])
+        .or_else(|| find_send_live_chat_params(&lc["actions"]));
+    let restricted_message = if send_params.is_none() {
+        find_live_chat_restricted_message(lc)
+    } else {
+        None
+    };
 
     let view_options = parse_live_chat_view_options(lc);
 
     let mut channel_ids = HashSet::new();
     let mut locked_ids = HashSet::new();
     let mut has_upsell = false;
+    let mut has_unlocked_picker_channel_cat = false;
     collect_picker_category_hints(
         &lc["actionPanel"],
         &mut channel_ids,
         &mut locked_ids,
         &mut has_upsell,
+        &mut has_unlocked_picker_channel_cat,
     );
 
     let mut emotes: Vec<LiveChatEmote> = Vec::new();
@@ -4581,17 +4843,22 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     // 2. Also scan actionPanel for any inline custom emotes
     collect_picker_emotes(&lc["actionPanel"], &channel_ids, &locked_ids, &mut emotes);
 
-    // Detect whether the signed-in viewer is a channel member (from input renderer badges or unlocked channel emotes when no membership upsell is shown)
+    // Detect whether the signed-in viewer is a channel member strictly from the viewer's own
+    // input renderer badges or an explicitly unlocked channel emote category in their own picker
+    // (never from channel emotes used by other viewers in chat messages).
+    let has_input_renderer = lc["actionPanel"]
+        .get("liveChatMessageInputRenderer")
+        .is_some_and(|x| x.is_object());
     let input_badges =
         parse_live_chat_badges(&lc["actionPanel"]["liveChatMessageInputRenderer"]);
     let has_channel_emotes = emotes
         .iter()
         .any(|e| e.category == LiveChatEmoteCategory::Channel);
-    let has_unlocked_channel_emotes = emotes
-        .iter()
-        .any(|e| e.category == LiveChatEmoteCategory::Channel && !e.is_locked);
     let viewer_is_member = if input_badges.is_member
-        || (has_unlocked_channel_emotes && !has_upsell && locked_ids.is_empty())
+        || (has_input_renderer
+            && has_unlocked_picker_channel_cat
+            && !has_upsell
+            && locked_ids.is_empty())
     {
         Some(true)
     } else if has_upsell || has_channel_emotes {
@@ -4634,6 +4901,7 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         messages: msgs,
         next_token: next_tok,
         send_params,
+        restricted_message,
         emotes,
         view_options,
         viewer_is_member,
@@ -8915,6 +9183,37 @@ mod tests {
         assert_eq!(notifs[1].message, "Channel B live sekarang");
         assert_eq!(notifs[1].video_id.as_deref(), Some("sht12345678"));
         assert!(!notifs[1].read);
+
+        let cont_payload = json!({
+            "actions": [{
+                "openPopupAction": {
+                    "popup": {
+                        "multiPageMenuRenderer": {
+                            "header": {
+                                "reloadContinuationData": { "continuation": "RELOAD_PAGE_1_ONLY" }
+                            },
+                            "sections": [{
+                                "multiPageMenuNotificationSectionRenderer": {
+                                    "items": [
+                                        {
+                                            "continuationItemRenderer": {
+                                                "continuationEndpoint": {
+                                                    "continuationCommand": { "token": "MORE_NOTIFS_PAGE_2" }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        });
+        assert_eq!(
+            find_notification_continuations(&cont_payload),
+            vec!["MORE_NOTIFS_PAGE_2".to_owned()]
+        );
 
         assert_eq!(publish_age_minutes("44 menit yang lalu"), Some(44));
         assert_eq!(publish_age_minutes("3 hours ago"), Some(180));

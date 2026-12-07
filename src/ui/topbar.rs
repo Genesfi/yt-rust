@@ -491,12 +491,24 @@ impl YtApp {
                                     );
                                 });
                             } else {
-                                let av_resp = ui
-                                    .horizontal(|ui| {
-                                        draw_avatar(ui, avatar.as_deref(), &label, 28.0);
-                                    })
-                                    .response
-                                    .interact(Sense::click())
+                                let (av_outer, av_resp) =
+                                    ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                                if av_resp.hovered() {
+                                    ui.painter().circle_filled(
+                                        av_outer.center(),
+                                        17.0,
+                                        theme::CHIP,
+                                    );
+                                }
+                                let av_rect =
+                                    Rect::from_center_size(av_outer.center(), Vec2::splat(28.0));
+                                super::cards::paint_avatar_at(
+                                    ui,
+                                    av_rect,
+                                    avatar.as_deref(),
+                                    &label,
+                                );
+                                let av_resp = av_resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text(format!("{label} — Account menu"));
                                 egui::Popup::menu(&av_resp).show(|ui| {
@@ -602,7 +614,7 @@ impl YtApp {
                         // Always-on-Top pin toggle (handy for mini-player / compact windows)
                         ui.add_space(4.0);
                         let (pin_rect, pin_resp) =
-                            ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
                         let pin_hov = ui.ctx().animate_bool_with_time(
                             egui::Id::unique("topbar_pin_hover"),
                             pin_resp.hovered() || self.always_on_top,

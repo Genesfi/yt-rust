@@ -101,12 +101,10 @@ Phases 1–10 are complete (`70/70` unit tests passing via `cargo test --locked`
 
 ---
 
-## Notes for Starting a New Chat
+## Notes
 
 - Run tests & release builds from the workspace root:
   ```powershell
   cargo test --locked
   cargo build --release
   ```
-- First suggested prompt for a new chat:
-  > *"Baca `ROADMAP.md` di repo `yt-rust`, lalu kita kerjakan Phase 11 (Subscription Folders, Incognito Mode, Content Filters & Blocklist, atau Import/Export Data)."*

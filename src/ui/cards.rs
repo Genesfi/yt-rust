@@ -1679,8 +1679,8 @@ pub(super) fn icon_circle_button(
     resp.on_hover_text(tooltip).clicked()
 }
 
-pub(super) fn draw_avatar(ui: &mut egui::Ui, url: Option<&str>, name: &str, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+pub(super) fn paint_avatar_at(ui: &mut egui::Ui, rect: Rect, url: Option<&str>, name: &str) {
+    let size = rect.width().min(rect.height());
     if let Some(u) = url {
         theme::paint_image_rounded(ui, u, rect, (size * 0.5).round() as u8);
     } else {
@@ -1695,6 +1695,11 @@ pub(super) fn draw_avatar(ui: &mut egui::Ui, url: Option<&str>, name: &str, size
             Color32::WHITE,
         );
     }
+}
+
+pub(super) fn draw_avatar(ui: &mut egui::Ui, url: Option<&str>, name: &str, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_avatar_at(ui, rect, url, name);
 }
 
 pub(super) fn draw_thumbnail(

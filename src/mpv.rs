@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -399,6 +399,7 @@ pub struct MpvPlayer {
     audio_only: bool,
     is_short: bool,
     video_enabled: AtomicBool,
+    selected_vid: AtomicI64,
     pub dll_path: PathBuf,
 }
 
@@ -664,6 +665,7 @@ impl MpvPlayer {
                     audio_only: true,
                     is_short: false,
                     video_enabled: AtomicBool::new(false),
+                    selected_vid: AtomicI64::new(0),
                     dll_path,
                 });
             }
@@ -746,6 +748,7 @@ impl MpvPlayer {
                 audio_only: false,
                 is_short: mode == MpvMode::Short,
                 video_enabled: AtomicBool::new(true),
+                selected_vid: AtomicI64::new(0),
                 dll_path,
             })
         }
@@ -757,14 +760,16 @@ impl MpvPlayer {
         if let Ok(mut obs) = self.observed.lock() {
             obs.reset_for_load(start_at);
         }
-        // Tear down the active decoder cleanly before switching codec/format (e.g. H.264 -> VP9)
-        self.command(&["stop"]);
-        // Clear previous external audio and subtitles before loading
+        // Clear previous external audio and subtitles before atomically replacing playback.
+        // Do NOT queue an async `stop` before `loadfile ... replace`: `stop` emits an
+        // async `idle-active=1` event after `reset_for_load()`, racing the new load and
+        // triggering false start-stall/403 recoveries when switching videos or streams.
         self.set_property_str("audio-files", "");
         self.set_property_str("sub-files", "");
         self.set_property_str("sub-visibility", "no");
         let want_vid = !self.audio_only;
         self.video_enabled.store(want_vid, Ordering::Release);
+        self.selected_vid.store(0, Ordering::Release);
         self.set_property_str("vid", if want_vid { "auto" } else { "no" });
         if let Some(start) = start_at {
             self.set_property_str("start", &format!("{:.2}", start.max(0.0)));
@@ -813,7 +818,8 @@ impl MpvPlayer {
     }
 
     pub fn set_vid(&self, id: Option<i64>) {
-        if self.audio_only {
+        self.selected_vid.store(id.unwrap_or(0), Ordering::Release);
+        if self.audio_only || !self.video_enabled.load(Ordering::Acquire) {
             self.set_property_str("vid", "no");
             return;
         }
@@ -828,7 +834,23 @@ impl MpvPlayer {
         if self.video_enabled.swap(on, Ordering::AcqRel) == on {
             return;
         }
-        self.set_property_str("vid", if on { "auto" } else { "no" });
+        if on {
+            let vid_id = self.selected_vid.load(Ordering::Acquire);
+            let vid_val = if vid_id > 0 {
+                vid_id.to_string()
+            } else {
+                "auto".to_owned()
+            };
+            self.set_property_str("vid", &vid_val);
+            // Force immediate keyframe resync when re-attaching video track (e.g. returning from
+            // a background tab, tray, or Shorts) so HLS/DASH streams render right away instead
+            // of staying black until the next keyframe or a manual seekbar click.
+            if self.file_loaded.load(Ordering::Acquire) {
+                self.command(&["seek", "0", "relative+keyframes"]);
+            }
+        } else {
+            self.set_property_str("vid", "no");
+        }
     }
 
     pub fn reload_audio_device(&self, device: &str) {
@@ -1356,7 +1378,16 @@ fn spawn_mpv_event_thread(
                 if ev.event_id == MPV_EVENT_SHUTDOWN {
                     break;
                 }
-                if ev.event_id == MPV_EVENT_START_FILE || ev.event_id == MPV_EVENT_END_FILE {
+                if ev.event_id == MPV_EVENT_START_FILE {
+                    file_loaded.store(false, Ordering::Release);
+                    fresh_frame_ready.store(false, Ordering::Release);
+                    if let Ok(mut g) = observed.lock() {
+                        g.state.idle = false;
+                        g.state.eof = false;
+                    }
+                    continue;
+                }
+                if ev.event_id == MPV_EVENT_END_FILE {
                     file_loaded.store(false, Ordering::Release);
                     fresh_frame_ready.store(false, Ordering::Release);
                     continue;
