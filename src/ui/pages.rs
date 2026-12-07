@@ -2477,8 +2477,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Preferred max quality",
-                    Some("Target resolution chosen when loading or recovering streams."),
+                    "Preferred quality",
+                    Some("Default resolution target when opening or auto-playing videos."),
                     |ui| {
                         egui::ComboBox::from_id_salt("settings_quality")
                             .selected_text(self.preferred_quality.label())
@@ -2489,6 +2489,28 @@ impl YtApp {
                             });
                     },
                 );
+                settings_divider(ui);
+                let mode_desc = match self.quality_mode {
+                    crate::model::QualitySelectionMode::Auto => {
+                        "Adapts quality automatically on buffering up to your preferred cap."
+                    }
+                    crate::model::QualitySelectionMode::RememberLast => {
+                        "Remembers the last resolution you pick in the player for subsequent & auto-play videos."
+                    }
+                    crate::model::QualitySelectionMode::Locked => {
+                        "Strictly enforces your preferred quality on every video and disables automatic downgrade."
+                    }
+                };
+                settings_row(ui, "Quality mode", Some(mode_desc), |ui| {
+                    egui::ComboBox::from_id_salt("settings_quality_mode")
+                        .width(210.0)
+                        .selected_text(self.quality_mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in crate::model::QualitySelectionMode::ALL {
+                                ui.selectable_value(&mut self.quality_mode, m, m.label());
+                            }
+                        });
+                });
             }
             if m_hover {
                 if count > 0 {

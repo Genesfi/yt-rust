@@ -814,6 +814,8 @@ pub struct YtApp {
     pub(super) hover_prefetch_candidate: Option<(String, Instant)>,
     pub(super) hover_prefetched_ids: HashSet<String>,
     pub(super) preferred_quality: PreferredQuality,
+    pub(super) quality_mode: crate::model::QualitySelectionMode,
+    pub(super) resolving_ytdlp: bool,
     pub(super) hover_preview_quality: HoverPreviewQuality,
     pub(super) hover_preview_muted: bool,
     pub(super) hover_preview_mpv: Option<MpvPlayer>,
@@ -1002,6 +1004,7 @@ impl YtApp {
         let mut eq_preset = EqPreset::Flat;
         let mut shortcuts = ShortcutConfig::default();
         let mut preferred_quality = PreferredQuality::P1080;
+        let mut quality_mode = crate::model::QualitySelectionMode::RememberLast;
         let mut hover_preview_quality = HoverPreviewQuality::P480;
         let mut hover_preview_muted = true;
         let mut show_topbar_account_name = false;
@@ -1175,8 +1178,12 @@ impl YtApp {
                     "1440" => PreferredQuality::P1440,
                     "720" => PreferredQuality::P720,
                     "480" => PreferredQuality::P480,
+                    "360" => PreferredQuality::P360,
                     _ => PreferredQuality::P1080,
                 };
+            }
+            if let Some(qm) = storage.get_string("quality_mode") {
+                quality_mode = crate::model::QualitySelectionMode::from_key(&qm);
             }
             if let Some(hq) = storage.get_string("hover_preview_quality") {
                 hover_preview_quality = HoverPreviewQuality::from_key(&hq);
@@ -1502,6 +1509,8 @@ impl YtApp {
             hover_prefetch_candidate: None,
             hover_prefetched_ids: HashSet::new(),
             preferred_quality,
+            quality_mode,
+            resolving_ytdlp: false,
             hover_preview_quality,
             hover_preview_muted,
             hover_preview_mpv: None,
@@ -2946,6 +2955,7 @@ impl YtApp {
         } else {
             (selected_video_url, selected_audio_url)
         };
+        self.resolving_ytdlp = false;
         let initial_format_idx = selected_format_idx;
         self.selected_format_idx = initial_format_idx;
         self.abr_initial_format_idx = initial_format_idx;
@@ -3510,6 +3520,9 @@ impl YtApp {
         let target_bps = fmt.bitrate;
 
         if is_manual {
+            if self.quality_mode == crate::model::QualitySelectionMode::RememberLast {
+                self.preferred_quality = PreferredQuality::from_height(target_h);
+            }
             self.audio_only_mode = false;
             self.abr_initial_format_idx = Some(idx);
             self.abr_target_height = Some(target_h);
@@ -5476,6 +5489,11 @@ impl YtApp {
                     self.tv_link_error = Some(msg.clone());
                     self.toast(msg);
                 }
+                Response::FallbackToYtdlp { video_id } => {
+                    if self.active_watch_id.as_deref() == Some(video_id.as_str()) {
+                        self.resolving_ytdlp = true;
+                    }
+                }
                 Response::LibmpvDownloaded(res) => {
                     self.downloading_mpv = false;
                     match res {
@@ -7217,6 +7235,7 @@ impl YtApp {
         self.stream_recovering = Some(w.id.clone());
         self.stream_recovering_since = Some(Instant::now());
         self.watch_started_at = None;
+        self.resolving_ytdlp = false;
         self.buffering_since = None;
         self.stall_since = None;
         let preferred_height = self
@@ -7245,6 +7264,7 @@ impl YtApp {
 
     fn fail_active_stream(&mut self, msg: &str) {
         self.watch_started_at = None;
+        self.resolving_ytdlp = false;
         self.buffering_since = None;
         self.stall_since = None;
         self.stream_recovering = None;
@@ -7258,10 +7278,15 @@ impl YtApp {
 
     fn poll_active_stream_health(&mut self) {
         // Hard timeout for hung initial watch load or stream recovery so spinners never loop forever.
+        let load_timeout = if self.resolving_ytdlp {
+            Duration::from_secs(48)
+        } else {
+            Duration::from_secs(30)
+        };
         if self.watch_loading
             && self
                 .watch_loading_since
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+                .is_some_and(|t| t.elapsed() >= load_timeout)
         {
             self.watch_loading = false;
             self.watch_loading_since = None;
@@ -7606,6 +7631,9 @@ impl YtApp {
     }
 
     fn try_abr_fallback(&mut self) {
+        if self.quality_mode == crate::model::QualitySelectionMode::Locked {
+            return;
+        }
         let Some(w) = self.watch.as_ref() else {
             return;
         };
@@ -8391,8 +8419,10 @@ impl eframe::App for YtApp {
             PreferredQuality::P1080 => "1080",
             PreferredQuality::P720 => "720",
             PreferredQuality::P480 => "480",
+            PreferredQuality::P360 => "360",
         };
         storage.set_string("quality", q.into());
+        storage.set_string("quality_mode", self.quality_mode.key().into());
         storage.set_string(
             "hover_preview_quality",
             self.hover_preview_quality.key().into(),
@@ -8582,7 +8612,7 @@ impl eframe::App for YtApp {
                     && !self.tv_auth_linked
                     && (self.tv_link_pending
                         || (self.page == Page::Watch
-                            && self.used_ytdlp
+                            && (self.used_ytdlp || self.resolving_ytdlp)
                             && !self.tv_hint_dismissed));
                 if show_tv_watch_banner {
                     Frame::new()

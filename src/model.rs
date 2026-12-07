@@ -901,6 +901,7 @@ pub enum PreferredQuality {
     P1080,
     P720,
     P480,
+    P360,
 }
 
 impl PreferredQuality {
@@ -911,26 +912,79 @@ impl PreferredQuality {
             Self::P1080 => 1080,
             Self::P720 => 720,
             Self::P480 => 480,
+            Self::P360 => 360,
+        }
+    }
+
+    pub fn from_height(height: u32) -> Self {
+        match height {
+            0..=360 => Self::P360,
+            361..=480 => Self::P480,
+            481..=720 => Self::P720,
+            721..=1080 => Self::P1080,
+            1081..=1440 => Self::P1440,
+            _ => Self::Best4K,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Best4K => "Auto (up to 4K)",
+            Self::Best4K => "4K (2160p)",
             Self::P1440 => "1440p",
             Self::P1080 => "1080p",
             Self::P720 => "720p",
             Self::P480 => "480p",
+            Self::P360 => "360p",
         }
     }
 
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Best4K,
         Self::P1440,
         Self::P1080,
         Self::P720,
         Self::P480,
+        Self::P360,
     ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum QualitySelectionMode {
+    /// Adapts resolution on buffering up to preferred max without overwriting saved preference.
+    Auto,
+    /// Remembers the last resolution chosen in the player across next / auto-play videos.
+    #[default]
+    RememberLast,
+    /// Strictly enforces Preferred max quality on every video and disables ABR auto-downgrade.
+    Locked,
+}
+
+impl QualitySelectionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Adaptive)",
+            Self::RememberLast => "Preferred (Remember last)",
+            Self::Locked => "Lock preferred quality",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::RememberLast => "remember",
+            Self::Locked => "locked",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Self {
+        match k {
+            "auto" => Self::Auto,
+            "locked" => Self::Locked,
+            _ => Self::RememberLast,
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Auto, Self::RememberLast, Self::Locked];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1569,6 +1623,15 @@ mod tests {
         }
         for m in super::ShortsFeedMode::ALL {
             assert_eq!(super::ShortsFeedMode::from_key(m.key()), m);
+        }
+        assert_eq!(super::PreferredQuality::from_height(360), super::PreferredQuality::P360);
+        assert_eq!(super::PreferredQuality::from_height(480), super::PreferredQuality::P480);
+        assert_eq!(super::PreferredQuality::from_height(720), super::PreferredQuality::P720);
+        assert_eq!(super::PreferredQuality::from_height(1080), super::PreferredQuality::P1080);
+        assert_eq!(super::PreferredQuality::from_height(1440), super::PreferredQuality::P1440);
+        assert_eq!(super::PreferredQuality::from_height(2160), super::PreferredQuality::Best4K);
+        for qm in super::QualitySelectionMode::ALL {
+            assert_eq!(super::QualitySelectionMode::from_key(qm.key()), qm);
         }
     }
 }

@@ -553,6 +553,9 @@ pub enum Response {
         activate_url: String,
     },
     TvLinkFailed(String),
+    FallbackToYtdlp {
+        video_id: String,
+    },
     LibmpvDownloaded(Result<PathBuf, String>),
     StreamToolsUpdated {
         status: String,
@@ -2814,6 +2817,7 @@ impl Backend {
                                                 po_mode,
                                                 0,
                                                 true,
+                                                Some((&resp_tx, &wake)),
                                             )
                                             .await;
                                             if let Ok(Response::WatchReady {
@@ -2924,6 +2928,7 @@ impl Backend {
                                         po_mode,
                                         head_blocks.max(2),
                                         false,
+                                        None,
                                     )
                                     .await
                                     {
@@ -3009,6 +3014,7 @@ impl Backend {
                                         po_mode,
                                         0,
                                         false,
+                                        None,
                                     )
                                     .await
                                     {
@@ -3189,6 +3195,7 @@ impl Backend {
                                         po_mode,
                                         0,
                                         false,
+                                        None,
                                     )
                                     .await
                                     {
@@ -3261,6 +3268,7 @@ impl Backend {
                                     short_cache.lock().await.remove(&video_id);
                                     hover_cache.lock().await.remove(&video_id);
                                     let effective_quality = match preferred_height {
+                                        Some(h) if h <= 360 => PreferredQuality::P360,
                                         Some(h) if h <= 480 => PreferredQuality::P480,
                                         Some(h) if h <= 720 => PreferredQuality::P720,
                                         Some(h) if h <= 1080 => PreferredQuality::P1080,
@@ -3289,6 +3297,7 @@ impl Backend {
                                         // so a 403-blocked client immediately fails over to WEB+jsc / yt-dlp.
                                         sess_clone.is_some(),
                                         true,
+                                        Some((&resp_tx, &wake)),
                                     )
                                     .await
                                     {
@@ -4769,7 +4778,82 @@ async fn resolve_web_native(
     };
     let mut sd_fallback: Option<Response> = None;
 
-    // Stage 0 (TV OAuth fast path): TVHTML5 + Bearer token + jsc.
+    // Stage 0 (Signed-in fastest path): WEB_SAFARI+jsc auth HLS without PO token resolves 1080p
+    // VODs & live streams directly in ~0.5-1s (faster & more reliable than TVHTML5 OAuth, which
+    // YouTube frequently caps at 360p or DRM-flags).
+    if session.is_some() && po_mode != PoTokenMode::On {
+        let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
+        match innertube::watch_web_safari_solved(
+            http,
+            video_id,
+            cfg,
+            session,
+            jsc,
+            auth_vd,
+            None,
+            next_json.clone(),
+            true,
+        )
+        .await
+        {
+            Ok(mut data) => {
+                let upgraded_hls =
+                    populate_hls_variants_if_needed(http, &mut data, innertube::WEB_SAFARI_UA)
+                        .await;
+                let max_h = max_watch_height(&data);
+                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
+                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
+                    http,
+                    &data,
+                    quality,
+                    proxy,
+                    innertube::WEB_SAFARI_UA,
+                    attempt_prefetch,
+                )
+                .await
+                {
+                    let has_hls = upgraded_hls || data.hls_url.is_some();
+                    let source = if has_hls {
+                        "InnerTube (WEB_SAFARI+jsc auth HLS)"
+                    } else {
+                        "InnerTube (WEB_SAFARI+jsc auth)"
+                    };
+                    let resp = Response::WatchReady {
+                        selected_video_url: v_url,
+                        selected_audio_url: a_url,
+                        selected_format_idx: idx,
+                        data: Box::new(data),
+                        used_ytdlp: false,
+                        stream_source: source.to_owned(),
+                    };
+                    if is_sd_capped {
+                        log::warn!(
+                            "WEB_SAFARI+jsc auth for {video_id} only returned {max_h}p; keeping as SD fallback"
+                        );
+                        if sd_fallback.is_none() {
+                            sd_fallback = Some(resp);
+                        }
+                    } else {
+                        if po_mode == PoTokenMode::Auto {
+                            potoken.close_if_running();
+                        }
+                        log::info!(
+                            "WEB_SAFARI+jsc auth resolved {video_id} (po=false, max={max_h}p)"
+                        );
+                        return (Some(resp), next_json, None);
+                    }
+                } else {
+                    log::warn!("WEB_SAFARI+jsc auth stream for {video_id} (po=false) failed preflight");
+                }
+            }
+            Err(e) => {
+                log::warn!("WEB_SAFARI+jsc auth player for {video_id} (po=false) failed: {e:#}");
+            }
+        }
+    }
+
+    // Stage 1 (TV OAuth fallback): TVHTML5 + Bearer token + jsc (no PO token required).
     if let Some(ref bearer) = tv_bearer {
         match innertube::watch_tv_solved(
             http,
@@ -4835,22 +4919,21 @@ async fn resolve_web_native(
                 log::warn!("TVHTML5+jsc OAuth player for {video_id} failed: {e:#}");
             }
         }
-        // TV OAuth missed this video; Stage 1 will try WEB_SAFARI+jsc auth HLS (no PO needed)
-        // first and mint auth PO lazily only if WEB_SAFARI fails.
     }
 
-    // Stage 1 (Signed-in fast path): try WEB_SAFARI+jsc auth HLS first (returns 1080p HLS
-    // without needing a PO token when `/n/` is solved), then WEB+jsc auth (+ lazy auth PO if needed).
+    // Stage 2 (Signed-in PO fallback): lazily mint authenticated BotGuard PO token and retry
+    // WEB+jsc auth and WEB_SAFARI+jsc auth with PO.
     if session.is_some() {
+        if auth_pot.is_none() && po_mode != PoTokenMode::Off {
+            auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
+        }
         let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
-        for use_safari in [true, false] {
-            // Signed-in WEB_SAFARI HLS works best without injecting a session-bound `/pot/`
-            // (YouTube's video-bound GVS PO experiment rejects session-bound `/pot/` with 403).
-            let req_pot = if use_safari && po_mode != PoTokenMode::On {
-                None
-            } else {
-                auth_pot.as_ref()
-            };
+        for use_safari in [false, true] {
+            if use_safari && auth_pot.is_none() && po_mode != PoTokenMode::On {
+                // Already tried WEB_SAFARI+jsc auth with po=false in Stage 0.
+                continue;
+            }
+            let req_pot = auth_pot.as_ref();
             let (ua, res) = if use_safari {
                 (
                     innertube::WEB_SAFARI_UA,
@@ -5140,6 +5223,7 @@ async fn resolve_watch(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
     allow_ytdlp: bool,
+    fallback_notify: Option<(&crossbeam_channel::Sender<Response>, &Arc<dyn Fn() + Send + Sync>)>,
 ) -> anyhow::Result<Response> {
     resolve_watch_with_height(
         http,
@@ -5155,6 +5239,7 @@ async fn resolve_watch(
         po_mode,
         prefetch_blocks,
         allow_ytdlp,
+        fallback_notify,
     )
     .await
 }
@@ -5174,6 +5259,7 @@ async fn resolve_watch_with_height(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
     allow_ytdlp: bool,
+    fallback_notify: Option<(&crossbeam_channel::Sender<Response>, &Arc<dyn Fn() + Send + Sync>)>,
 ) -> anyhow::Result<Response> {
     resolve_watch_inner(
         http,
@@ -5190,6 +5276,7 @@ async fn resolve_watch_with_height(
         prefetch_blocks,
         false,
         allow_ytdlp,
+        fallback_notify,
     )
     .await
 }
@@ -5210,17 +5297,16 @@ async fn resolve_watch_inner(
     prefetch_blocks: usize,
     force_skip_anon: bool,
     allow_ytdlp: bool,
+    fallback_notify: Option<(&crossbeam_channel::Sender<Response>, &Arc<dyn Fn() + Send + Sync>)>,
 ) -> anyhow::Result<Response> {
     let target_h = height_override.unwrap_or_else(|| quality.max_height());
     let mut blocked_hint = po_mode == PoTokenMode::On || force_skip_anon;
     let mut strict_auth = false;
     let mut sd_fallback: Option<Response> = None;
 
-    // When TV OAuth is linked, jump straight into TVHTML5+jsc OAuth without wasting a round-trip
-    // on anonymous VisionOS/AndroidVR/iOS clients first.
-    let skip_anon = force_skip_anon
-        || tv_auth_is_linked()
-        || (session.is_some() && anon_recently_bot_blocked());
+    // Try fast anonymous InnerTube (VisionOS / AndroidVR / iOS) first whenever the IP hasn't
+    // recently been bot-blocked — it resolves direct 1080p/4K adaptive streams in ~0.3-0.5s.
+    let skip_anon = force_skip_anon || (session.is_some() && anon_recently_bot_blocked());
     if po_mode != PoTokenMode::On && !skip_anon {
         match innertube::watch(http, video_id, cfg, session).await {
             Ok((mut data, client)) => {
@@ -5377,6 +5463,12 @@ async fn resolve_watch_inner(
     }
 
     log::warn!("Native TVHTML5/WEB_SAFARI/WEB+jsc fallback unavailable for {video_id}, falling back to yt-dlp");
+    if let Some((tx, wake)) = fallback_notify {
+        let _ = tx.send(Response::FallbackToYtdlp {
+            video_id: video_id.to_owned(),
+        });
+        wake();
+    }
     let yt = match resolve_ytdlp_with_potoken(
         http,
         data_dir,

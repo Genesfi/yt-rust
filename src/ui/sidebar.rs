@@ -17,6 +17,7 @@ impl YtApp {
         let expand_t = theme::ease_out_cubic(raw_t);
         let width = 68.0 + (208.0 - 68.0) * expand_t;
 
+        let margin_right: i8 = if expand_t > 0.5 { 2 } else { 8 };
         egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(width)
@@ -24,23 +25,44 @@ impl YtApp {
             .frame(
                 Frame::new()
                     .fill(theme::chrome_bg())
-                    .inner_margin(Margin::symmetric(8, 6)),
+                    .inner_margin(Margin {
+                        left: 8,
+                        right: margin_right,
+                        top: 6,
+                        bottom: 6,
+                    }),
             )
             .show(ui, |ui| {
-                let inner_w = (width - 16.0).max(44.0);
+                let inner_w = (width - 8.0 - margin_right as f32).max(44.0);
                 ui.set_width(inner_w);
                 let clip = ui.clip_rect().intersect(ui.max_rect());
                 ui.set_clip_rect(clip);
 
-                ScrollArea::vertical()
-                    .id_salt("sidebar_nav_scroll")
-                    .scroll_bar_visibility(if expand_t > 0.5 {
-                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-                    } else {
-                        egui::scroll_area::ScrollBarVisibility::AlwaysHidden
-                    })
-                    .max_height((ui.available_height() - 32.0).max(160.0))
-                    .show(ui, |ui| {
+                // Keep the exact same subtle floating translucent scrollbar style as the rest of
+                // the app, while allocating a 10px right lane so it never overlaps live badges.
+                let scroll_scope = ui.scope(|ui| {
+                    if expand_t > 0.5 {
+                        let s = &mut ui.style_mut().spacing.scroll;
+                        s.floating = true;
+                        s.bar_width = 5.0;
+                        s.floating_width = 6.0;
+                        s.floating_allocated_width = 10.0;
+                        s.bar_inner_margin = 3.0;
+                        s.bar_outer_margin = 2.0;
+                    }
+                    ScrollArea::vertical()
+                        .id_salt("sidebar_nav_scroll")
+                        .scroll_bar_visibility(if expand_t > 0.5 {
+                            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+                        } else {
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+                        })
+                        .max_height((ui.available_height() - 32.0).max(160.0))
+                        .show(ui, |ui| {
+                            if expand_t > 0.5 {
+                                let content_w = (ui.available_width() - 4.0).max(44.0);
+                                ui.set_width(content_w);
+                            }
                         // Top primary navigation
                         if sidebar_item(
                             ui,
@@ -510,6 +532,8 @@ impl YtApp {
                             self.page = Page::Settings;
                         }
                     });
+                });
+                let _ = scroll_scope;
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     if expand_t > 0.35 {

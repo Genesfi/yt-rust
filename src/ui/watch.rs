@@ -49,6 +49,7 @@ impl YtApp {
                     Vec2::new(left_w, avail_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let mut sa = ScrollArea::vertical()
                             .id_salt("watch_left_scroll")
                             .scroll_bar_visibility(
@@ -131,6 +132,7 @@ impl YtApp {
                     Vec2::new(right_w, avail_h),
                     Layout::top_down(Align::LEFT),
                     |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         self.draw_related_panel(ui, ctx);
                     },
                 );
@@ -3923,30 +3925,65 @@ impl YtApp {
 
         ui.add_space(10.0);
 
+        let desc_card_w = ui.available_width().max(120.0);
         Frame::new()
             .fill(theme::SURFACE)
             .corner_radius(12)
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+                let inner_w = (desc_card_w - 28.0).max(80.0);
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
                 ui.horizontal_wrapped(|ui| {
-                    if !w.views_text.is_empty() {
-                        ui.label(RichText::new(&w.views_text).font(theme::semibold(13.0)));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let has_views = !w.views_text.trim().is_empty();
+                    let has_pub = !w.published_text.trim().is_empty();
+                    if has_views {
+                        ui.label(
+                            RichText::new(w.views_text.trim())
+                                .font(theme::semibold(13.0))
+                                .color(Color32::WHITE),
+                        );
                     }
-                    if !w.published_text.is_empty() {
-                        ui.label(RichText::new(&w.published_text).font(theme::semibold(13.0)));
+                    if has_views && has_pub {
+                        ui.label(
+                            RichText::new("·")
+                                .font(theme::semibold(13.0))
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                    if has_pub {
+                        ui.label(
+                            RichText::new(w.published_text.trim())
+                                .font(theme::semibold(13.0))
+                                .color(Color32::WHITE),
+                        );
                     }
                     if self.used_ytdlp {
+                        if has_views || has_pub {
+                            ui.label(
+                                RichText::new("·")
+                                    .font(theme::regular(12.0))
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
                         ui.label(
-                            RichText::new("· via yt-dlp")
+                            RichText::new("via yt-dlp")
                                 .font(theme::regular(12.0))
                                 .color(theme::YT_BLUE),
                         );
                     }
                     if !self.sponsor_segments.is_empty() {
+                        if has_views || has_pub || self.used_ytdlp {
+                            ui.label(
+                                RichText::new("·")
+                                    .font(theme::regular(12.0))
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
                         ui.label(
                             RichText::new(format!(
-                                "· {} SponsorBlock segments",
+                                "{} SponsorBlock segments",
                                 self.sponsor_segments.len()
                             ))
                             .font(theme::regular(12.0))
@@ -3972,22 +4009,17 @@ impl YtApp {
                         w.duration_secs
                     };
                     let max_seek = (!w.is_live && dur_limit > 0.0).then_some(dur_limit);
-                    if let Some(seek_secs) = draw_text_with_timestamps(
+                    if let Some(action) = draw_rich_text(
                         ui,
                         desc,
                         13.0,
                         Color32::from_rgb(215, 215, 215),
                         max_seek,
                     ) {
-                        if let Some(mpv) = &self.mpv {
-                            mpv.seek_abs(seek_secs);
-                            if self.playback.eof {
-                                mpv.set_paused(false);
-                            }
-                            self.trigger_hud(HudIcon::SeekForward, format_duration(seek_secs));
-                        }
+                        self.handle_rich_text_action(ui.ctx(), action);
                     }
                     if w.description.len() > 240 {
+                        ui.add_space(4.0);
                         let btn = if self.show_description {
                             "Show less"
                         } else {
@@ -4194,7 +4226,7 @@ impl YtApp {
         };
         let max_seek = (!w.is_live && dur_limit > 0.0).then_some(dur_limit);
         let backend_tx = self.backend.tx.clone();
-        let seek_req = draw_comments_thread_ui(
+        let text_action = draw_comments_thread_ui(
             ui,
             &w.id,
             self.signed_in,
@@ -4213,14 +4245,8 @@ impl YtApp {
             w.comments_token.clone(),
             false,
         );
-        if let Some(secs) = seek_req {
-            if let Some(mpv) = &self.mpv {
-                mpv.seek_abs(secs);
-                if self.playback.eof {
-                    mpv.set_paused(false);
-                }
-                self.trigger_hud(HudIcon::SeekForward, format_duration(secs));
-            }
+        if let Some(action) = text_action {
+            self.handle_rich_text_action(ui.ctx(), action);
         }
     }
 
@@ -4231,7 +4257,7 @@ impl YtApp {
     ) {
         let backend_tx = self.backend.tx.clone();
         let create_params = self.post_comment_create_params.clone();
-        let _ = draw_comments_thread_ui(
+        if let Some(action) = draw_comments_thread_ui(
             ui,
             post_id,
             self.signed_in,
@@ -4249,7 +4275,34 @@ impl YtApp {
             "No comments yet.",
             None,
             true,
-        );
+        ) {
+            self.handle_rich_text_action(ui.ctx(), action);
+        }
+    }
+
+    fn handle_rich_text_action(&mut self, ctx: &egui::Context, action: RichTextAction) {
+        match action {
+            RichTextAction::Seek(secs) => {
+                if let Some(mpv) = &self.mpv {
+                    mpv.seek_abs(secs);
+                    if self.playback.eof {
+                        mpv.set_paused(false);
+                    }
+                    self.trigger_hud(HudIcon::SeekForward, format_duration(secs));
+                }
+            }
+            RichTextAction::OpenUrl(url) => {
+                if let Some(vid) = crate::innertube::extract_video_id(&url) {
+                    self.open_video_id(&vid);
+                } else {
+                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+            RichTextAction::SearchHashtag(tag) => {
+                self.search_input = tag;
+                self.submit_search();
+            }
+        }
     }
 
     fn draw_channel_row(&mut self, ui: &mut egui::Ui, w: &WatchData) {
@@ -10215,25 +10268,156 @@ fn extract_timestamp_spans(text: &str, max_secs: Option<f64>) -> Vec<(usize, usi
     out
 }
 
-fn draw_text_with_timestamps(
+#[derive(Clone, Debug, PartialEq)]
+enum RichTextAction {
+    Seek(f64),
+    OpenUrl(String),
+    SearchHashtag(String),
+}
+
+fn trim_url_trailing_punct(raw: &str) -> &str {
+    let mut s = raw;
+    loop {
+        let Some(last) = s.chars().last() else { break };
+        let should_trim = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '>' | '"' | '\'' => true,
+            ')' => {
+                let opens = s.chars().filter(|&c| c == '(').count();
+                let closes = s.chars().filter(|&c| c == ')').count();
+                closes > opens
+            }
+            ']' => {
+                let opens = s.chars().filter(|&c| c == '[').count();
+                let closes = s.chars().filter(|&c| c == ']').count();
+                closes > opens
+            }
+            '}' => {
+                let opens = s.chars().filter(|&c| c == '{').count();
+                let closes = s.chars().filter(|&c| c == '}').count();
+                closes > opens
+            }
+            _ => false,
+        };
+        if should_trim {
+            s = &s[..s.len() - last.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Extracts non-overlapping clickable spans for URLs (`http://`, `https://`), `#hashtags`,
+/// and timestamps (`MM:SS` / `H:MM:SS`), sorted by byte offset.
+fn extract_rich_spans(text: &str, max_secs: Option<f64>) -> Vec<(usize, usize, RichTextAction)> {
+    let mut spans: Vec<(usize, usize, RichTextAction)> = Vec::new();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+
+    // 1. URLs (highest priority so `#anchors` or `:80` inside URLs are not misparsed)
+    let mut i = 0;
+    while i < len {
+        let rest = &text[i..];
+        let scheme_len = if rest.starts_with("https://") {
+            8
+        } else if rest.starts_with("http://") {
+            7
+        } else {
+            0
+        };
+        if scheme_len > 0 {
+            let prev_ok = i == 0
+                || text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric());
+            if prev_ok {
+                let mut end = i + scheme_len;
+                while end < len {
+                    let ch = text[end..].chars().next().unwrap();
+                    if ch.is_whitespace() || matches!(ch, '<' | '>') {
+                        break;
+                    }
+                    end += ch.len_utf8();
+                }
+                let trimmed = trim_url_trailing_punct(&text[i..end]);
+                if trimmed.len() > scheme_len + 2 && trimmed.contains('.') {
+                    let real_end = i + trimmed.len();
+                    spans.push((i, real_end, RichTextAction::OpenUrl(trimmed.to_owned())));
+                    i = real_end;
+                    continue;
+                }
+            }
+        }
+        let step = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+
+    let overlaps = |s: usize, e: usize, existing: &[(usize, usize, RichTextAction)]| {
+        existing.iter().any(|&(es, ee, _)| s < ee && e > es)
+    };
+
+    // 2. Hashtags (`#petitplanet`, `#shorts`) — require at least one letter so `#1` / `#172` stay plain.
+    let mut i = 0;
+    while i < len {
+        if bytes[i] == b'#' {
+            let prev_ok = i == 0
+                || text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | '/'));
+            if prev_ok {
+                let mut end = i + 1;
+                let mut has_alpha = false;
+                while end < len {
+                    let ch = text[end..].chars().next().unwrap();
+                    if ch.is_alphanumeric() || ch == '_' {
+                        if ch.is_alphabetic() {
+                            has_alpha = true;
+                        }
+                        end += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if has_alpha && end > i + 1 && !overlaps(i, end, &spans) {
+                    spans.push((
+                        i,
+                        end,
+                        RichTextAction::SearchHashtag(text[i..end].to_owned()),
+                    ));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let step = text[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+
+    // 3. Timestamps (skipped where overlapping URLs or hashtags)
+    for (s, e, secs) in extract_timestamp_spans(text, max_secs) {
+        if !overlaps(s, e, &spans) {
+            spans.push((s, e, RichTextAction::Seek(secs)));
+        }
+    }
+
+    spans.sort_by_key(|(s, _, _)| *s);
+    spans
+}
+
+fn draw_rich_text(
     ui: &mut egui::Ui,
     text: &str,
     font_size: f32,
     base_color: Color32,
     max_secs: Option<f64>,
-) -> Option<f64> {
-    let spans = extract_timestamp_spans(text, max_secs);
-    if spans.is_empty() {
-        ui.label(
-            RichText::new(text)
-                .font(theme::regular(font_size))
-                .color(base_color),
-        );
-        return None;
-    }
+) -> Option<RichTextAction> {
+    let spans = extract_rich_spans(text, max_secs);
+    let max_w = ui.available_width().max(60.0);
 
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(60.0);
+    job.wrap.max_width = max_w;
     let normal_fmt = egui::TextFormat {
         font_id: theme::regular(font_size),
         color: base_color,
@@ -10247,19 +10431,19 @@ fn draw_text_with_timestamps(
 
     let mut cursor_byte = 0usize;
     let mut char_pos = 0usize;
-    let mut char_spans: Vec<(usize, usize, f64)> = Vec::with_capacity(spans.len());
+    let mut char_spans: Vec<(usize, usize, RichTextAction)> = Vec::with_capacity(spans.len());
 
-    for (s, e, secs) in spans {
+    for (s, e, action) in spans {
         if s > cursor_byte {
             let plain = &text[cursor_byte..s];
             job.append(plain, 0.0, normal_fmt.clone());
             char_pos += plain.chars().count();
         }
-        let ts_str = &text[s..e];
-        let ts_chars = ts_str.chars().count();
-        job.append(ts_str, 0.0, link_fmt.clone());
-        char_spans.push((char_pos, char_pos + ts_chars, secs));
-        char_pos += ts_chars;
+        let tok = &text[s..e];
+        let tok_chars = tok.chars().count();
+        job.append(tok, 0.0, link_fmt.clone());
+        char_spans.push((char_pos, char_pos + tok_chars, action));
+        char_pos += tok_chars;
         cursor_byte = e;
     }
     if cursor_byte < text.len() {
@@ -10267,48 +10451,76 @@ fn draw_text_with_timestamps(
     }
 
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    let sense = if char_spans.is_empty() {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
 
-    let hovered_ts = resp
-        .hover_pos()
-        .or_else(|| {
-            if resp.clicked() {
-                resp.interact_pointer_pos()
-            } else {
-                None
-            }
-        })
-        .and_then(|ptr| {
-            char_spans.iter().find_map(|&(cs, ce, secs)| {
-                let r0 = galley.pos_from_cursor(egui::text::CCursor::new(cs));
-                let r1 = galley.pos_from_cursor(egui::text::CCursor::new(ce));
-                if (r0.top() - r1.top()).abs() < 2.0 {
-                    let hit = Rect::from_min_max(
-                        pos2(rect.left() + r0.left() - 2.0, rect.top() + r0.top()),
-                        pos2(rect.left() + r1.left() + 2.0, rect.top() + r0.bottom()),
-                    );
-                    hit.contains(ptr).then_some((hit, secs))
+    let hovered_span = if char_spans.is_empty() {
+        None
+    } else {
+        resp.hover_pos()
+            .or_else(|| {
+                if resp.clicked() {
+                    resp.interact_pointer_pos()
                 } else {
                     None
                 }
             })
-        });
+            .and_then(|ptr| {
+                let rel = ptr - rect.min;
+                let cidx = galley.cursor_from_pos(rel).index.0;
+                char_spans.iter().find_map(|(cs, ce, action)| {
+                    // Fast single-line rect check first for exact bounding & underline
+                    let r0 = galley.pos_from_cursor(egui::text::CCursor::new(*cs));
+                    let r1 = galley.pos_from_cursor(egui::text::CCursor::new(*ce));
+                    if (r0.top() - r1.top()).abs() < 2.0 {
+                        let hit = Rect::from_min_max(
+                            pos2(rect.left() + r0.left() - 2.0, rect.top() + r0.top()),
+                            pos2(rect.left() + r1.left() + 2.0, rect.top() + r0.bottom()),
+                        );
+                        hit.contains(ptr).then(|| (Some(hit), action.clone()))
+                    } else if cidx >= *cs && cidx < *ce {
+                        // Multi-line wrapped URL/span hit-test
+                        let cur_r = galley.pos_from_cursor(egui::text::CCursor::new(cidx));
+                        let line_y_ok = rel.y >= cur_r.top() - 2.0 && rel.y <= cur_r.bottom() + 2.0;
+                        line_y_ok.then(|| (None, action.clone()))
+                    } else {
+                        None
+                    }
+                })
+            })
+    };
 
     ui.painter().galley(rect.min, galley, base_color);
 
-    if let Some((hit_rect, secs)) = hovered_ts {
+    if let Some((hit_rect_opt, action)) = hovered_span {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        ui.painter().line_segment(
-            [
-                pos2(hit_rect.left() + 2.0, hit_rect.bottom() - 1.5),
-                pos2(hit_rect.right() - 2.0, hit_rect.bottom() - 1.5),
-            ],
-            Stroke::new(1.0, theme::YT_BLUE),
-        );
-        let tip = format!("Jump to {}", format_duration(secs));
+        if let Some(hit_rect) = hit_rect_opt {
+            ui.painter().line_segment(
+                [
+                    pos2(hit_rect.left() + 2.0, hit_rect.bottom() - 1.5),
+                    pos2(hit_rect.right() - 2.0, hit_rect.bottom() - 1.5),
+                ],
+                Stroke::new(1.0, theme::YT_BLUE),
+            );
+        }
+        let tip = match &action {
+            RichTextAction::Seek(secs) => format!("Jump to {}", format_duration(*secs)),
+            RichTextAction::OpenUrl(url) => {
+                if crate::innertube::extract_video_id(url).is_some() {
+                    format!("Open video in yt-rust\n{url}")
+                } else {
+                    format!("Open link in browser\n{url}")
+                }
+            }
+            RichTextAction::SearchHashtag(tag) => format!("Search {tag}"),
+        };
         let clicked = resp.on_hover_text(tip).clicked();
         if clicked {
-            return Some(secs);
+            return Some(action);
         }
     }
     None
@@ -10333,9 +10545,9 @@ fn draw_comments_thread_ui(
     empty_msg: &str,
     allow_load_btn: Option<String>,
     is_post: bool,
-) -> Option<f64> {
+) -> Option<RichTextAction> {
     let mut expand_replies: Option<(String, String)> = None;
-    let mut seek_requested: Option<f64> = None;
+    let mut text_action: Option<RichTextAction> = None;
 
     if signed_in {
         if let Some(params) = create_params {
@@ -10490,10 +10702,8 @@ fn draw_comments_thread_ui(
                         );
                     }
                 });
-                if let Some(secs) =
-                    draw_text_with_timestamps(ui, &c.text, 13.0, theme::TEXT, max_seek)
-                {
-                    seek_requested = Some(secs);
+                if let Some(act) = draw_rich_text(ui, &c.text, 13.0, theme::TEXT, max_seek) {
+                    text_action = Some(act);
                 }
                 ui.horizontal(|ui| {
                     let can_like = signed_in
@@ -10599,14 +10809,14 @@ fn draw_comments_thread_ui(
                                         );
                                     }
                                 });
-                                if let Some(secs) = draw_text_with_timestamps(
+                                if let Some(act) = draw_rich_text(
                                     ui,
                                     &r.text,
                                     12.5,
                                     theme::TEXT,
                                     max_seek,
                                 ) {
-                                    seek_requested = Some(secs);
+                                    text_action = Some(act);
                                 }
                                 ui.horizontal(|ui| {
                                     let can_like = signed_in
@@ -10811,7 +11021,7 @@ fn draw_comments_thread_ui(
             }
         }
     }
-    seek_requested
+    text_action
 }
 
 #[cfg(test)]
@@ -10935,6 +11145,25 @@ mod watch_timestamp_tests {
         assert_eq!(
             expand_pua_draft_for_send(&draft, &emotes),
             "halo :face-fuchsia-tongue-out::eyes-pink-heart-shape:!"
+        );
+    }
+
+    #[test]
+    fn extracts_urls_hashtags_and_timestamps_without_overlap() {
+        let desc = "Saweria: https://saweria.co/heyoberry.\nJoin Discord: (https://discord.gg/uJcPTbXn7H)\nEps #172 at 1:23 #petitplanet https://example.com/a#frag";
+        let spans = extract_rich_spans(desc, Some(600.0));
+        assert_eq!(
+            spans
+                .iter()
+                .map(|(_, _, a)| a.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                RichTextAction::OpenUrl("https://saweria.co/heyoberry".into()),
+                RichTextAction::OpenUrl("https://discord.gg/uJcPTbXn7H".into()),
+                RichTextAction::Seek(83.0),
+                RichTextAction::SearchHashtag("#petitplanet".into()),
+                RichTextAction::OpenUrl("https://example.com/a#frag".into()),
+            ]
         );
     }
 }
