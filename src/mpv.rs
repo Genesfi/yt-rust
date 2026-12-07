@@ -469,6 +469,18 @@ pub fn find_libmpv(data_dir: &Path) -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"] {
+            let base = Path::new(dir);
+            for n in names {
+                let p = base.join(n);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
     None
 }
 
