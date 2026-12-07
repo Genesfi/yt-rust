@@ -238,7 +238,7 @@ async fn ensure_github_tool(
         return Ok(bin);
     }
     match fetch_release_asset(http, &bin, repo, asset).await {
-        Ok(()) => Ok(bin),
+        Ok(_tag) => Ok(bin),
         Err(e) if bin.is_file() => {
             log::warn!("{bin_name} update failed, keeping existing binary: {e:#}");
             Ok(bin)
@@ -247,12 +247,37 @@ async fn ensure_github_tool(
     }
 }
 
+/// Force-downloads the latest `yt-dlp` release into `{data_dir}` and returns its version tag.
+pub async fn update_ytdlp(http: &reqwest::Client, data_dir: &Path) -> anyhow::Result<String> {
+    let dest = data_dir.join(BIN);
+    let tag = fetch_release_asset(http, &dest, REPO, ASSET).await?;
+    let _ = std::fs::write(data_dir.join("yt-dlp.version"), &tag);
+    Ok(tag)
+}
+
+/// Returns a short display label for the currently installed `yt-dlp` binary.
+pub fn installed_ytdlp_label(data_dir: &Path) -> String {
+    if let Ok(v) = std::fs::read_to_string(data_dir.join("yt-dlp.version")) {
+        let v = v.trim();
+        if !v.is_empty() && data_dir.join(BIN).is_file() {
+            return format!("v{v}");
+        }
+    }
+    if data_dir.join(BIN).is_file() {
+        "installed".to_owned()
+    } else if find_existing(data_dir).is_some() {
+        "system PATH".to_owned()
+    } else {
+        "auto-downloaded on demand".to_owned()
+    }
+}
+
 async fn fetch_release_asset(
     http: &reqwest::Client,
     dest: &Path,
     repo: &str,
     asset_name: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<String> {
     let release: Value = http
         .get(format!("https://api.github.com/repos/{repo}/releases/latest"))
         .header("User-Agent", "yt-rust")
@@ -262,6 +287,11 @@ async fn fetch_release_asset(
         .error_for_status()?
         .json()
         .await?;
+    let tag = release["tag_name"]
+        .as_str()
+        .unwrap_or("latest")
+        .trim_start_matches('v')
+        .to_owned();
 
     let asset = release["assets"]
         .as_array()
@@ -301,7 +331,7 @@ async fn fetch_release_asset(
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
     }
     std::fs::rename(&tmp, dest)?;
-    Ok(())
+    Ok(tag)
 }
 
 const DEFAULT_STREAM_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
@@ -685,7 +715,7 @@ fn run_ytdlp_with_override(
     let jar_path = _jar.as_ref().map(|j| j.path.as_path());
     let cache_dir = data_dir.join("ytdlp-cache");
     let hls_sel = format!(
-        "bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/bestvideo[height<={max_height}][protocol^=m3u8]+bestaudio/best[height<={max_height}][protocol^=m3u8]/best"
+        "bestvideo[height<={max_height}]+bestaudio[format_note*=original]/bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/bestvideo[height<={max_height}][protocol^=m3u8]+bestaudio/best[height<={max_height}][protocol^=m3u8]/best"
     );
     let args: Vec<&str> = match extractor_arg {
         Some(arg) => vec!["--extractor-args", arg],
@@ -732,10 +762,10 @@ fn run_ytdlp(
     let jar_path = _jar.as_ref().map(|j| j.path.as_path());
     let cache_dir = data_dir.join("ytdlp-cache");
     let selector = format!(
-        "bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best"
+        "bestvideo[height<={max_height}]+bestaudio[format_note*=original]/bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best"
     );
     let hls_sel = format!(
-        "bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/bestvideo[height<={max_height}][protocol^=m3u8]+bestaudio/best[height<={max_height}][protocol^=m3u8]/best"
+        "bestvideo[height<={max_height}]+bestaudio[format_note*=original]/bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/bestvideo[height<={max_height}][protocol^=m3u8]+bestaudio/best[height<={max_height}][protocol^=m3u8]/best"
     );
     let pot_arg = (cookie.is_none()).then_some(po_token).flatten().map(|pot| {
         let mut s = String::from("youtube:player_client=web_safari,web,android_vr");
@@ -872,7 +902,7 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
         });
 
     let mut video_formats: Vec<(bool, VideoFormat)> = Vec::new();
-    let mut audio_cands: Vec<(bool, bool, u64, AudioTrack)> = Vec::new();
+    let mut audio_cands: Vec<(bool, bool, i64, bool, u64, String, AudioTrack)> = Vec::new();
     let mut best_hls_url: Option<String> = v["manifest_url"].as_str().map(str::to_owned);
 
     if let Some(formats) = v["formats"].as_array() {
@@ -938,9 +968,24 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
                     .map_or(0, |b| (b * 1000.0) as u64);
                 let lang = f["language"].as_str().unwrap_or_default();
                 let note = f["format_note"].as_str().unwrap_or_default();
-                let is_default = note.to_ascii_lowercase().contains("original")
-                    || f["language_preference"].as_i64().unwrap_or(0) >= 0;
-                let label = if !lang.is_empty() && !note.is_empty() {
+                let lc_note = note.to_ascii_lowercase();
+                let lang_pref = f["language_preference"].as_i64().unwrap_or(0);
+                let is_dubbed = lc_note.contains("dubbed") || lang_pref < 0;
+                let is_original = !is_dubbed
+                    && (lc_note.contains("original") || lang_pref >= 10);
+                let clean_note = note
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|p| {
+                        let pl = p.to_ascii_lowercase();
+                        !matches!(pl.as_str(), "low" | "medium" | "high" | "ultralow" | "drc")
+                            && !pl.ends_with("k")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let label = if !clean_note.is_empty() {
+                    clean_note
+                } else if !lang.is_empty() && !note.is_empty() {
                     format!("{lang} ({note})")
                 } else if !note.is_empty() {
                     note.to_owned()
@@ -949,14 +994,27 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
                 } else {
                     format!("Audio ({acodec})")
                 };
+                let dedup_key = if !lang.is_empty() {
+                    format!(
+                        "{}|{}|{}",
+                        lang.to_ascii_lowercase(),
+                        is_original,
+                        is_dubbed
+                    )
+                } else {
+                    label.to_ascii_lowercase()
+                };
                 audio_cands.push((
-                    is_default,
+                    is_original,
+                    !is_dubbed,
+                    lang_pref,
                     !is_hls,
                     abr,
+                    dedup_key,
                     AudioTrack {
                         id: f["format_id"].as_str().unwrap_or_default().to_owned(),
                         label,
-                        is_default,
+                        is_default: is_original,
                         url: url.to_owned(),
                         content_length,
                     },
@@ -990,10 +1048,13 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
         b.0.cmp(&a.0)
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| b.4.cmp(&a.4))
     });
     let mut audio_tracks: Vec<AudioTrack> = Vec::new();
-    for (_, _, _, tr) in audio_cands {
-        if !audio_tracks.iter().any(|x| x.label == tr.label) {
+    let mut seen_audio_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (_, _, _, _, _, key, tr) in audio_cands {
+        if seen_audio_keys.insert(key) && !audio_tracks.iter().any(|x| x.label == tr.label) {
             audio_tracks.push(tr);
         }
     }
@@ -1379,5 +1440,51 @@ mod tests {
         let strict_cands = super::build_hd_retry_candidates(true, true, false, Some("SID=abc"));
         assert!(strict_cands.iter().all(|(c, _, _)| c.is_some()));
         assert!(!strict_cands.is_empty());
+    }
+
+    #[test]
+    fn prefers_original_audio_over_higher_bitrate_dub() {
+        let v = serde_json::json!({
+            "title": "Podcast Indonesia",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "protocol": "https",
+                    "url": "https://example.com/v1080.mp4",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "fps": 30
+                },
+                {
+                    "format_id": "251-0",
+                    "protocol": "https",
+                    "url": "https://example.com/en_dub.webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 135.0,
+                    "language": "en",
+                    "language_preference": -1,
+                    "format_note": "English (US), medium"
+                },
+                {
+                    "format_id": "251-1",
+                    "protocol": "https",
+                    "url": "https://example.com/id_orig.webm",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 128.0,
+                    "language": "id",
+                    "language_preference": 10,
+                    "format_note": "Indonesian original, medium"
+                }
+            ]
+        });
+        let s = super::parse_ytdlp_streams(&v).unwrap();
+        assert_eq!(s.audio_tracks.len(), 2);
+        assert_eq!(s.audio_tracks[0].label, "Indonesian original");
+        assert_eq!(s.audio_url.as_deref(), Some("https://example.com/id_orig.webm"));
+        assert_eq!(s.audio_tracks[1].label, "English (US)");
     }
 }

@@ -2267,11 +2267,16 @@ impl YtApp {
             group,
             "Google account sign in sign out YouTube feed subscriptions channel",
         );
+        let show_tv_link = settings_match(
+            words,
+            group,
+            "TV playback link OAuth device code anti-bot activate TVHTML5 fast",
+        );
         let show_sync =
             self.signed_in && settings_match(words, group, "Sync watch history playback progress");
         let show_topbar_name = self.signed_in
             && settings_match(words, group, "Show account name topbar header pill hide");
-        if !show_auth && !show_sync && !show_topbar_name {
+        if !show_auth && !show_tv_link && !show_sync && !show_topbar_name {
             return false;
         }
         settings_group_frame(ui, group, None, |ui| {
@@ -2307,6 +2312,73 @@ impl YtApp {
                         |ui| {
                             if settings_pill_btn(ui, "Sign in", Some(icon::CIRCLE_USER)).clicked() {
                                 self.start_sign_in();
+                            }
+                        },
+                    );
+                }
+            }
+            if show_tv_link {
+                if any {
+                    settings_divider(ui);
+                }
+                any = true;
+                if self.tv_auth_linked {
+                    settings_row(
+                        ui,
+                        "TV Playback Link (Active)",
+                        Some("Fast in-process TVHTML5 playback is linked — skips bot-checks and yt-dlp on VODs & live streams."),
+                        |ui| {
+                            if settings_pill_btn(ui, "Unlink", Some(icon::X)).clicked() {
+                                let _ = self.backend.tx.send(Request::UnlinkTvAuth);
+                            }
+                        },
+                    );
+                } else if self.tv_link_pending {
+                    let code_opt = self.tv_link_code.clone();
+                    let url_opt = self.tv_link_url.clone();
+                    settings_row(
+                        ui,
+                        "Linking TV Playback...",
+                        Some("Approve the code at youtube.com/activate in your browser."),
+                        |ui| {
+                            ui.spinner();
+                            if let Some(ref code) = code_opt {
+                                if settings_pill_btn(ui, code, Some(icon::COPY))
+                                    .on_hover_text("Copy activation code")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(code.clone());
+                                    self.toast("Copied TV activation code");
+                                }
+                            }
+                            if let Some(ref url) = url_opt {
+                                if settings_pill_btn(ui, "Open page", Some(icon::LINK)).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+                                }
+                            }
+                            if settings_pill_btn(ui, "Cancel", Some(icon::X)).clicked() {
+                                self.tv_link_pending = false;
+                                self.tv_link_code = None;
+                                self.tv_link_url = None;
+                                let _ = self.backend.tx.send(Request::CancelTvLink);
+                            }
+                        },
+                    );
+                } else {
+                    let sub = self.tv_link_error.clone().unwrap_or_else(|| {
+                        "Optional companion TV device-code link (youtube.com/activate) for fast in-process VOD & live playback on bot-checked IPs.".to_owned()
+                    });
+                    settings_row(
+                        ui,
+                        "TV Playback Link (Anti-Bot)",
+                        Some(&sub),
+                        |ui| {
+                            if settings_pill_btn(ui, "Link TV Playback", Some(icon::RADIO))
+                                .clicked()
+                            {
+                                self.tv_link_pending = true;
+                                self.tv_link_error = None;
+                                let _ = self.backend.tx.send(Request::StartTvLink);
                             }
                         },
                     );
@@ -2992,7 +3064,12 @@ impl YtApp {
             "Hardware decoding hwdec libmpv video engine auto-copy software",
         );
         let m_mpv = settings_match(words, group, "libmpv-2.dll status download video engine");
-        if !m_dl && !m_hw && !m_mpv {
+        let m_tools = settings_match(
+            words,
+            group,
+            "yt-dlp ejs cipher solver update fallback playback engine",
+        );
+        if !m_dl && !m_hw && !m_mpv && !m_tools {
             return false;
         }
         settings_group_frame(ui, group, None, |ui| {
@@ -3072,6 +3149,7 @@ impl YtApp {
                 if count > 0 {
                     settings_divider(ui);
                 }
+                count += 1;
                 let discovered_dll = crate::mpv::find_libmpv(&self.backend.data_dir);
                 let mpv_ready = self.mpv.is_some() || discovered_dll.is_some();
                 let status_desc = if let Some(mpv) = &self.mpv {
@@ -3100,6 +3178,49 @@ impl YtApp {
                         let _ = self.backend.tx.send(Request::DownloadLibmpv);
                     }
                 });
+            }
+            if m_tools {
+                if count > 0 {
+                    settings_divider(ui);
+                }
+                let tools_desc = self
+                    .stream_tools_status
+                    .clone()
+                    .unwrap_or_else(|| {
+                        format!(
+                            "EJS solver: {} · yt-dlp: {}",
+                            crate::jsc::Solver::active_version_label(&self.backend.data_dir),
+                            ytdlp::installed_ytdlp_label(&self.backend.data_dir)
+                        )
+                    });
+                settings_row(
+                    ui,
+                    "Stream Solver & yt-dlp",
+                    Some(&tools_desc),
+                    |ui| {
+                        if self.updating_stream_tools {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("Updating...")
+                                        .font(theme::regular(12.0))
+                                        .color(theme::TEXT_DIM),
+                                );
+                            });
+                        } else if settings_pill_btn(
+                            ui,
+                            "Update yt-dlp & Solver",
+                            Some(icon::DOWNLOAD),
+                        )
+                        .clicked()
+                        {
+                            self.updating_stream_tools = true;
+                            self.stream_tools_status =
+                                Some("Downloading latest yt-dlp/ejs solver and yt-dlp...".to_owned());
+                            let _ = self.backend.tx.send(Request::UpdateStreamTools);
+                        }
+                    },
+                );
             }
         });
         true

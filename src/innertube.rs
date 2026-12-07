@@ -16,9 +16,9 @@ use crate::model::{
 
 const ORIGIN: &str = "https://www.youtube.com";
 pub const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-pub const WEB_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
-pub const TV_UA: &str = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1";
-const TV_CLIENT_VERSION: &str = "5.20251120";
+pub const WEB_SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)";
+pub const TV_UA: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
+const TV_CLIENT_VERSION: &str = "7.20260707.07.00";
 const FALLBACK_WEB_VERSION: &str = "2.20261001.00.00";
 pub const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const CONSENT_COOKIE: &str = "SOCS=CAISAiAD";
@@ -29,6 +29,7 @@ pub struct WebConfig {
     pub visitor_data: Option<String>,
     pub gl: String,
     pub delegated_session_id: Option<String>,
+    pub datasync_id: Option<String>,
 }
 
 impl Default for WebConfig {
@@ -38,7 +39,21 @@ impl Default for WebConfig {
             visitor_data: None,
             gl: "US".to_owned(),
             delegated_session_id: None,
+            datasync_id: None,
         }
+    }
+}
+
+impl WebConfig {
+    /// Returns the BotGuard GVS PO-token binding identifier for signed-in WEB playback:
+    /// Brand Account `delegated_session_id` first, then normalized `DATASYNC_ID` (before `||`),
+    /// falling back to `visitor_data`.
+    pub fn auth_po_binding_id(&self) -> Option<&str> {
+        self.delegated_session_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.datasync_id.as_deref().filter(|s| !s.is_empty()))
+            .or_else(|| self.visitor_data.as_deref().filter(|s| !s.is_empty()))
     }
 }
 
@@ -145,13 +160,21 @@ pub async fn fetch_web_config(
         .filter(|g| g.len() == 2)
         .unwrap_or_else(|| "US".to_owned());
     let delegated_session_id = extract_json_str(&html, "\"DELEGATED_SESSION_ID\":\"");
+    let datasync_id = extract_json_str(&html, "\"DATASYNC_ID\":\"")
+        .and_then(|raw| normalize_datasync_id(&raw));
 
     WebConfig {
         client_version,
         visitor_data,
         gl,
         delegated_session_id,
+        datasync_id,
     }
+}
+
+fn normalize_datasync_id(raw: &str) -> Option<String> {
+    let first = raw.split("||").next().unwrap_or(raw).trim();
+    (!first.is_empty()).then(|| first.to_owned())
 }
 
 fn extract_json_str(haystack: &str, needle: &str) -> Option<String> {
@@ -5221,15 +5244,17 @@ pub async fn watch_tv_solved(
     visitor_data: &str,
     next: Option<Value>,
     use_cookies: bool,
+    tv_bearer: Option<&str>,
 ) -> anyhow::Result<WatchData> {
     let js_player = jsc.player(http).await?;
     let mut player = player_tv(
         http,
         video_id,
         cfg,
-        session.filter(|_| use_cookies),
+        session.filter(|_| use_cookies && tv_bearer.is_none()),
         visitor_data,
         js_player.sts,
+        tv_bearer,
     )
     .await?;
     jsc.solve_streaming_data(&js_player, &mut player["streamingData"], None)
@@ -5693,7 +5718,15 @@ pub fn parse_hls_master_variants(
         }
     }
 
-    audio_tracks.sort_by(|a, b| b.is_default.cmp(&a.is_default));
+    audio_tracks.sort_by(|a, b| {
+        let orig = |t: &AudioTrack| {
+            let lc = t.label.to_ascii_lowercase();
+            lc.contains("original") && !lc.contains("dubbed")
+        };
+        orig(b)
+            .cmp(&orig(a))
+            .then_with(|| b.is_default.cmp(&a.is_default))
+    });
     let mut dedup_audio: Vec<AudioTrack> = Vec::new();
     for tr in audio_tracks {
         if !dedup_audio.iter().any(|x| x.label == tr.label) {
@@ -5782,7 +5815,7 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
         };
         base * 1_000_000 + bitrate
     };
-    let mut best_by_id: Vec<(u64, AudioTrack)> = Vec::new();
+    let mut best_by_id: Vec<(u64, u8, AudioTrack)> = Vec::new();
     for f in adaptive {
         let Some(mime) = f["mimeType"].as_str() else { continue };
         if !mime.starts_with("audio/") {
@@ -5804,10 +5837,33 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
             .as_str()
             .unwrap_or("Default")
             .to_owned();
-        let is_default = at["audioIsDefault"].as_bool().unwrap_or(false)
-            || label.to_ascii_lowercase().contains("original");
+        let lc_label = label.to_ascii_lowercase();
+        let is_auto_dubbed = f["isAutoDubbed"].as_bool().unwrap_or(false)
+            || at["isAutoDubbed"].as_bool().unwrap_or(false)
+            || lc_label.contains("dubbed");
+        // YouTube marks the creator's original track with "original" in displayName and/or
+        // track-type `.4` in `audioTrack.id` (e.g. `id.4`), whereas `audioIsDefault` can be
+        // forced onto an English AI-dubbed track when `hl=en`. Always prioritize original!
+        let is_original = !is_auto_dubbed
+            && (lc_label.contains("original") || id.ends_with(".4"));
+        let yt_default = at["audioIsDefault"].as_bool().unwrap_or(false);
+        let tier: u8 = if is_original {
+            3
+        } else if yt_default && !is_auto_dubbed {
+            2
+        } else if !is_auto_dubbed {
+            1
+        } else {
+            0
+        };
+        let is_default = is_original || (yt_default && !is_auto_dubbed);
         let score = itag_score(itag, bitrate);
-        if let Some((best_score, existing)) = best_by_id.iter_mut().find(|(_, t)| t.id == id) {
+        if let Some((best_score, best_tier, existing)) =
+            best_by_id.iter_mut().find(|(_, _, t)| t.id == id)
+        {
+            if tier > *best_tier {
+                *best_tier = tier;
+            }
             if score > *best_score {
                 *best_score = score;
                 existing.url = url.to_owned();
@@ -5817,6 +5873,7 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
         } else {
             best_by_id.push((
                 score,
+                tier,
                 AudioTrack {
                     id,
                     label,
@@ -5827,9 +5884,8 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
             ));
         }
     }
-    let mut tracks: Vec<AudioTrack> = best_by_id.into_iter().map(|(_, t)| t).collect();
-    tracks.sort_by(|a, b| b.is_default.cmp(&a.is_default).then_with(|| a.label.cmp(&b.label)));
-    tracks
+    best_by_id.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.label.cmp(&b.2.label)));
+    best_by_id.into_iter().map(|(_, _, t)| t).collect()
 }
 
 fn parse_captions(player: &Value) -> Vec<CaptionTrack> {
@@ -6402,20 +6458,17 @@ async fn player_tv(
     session: Option<&Session>,
     visitor_data: &str,
     sts: u32,
+    tv_bearer: Option<&str>,
 ) -> anyhow::Result<Value> {
     let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
     let mut client = json!({
         "clientName": "TVHTML5",
         "clientVersion": TV_CLIENT_VERSION,
-        "deviceMake": "Samsung",
-        "deviceModel": "UKS9800",
-        "osName": "Tizen",
-        "osVersion": "2.4.0",
         "userAgent": TV_UA,
         "hl": "en",
         "gl": gl,
     });
-    if !visitor_data.is_empty() {
+    if tv_bearer.is_none() && !visitor_data.is_empty() {
         client["visitorData"] = json!(visitor_data);
     }
     let body = json!({
@@ -6435,17 +6488,29 @@ async fn player_tv(
         .header("X-YouTube-Client-Name", "7")
         .header("X-YouTube-Client-Version", TV_CLIENT_VERSION)
         .header("Origin", ORIGIN)
-        .header("X-Origin", ORIGIN)
-        .header("Referer", format!("{ORIGIN}/tv"))
         .timeout(Duration::from_secs(10))
         .json(&body);
-    if !visitor_data.is_empty() {
-        req = req.header("X-Goog-Visitor-Id", visitor_data);
-    }
-    if let Some(s) = session {
-        req = s.sign(req, ORIGIN);
+    if let Some(tok) = tv_bearer.filter(|t| !t.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {tok}"));
     } else {
-        req = req.header("Cookie", CONSENT_COOKIE);
+        req = req
+            .header("X-Origin", ORIGIN)
+            .header("Referer", format!("{ORIGIN}/tv"));
+        if !visitor_data.is_empty() {
+            req = req.header("X-Goog-Visitor-Id", visitor_data);
+        }
+        if let Some(s) = session {
+            req = s.sign(req, ORIGIN);
+            if let Some(page_id) = cfg
+                .delegated_session_id
+                .as_deref()
+                .filter(|p| !p.is_empty())
+            {
+                req = req.header("X-Goog-PageId", page_id);
+            }
+        } else {
+            req = req.header("Cookie", CONSENT_COOKIE);
+        }
     }
     let resp: Value = req.send().await?.error_for_status()?.json().await?;
     check_playability(&resp)?;
@@ -6508,6 +6573,13 @@ async fn player_web_with_ua(
     }
     if let Some(s) = session {
         req = s.sign(req, ORIGIN);
+        if let Some(page_id) = cfg
+            .delegated_session_id
+            .as_deref()
+            .filter(|p| !p.is_empty())
+        {
+            req = req.header("X-Goog-PageId", page_id);
+        }
     } else {
         req = req.header("Cookie", CONSENT_COOKIE);
     }
@@ -8491,6 +8563,29 @@ mod tests {
         let tracks = parse_audio_tracks(&adaptive);
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0].label, "English original");
+
+        // Original Indonesian track must beat an English AI-dubbed track even when YouTube
+        // flags the English dub with `audioIsDefault: true` due to `hl=en`.
+        let dubbed_adaptive = vec![
+            json!({
+                "itag": 251,
+                "mimeType": "audio/webm",
+                "bitrate": 135000,
+                "url": "https://example.com/en_dub",
+                "audioTrack": { "id": "en.3", "displayName": "English (US)", "audioIsDefault": true }
+            }),
+            json!({
+                "itag": 251,
+                "mimeType": "audio/webm",
+                "bitrate": 128000,
+                "url": "https://example.com/id_orig",
+                "audioTrack": { "id": "id.4", "displayName": "Indonesian original", "audioIsDefault": false }
+            }),
+        ];
+        let dubbed_tracks = parse_audio_tracks(&dubbed_adaptive);
+        assert_eq!(dubbed_tracks.len(), 2);
+        assert_eq!(dubbed_tracks[0].label, "Indonesian original");
+        assert_eq!(dubbed_tracks[1].label, "English (US)");
         assert!(tracks[0].is_default);
         assert_eq!(tracks[1].label, "Indonesian");
 
@@ -10291,5 +10386,26 @@ mod tests {
         assert!(!item.reminder_set);
         assert_eq!(item.reminder_add_params.as_deref(), Some("ADD_REM_PARAM"));
         assert_eq!(item.reminder_remove_params.as_deref(), Some("REM_REM_PARAM"));
+    }
+
+    #[test]
+    fn normalizes_datasync_id_and_picks_auth_po_binding_id() {
+        assert_eq!(
+            normalize_datasync_id("1048392019||").as_deref(),
+            Some("1048392019")
+        );
+        assert_eq!(normalize_datasync_id("||"), None);
+        let cfg = WebConfig {
+            visitor_data: Some("VD_FALLBACK".into()),
+            datasync_id: Some("1048392019".into()),
+            delegated_session_id: None,
+            ..Default::default()
+        };
+        assert_eq!(cfg.auth_po_binding_id(), Some("1048392019"));
+        let brand = WebConfig {
+            delegated_session_id: Some("BRAND_PAGE_ID".into()),
+            ..cfg
+        };
+        assert_eq!(brand.auth_po_binding_id(), Some("BRAND_PAGE_ID"));
     }
 }

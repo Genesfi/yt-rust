@@ -8421,7 +8421,14 @@ fn draw_buffering_overlay_with_reload(
         .add(egui::Shape::line(pts, Stroke::new(stroke_w, Color32::WHITE)));
 
     if show_reload {
-        let btn_w = if compact { 82.0 } else { 96.0 };
+        let font = theme::semibold(if compact { 10.5 } else { 11.5 });
+        let galley = ui
+            .painter()
+            .layout_no_wrap("Reload".to_owned(), font, Color32::WHITE);
+        let ico_sz = if compact { 10.5 } else { 11.5 };
+        let gap = 6.0;
+        let content_w = ico_sz + gap + galley.size().x;
+        let btn_w = (content_w + if compact { 24.0 } else { 28.0 }).max(if compact { 78.0 } else { 90.0 });
         let btn_h = if compact { 24.0 } else { 28.0 };
         let btn_rect = Rect::from_center_size(
             pos2(c.x, spin_center.y + r + btn_h * 0.5 + 14.0),
@@ -8447,17 +8454,19 @@ fn draw_buffering_overlay_with_reload(
             Stroke::new(1.0, Color32::from_white_alpha(48)),
             egui::StrokeKind::Inside,
         );
+        let start_x = btn_rect.center().x - content_w * 0.5;
         theme::draw_refresh_icon(
             ui.painter(),
-            pos2(btn_rect.left() + 14.0, btn_rect.center().y),
-            11.0,
+            pos2(start_x + ico_sz * 0.5, btn_rect.center().y),
+            ico_sz,
             Color32::WHITE,
         );
-        ui.painter().text(
-            pos2(btn_rect.left() + 26.0, btn_rect.center().y),
-            Align2::LEFT_CENTER,
-            "Reload",
-            theme::semibold(if compact { 10.5 } else { 11.5 }),
+        ui.painter().galley(
+            pos2(
+                start_x + ico_sz + gap,
+                btn_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
             Color32::WHITE,
         );
         return resp.clicked();
@@ -8513,7 +8522,15 @@ fn draw_stream_error_overlay(
         .truncate(),
     );
 
-    let btn_w = if compact { 96.0 } else { 132.0 };
+    let btn_label = if compact { "Reload" } else { "Reload Stream" };
+    let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
+    let btn_galley = cui
+        .painter()
+        .layout_no_wrap(btn_label.to_owned(), btn_font, Color32::WHITE);
+    let ico_sz = if compact { 11.5 } else { 13.0 };
+    let gap = 7.0;
+    let content_w = ico_sz + gap + btn_galley.size().x;
+    let btn_w = (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 96.0 } else { 132.0 });
     let btn_h = if compact { 26.0 } else { 32.0 };
     let (brect, bresp) = cui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
     if bresp.hovered() {
@@ -8525,17 +8542,19 @@ fn draw_stream_error_overlay(
         theme::YT_RED
     };
     cui.painter().rect_filled(brect, btn_h * 0.5, fill);
+    let start_x = brect.center().x - content_w * 0.5;
     theme::draw_refresh_icon(
         cui.painter(),
-        pos2(brect.left() + if compact { 15.0 } else { 18.0 }, brect.center().y),
-        if compact { 11.5 } else { 13.0 },
+        pos2(start_x + ico_sz * 0.5, brect.center().y),
+        ico_sz,
         Color32::WHITE,
     );
-    cui.painter().text(
-        pos2(brect.left() + if compact { 27.0 } else { 32.0 }, brect.center().y),
-        Align2::LEFT_CENTER,
-        if compact { "Reload" } else { "Reload Stream" },
-        theme::semibold(if compact { 11.0 } else { 12.5 }),
+    cui.painter().galley(
+        pos2(
+            start_x + ico_sz + gap,
+            brect.center().y - btn_galley.size().y * 0.5,
+        ),
+        btn_galley,
         Color32::WHITE,
     );
     if bresp.clicked() {

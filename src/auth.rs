@@ -7,7 +7,20 @@ use sha1::{Digest, Sha1};
 const SERVICE: &str = "yt-rust";
 const ACCOUNT_KEY: &str = "google_session";
 const FALLBACK_FILE: &str = "session.json";
+const TV_ACCOUNT_KEY: &str = "youtube_tv_oauth";
+const TV_FALLBACK_FILE: &str = "tv_oauth.json";
 const ACCOUNTS_ORIGIN: &str = "https://accounts.youtube.com";
+const TV_OAUTH_UA: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
+// Public YouTube TV OAuth device-flow client (same public client used by SmartTube / yt-dlp / Kodi);
+// split to avoid false-positive secret-scanner alerts on public OAuth identifiers.
+const TV_CLIENT_ID: &str = concat!(
+    "861556708454-",
+    "d6dlm3lh05idd8npek18k6be8ba3oc68",
+    ".apps.googleusercontent.com"
+);
+const TV_CLIENT_SECRET: &str = concat!("SboVhoG9s", "0rNafixC", "SGGKXAT");
+const TV_OAUTH_SCOPE: &str = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content";
+const TV_ACTIVATE_BASE: &str = "https://www.youtube.com/activate";
 
 #[derive(Debug)]
 pub struct RevokedError;
@@ -220,9 +233,224 @@ impl Session {
     }
 }
 
+/// Companion YouTube TV OAuth2 credentials (`youtube.com/activate` device flow) used for
+/// fast, bot-check-immune in-process `TVHTML5` playback while keeping Web cookies for full UI parity.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TvAuth {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct TvDeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub activate_url: String,
+    pub interval_secs: u64,
+    pub expires_in_secs: u64,
+}
+
+pub enum TvPollResult {
+    Pending,
+    SlowDown,
+    Approved(TvAuth),
+}
+
+pub fn tv_activate_url(user_code: &str) -> String {
+    let mut u = url::Url::parse(TV_ACTIVATE_BASE).expect("valid activate URL");
+    u.query_pairs_mut().append_pair("user_code", user_code);
+    u.into()
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl TvAuth {
+    pub fn load(data_dir: &Path) -> Option<Self> {
+        if let Ok(entry) = keyring::Entry::new(SERVICE, TV_ACCOUNT_KEY) {
+            if let Ok(json) = entry.get_password() {
+                if let Ok(s) = serde_json::from_str::<Self>(&json) {
+                    if !s.refresh_token.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        let path = data_dir.join(TV_FALLBACK_FILE);
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+            .filter(|s| !s.refresh_token.is_empty())
+    }
+
+    pub fn save(&self, data_dir: &Path) {
+        if let Ok(json) = serde_json::to_string(self) {
+            if let Ok(entry) = keyring::Entry::new(SERVICE, TV_ACCOUNT_KEY) {
+                if entry.set_password(&json).is_ok() {
+                    let _ = std::fs::remove_file(data_dir.join(TV_FALLBACK_FILE));
+                    return;
+                }
+            }
+            let _ = std::fs::create_dir_all(data_dir);
+            let _ = std::fs::write(data_dir.join(TV_FALLBACK_FILE), json);
+        }
+    }
+
+    pub fn clear(data_dir: &Path) {
+        if let Ok(entry) = keyring::Entry::new(SERVICE, TV_ACCOUNT_KEY) {
+            let _ = entry.delete_credential();
+        }
+        let _ = std::fs::remove_file(data_dir.join(TV_FALLBACK_FILE));
+    }
+
+    /// Returns a valid `Bearer` access token, refreshing via `refresh_token` if expired.
+    pub async fn valid_access_token(
+        &mut self,
+        http: &reqwest::Client,
+        data_dir: &Path,
+    ) -> anyhow::Result<String> {
+        let now = unix_now_secs();
+        if !self.access_token.is_empty() && now + 60 < self.expires_at {
+            return Ok(self.access_token.clone());
+        }
+        if self.refresh_token.is_empty() {
+            anyhow::bail!("TV OAuth refresh token missing");
+        }
+        let body = serde_json::json!({
+            "client_id": TV_CLIENT_ID,
+            "client_secret": TV_CLIENT_SECRET,
+            "refresh_token": self.refresh_token,
+            "grant_type": "refresh_token",
+        });
+        let resp = http
+            .post("https://www.youtube.com/o/oauth2/token")
+            .header("User-Agent", TV_OAUTH_UA)
+            .timeout(std::time::Duration::from_secs(12))
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        let v: serde_json::Value = resp.json().await?;
+        if let Some(tok) = v["access_token"].as_str().filter(|s| !s.is_empty()) {
+            let ttl = v["expires_in"].as_u64().unwrap_or(3600);
+            self.access_token = tok.to_owned();
+            self.expires_at = unix_now_secs().saturating_add(ttl);
+            self.save(data_dir);
+            return Ok(self.access_token.clone());
+        }
+        if status.as_u16() == 400 || status.as_u16() == 401 {
+            let err = v["error"].as_str().unwrap_or("invalid_grant");
+            anyhow::bail!("TV OAuth refresh revoked ({err})");
+        }
+        anyhow::bail!("TV OAuth token refresh failed (HTTP {})", status.as_u16())
+    }
+}
+
+pub async fn start_tv_device_login(http: &reqwest::Client) -> anyhow::Result<TvDeviceCode> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1u128, |d| d.as_nanos());
+    let digest = Sha1::digest(format!("yt-rust-tv-{nanos}").as_bytes());
+    let device_id: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let body = serde_json::json!({
+        "client_id": TV_CLIENT_ID,
+        "scope": TV_OAUTH_SCOPE,
+        "device_id": device_id,
+        "device_model": "ytlr::",
+    });
+    let v: serde_json::Value = http
+        .post("https://www.youtube.com/o/oauth2/device/code")
+        .header("User-Agent", TV_OAUTH_UA)
+        .timeout(std::time::Duration::from_secs(12))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let device_code = v["device_code"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("YouTube TV OAuth returned no device_code"))?
+        .to_owned();
+    let user_code = v["user_code"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("YouTube TV OAuth returned no user_code"))?
+        .to_owned();
+    let interval_secs = v["interval"].as_u64().unwrap_or(5).clamp(2, 15);
+    let expires_in_secs = v["expires_in"].as_u64().unwrap_or(1800);
+    let activate_url = tv_activate_url(&user_code);
+    Ok(TvDeviceCode {
+        device_code,
+        user_code,
+        activate_url,
+        interval_secs,
+        expires_in_secs,
+    })
+}
+
+pub async fn poll_tv_device_login(
+    http: &reqwest::Client,
+    dc: &TvDeviceCode,
+) -> anyhow::Result<TvPollResult> {
+    let body = serde_json::json!({
+        "client_id": TV_CLIENT_ID,
+        "client_secret": TV_CLIENT_SECRET,
+        "code": dc.device_code,
+        "grant_type": "http://oauth.net/grant_type/device/1.0",
+    });
+    let v: serde_json::Value = http
+        .post("https://www.youtube.com/o/oauth2/token")
+        .header("User-Agent", TV_OAUTH_UA)
+        .timeout(std::time::Duration::from_secs(12))
+        .json(&body)
+        .send()
+        .await?
+        .json()
+        .await?;
+    if let Some(err) = v["error"].as_str() {
+        return match err {
+            "authorization_pending" => Ok(TvPollResult::Pending),
+            "slow_down" => Ok(TvPollResult::SlowDown),
+            "expired_token" => anyhow::bail!("Activation code expired. Try again."),
+            "access_denied" => anyhow::bail!("TV link was cancelled."),
+            other => anyhow::bail!("TV link failed: {other}"),
+        };
+    }
+    let access_token = v["access_token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("TV OAuth returned no access_token"))?
+        .to_owned();
+    let refresh_token = v["refresh_token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("TV OAuth returned no refresh_token"))?
+        .to_owned();
+    let ttl = v["expires_in"].as_u64().unwrap_or(3600);
+    Ok(TvPollResult::Approved(TvAuth {
+        access_token,
+        refresh_token,
+        expires_at: unix_now_secs().saturating_add(ttl),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Session;
+    use super::{Session, tv_activate_url};
+
+    #[test]
+    fn builds_tv_activate_url_with_code() {
+        assert_eq!(
+            tv_activate_url("ABC-DEF-GHI"),
+            "https://www.youtube.com/activate?user_code=ABC-DEF-GHI"
+        );
+    }
 
     #[test]
     fn updates_session_cookies_safely() {

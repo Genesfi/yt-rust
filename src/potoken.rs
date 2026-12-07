@@ -313,7 +313,9 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
     let mut init_stage: &'static str = "waiting page load";
     let mut minter_ready = false;
     let mut minter_expires_at: Option<Instant> = None;
-    let mut player_pot_cache: HashMap<String, String> = HashMap::new();
+    // GVS (stream) PO token is bound to the session identifier (datasync_id when signed in,
+    // visitor_data when signed out) and can be reused across videos until the minter expires.
+    let mut stream_pot_cache: HashMap<String, String> = HashMap::new();
     let mut pending: Option<PendingReq> = None;
     let mut mint_started_at: Option<Instant> = None;
     let mut last_activity = Instant::now();
@@ -336,11 +338,11 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
     };
 
     let start_mint_js =
-        |webview: &wry::WebView, req: &PendingReq, cached_player: Option<&String>| {
-            let need_player = cached_player.is_none();
-            let visitor_u8 = string_to_u8(&req.visitor_data);
+        |webview: &wry::WebView, req: &PendingReq, cached_stream: Option<&String>| {
+            let need_stream = cached_stream.is_none();
+            let session_u8 = string_to_u8(&req.visitor_data);
             let video_u8 = string_to_u8(&req.video_id);
-            let script = format!("window.ytmBgMint({need_player}, {visitor_u8}, {video_u8});");
+            let script = format!("window.ytmBgMint({need_stream}, {session_u8}, {video_u8});");
             if let Err(e) = webview.evaluate_script(&script) {
                 return Err(format!("evaluate_script failed: {e}"));
             }
@@ -379,14 +381,14 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
                 if expired {
                     minter_ready = false;
                     minter_expires_at = None;
-                    player_pot_cache.clear();
+                    stream_pot_cache.clear();
                 }
                 let p = PendingReq {
                     visitor_data: req.visitor_data,
                     video_id: req.video_id,
                 };
                 if minter_ready {
-                    let cached = player_pot_cache.get(&p.visitor_data);
+                    let cached = stream_pot_cache.get(&p.visitor_data);
                     mint_started_at = Some(Instant::now());
                     if let Err(e) = start_mint_js(&webview, &p, cached) {
                         mint_started_at = None;
@@ -494,7 +496,7 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
                         init_started_at = None;
                         minter_ready = true;
                         if let Some(ref p) = pending {
-                            let cached = player_pot_cache.get(&p.visitor_data);
+                            let cached = stream_pot_cache.get(&p.visitor_data);
                             mint_started_at = Some(Instant::now());
                             if let Err(e) = start_mint_js(&webview, p, cached) {
                                 mint_started_at = None;
@@ -511,10 +513,10 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
                     Some("minted") => {
                         mint_started_at = None;
                         let Some(p) = pending.take() else { return };
-                        let player_pot = match v["player_u8"].as_str().filter(|s| !s.is_empty()) {
+                        let stream_pot = match v["stream_u8"].as_str().filter(|s| !s.is_empty()) {
                             Some(u8s) => match u8_to_base64url(u8s) {
                                 Ok(tok) => {
-                                    player_pot_cache.insert(p.visitor_data.clone(), tok.clone());
+                                    stream_pot_cache.insert(p.visitor_data.clone(), tok.clone());
                                     tok
                                 }
                                 Err(e) => {
@@ -527,30 +529,30 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
                                     return;
                                 }
                             },
-                            None => match player_pot_cache.get(&p.visitor_data) {
+                            None => match stream_pot_cache.get(&p.visitor_data) {
                                 Some(tok) => tok.clone(),
                                 None => {
                                     send_resp(RpcResponse {
                                         ok: false,
                                         player_pot: String::new(),
                                         stream_pot: String::new(),
-                                        error: "missing player poToken".into(),
+                                        error: "missing stream poToken".into(),
                                     });
                                     return;
                                 }
                             },
                         };
-                        let Some(stream_u8) = v["stream_u8"].as_str().filter(|s| !s.is_empty()) else {
+                        let Some(player_u8) = v["player_u8"].as_str().filter(|s| !s.is_empty()) else {
                             send_resp(RpcResponse {
                                 ok: false,
                                 player_pot: String::new(),
                                 stream_pot: String::new(),
-                                error: "missing stream poToken".into(),
+                                error: "missing player poToken".into(),
                             });
                             return;
                         };
-                        match u8_to_base64url(stream_u8) {
-                            Ok(stream_pot) => {
+                        match u8_to_base64url(player_u8) {
+                            Ok(player_pot) => {
                                 send_resp(RpcResponse {
                                     ok: true,
                                     player_pot,
@@ -878,10 +880,10 @@ const BOTGUARD_BRIDGE: &str = r#"
     return out.join(',');
   }
 
-  window.ytmBgMint = async function(needPlayer, visitorU8, videoU8) {
+  window.ytmBgMint = async function(needStream, sessionU8, videoU8) {
     try {
-      var playerU8 = needPlayer ? await mintOne(visitorU8) : '';
-      var streamU8 = await mintOne(videoU8);
+      var streamU8 = needStream ? await mintOne(sessionU8) : '';
+      var playerU8 = await mintOne(videoU8);
       send({ type: 'minted', player_u8: playerU8, stream_u8: streamU8 });
     } catch (e) {
       send({ type: 'error', error: String(e) });

@@ -12,18 +12,34 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{RecvTimeoutError, Sender};
 use rquickjs::{Context, Runtime, qjs};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use url::Url;
 
 const LIB: &str = include_str!("../assets/ejs/yt.solver.lib.min.js");
 const CORE: &str = include_str!("../assets/ejs/yt.solver.core.min.js");
+const BUNDLED_EJS_VERSION: &str = "0.9.0";
+const EJS_REPO: &str = "yt-dlp/ejs";
 const IDLE: Duration = Duration::from_secs(60);
 const PLAYER_TTL: Duration = Duration::from_secs(3600);
 const JS_LIMIT: Duration = Duration::from_secs(45);
 
+fn solver_tag_for(lib: &str, core: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(lib.as_bytes());
+    h.update(b"\0");
+    h.update(core.as_bytes());
+    let digest = h.finalize();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct Player {
     pub id: String,
+    pub cache_key: String,
     pub sts: u32,
 }
 
@@ -32,6 +48,8 @@ type Reply<T> = oneshot::Sender<anyhow::Result<T>>;
 enum Job {
     Preprocess {
         base: String,
+        lib: String,
+        core: String,
         reply: Reply<String>,
     },
     SolveBatch {
@@ -47,6 +65,7 @@ pub struct Solver {
     worker: Mutex<Option<Sender<Job>>>,
     player: tokio::sync::Mutex<Option<(Player, Instant)>>,
     failed: Mutex<Option<Instant>>,
+    auto_updated: std::sync::atomic::AtomicBool,
 }
 
 impl Solver {
@@ -56,7 +75,111 @@ impl Solver {
             worker: Mutex::new(None),
             player: tokio::sync::Mutex::new(None),
             failed: Mutex::new(None),
+            auto_updated: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn load_solver_scripts(&self) -> (String, String) {
+        let solver_dir = self.dir.join("solver");
+        if let (Ok(lib), Ok(core)) = (
+            std::fs::read_to_string(solver_dir.join("yt.solver.lib.min.js")),
+            std::fs::read_to_string(solver_dir.join("yt.solver.core.min.js")),
+        ) {
+            if !lib.is_empty() && !core.is_empty() {
+                return (lib, core);
+            }
+        }
+        (LIB.to_owned(), CORE.to_owned())
+    }
+
+    /// Returns a human-readable label for the active EJS solver version (for Settings).
+    pub fn active_version_label(data_dir: &Path) -> String {
+        let vpath = data_dir.join("ejs").join("solver").join("version.txt");
+        if let Ok(v) = std::fs::read_to_string(vpath) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return format!("v{v} (updated)");
+            }
+        }
+        format!("v{BUNDLED_EJS_VERSION} (bundled)")
+    }
+
+    /// Downloads the latest `yt-dlp/ejs` solver bundle, validates it inside QuickJS,
+    /// stores it under `{data_dir}/ejs/solver/`, and invalidates cached player scripts.
+    pub async fn update_solver(&self, http: &reqwest::Client) -> anyhow::Result<String> {
+        let release: Value = http
+            .get(format!("https://api.github.com/repos/{EJS_REPO}/releases/latest"))
+            .header("User-Agent", "yt-rust")
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let tag = release["tag_name"]
+            .as_str()
+            .unwrap_or("latest")
+            .trim_start_matches('v')
+            .to_owned();
+        let assets = release["assets"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("yt-dlp/ejs release has no assets"))?;
+
+        let mut fetched = HashMap::new();
+        for name in ["yt.solver.lib.min.js", "yt.solver.core.min.js"] {
+            let asset = assets
+                .iter()
+                .find(|a| a["name"].as_str() == Some(name))
+                .ok_or_else(|| anyhow::anyhow!("Missing {name} in {EJS_REPO} release {tag}"))?;
+            let url = asset["browser_download_url"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Missing download URL for {name}"))?;
+            let expected_sha = asset["digest"]
+                .as_str()
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .map(str::to_ascii_lowercase);
+            let bytes = http
+                .get(url)
+                .header("User-Agent", "yt-rust")
+                .timeout(Duration::from_secs(30))
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?;
+            if let Some(want) = expected_sha {
+                let got = format!("{:x}", Sha256::digest(&bytes));
+                anyhow::ensure!(got == want, "{name} SHA-256 mismatch: {got} != {want}");
+            }
+            let text = String::from_utf8(bytes.to_vec())
+                .map_err(|_| anyhow::anyhow!("{name} is not valid UTF-8"))?;
+            fetched.insert(name, text);
+        }
+
+        let lib = fetched.remove("yt.solver.lib.min.js").unwrap();
+        let core = fetched.remove("yt.solver.core.min.js").unwrap();
+        let lib_chk = lib.clone();
+        let core_chk = core.clone();
+        tokio::task::spawn_blocking(move || validate_solver_bundle(&lib_chk, &core_chk))
+            .await??;
+
+        let solver_dir = self.dir.join("solver");
+        std::fs::create_dir_all(&solver_dir)?;
+        let lib_tmp = solver_dir.join("yt.solver.lib.min.js.part");
+        let core_tmp = solver_dir.join("yt.solver.core.min.js.part");
+        std::fs::write(&lib_tmp, &lib)?;
+        std::fs::write(&core_tmp, &core)?;
+        std::fs::rename(&lib_tmp, solver_dir.join("yt.solver.lib.min.js"))?;
+        std::fs::rename(&core_tmp, solver_dir.join("yt.solver.core.min.js"))?;
+        let _ = std::fs::write(solver_dir.join("version.txt"), &tag);
+
+        *self.player.lock().await = None;
+        *self.failed.lock().unwrap() = None;
+        log::info!(
+            "jsc: updated EJS solver to v{tag} (tag={})",
+            solver_tag_for(&lib, &core)
+        );
+        Ok(tag)
     }
 
     pub async fn player(&self, http: &reqwest::Client) -> anyhow::Result<Player> {
@@ -75,7 +198,10 @@ impl Solver {
         let res = self.prepare(http).await;
         match &res {
             Ok(p) => *cached = Some((p.clone(), Instant::now())),
-            Err(_) => *self.failed.lock().unwrap() = Some(Instant::now()),
+            Err(e) => {
+                log::warn!("jsc: player solver preparation failed: {e:#}");
+                *self.failed.lock().unwrap() = Some(Instant::now());
+            }
         }
         res
     }
@@ -91,43 +217,102 @@ impl Solver {
             .await?;
         let id = player_id(&iframe)
             .ok_or_else(|| anyhow::anyhow!("no player version in iframe_api"))?;
-        let script = self.dir.join(format!("{id}.js"));
-        let sts = match std::fs::read_to_string(self.dir.join(format!("{id}.sts")))
+        let (mut lib, mut core) = self.load_solver_scripts();
+        let mut tag = solver_tag_for(&lib, &core);
+        let mut cache_key = format!("{id}_tcl_{tag}");
+        let mut script = self.dir.join(format!("{cache_key}.js"));
+        let sts = match std::fs::read_to_string(self.dir.join(format!("{cache_key}.sts")))
             .ok()
             .and_then(|s| s.trim().parse().ok())
         {
             Some(sts) if script.exists() => sts,
             _ => {
                 let t = Instant::now();
-                let url = format!(
+                // YouTube's TVHTML5 and WEB_SAFARI clients require the 8-digit STS `tcl` player
+                // variant (`FORCE_STS_V8` in yt-dlp) to avoid HTTP 403 on solved stream URLs.
+                let tcl_url = format!(
+                    "https://www.youtube.com/s/player/{id}/player_es6_tcl.vflset/en_US/base.js"
+                );
+                let ias_url = format!(
                     "https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js"
                 );
-                let base = http
-                    .get(url)
+                let base = match http
+                    .get(&tcl_url)
                     .timeout(Duration::from_secs(15))
                     .send()
-                    .await?
-                    .error_for_status()?
-                    .text()
-                    .await?;
+                    .await
+                    .and_then(|r| r.error_for_status())
+                {
+                    Ok(resp) => resp.text().await?,
+                    Err(e) => {
+                        log::warn!("jsc: tcl player fetch failed ({e}); falling back to player_ias");
+                        http.get(&ias_url)
+                            .timeout(Duration::from_secs(15))
+                            .send()
+                            .await?
+                            .error_for_status()?
+                            .text()
+                            .await?
+                    }
+                };
                 let sts = signature_timestamp(&base)
                     .ok_or_else(|| anyhow::anyhow!("no signatureTimestamp in player {id}"))?;
                 let (reply, rx) = oneshot::channel();
-                self.send(Job::Preprocess { base, reply })?;
-                let pre = rx.await??;
+                self.send(Job::Preprocess {
+                    base: base.clone(),
+                    lib,
+                    core,
+                    reply,
+                })?;
+                let pre = match rx.await? {
+                    Ok(pre) => pre,
+                    Err(first_err)
+                        if !self
+                            .auto_updated
+                            .swap(true, std::sync::atomic::Ordering::Relaxed) =>
+                    {
+                        log::warn!(
+                            "jsc: preprocess failed ({first_err:#}); checking for newer yt-dlp/ejs solver"
+                        );
+                        if self.update_solver(http).await.is_ok() {
+                            let (new_lib, new_core) = self.load_solver_scripts();
+                            tag = solver_tag_for(&new_lib, &new_core);
+                            cache_key = format!("{id}_tcl_{tag}");
+                            script = self.dir.join(format!("{cache_key}.js"));
+                            lib = new_lib;
+                            core = new_core;
+                            let (reply2, rx2) = oneshot::channel();
+                            self.send(Job::Preprocess {
+                                base,
+                                lib,
+                                core,
+                                reply: reply2,
+                            })?;
+                            rx2.await??
+                        } else {
+                            return Err(first_err);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                };
                 if let Ok(old) = std::fs::read_dir(&self.dir) {
                     for f in old.flatten() {
-                        let _ = std::fs::remove_file(f.path());
+                        if f.path().is_file() {
+                            let _ = std::fs::remove_file(f.path());
+                        }
                     }
                 }
                 std::fs::create_dir_all(&self.dir)?;
                 std::fs::write(&script, pre)?;
-                std::fs::write(self.dir.join(format!("{id}.sts")), sts.to_string())?;
-                log::info!("jsc: preprocessed YouTube player {id} in {:?}", t.elapsed());
+                std::fs::write(self.dir.join(format!("{cache_key}.sts")), sts.to_string())?;
+                log::info!(
+                    "jsc: preprocessed YouTube player {id} (sts={sts}, tag={tag}) in {:?}",
+                    t.elapsed()
+                );
                 sts
             }
         };
-        Ok(Player { id, sts })
+        Ok(Player { id, cache_key, sts })
     }
 
     pub async fn warm(&self, http: &reqwest::Client) -> anyhow::Result<()> {
@@ -142,7 +327,7 @@ impl Solver {
         ns: Vec<String>,
         sigs: Vec<String>,
     ) -> anyhow::Result<(HashMap<String, String>, HashMap<String, String>)> {
-        let path = self.dir.join(format!("{}.js", player.id));
+        let path = self.dir.join(format!("{}.js", player.cache_key));
         let (reply, rx) = oneshot::channel();
         self.send(Job::SolveBatch {
             path: path.clone(),
@@ -251,15 +436,54 @@ impl Solver {
             }
         }
 
-        if entries.is_empty() {
+        // Also extract `/n/<challenge>/` from `hlsManifestUrl` (WEB_SAFARI / live HLS manifests
+        // embed the n-challenge in the URL path; unsolved `/n/` returns HTTP 403 on variants).
+        let hls_raw = streaming_data["hlsManifestUrl"].as_str().map(str::to_owned);
+        let hls_n = hls_raw.as_deref().and_then(extract_manifest_n);
+        if let Some(ref nv) = hls_n {
+            if seen_n.insert(nv.clone()) {
+                uniq_n.push(nv.clone());
+            }
+        }
+
+        if entries.is_empty() && hls_raw.is_none() {
             return Ok(());
         }
 
         let (n_map, sig_map) = if uniq_n.is_empty() && uniq_sig.is_empty() {
             (HashMap::new(), HashMap::new())
         } else {
-            self.solve_batch(player, uniq_n, uniq_sig).await?
+            let n_req = uniq_n.len();
+            let sig_req = uniq_sig.len();
+            let (nm, sm) = self.solve_batch(player, uniq_n, uniq_sig).await?;
+            if nm.len() < n_req || sm.len() < sig_req {
+                log::warn!(
+                    "jsc: partial solve for player {}: n={}/{}, sig={}/{}",
+                    player.id,
+                    nm.len(),
+                    n_req,
+                    sm.len(),
+                    sig_req
+                );
+            }
+            (nm, sm)
         };
+
+        if let Some(mut hls_url) = hls_raw {
+            if let Some(ref nv) = hls_n {
+                if let Some(solved_n) = n_map.get(nv) {
+                    if let Some(updated) = replace_manifest_n(&hls_url, nv, solved_n) {
+                        hls_url = updated;
+                    }
+                }
+            }
+            if let Some(pot) = pot_stream.filter(|p| !p.is_empty()) {
+                if let Some(updated) = apply_pot_to_hls_url(&hls_url, pot) {
+                    hls_url = updated;
+                }
+            }
+            streaming_data["hlsManifestUrl"] = Value::String(hls_url);
+        }
 
         for entry in entries {
             let Ok(mut u) = Url::parse(&entry.raw_url) else {
@@ -317,8 +541,13 @@ impl Solver {
                 let mut loaded: Option<(PathBuf, Runtime, Context)> = None;
                 loop {
                     match rx.recv_timeout(IDLE) {
-                        Ok(Job::Preprocess { base, reply }) => {
-                            let _ = reply.send(preprocess(&base));
+                        Ok(Job::Preprocess {
+                            base,
+                            lib,
+                            core,
+                            reply,
+                        }) => {
+                            let _ = reply.send(preprocess(&base, &lib, &core));
                         }
                         Ok(Job::SolveBatch {
                             path,
@@ -369,7 +598,53 @@ fn watchdog(rt: &Runtime) {
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
 }
 
-fn preprocess(base: &str) -> anyhow::Result<String> {
+fn ejs_bootstrap_prefix(lib: &str, core: &str) -> String {
+    format!(
+        "if (typeof globalThis.structuredClone !== \"function\") {{\n\
+           globalThis.structuredClone = function _sc(v) {{\n\
+             if (v === null || typeof v !== \"object\") return v;\n\
+             if (v instanceof RegExp) return new RegExp(v.source, v.flags);\n\
+             if (v instanceof Date) return new Date(v.getTime());\n\
+             if (Array.isArray(v)) return v.map(_sc);\n\
+             if (v instanceof Map) {{ var m = new Map(); v.forEach(function(val, k) {{ m.set(_sc(k), _sc(val)); }}); return m; }}\n\
+             if (v instanceof Set) {{ var s = new Set(); v.forEach(function(val) {{ s.add(_sc(val)); }}); return s; }}\n\
+             var o = {{}};\n\
+             for (var k in v) {{ if (Object.prototype.hasOwnProperty.call(v, k)) o[k] = _sc(v[k]); }}\n\
+             return o;\n\
+           }};\n\
+         }}\n\
+         {lib}\n\
+         var _ejsLib = (typeof lib === \"object\" && lib && lib.lib) ? lib.lib : lib;\n\
+         Object.assign(globalThis, _ejsLib);\n\
+         globalThis.require = function(name) {{\n\
+           if (_ejsLib && _ejsLib[name]) return _ejsLib[name];\n\
+           throw new Error(\"Dynamic require of \" + name + \" is not supported\");\n\
+         }};\n\
+         {core}\n\
+         var _jscFn = (typeof jsc === \"function\") ? jsc : (jsc && jsc.default);\n"
+    )
+}
+
+fn validate_solver_bundle(lib: &str, core: &str) -> anyhow::Result<()> {
+    let rt = Runtime::new()?;
+    rt.set_max_stack_size(64 << 20);
+    watchdog(&rt);
+    let ctx = Context::full(&rt)?;
+    ctx.with(|ctx| {
+        let src = format!(
+            "{}\n\
+             (typeof _ejsLib.meriyah.parse === \"function\")\n\
+             && (typeof _ejsLib.astring.generate === \"function\")\n\
+             && (typeof _jscFn === \"function\")",
+            ejs_bootstrap_prefix(lib, core)
+        );
+        let ok: bool = ctx.eval(src).map_err(|e| js_err(&ctx, e))?;
+        anyhow::ensure!(ok, "downloaded EJS solver bundle missing meriyah/astring/jsc");
+        Ok(())
+    })
+}
+
+fn preprocess(base: &str, lib: &str, core: &str) -> anyhow::Result<String> {
     let rt = Runtime::new()?;
     rt.set_max_stack_size(64 << 20);
     watchdog(&rt);
@@ -382,7 +657,10 @@ fn preprocess(base: &str) -> anyhow::Result<String> {
             "requests": []
         });
         let src = format!(
-            "{LIB}\nObject.assign(globalThis, lib);\n{CORE}\nJSON.stringify(jsc({input}))"
+            "{}\n\
+             if (typeof _jscFn !== \"function\") throw new Error(\"ejs solver export missing\");\n\
+             JSON.stringify(_jscFn({input}))",
+            ejs_bootstrap_prefix(lib, core)
         );
         let out: String = ctx.eval(src).map_err(|e| js_err(&ctx, e))?;
         let v: Value = serde_json::from_str(&out)?;
@@ -493,6 +771,47 @@ fn solve_batch_ctx(
     })
 }
 
+fn extract_manifest_n(manifest_url: &str) -> Option<String> {
+    let u = Url::parse(manifest_url).ok()?;
+    let path = u.path();
+    let idx = path.find("/n/")?;
+    let rest = &path[idx + 3..];
+    let end = rest.find('/')?;
+    let val = &rest[..end];
+    (!val.is_empty()).then(|| val.to_owned())
+}
+
+fn replace_manifest_n(manifest_url: &str, raw_n: &str, solved_n: &str) -> Option<String> {
+    let mut u = Url::parse(manifest_url).ok()?;
+    let needle = format!("/n/{raw_n}/");
+    let repl = format!("/n/{solved_n}/");
+    let path = u.path().to_owned();
+    if !path.contains(&needle) {
+        return None;
+    }
+    u.set_path(&path.replacen(&needle, &repl, 1));
+    Some(u.into())
+}
+
+fn apply_pot_to_hls_url(hls_raw: &str, pot: &str) -> Option<String> {
+    let mut u = Url::parse(hls_raw).ok()?;
+    let path = u.path().to_owned();
+    // YouTube manifest.googlevideo.com URLs encode parameters as `/key/value/` path segments
+    // before `/file/index.m3u8`; inserting `/pot/<tok>` ensures variant playlists inherit it.
+    if path.contains("/api/manifest/") && !path.contains("/pot/") {
+        if let Some(idx) = path.rfind("/file/") {
+            let new_path = format!("{}/pot/{pot}{}", &path[..idx], &path[idx..]);
+            u.set_path(&new_path);
+            return Some(u.into());
+        }
+    }
+    let mut pairs: Vec<(String, String)> = u.query_pairs().into_owned().collect();
+    pairs.retain(|(k, _)| k != "pot");
+    pairs.push(("pot".to_owned(), pot.to_owned()));
+    u.query_pairs_mut().clear().extend_pairs(pairs);
+    Some(u.into())
+}
+
 pub fn player_id(iframe: &str) -> Option<String> {
     iframe.match_indices("player").find_map(|(i, _)| {
         let rest = iframe[i + 6..].trim_start_matches(['\\', '/']);
@@ -507,7 +826,10 @@ pub fn signature_timestamp(base: &str) -> Option<u32> {
         base.match_indices(key).find_map(|(i, _)| {
             let rest = base[i + key.len()..].trim_start().strip_prefix(':')?.trim_start();
             let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            (digits.len() == 5).then(|| digits.parse().ok()).flatten()
+            (5..=9)
+                .contains(&digits.len())
+                .then(|| digits.parse().ok())
+                .flatten()
         })
     })
 }
@@ -533,6 +855,16 @@ mod tests {
             signature_timestamp("sts:123,sts:20733"),
             Some(20733)
         );
+        assert_eq!(
+            signature_timestamp("x={signatureTimestamp:20788001}"),
+            Some(20788001)
+        );
+        let hls = "https://manifest.googlevideo.com/api/manifest/hls_variant/n/RAW_N_VAL/file/index.m3u8";
+        assert_eq!(extract_manifest_n(hls).as_deref(), Some("RAW_N_VAL"));
+        assert_eq!(
+            replace_manifest_n(hls, "RAW_N_VAL", "SOLVED_N").as_deref(),
+            Some("https://manifest.googlevideo.com/api/manifest/hls_variant/n/SOLVED_N/file/index.m3u8")
+        );
     }
 
     #[test]
@@ -541,9 +873,11 @@ mod tests {
         let solver = Solver::new(Path::new("."));
         let player = Player {
             id: "00000000".to_owned(),
+            cache_key: "00000000_00000000".to_owned(),
             sts: 20732,
         };
         let mut sd = serde_json::json!({
+            "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/id/abc/file/index.m3u8",
             "adaptiveFormats": [
                 { "itag": 137, "url": "https://example.com/videoplayback?itag=137&pot=old" },
                 { "itag": 140, "url": "https://example.com/videoplayback?itag=140" }
@@ -551,9 +885,49 @@ mod tests {
         });
         rt.block_on(solver.solve_streaming_data(&player, &mut sd, Some("new_pot_tok")))
             .unwrap();
+        let hls_url = sd["hlsManifestUrl"].as_str().unwrap();
         let v_url = sd["adaptiveFormats"][0]["url"].as_str().unwrap();
         let a_url = sd["adaptiveFormats"][1]["url"].as_str().unwrap();
+        assert!(hls_url.contains("/pot/new_pot_tok/file/index.m3u8"));
         assert!(v_url.contains("pot=new_pot_tok") && !v_url.contains("pot=old"));
         assert!(a_url.contains("pot=new_pot_tok"));
+    }
+
+    #[test]
+    fn loads_bundled_ejs_v09_solver_in_quickjs() {
+        let tag = solver_tag_for(LIB, CORE);
+        assert_eq!(tag.len(), 8);
+        assert!(tag.bytes().all(|b| b.is_ascii_hexdigit()));
+        validate_solver_bundle(LIB, CORE).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn live_preprocess_smoke_test() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let http = reqwest::Client::new();
+            let tmp = std::env::temp_dir().join("yt-rust-ejs-smoke");
+            let _ = std::fs::remove_dir_all(&tmp);
+            let solver = Solver::new(&tmp);
+            let t0 = Instant::now();
+            let player = solver.prepare(&http).await.expect("prepare failed");
+            eprintln!(
+                "Prepared player id={} sts={} in {:?}",
+                player.id,
+                player.sts,
+                t0.elapsed()
+            );
+            let (ns, sigs) = solver
+                .solve_batch(
+                    &player,
+                    vec!["abcdefgh12345678".to_owned()],
+                    vec![],
+                )
+                .await
+                .expect("solve_batch failed");
+            eprintln!("Solved n={ns:?} sigs={sigs:?}");
+            let _ = std::fs::remove_dir_all(&tmp);
+        });
     }
 }

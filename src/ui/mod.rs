@@ -556,6 +556,8 @@ pub struct YtApp {
     pub(super) mpv_error: Option<String>,
     pub(super) get_proc_address: Option<GlProcAddrFn>,
     pub(super) downloading_mpv: bool,
+    pub(super) updating_stream_tools: bool,
+    pub(super) stream_tools_status: Option<String>,
 
     pub(super) page: Page,
     pub(super) prev_page: Page,
@@ -572,6 +574,12 @@ pub struct YtApp {
     pub(super) account_avatar: Option<String>,
     pub(super) account_channel_id: Option<String>,
     pub(super) show_topbar_account_name: bool,
+    pub(super) tv_auth_linked: bool,
+    pub(super) tv_link_pending: bool,
+    pub(super) tv_link_code: Option<String>,
+    pub(super) tv_link_url: Option<String>,
+    pub(super) tv_link_error: Option<String>,
+    pub(super) tv_hint_dismissed: bool,
 
     pub(super) notifications: Vec<NotificationMenuItem>,
     pub(super) notifications_loading: bool,
@@ -1251,6 +1259,8 @@ impl YtApp {
             mpv_error,
             get_proc_address,
             downloading_mpv: false,
+            updating_stream_tools: false,
+            stream_tools_status: None,
             page: Page::Home,
             prev_page: Page::Home,
             active_watch_id: None,
@@ -1265,6 +1275,12 @@ impl YtApp {
             account_avatar: None,
             account_channel_id: None,
             show_topbar_account_name,
+            tv_auth_linked: false,
+            tv_link_pending: false,
+            tv_link_code: None,
+            tv_link_url: None,
+            tv_link_error: None,
+            tv_hint_dismissed: false,
             notifications: Vec::new(),
             notifications_loading: false,
             notifications_open: false,
@@ -5421,6 +5437,45 @@ impl YtApp {
                     self.reset_signed_out_state();
                     self.toast("YouTube session expired — please sign in again");
                 }
+                Response::TvAuthStatus { linked } => {
+                    let was_pending = self.tv_link_pending;
+                    let was_linked = self.tv_auth_linked;
+                    self.tv_auth_linked = linked;
+                    self.tv_link_pending = false;
+                    self.tv_link_code = None;
+                    self.tv_link_url = None;
+                    self.tv_link_error = None;
+                    if linked && was_pending {
+                        let should_reload = (self.used_ytdlp || self.last_error.is_some())
+                            && (self.watch.is_some() || self.active_watch_id.is_some());
+                        if should_reload {
+                            self.last_error = None;
+                            self.reload_active_stream();
+                            self.toast("TV Playback linked — reloading stream natively...");
+                        } else {
+                            self.toast("TV Playback linked — fast in-process playback enabled");
+                        }
+                    } else if !linked && was_linked {
+                        self.toast("TV Playback unlinked");
+                    }
+                }
+                Response::TvLinkCode {
+                    user_code,
+                    activate_url,
+                } => {
+                    self.tv_link_pending = true;
+                    self.tv_link_code = Some(user_code);
+                    self.tv_link_url = Some(activate_url.clone());
+                    self.tv_link_error = None;
+                    ctx.open_url(egui::OpenUrl::new_tab(activate_url));
+                }
+                Response::TvLinkFailed(msg) => {
+                    self.tv_link_pending = false;
+                    self.tv_link_code = None;
+                    self.tv_link_url = None;
+                    self.tv_link_error = Some(msg.clone());
+                    self.toast(msg);
+                }
                 Response::LibmpvDownloaded(res) => {
                     self.downloading_mpv = false;
                     match res {
@@ -5440,6 +5495,15 @@ impl YtApp {
                             }
                         }
                         Err(e) => self.mpv_error = Some(format!("Download failed: {e}")),
+                    }
+                }
+                Response::StreamToolsUpdated { status, ok } => {
+                    self.updating_stream_tools = false;
+                    self.stream_tools_status = Some(status.clone());
+                    if ok {
+                        self.toast(status);
+                    } else {
+                        self.toast(format!("Stream tools: {status}"));
                     }
                 }
                 Response::AmbientArtReady {
@@ -8482,8 +8546,147 @@ impl eframe::App for YtApp {
                                         {
                                             self.reload_active_stream();
                                         }
+                                        if !self.tv_auth_linked && !self.tv_link_pending {
+                                            ui.add_space(6.0);
+                                            let tv_btn = egui::Button::new(
+                                                egui::RichText::new(format!(
+                                                    "{}  Link TV Playback",
+                                                    theme::icon::RADIO
+                                                ))
+                                                .font(theme::semibold(12.0))
+                                                .color(Color32::from_rgb(15, 15, 15)),
+                                            )
+                                            .fill(theme::YT_BLUE)
+                                            .corner_radius(6);
+                                            if ui
+                                                .add(tv_btn)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(
+                                                    "One-time link via youtube.com/activate to bypass YouTube bot checks and slow yt-dlp fallback",
+                                                )
+                                                .clicked()
+                                            {
+                                                self.tv_link_pending = true;
+                                                self.tv_link_error = None;
+                                                let _ = self.backend.tx.send(Request::StartTvLink);
+                                            }
+                                        }
                                     }
                                 });
+                            });
+                        });
+                    ui.add_space(10.0);
+                }
+
+                let show_tv_watch_banner = !self.fullscreen
+                    && !self.tv_auth_linked
+                    && (self.tv_link_pending
+                        || (self.page == Page::Watch
+                            && self.used_ytdlp
+                            && !self.tv_hint_dismissed));
+                if show_tv_watch_banner {
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(24, 34, 48, 235))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            theme::YT_BLUE.gamma_multiply(0.35),
+                        ))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(14, 9))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if self.tv_link_pending {
+                                    ui.spinner();
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Approve TV Playback in your browser at youtube.com/activate",
+                                        )
+                                        .font(theme::medium(12.5))
+                                        .color(theme::TEXT),
+                                    );
+                                    let code_opt = self.tv_link_code.clone();
+                                    let url_opt = self.tv_link_url.clone();
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("Cancel").clicked() {
+                                            self.tv_link_pending = false;
+                                            self.tv_link_code = None;
+                                            self.tv_link_url = None;
+                                            let _ = self.backend.tx.send(Request::CancelTvLink);
+                                        }
+                                        if let Some(ref url) = url_opt {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(format!(
+                                                            "{}  Open page",
+                                                            theme::icon::LINK
+                                                        ))
+                                                        .font(theme::semibold(12.0))
+                                                        .color(theme::TEXT),
+                                                    )
+                                                    .fill(theme::CHIP)
+                                                    .corner_radius(6),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+                                            }
+                                        }
+                                        if let Some(ref code) = code_opt {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new(format!(
+                                                            "{}  {code}",
+                                                            theme::icon::COPY
+                                                        ))
+                                                        .font(theme::semibold(12.5))
+                                                        .color(Color32::from_rgb(15, 15, 15)),
+                                                    )
+                                                    .fill(theme::YT_BLUE)
+                                                    .corner_radius(6),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text("Click to copy activation code")
+                                                .clicked()
+                                            {
+                                                ctx.copy_text(code.clone());
+                                                self.toast("Copied TV activation code");
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    theme::draw_icon(ui, theme::icon::RADIO, 15.0, theme::YT_BLUE);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Using slow yt-dlp fallback due to YouTube bot checks. Link TV Playback once for fast native loading.",
+                                        )
+                                        .font(theme::regular(12.5))
+                                        .color(theme::TEXT),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.small_button("Dismiss").clicked() {
+                                            self.tv_hint_dismissed = true;
+                                        }
+                                        let link_btn = egui::Button::new(
+                                            egui::RichText::new("Link TV Playback")
+                                                .font(theme::semibold(12.0))
+                                                .color(Color32::from_rgb(15, 15, 15)),
+                                        )
+                                        .fill(theme::YT_BLUE)
+                                        .corner_radius(6);
+                                        if ui
+                                            .add(link_btn)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            self.tv_link_pending = true;
+                                            self.tv_link_error = None;
+                                            let _ = self.backend.tx.send(Request::StartTvLink);
+                                        }
+                                    });
+                                }
                             });
                         });
                     ui.add_space(10.0);
