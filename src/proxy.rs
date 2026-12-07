@@ -76,6 +76,65 @@ impl HttpPool {
     }
 }
 
+/// Returns a `reqwest::Client` bound to the same IP family (`IPv4` or `IPv6`) encoded in a
+/// `googlevideo.com` URL (`?ip=...` or `/ip/.../`), avoiding HTTP 403 on dual-stack ISPs.
+pub fn client_for_url<'a>(fallback: &'a reqwest::Client, url: &str) -> &'a reqwest::Client {
+    static V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    static V6: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    match ip_family_of_url(url) {
+        Some(IpFamily::V4) => V4
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+            .unwrap_or(fallback),
+        Some(IpFamily::V6) => V6
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+            .unwrap_or(fallback),
+        None => fallback,
+    }
+}
+
+static IPV4_UNAVAILABLE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn ipv4_disabled() -> bool {
+    IPV4_UNAVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn mark_ipv4_connect_failed() {
+    IPV4_UNAVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns an IPv4-bound `reqwest::Client` for YouTube InnerTube player requests so dual-stack
+/// ISPs whose IPv6 `/64` ranges are bot-flagged / 403-rejected by YouTube resolve cleanly over
+/// IPv4 (automatically falling back to `fallback` on IPv6-only networks).
+pub fn youtube_player_client<'a>(fallback: &'a reqwest::Client) -> &'a reqwest::Client {
+    if ipv4_disabled() {
+        return fallback;
+    }
+    static YT_V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    YT_V4
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .unwrap_or(fallback)
+}
+
 struct BandwidthMeter {
     origin: Instant,
     ewma_bps: AtomicU64,

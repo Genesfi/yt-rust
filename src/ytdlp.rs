@@ -347,7 +347,7 @@ async fn probe_stream_ok(http: &reqwest::Client, url: &str, ua: Option<&str>) ->
         format!("{url}{sep}range=0-1023")
     };
     let ua = ua.filter(|s| !s.trim().is_empty()).unwrap_or(DEFAULT_STREAM_UA);
-    match http
+    match crate::proxy::client_for_url(http, &probe_url)
         .get(&probe_url)
         .header("User-Agent", ua)
         .timeout(Duration::from_secs(4))
@@ -640,6 +640,9 @@ fn invoke_ytdlp_json(
     let mut cmd = Command::new(bin);
     cmd.args(["--no-warnings", "--no-playlist", "--cache-dir"]);
     cmd.arg(cache_dir);
+    if !crate::proxy::ipv4_disabled() {
+        cmd.arg("--force-ipv4");
+    }
     apply_js_runtime(&mut cmd, runtime);
     cmd.args(extra_args);
     cmd.args(["-f", selector, "-j"]);

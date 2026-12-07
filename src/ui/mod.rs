@@ -397,6 +397,7 @@ impl PlayerSlot {
         self.scroll_watch_to_top = true;
         self.watch_loading = true;
         self.watch_loading_since = Some(Instant::now());
+        self.used_ytdlp = false;
         self.start_paused = false;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
@@ -2860,6 +2861,11 @@ impl YtApp {
             let mut bg = self.bg_player_tabs.remove(bg_idx);
             self.swap_active_with(&mut bg);
             let out = f(self, false);
+            if let Some(m) = &self.mpv {
+                if !self.audio_only_mode {
+                    m.set_video_enabled(false);
+                }
+            }
             self.swap_active_with(&mut bg);
             self.bg_player_tabs.insert(bg_idx, bg);
             return Some(out);
@@ -3332,6 +3338,8 @@ impl YtApp {
         self.scroll_watch_to_top = true;
         self.watch_loading = true;
         self.watch_loading_since = Some(Instant::now());
+        self.used_ytdlp = false;
+        self.resolving_ytdlp = false;
         self.start_paused = false;
         self.watch_started_at = None;
         let prev_urls = std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
@@ -4748,6 +4756,7 @@ impl YtApp {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
+                        app.resolving_ytdlp = false;
                         let mut recovered_is_live = false;
                         if let Some(w) = app.watch.as_mut() {
                             w.video_formats = video_formats;
@@ -4816,6 +4825,7 @@ impl YtApp {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
+                        app.resolving_ytdlp = false;
                         app.watch_started_at = None;
                         app.buffering_since = None;
                         app.stall_since = None;
@@ -6882,6 +6892,7 @@ impl YtApp {
                 preferred_height,
                 preferred_audio_id,
                 resume_secs,
+                bypass_anon: false,
             });
             self.toast("Reloading stream...");
         } else if let Some(vid_id) = self.active_watch_id.clone() {
@@ -7224,7 +7235,7 @@ impl YtApp {
         }
     }
 
-    fn trigger_stream_recovery(&mut self, toast_msg: &str) -> bool {
+    fn trigger_stream_recovery(&mut self, toast_msg: &str, bypass_anon: bool) -> bool {
         let Some(w) = &self.watch else {
             return false;
         };
@@ -7266,6 +7277,7 @@ impl YtApp {
             preferred_height,
             preferred_audio_id,
             resume_secs,
+            bypass_anon,
         });
         self.toast(toast_msg);
         true
@@ -7285,7 +7297,7 @@ impl YtApp {
         self.last_error = Some(msg.to_owned());
     }
 
-    fn poll_active_stream_health(&mut self) {
+    fn poll_active_stream_health(&mut self, is_bg_tab: bool) {
         // Hard timeout for hung initial watch load or stream recovery so spinners never loop forever.
         let load_timeout = if self.resolving_ytdlp {
             Duration::from_secs(48)
@@ -7357,21 +7369,22 @@ impl YtApp {
                 .1
                 .as_deref()
                 .is_some_and(|u| self.backend.is_proxy_failed(u));
+        let video_disabled = self.audio_only_mode || is_bg_tab;
         let start_stalled = (self.playback.idle
             && !self.playback.eof
             && self.playback.duration <= 0.0
-            && self.playback.video_h == 0
+            && (video_disabled || self.playback.video_h == 0)
             && self
                 .watch_started_at
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(6)))
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(10)))
             || (!self.playback.paused
                 && !self.playback.eof
                 && self.playback.time_pos <= 0.1
-                && ((self.audio_only_mode && self.playback.duration <= 0.0)
-                    || (!self.audio_only_mode && self.playback.video_h == 0))
+                && ((video_disabled && self.playback.duration <= 0.0)
+                    || (!video_disabled && self.playback.video_h == 0))
                 && self
                     .watch_started_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(12)));
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(15)));
         let mid_eof_drop = !is_live
             && self.playback.eof
             && !was_eof
@@ -7394,10 +7407,14 @@ impl YtApp {
             if live_eof_drop {
                 self.live_rejoin_attempts += 1;
                 self.stream_recovery_attempts = 0;
-                self.trigger_stream_recovery("Live stream interrupted — rejoining...");
+                self.trigger_stream_recovery("Live stream interrupted — rejoining...", false);
                 return;
             }
-            if !self.trigger_stream_recovery("Stream interrupted — refreshing...") {
+            let bypass_anon = proxy_403
+                && !self.used_ytdlp
+                && !self.stream_source.contains("WEB")
+                && !self.stream_source.contains("TVHTML5");
+            if !self.trigger_stream_recovery("Stream interrupted — refreshing...", bypass_anon) {
                 log::warn!(
                     "stream failed: proxy_403={proxy_403} proxy_failed={proxy_failed} start_stalled={start_stalled} mid_eof={mid_eof_drop} idle={} vh={} dur={:.1} pos={:.1} src={}",
                     self.playback.idle,
@@ -7456,7 +7473,10 @@ impl YtApp {
                         Duration::from_secs(14)
                     };
                     if stalled_for >= hard_limit {
-                        if !self.trigger_stream_recovery("Buffering stalled — refreshing stream...")
+                        if !self.trigger_stream_recovery(
+                            "Buffering stalled — refreshing stream...",
+                            false,
+                        )
                         {
                             self.fail_active_stream(
                                 "Playback stalled while buffering. Click Reload or switch quality.",
@@ -7874,7 +7894,7 @@ impl YtApp {
             let mut slot = Box::new(PlayerSlot::new(1.0));
             std::mem::swap(&mut self.shorts_slot, &mut slot);
             self.swap_active_with(&mut slot);
-            self.poll_active_stream_health();
+            self.poll_active_stream_health(false);
             let playing_short =
                 self.page == Page::Shorts && !self.shorts_grid_view && !self.playback.paused;
             self.swap_active_with(&mut slot);
@@ -7890,7 +7910,7 @@ impl YtApp {
             let mut bg = self.bg_player_tabs.remove(idx);
             if bg.watch.is_some() && bg.mpv.is_some() {
                 self.swap_active_with(&mut bg);
-                self.poll_active_stream_health();
+                self.poll_active_stream_health(true);
                 self.update_resume_from_active();
                 if !self.playback.paused {
                     any_bg_playing = true;
@@ -7910,7 +7930,7 @@ impl YtApp {
             return;
         }
         let was_eof = self.playback.eof;
-        self.poll_active_stream_health();
+        self.poll_active_stream_health(false);
         if !self.watch_loading {
             self.backend
                 .cursor

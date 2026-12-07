@@ -5429,6 +5429,9 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
         let Some(url) = f["url"].as_str() else {
             continue;
         };
+        if f["drmFamilies"].as_array().is_some_and(|a| !a.is_empty()) {
+            continue;
+        }
         if is_noclen_live_tail(f, url) {
             continue;
         }
@@ -5822,6 +5825,9 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
             continue;
         }
         let Some(url) = f["url"].as_str() else { continue };
+        if f["drmFamilies"].as_array().is_some_and(|a| !a.is_empty()) {
+            continue;
+        }
         if is_noclen_live_tail(f, url) {
             continue;
         }
