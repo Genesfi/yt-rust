@@ -567,6 +567,7 @@ pub struct YtApp {
     pub(super) last_nav: NavEntry,
     pub(super) nav_applying: bool,
     pub(super) sidebar_expanded: bool,
+    pub(super) sidebar_width: f32,
 
     pub(super) signed_in: bool,
     pub(super) signing_in: bool,
@@ -1013,6 +1014,7 @@ impl YtApp {
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
+        let mut sidebar_width = 208.0_f32;
         let mut subs_list_open = true;
         let mut you_section_open = true;
         let mut history = Vec::new();
@@ -1156,6 +1158,12 @@ impl YtApp {
             if let Some(se) = storage.get_string("sidebar") {
                 sidebar_expanded = se != "0";
             }
+            if let Some(sw) = storage
+                .get_string("sidebar_width")
+                .and_then(|s| s.parse::<f32>().ok())
+            {
+                sidebar_width = sw.clamp(180.0, 360.0);
+            }
             if let Some(so) = storage.get_string("subs_list_open") {
                 subs_list_open = so != "0";
             }
@@ -1276,6 +1284,7 @@ impl YtApp {
             last_nav: NavEntry::Home,
             nav_applying: false,
             sidebar_expanded,
+            sidebar_width,
             signed_in: false,
             signing_in: false,
             account_name: None,
@@ -8403,6 +8412,7 @@ impl eframe::App for YtApp {
             "sidebar",
             if self.sidebar_expanded { "1" } else { "0" }.into(),
         );
+        storage.set_string("sidebar_width", format!("{:.0}", self.sidebar_width));
         storage.set_string(
             "subs_list_open",
             if self.subs_list_open { "1" } else { "0" }.into(),

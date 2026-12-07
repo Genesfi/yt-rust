@@ -7,6 +7,10 @@ use crate::theme::{self, icon};
 
 use super::{Page, YtApp};
 
+const SIDEBAR_DEFAULT_W: f32 = 208.0;
+const SIDEBAR_MIN_W: f32 = 180.0;
+const SIDEBAR_MAX_W: f32 = 360.0;
+
 impl YtApp {
     pub(super) fn draw_sidebar(&mut self, ui: &mut egui::Ui) {
         let raw_t = ui.ctx().animate_bool_with_time(
@@ -15,10 +19,13 @@ impl YtApp {
             0.22,
         );
         let expand_t = theme::ease_out_cubic(raw_t);
-        let width = 68.0 + (208.0 - 68.0) * expand_t;
+        let screen_w = ui.ctx().content_rect().width();
+        let max_allowed_w = (screen_w * 0.38).clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let expanded_w = self.sidebar_width.clamp(SIDEBAR_MIN_W, max_allowed_w);
+        let width = 68.0 + (expanded_w - 68.0) * expand_t;
 
         let margin_right: i8 = if expand_t > 0.5 { 2 } else { 8 };
-        egui::Panel::left("sidebar")
+        let panel_resp = egui::Panel::left("sidebar")
             .resizable(false)
             .exact_size(width)
             .show_separator_line(false)
@@ -562,6 +569,52 @@ impl YtApp {
                     }
                 });
             });
+
+        // Subtle draggable resize handle along the right edge of the expanded sidebar
+        // (matches the Watch right-panel pill splitter — no full-height blue border line).
+        if self.sidebar_expanded && expand_t > 0.95 {
+            let panel_rect = panel_resp.response.rect;
+            egui::Area::new(egui::Id::unique("sidebar_resize_handle"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(panel_rect.right() - 2.0, panel_rect.top()))
+                .interactable(true)
+                .show(ui.ctx(), |ui| {
+                    let (handle_rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(6.0, panel_rect.height().max(40.0)),
+                        Sense::click_and_drag(),
+                    );
+                    let hot = resp.hovered() || resp.dragged();
+                    if hot {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    }
+                    let pill_t = ui.ctx().animate_bool_with_time(
+                        egui::Id::unique("sidebar_resize_pill_anim"),
+                        hot,
+                        0.12,
+                    );
+                    if pill_t > 0.01 {
+                        let pill_h = 48.0_f32.min(handle_rect.height() * 0.35);
+                        let pill =
+                            Rect::from_center_size(handle_rect.center(), Vec2::new(3.0, pill_h));
+                        let alpha = if resp.dragged() { 140.0 } else { 95.0 };
+                        ui.painter().rect_filled(
+                            pill,
+                            1.5,
+                            Color32::from_white_alpha((alpha * pill_t).round() as u8),
+                        );
+                    }
+                    if resp.dragged() {
+                        if let Some(ptr) = ui.ctx().pointer_interact_pos() {
+                            self.sidebar_width =
+                                (ptr.x - panel_rect.left()).clamp(SIDEBAR_MIN_W, max_allowed_w);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        self.sidebar_width = SIDEBAR_DEFAULT_W;
+                    }
+                    let _ = resp.on_hover_text("Drag to resize sidebar (double-click to reset)");
+                });
+        }
     }
 
     pub(super) fn open_subscriptions_feed(&mut self) {

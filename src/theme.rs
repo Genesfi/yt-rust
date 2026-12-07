@@ -306,9 +306,9 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.scroll.bar_outer_margin = 2.0;
     style.spacing.scroll.bar_inner_margin = 4.0;
     style.spacing.scroll.foreground_color = true;
-    style.spacing.scroll.dormant_handle_opacity = 0.26;
-    style.spacing.scroll.active_handle_opacity = 0.56;
-    style.spacing.scroll.interact_handle_opacity = 0.88;
+    style.spacing.scroll.dormant_handle_opacity = 0.0;
+    style.spacing.scroll.active_handle_opacity = 0.52;
+    style.spacing.scroll.interact_handle_opacity = 0.85;
     style.spacing.scroll.dormant_background_opacity = 0.0;
     style.spacing.scroll.active_background_opacity = 0.06;
     style.spacing.scroll.interact_background_opacity = 0.14;
