@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **yt-rust**! Contributions of all
 
 ## Finding Something to Work On
 
-- Check [ROADMAP.md](ROADMAP.md) for planned features in **Phase 11–13** (each phase is broken into self-contained tasks).
+- Check [ROADMAP.md](ROADMAP.md) for planned features in **Phase 11–14** (each item is tagged by area and scoped for 1 PR = 1 change).
 - Look through open Issues and Pull Requests on GitHub to avoid duplicated effort.
 - If you want to propose a large change or new architectural direction, feel free to open an Issue first to discuss it.
 
@@ -85,7 +85,7 @@ For larger commits touching two closely related areas, combine them cleanly (e.g
 1. **One PR = One Change** — Keep every Pull Request strictly scoped to a single bug fix, feature, or refactor. Do not bundle unrelated fixes, formatting sweeps, or multiple separate topics in one PR; split them into separate PRs so each change is easy to review, test, and revert independently.
 2. Create a focused branch named after the area you're changing (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`) from `main`.
 3. Follow the area-prefixed commit message convention above (`Shorts:`, `Video:`, `Playback:`, `Memory:`, `UI:`, etc.).
-4. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `proxy::tests`, `ytdlp::tests`, `win_shell::tests`, `ui::ui_tests`, `os_media::imp::tests` — currently 70 unit tests).
+4. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `backend::tests`, `proxy::tests`, `ytdlp::tests`, `win_shell::tests`, `ui::ui_tests`, `os_media::imp::tests` — currently 73 unit tests).
 5. Verify `cargo test --locked` and `cargo check --all-targets` pass cleanly.
 6. For UI changes, attach a brief before/after screenshot in the PR description.
 

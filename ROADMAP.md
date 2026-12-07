@@ -1,20 +1,19 @@
 # yt-rust Roadmap
 
-Project path: `F:\Native Win\yt-rust`  
 Repository: `https://github.com/Genesfi/yt-rust`  
-Reference sibling project (for Windows/mpv/UI patterns): `F:\Native Win\ytm-rs`
+Contribution guide: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---
 
 ## Current Status (v0.3.x — Main Branch)
 
-Phases 1–10 are complete (`70/70` unit tests passing via `cargo test --locked`, Windows release binary + CI verified):
+Phases 1–10 are complete (`73/73` unit tests passing via `cargo test --locked`, Windows + macOS release CI verified):
 
 - **Playback Engine (`src/mpv.rs`, `src/proxy.rs`, `src/ytdlp.rs`, `src/potoken.rs`, `src/jsc.rs`, `src/audio_viz.rs`)**
-  - Event-driven async `libmpv-2.dll` loader (`libloading`, `mpv_observe_property`, `mpv_command_async`) with one-click in-app downloader (`shinchiro/mpv-winbuild-cmake`), OpenGL FBO rendering with stale-frame gating (`file_loaded` + `fresh_frame_ready`), frozen GPU decoder auto-fallback to software decode, Windows keep-display-awake (`SetThreadExecutionState`), `demuxer-cache-dir` disk spill, and automatic `vid=no` suspension for hidden/minimized/background/Shorts decoders.
+  - Event-driven async `libmpv` loader (`libloading`, `mpv_observe_property`, `mpv_command_async`) with one-click in-app Windows `libmpv-2.dll` downloader (`shinchiro/mpv-winbuild-cmake`), macOS Homebrew `libmpv` lookup, OpenGL FBO rendering with stale-frame gating (`file_loaded` + `fresh_frame_ready`), frozen GPU decoder auto-fallback to software decode, Windows keep-display-awake (`SetThreadExecutionState`), `demuxer-cache-dir` disk spill, and automatic `vid=no` suspension for hidden/minimized/background/Shorts decoders.
   - **Multi-Tab Concurrent Playback (up to 8 Tabs)** with scrollable tab bar, lazy `libmpv` instantiation, middle-click close, background Play/Pause/Mute controls, crash-safe `last_watch.json` session resume, and Home **Continue watching** cards.
-  - `hwdec=auto-copy` (or Software CPU toggle), native WEB `jsc` cipher solver (`src/jsc.rs`), on-demand hidden WebView2 BotGuard **PO Token** minter (`src/potoken.rs`), `PlayerClient::Ios` YouTube Kids fallback, anti-infinite-buffering stall recovery + manual reload (`F5`), live stream auto-rejoin, and `yt-dlp` fallback (`node` / QuickJS).
-  - Localhost multi-worker `&range=` HTTP prefetch proxy (`StreamProxy`, `10 MiB` cap) with single-variant HLS master filtering (`/h/{id}.m3u8`), Shorts opening-segment preloader, IPv4/IPv6 family pinning, 6s `HTTP 403` grace wait, and 3.5-hour watch metadata + hover prefetch cache.
+  - `hwdec=auto-copy` (or Software CPU toggle), pre-warmed in-process QuickJS cipher solver (`src/jsc.rs`) powering **`TVHTML5+jsc`**, **`WEB_SAFARI+jsc`**, and **`WEB+jsc`** fallbacks, on-demand hidden WebView2 BotGuard **PO Token** minter (`src/potoken.rs`), `PlayerClient::Ios` YouTube Kids fallback, HLS media-segment 403 preflight probing, anti-infinite-buffering stall recovery + manual reload (`F5`), live stream auto-rejoin, and `yt-dlp` last-resort fallback (`node` / QuickJS).
+  - Localhost multi-worker `&range=` HTTP prefetch proxy (`StreamProxy`, `10 MiB` cap) with single-variant HLS master filtering (`/h/{id}.m3u8`), Shorts opening-segment preloader, IPv4/IPv6 family pinning, 6s `HTTP 403` grace wait, and watch metadata + hover prefetch cache.
   - Full `2160p 4K`–`144p` quality ladder with YouTube-style **Settings gear submenus**, **Most Replayed heatmap** + **`Jump ahead`** pill, **Hold-to-2x speed**, GPU **Aspect Ratio** cycling (`Z`), Chapter (`Ctrl+←`/`Ctrl+→`) & Speed (`<`/`>`/`-`/`+`) shortcuts, dual `.vtt` subtitles + auto-translate, interactive Transcript panel (`.txt`/`.srt` export), headless **Audio-Only** mode with WASAPI FFT spectrum visualizer, YouTube static `loudnessDb` gain + `loudnorm` + Equalizer, clean white loading ring & icon-only Play/Pause HUD, auto-sized **Stats for Nerds** (`Ctrl+I`), DVR Live bar, **Sleep Timer** with 10s fade-out, and offline `yt-dlp` Downloader.
 
 - **Shorts, Smart PiP & Desktop Integration (`src/ui/`, `src/win_shell.rs`, `src/os_media.rs`, `src/theme.rs`)**
@@ -80,24 +79,33 @@ Phases 1–10 are complete (`70/70` unit tests passing via `cargo test --locked`
 
 ---
 
-## Next Roadmap (v0.4.0+ — Planned Feature Ideas)
+## Next Roadmap (v0.4.0+ — Planned & Contributor-Friendly Tasks)
 
-### Phase 11 — Privacy, Content Filtering & Channel Organization
-- [ ] **Subscription Folders / Channel Groups**: Organize subscribed channels into custom folders (e.g. *Tech*, *Music*, *Gaming*, *Podcasts*) with dedicated filtered feeds.
-- [ ] **Incognito Mode**: One-click topbar toggle to browse, search, and watch without recording local history, search history, or sending watchtime pings to YouTube.
-- [ ] **Content Filters & Blocklist**: Global toggle to hide Shorts, filter videos by title keywords (spoiler filter), and block specific channels across Home, Search, and Up Next.
-- [ ] **Backup & Import/Export Data**: Export and import Subscriptions (OPML / YouTube Takeout / FreeTube / NewPipe), Watch Later, History, and Settings as portable JSON.
+Each checklist item below is scoped so **1 PR = 1 self-contained change** (see [CONTRIBUTING.md](CONTRIBUTING.md)). Tags indicate the primary area and starter files to help contributors jump right in.
 
-### Phase 12 — Power-User Audio/Video Tools & Localization
-- [ ] **Custom Multi-Band Equalizer & Volume Boost (up to 200%)**: Interactive multi-band EQ sliders alongside presets plus safe audio gain boost for quiet videos and podcasts.
-- [ ] **A-B Loop Clip Exporter (`ffmpeg`) & Video Bookmarks**: Export marked A-B loop ranges directly to local `.mp4` / `.gif` clips via `ffmpeg`, plus timestamped video bookmarks/notes.
-- [ ] **External Player Handoff & LAN Cast**: Launch the active stream in external `mpv` / `VLC` or cast to DLNA/smart TVs on the local network.
-- [ ] **Multi-Language UI (`i18n`) & Theme Presets**: JSON-based UI localization (starting with English & Bahasa Indonesia) plus OLED Pure Black, Light Mode, and custom accent color presets.
+### Phase 11 — Core YouTube Library & Subscriptions Parity *(Up Next)*
+- [ ] **All Subscriptions / Manage Channels Page (`FEchannels`)** `[InnerTube]` `[UI]` — Add an **All subscriptions** button on the Subscriptions page and make the sidebar `Subscriptions >` header clickable to open the full subscribed channels list (`FEchannels`) with sort (`A–Z`, `Most relevant`, `New activity`), search filter, channel avatar/handle/subscriber count/bio, and inline `Subscribed ▾` / Bell level (`All` / `Personalized` / `None` / `Unsubscribe`) controls (`src/innertube.rs`, `src/backend.rs`, `src/ui/pages.rs`, `src/ui/sidebar.rs`).
+- [ ] **Playlists Library Redesign & Full CRUD** `[InnerTube]` `[UI]` — Add filter/sort chips (`Recently added`, `Playlists`, `Owned`, `Saved`), a **`+ New playlist`** button, richer card metadata (privacy, video count, last updated), and a per-card `⋮` menu supporting **`Add to queue`**, **`Edit`**, and **`Delete playlist`** via InnerTube `playlist/delete` (`src/innertube.rs`, `src/backend.rs`, `src/ui/pages.rs`).
+- [ ] **Playlist Detail 2-Column Hero Layout** `[UI]` — Redesign the playlist detail page to match YouTube's 2-column layout: left cover card with ambient color gradient, owner/privacy/count metadata, and rounded action buttons (`Play All`, `Shuffle`, `Edit`, `Share`, `Download`, `⋮ Delete`); right compact horizontal video rows with direct `=` drag-handle reordering, sort dropdown (`Manual`, `Date added`, `Popular`), and per-video `⋮` menu (`Move to top/bottom`, `Save to playlist`, `Remove`) (`src/ui/pages.rs`, `src/backend.rs`).
+- [ ] **Consistent `⋮` Card Context Menu & Feed Feedback** `[UI]` `[InnerTube]` `[good first issue]` — Unify the `⋮` overflow menu across Home, Subscriptions, Channel, and Search cards (`Add to queue`, `Save to Watch Later`, `Save to playlist`, `Download`, `Copy link`) and wire YouTube's `Not interested` / `Don't recommend channel` feedback actions (`src/ui/cards.rs`, `src/innertube.rs`).
 
-### Phase 13 — Batch Downloads, Packaging & Cross-Platform
-- [ ] **Download Queue & Batch Playlist Downloads**: Multi-item `yt-dlp` download queue with pause/cancel/retry controls, full-playlist batch downloads, and `--embed-subs` / `--embed-thumbnail` toggles.
-- [ ] **Self-Updater & Windows Installer**: GitHub Releases version checker inside Settings with one-click portable update, plus optional Inno Setup / MSIX Windows installer generation in CI.
-- [ ] **Zero-Copy 4K60 HDR Tuning & Cross-Platform CI (Linux / macOS)**: Explore `d3d11va` zero-copy/HDR tone-mapping improvements and expand `.github/workflows/ci.yml` to verify builds, `souvlaki` MPRIS / Now Playing, keyring backends, and `libmpv` discovery across `ubuntu-latest` and `macos-latest`.
+### Phase 12 — Cross-Platform Support (Linux & macOS) *(Contributor Track)*
+- [ ] **Linux Compilation & `ubuntu-latest` CI** `[Linux]` — Gate Windows-only modules behind `#[cfg(windows)]` / `#[cfg(target_os = "linux")]` and add an `ubuntu-latest` build + test job in `.github/workflows/ci.yml`.
+- [ ] **Linux System `libmpv` Discovery** `[Linux]` `[good first issue]` — Locate system `libmpv.so.2` / `libmpv.so` across standard Linux library paths in `src/mpv.rs`.
+- [ ] **Linux MPRIS & Secret Service Keyring** `[Linux]` — Enable Linux MPRIS media controls (`souvlaki` or `zbus`) in `src/os_media.rs` and verify Google session persistence via `keyring` (`sync-secret-service`).
+- [ ] **macOS Polish & Release Packaging** `[macOS]` — Add macOS Now Playing / media key support, verify Homebrew/bundled `libmpv` lookup, and package `.app` / `.dmg` release artifacts in `.github/workflows/ci.yml`.
+
+### Phase 13 — Playback Resilience, Privacy & Channel Organization
+- [ ] **Optional TV OAuth (Device-Code) Playback Link** `[Auth]` `[Playback]` — Add an optional companion "Link TV playback" device-code OAuth flow in Settings to attach a `Bearer` token to `TVHTML5` playback requests on strict bot-checked IPs while keeping Web cookies for Live Chat, Notifications, and Subscriptions (`src/auth.rs`, `src/innertube.rs`, `src/ui/pages.rs`).
+- [ ] **Subscription Folders / Channel Groups** `[UI]` — Organize subscribed channels into local custom folders (e.g. *Tech*, *Music*, *Gaming*, *Podcasts*) with dedicated filtered feeds.
+- [ ] **Content Filters, Blocklist & Incognito Mode** `[UI]` `[Privacy]` — Global **Hide Shorts** toggle, title keyword spoiler filters, local channel blocklist across Home/Search/Up Next, and a one-click topbar **Incognito** toggle that disables local history and YouTube watchtime pings.
+- [ ] **Backup & Import/Export Data** `[Data]` `[good first issue]` — Export and import Subscriptions (OPML / YouTube Takeout / FreeTube / NewPipe), Watch Later, History, and Settings as portable JSON.
+
+### Phase 14 — Power-User Tools, Localization & Distribution *(Long-Term)*
+- [ ] **Multi-Language UI (`i18n`) & Theme Presets** `[UI]` `[good first issue]` — JSON-based UI localization (starting with English & Bahasa Indonesia) plus OLED Pure Black, Light Mode, and custom accent color presets.
+- [ ] **Download Queue & Batch Playlist Downloads** `[Downloads]` — Multi-item `yt-dlp` download queue with pause/cancel/retry controls, full-playlist batch downloads, and `--embed-subs` / `--embed-thumbnail` toggles (`src/ytdlp.rs`, `src/ui/pages.rs`).
+- [ ] **Custom Multi-Band EQ Sliders, Volume Boost (200%) & Video Bookmarks** `[Playback]` `[UI]` — Interactive multi-band EQ sliders alongside presets, safe gain boost for quiet videos, and timestamped local video bookmarks/notes.
+- [ ] **In-App Update Checker & Native Installers** `[Release]` — GitHub Releases version checker inside Settings with one-click portable update, plus optional native installers (Inno Setup / AppImage / DMG) in CI.
 
 ---
 
