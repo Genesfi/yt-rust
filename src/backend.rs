@@ -176,6 +176,11 @@ pub enum Request {
         video_id: String,
         add: bool,
     },
+    SetUpcomingReminder {
+        video_id: String,
+        params: Option<String>,
+        add: bool,
+    },
     EditPlaylist {
         playlist_id: String,
         playlist_title: String,
@@ -472,6 +477,12 @@ pub enum Response {
         disliked: bool,
     },
     WatchLaterUpdated,
+    UpcomingReminderSet {
+        video_id: String,
+        reminder_set: bool,
+        ok: bool,
+        error: Option<String>,
+    },
     PlaylistEdited {
         playlist_title: String,
         added: bool,
@@ -1973,6 +1984,55 @@ impl Backend {
                                             let _ = resp_tx.send(Response::Error(format!(
                                                 "Watch Later failed: {e:#}"
                                             )));
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::SetUpcomingReminder {
+                                video_id,
+                                params,
+                                add,
+                            } => {
+                                let Some(s) = session.clone() else {
+                                    let _ = resp_tx.send(Response::UpcomingReminderSet {
+                                        video_id,
+                                        reminder_set: !add,
+                                        ok: false,
+                                        error: Some(
+                                            "Sign in with Google to set reminders".to_owned(),
+                                        ),
+                                    });
+                                    wake();
+                                    continue;
+                                };
+                                let cfg_clone = cfg.clone();
+                                tokio::spawn(async move {
+                                    match innertube::set_upcoming_reminder(
+                                        &http,
+                                        &video_id,
+                                        params.as_deref(),
+                                        add,
+                                        &cfg_clone,
+                                        &s,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            let _ = resp_tx.send(Response::UpcomingReminderSet {
+                                                video_id,
+                                                reminder_set: add,
+                                                ok: true,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::UpcomingReminderSet {
+                                                video_id,
+                                                reminder_set: !add,
+                                                ok: false,
+                                                error: Some(format!("Reminder failed: {e:#}")),
+                                            });
                                         }
                                     }
                                     wake();

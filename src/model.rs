@@ -44,6 +44,21 @@ pub struct VideoItem {
     /// True if this video/Short is Members-only.
     #[serde(default)]
     pub is_members_only: bool,
+    /// True if this item is an upcoming scheduled livestream or premiere.
+    #[serde(default)]
+    pub is_upcoming: bool,
+    /// Scheduled premiere/live start text (e.g. "Scheduled for 7/12/26, 22:30").
+    #[serde(default)]
+    pub upcoming_text: String,
+    /// True when the signed-in user has enabled "Notify me" for this upcoming event.
+    #[serde(default)]
+    pub reminder_set: bool,
+    /// InnerTube `params` for `notification/add_upcoming_event_reminder`.
+    #[serde(default)]
+    pub reminder_add_params: Option<String>,
+    /// InnerTube `params` for `notification/remove_upcoming_event_reminder`.
+    #[serde(default)]
+    pub reminder_remove_params: Option<String>,
 }
 
 /// A single choice inside a Channel Community poll (`pollRenderer`).

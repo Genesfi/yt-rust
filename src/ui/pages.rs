@@ -5071,6 +5071,7 @@ mod settings_tests {
             playlist_set_video_id: None,
             is_new: false,
             is_members_only: false,
+            ..Default::default()
         };
         let items = vec![
             make("1", "Rust Async Deep Dive", "Jon Gjengset"),

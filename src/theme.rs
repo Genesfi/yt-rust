@@ -257,7 +257,17 @@ pub fn install(ctx: &egui::Context) {
     let mut style = (*ctx.global_style()).clone();
     style.visuals = egui::Visuals::dark();
     style.visuals.panel_fill = BG;
-    style.visuals.window_fill = SURFACE;
+    style.visuals.window_fill = Color32::from_rgb(28, 28, 30);
+    style.visuals.window_corner_radius = CornerRadius::same(12);
+    style.visuals.menu_corner_radius = CornerRadius::same(12);
+    style.visuals.window_stroke =
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
+    style.visuals.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 2,
+        color: Color32::from_black_alpha(180),
+    };
     style.visuals.extreme_bg_color = Color32::from_rgb(18, 18, 18);
     style.visuals.faint_bg_color = Color32::from_rgb(28, 28, 28);
     style.visuals.override_text_color = Some(TEXT);
@@ -288,17 +298,20 @@ pub fn install(ctx: &egui::Context) {
 
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.scroll = egui::style::ScrollStyle::floating();
-    style.spacing.scroll.bar_width = 5.0;
-    style.spacing.scroll.floating_width = 5.0;
+    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.floating_width = 7.0;
     style.spacing.scroll.floating_allocated_width = 0.0;
-    style.spacing.scroll.foreground_color = false;
-    style.spacing.scroll.dormant_handle_opacity = 0.0;
-    style.spacing.scroll.active_handle_opacity = 0.32;
-    style.spacing.scroll.interact_handle_opacity = 0.65;
+    style.spacing.scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll.bar_inner_margin = 4.0;
+    style.spacing.scroll.foreground_color = true;
+    style.spacing.scroll.dormant_handle_opacity = 0.26;
+    style.spacing.scroll.active_handle_opacity = 0.56;
+    style.spacing.scroll.interact_handle_opacity = 0.88;
     style.spacing.scroll.dormant_background_opacity = 0.0;
-    style.spacing.scroll.active_background_opacity = 0.0;
-    style.spacing.scroll.interact_background_opacity = 0.08;
+    style.spacing.scroll.active_background_opacity = 0.06;
+    style.spacing.scroll.interact_background_opacity = 0.14;
 
     ctx.set_global_style(style);
 }

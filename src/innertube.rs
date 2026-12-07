@@ -1059,6 +1059,40 @@ pub async fn set_watch_later(
     edit_playlist(http, "WL", video_id, add, cfg, session).await
 }
 
+pub async fn set_upcoming_reminder(
+    http: &reqwest::Client,
+    video_id: &str,
+    params: Option<&str>,
+    add: bool,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    let mut resolved_params = params.filter(|p| !p.is_empty()).map(str::to_owned);
+    if resolved_params.is_none() {
+        if let Ok(next) = post_web(http, "next", json!({ "videoId": video_id }), cfg, Some(session)).await {
+            let mut info = UpcomingReminderInfo::default();
+            collect_upcoming_reminder_endpoints(&next, &mut info);
+            resolved_params = if add {
+                info.add_params
+            } else {
+                info.remove_params
+            };
+        }
+    }
+    let endpoint = if add {
+        "notification/add_upcoming_event_reminder"
+    } else {
+        "notification/remove_upcoming_event_reminder"
+    };
+    let body = if let Some(p) = resolved_params {
+        json!({ "params": p })
+    } else {
+        json!({ "videoId": video_id })
+    };
+    post_web(http, endpoint, body, cfg, Some(session)).await?;
+    Ok(())
+}
+
 pub async fn edit_playlist(
     http: &reqwest::Client,
     playlist_id: &str,
@@ -2017,6 +2051,7 @@ fn collect_videos_with_channel_items(
                                     playlist_set_video_id: None,
                                     is_new: false,
                                     is_members_only: false,
+                                    ..Default::default()
                                 });
                             }
                         }
@@ -2075,6 +2110,7 @@ fn collect_videos_with_channel_items(
                                 playlist_set_video_id: None,
                                 is_new: false,
                                 is_members_only: false,
+                                ..Default::default()
                             });
                         }
                     }
@@ -7291,6 +7327,7 @@ fn parse_shorts_entry(
             playlist_set_video_id: None,
             is_new,
             is_members_only,
+            ..Default::default()
         });
     }
     if let Some(ri) = map.get("reelItemRenderer") {
@@ -7336,6 +7373,7 @@ fn parse_shorts_entry(
             playlist_set_video_id: None,
             is_new,
             is_members_only,
+            ..Default::default()
         });
     }
     None
@@ -7531,6 +7569,7 @@ pub async fn fetch_shorts_sequence(
                 playlist_set_video_id: None,
                 is_new: false,
                 is_members_only: false,
+                ..Default::default()
             });
         }
     }
@@ -7665,6 +7704,7 @@ fn parse_search_playlist_renderer(pr: &Value) -> Option<VideoItem> {
         playlist_set_video_id: None,
         is_new: false,
         is_members_only: false,
+        ..Default::default()
     })
 }
 
@@ -7718,6 +7758,7 @@ fn parse_radio_renderer(rr: &Value) -> Option<VideoItem> {
         playlist_set_video_id: None,
         is_new: false,
         is_members_only: false,
+        ..Default::default()
     })
 }
 
@@ -7787,6 +7828,136 @@ fn collect_videos(v: &Value, out: &mut Vec<VideoItem>, seen: &mut HashSet<String
     }
 }
 
+#[derive(Default)]
+struct UpcomingReminderInfo {
+    is_upcoming: bool,
+    upcoming_text: String,
+    reminder_set: bool,
+    add_params: Option<String>,
+    remove_params: Option<String>,
+}
+
+fn collect_upcoming_reminder_endpoints(v: &Value, out: &mut UpcomingReminderInfo) {
+    match v {
+        Value::Object(map) => {
+            if let Some(ep) = map.get("addUpcomingEventReminderEndpoint") {
+                out.is_upcoming = true;
+                if out.add_params.is_none() {
+                    out.add_params = ep["params"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+            }
+            if let Some(ep) = map.get("removeUpcomingEventReminderEndpoint") {
+                out.is_upcoming = true;
+                if out.remove_params.is_none() {
+                    out.remove_params = ep["params"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+            }
+            if let Some(tbr) = map
+                .get("toggleButtonRenderer")
+                .or_else(|| map.get("thumbnailOverlayToggleButtonRenderer"))
+                .or_else(|| map.get("toggleButtonViewModel"))
+            {
+                let mut sub = UpcomingReminderInfo::default();
+                collect_upcoming_reminder_endpoints(tbr, &mut sub);
+                if sub.is_upcoming || sub.add_params.is_some() || sub.remove_params.is_some() {
+                    out.is_upcoming = true;
+                    if out.add_params.is_none() {
+                        out.add_params = sub.add_params;
+                    }
+                    if out.remove_params.is_none() {
+                        out.remove_params = sub.remove_params;
+                    }
+                    if let Some(toggled) = tbr["isToggled"]
+                        .as_bool()
+                        .or_else(|| tbr["isToggled"].as_bool())
+                    {
+                        out.reminder_set = toggled;
+                    }
+                }
+            }
+            for (k, val) in map {
+                if k != "toggleButtonRenderer"
+                    && k != "thumbnailOverlayToggleButtonRenderer"
+                    && k != "toggleButtonViewModel"
+                {
+                    collect_upcoming_reminder_endpoints(val, out);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for val in arr {
+                collect_upcoming_reminder_endpoints(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_upcoming_info(
+    v: &Value,
+    duration_text: &str,
+    published_text: &str,
+) -> UpcomingReminderInfo {
+    let mut info = UpcomingReminderInfo::default();
+    collect_upcoming_reminder_endpoints(v, &mut info);
+
+    if let Some(ued) = v.get("upcomingEventData").filter(|x| x.is_object()) {
+        info.is_upcoming = true;
+        if let Some(t) = text(&ued["upcomingEventText"]).filter(|s| !s.is_empty()) {
+            info.upcoming_text = t;
+        }
+    }
+    if v["thumbnailOverlays"].as_array().is_some_and(|arr| {
+        arr.iter().any(|o| {
+            o["thumbnailOverlayTimeStatusRenderer"]["style"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("UPCOMING"))
+        })
+    }) {
+        info.is_upcoming = true;
+    }
+    if v["badges"].as_array().is_some_and(|arr| {
+        arr.iter().any(|b| {
+            let label = b["metadataBadgeRenderer"]["label"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let style = b["metadataBadgeRenderer"]["style"]
+                .as_str()
+                .unwrap_or_default();
+            label == "upcoming"
+                || label == "premiere"
+                || label == "mendatang"
+                || style.contains("UPCOMING")
+        })
+    }) {
+        info.is_upcoming = true;
+    }
+    let dur_lc = duration_text.trim().to_ascii_lowercase();
+    if matches!(dur_lc.as_str(), "upcoming" | "premiere" | "mendatang") {
+        info.is_upcoming = true;
+    }
+    let pub_lc = published_text.trim().to_ascii_lowercase();
+    if !info.is_upcoming
+        && (pub_lc.starts_with("scheduled for")
+            || pub_lc.starts_with("premieres")
+            || pub_lc.starts_with("tayang perdana")
+            || pub_lc.starts_with("tayang "))
+    {
+        info.is_upcoming = true;
+    }
+    if info.is_upcoming && info.upcoming_text.is_empty() && !published_text.is_empty() {
+        info.upcoming_text = published_text.to_owned();
+    }
+    info
+}
+
 fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     let id = vr["videoId"].as_str()?.to_owned();
     let title = text(&vr["title"])?;
@@ -7815,14 +7986,16 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     let views_text = text(&vr["shortViewCountText"])
         .or_else(|| text(&vr["viewCountText"]))
         .unwrap_or_default();
-    let published_text = text(&vr["publishedTimeText"]).unwrap_or_default();
+    let mut published_text = text(&vr["publishedTimeText"]).unwrap_or_default();
     let is_short = has_shorts_indicator(vr);
     let duration_text = if is_short {
         "Short".to_owned()
     } else {
         text(&vr["lengthText"]).unwrap_or_default()
     };
+    let upcoming = extract_upcoming_info(vr, &duration_text, &published_text);
     let is_live = !is_short
+        && !upcoming.is_upcoming
         && duration_text.is_empty()
         && vr["badges"].as_array().is_some_and(|b| {
             b.iter()
@@ -7844,6 +8017,9 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     let resume_secs = vr["navigationEndpoint"]["watchEndpoint"]["startTimeSeconds"]
         .as_f64()
         .filter(|&s| s > 2.0);
+    if upcoming.is_upcoming && published_text.is_empty() && !upcoming.upcoming_text.is_empty() {
+        published_text = upcoming.upcoming_text.clone();
+    }
 
     Some(VideoItem {
         id,
@@ -7853,7 +8029,13 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
         channel_avatar_url,
         views_text,
         published_text,
-        duration_text: if is_live { "LIVE".to_owned() } else { duration_text },
+        duration_text: if is_live {
+            "LIVE".to_owned()
+        } else if upcoming.is_upcoming {
+            "Upcoming".to_owned()
+        } else {
+            duration_text
+        },
         thumbnail_url,
         is_live,
         watched_percent,
@@ -7863,6 +8045,11 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
         playlist_set_video_id: None,
         is_new,
         is_members_only,
+        is_upcoming: upcoming.is_upcoming,
+        upcoming_text: upcoming.upcoming_text,
+        reminder_set: upcoming.reminder_set,
+        reminder_add_params: upcoming.add_params,
+        reminder_remove_params: upcoming.remove_params,
     })
 }
 
@@ -7915,6 +8102,7 @@ fn parse_playlist_video_renderer(pvr: &Value) -> Option<VideoItem> {
         playlist_set_video_id,
         is_new,
         is_members_only,
+        ..Default::default()
     })
 }
 
@@ -8047,7 +8235,14 @@ fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     } else {
         pick_thumb(&thumb_vm["image"]["sources"], &id)
     };
-    let is_live = duration_text.eq_ignore_ascii_case("LIVE");
+    let upcoming = extract_upcoming_info(lm, &duration_text, &published_text);
+    let is_live = !upcoming.is_upcoming && duration_text.eq_ignore_ascii_case("LIVE");
+    if upcoming.is_upcoming {
+        duration_text = "Upcoming".to_owned();
+        if published_text.is_empty() && !upcoming.upcoming_text.is_empty() {
+            published_text = upcoming.upcoming_text.clone();
+        }
+    }
     let (badge_new, badge_members) = detect_video_badges(lm);
     let is_members_only = row_is_members || badge_members;
     let is_new = badge_new || is_recent_publish_text(&published_text);
@@ -8091,6 +8286,11 @@ fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
         playlist_set_video_id: None,
         is_new,
         is_members_only,
+        is_upcoming: upcoming.is_upcoming,
+        upcoming_text: upcoming.upcoming_text,
+        reminder_set: upcoming.reminder_set,
+        reminder_add_params: upcoming.add_params,
+        reminder_remove_params: upcoming.remove_params,
     })
 }
 
@@ -9377,6 +9577,7 @@ mod tests {
                 playlist_set_video_id: None,
                 is_new: true,
                 is_members_only: false,
+                ..Default::default()
             },
             VideoItem {
                 id: "sub_old_002".into(),
@@ -9396,6 +9597,7 @@ mod tests {
                 playlist_set_video_id: None,
                 is_new: false,
                 is_members_only: false,
+                ..Default::default()
             },
         ];
         let home_items = vec![
@@ -9417,6 +9619,7 @@ mod tests {
                 playlist_set_video_id: None,
                 is_new: false,
                 is_members_only: false,
+                ..Default::default()
             },
             VideoItem {
                 id: "home_unsub1".into(),
@@ -9436,6 +9639,7 @@ mod tests {
                 playlist_set_video_id: None,
                 is_new: true,
                 is_members_only: false,
+                ..Default::default()
             },
         ];
         let mut av_map = HashMap::new();
@@ -10046,5 +10250,46 @@ mod tests {
         assert_eq!(segs.len(), 4);
         assert_eq!(segs[1]["emojiId"], "UC123456/emote1");
         assert_eq!(segs[3]["text"], "😂");
+    }
+
+    #[test]
+    fn parses_upcoming_livestream_and_reminder_params() {
+        let vr = json!({
+            "videoId": "dQw4w9WgXcQ",
+            "title": { "runs": [{ "text": "Upcoming Premiere Stream" }] },
+            "ownerText": { "runs": [{ "text": "Creator", "navigationEndpoint": { "browseEndpoint": { "browseId": "UC1234567890" } } }] },
+            "shortViewCountText": { "simpleText": "10 waiting" },
+            "upcomingEventData": {
+                "startTime": "1800000000",
+                "upcomingEventText": { "simpleText": "Premieres 9/12/26, 20:00" }
+            },
+            "thumbnailOverlays": [
+                {
+                    "thumbnailOverlayTimeStatusRenderer": {
+                        "style": "UPCOMING",
+                        "text": { "simpleText": "UPCOMING" }
+                    }
+                },
+                {
+                    "thumbnailOverlayToggleButtonRenderer": {
+                        "isToggled": false,
+                        "untoggledServiceEndpoint": {
+                            "addUpcomingEventReminderEndpoint": { "params": "ADD_REM_PARAM" }
+                        },
+                        "toggledServiceEndpoint": {
+                            "removeUpcomingEventReminderEndpoint": { "params": "REM_REM_PARAM" }
+                        }
+                    }
+                }
+            ]
+        });
+        let item = parse_video_renderer(&vr).expect("parse upcoming videoRenderer");
+        assert!(item.is_upcoming);
+        assert!(!item.is_live);
+        assert_eq!(item.duration_text, "Upcoming");
+        assert_eq!(item.upcoming_text, "Premieres 9/12/26, 20:00");
+        assert!(!item.reminder_set);
+        assert_eq!(item.reminder_add_params.as_deref(), Some("ADD_REM_PARAM"));
+        assert_eq!(item.reminder_remove_params.as_deref(), Some("REM_REM_PARAM"));
     }
 }

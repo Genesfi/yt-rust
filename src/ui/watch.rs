@@ -4406,6 +4406,7 @@ impl YtApp {
                         playlist_browse_id: None,
                         mix_playlist_id: None,
                         playlist_set_video_id: None,
+                        ..Default::default()
                     });
                 }
             };
@@ -6753,9 +6754,15 @@ impl YtApp {
             }
         }
 
+        let pip_seek_hot_id = egui::Id::unique("mini_pip_bar_hot");
+        let pip_seek_emit_id = egui::Id::unique("mini_pip_bar_emit");
+        let pip_bar_hot = ctx
+            .data_mut(|d| d.get_temp::<bool>(pip_seek_hot_id))
+            .unwrap_or(false);
+
         let mut area = egui::Area::new(egui::Id::unique("mini_player"))
             .default_pos(pos2(default_x, default_y))
-            .movable(true)
+            .movable(!pip_bar_hot)
             .constrain(true)
             .order(egui::Order::Foreground);
         if let Some(p) = snap_pos_this_frame {
@@ -7071,13 +7078,18 @@ impl YtApp {
                         }
 
                         // Interactive seek/progress bar directly under the PiP video
+                        let mut bar_hot_this_frame = false;
                         if !is_live && dur > 0.5 {
                             let (bar_rect, bar_resp) = ui.allocate_exact_size(
-                                Vec2::new(pip_w, 12.0),
+                                Vec2::new(pip_w, 15.0),
                                 Sense::click_and_drag(),
                             );
-                            let hot = bar_resp.hovered() || bar_resp.dragged();
-                            let bar_h = if hot { 5.0 } else { 3.5 };
+                            let bar_resp = bar_resp.on_hover_cursor(CursorIcon::PointingHand);
+                            let hot = bar_resp.hovered()
+                                || bar_resp.dragged()
+                                || bar_resp.is_pointer_button_down_on();
+                            bar_hot_this_frame = hot;
+                            let bar_h = if hot { 5.5 } else { 3.5 };
                             let track = Rect::from_min_max(
                                 pos2(bar_rect.left(), bar_rect.center().y - bar_h * 0.5),
                                 pos2(bar_rect.right(), bar_rect.center().y + bar_h * 0.5),
@@ -7101,12 +7113,26 @@ impl YtApp {
                                         as f64;
                                     pos = f * dur;
                                     self.seeking_pos = Some(pos);
+                                    if bar_resp.dragged() && !bar_resp.clicked() {
+                                        let now = ctx.input(|i| i.time);
+                                        let last = ctx
+                                            .data_mut(|d| d.get_temp::<f64>(pip_seek_emit_id))
+                                            .unwrap_or(-1.0);
+                                        if now - last >= 0.11 {
+                                            ctx.data_mut(|d| d.insert_temp(pip_seek_emit_id, now));
+                                            if let Some(mpv) = &self.mpv {
+                                                mpv.seek_abs(pos);
+                                                self.playback.time_pos = pos;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             if bar_resp.drag_stopped() || bar_resp.clicked() {
                                 if let Some(target) = self.seeking_pos.take() {
                                     if let Some(mpv) = &self.mpv {
                                         mpv.seek_abs(target);
+                                        self.playback.time_pos = target;
                                     }
                                 }
                             }
@@ -7118,16 +7144,42 @@ impl YtApp {
                                 theme::YT_RED,
                             );
                             if hot {
-                                ui.painter().circle_filled(
-                                    pos2(fill_x, track.center().y),
-                                    5.5,
-                                    theme::YT_RED,
+                                let knob_center = pos2(
+                                    fill_x.clamp(track.left() + 5.5, track.right() - 5.5),
+                                    track.center().y,
                                 );
-                                if let Some(hpos) = bar_resp.hover_pos() {
+                                ui.painter().circle_filled(knob_center, 6.0, theme::YT_RED);
+                                ui.painter().circle_stroke(
+                                    knob_center,
+                                    6.0,
+                                    Stroke::new(1.2, Color32::from_white_alpha(210)),
+                                );
+                                if let Some(hpos) =
+                                    bar_resp.interact_pointer_pos().or_else(|| bar_resp.hover_pos())
+                                {
                                     let hf = ((hpos.x - track.left()) / track.width())
                                         .clamp(0.0, 1.0)
                                         as f64;
-                                    bar_resp.on_hover_text(format_duration(hf * dur));
+                                    let tip = format_duration(hf * dur);
+                                    let galley = ui.painter().layout_no_wrap(
+                                        tip,
+                                        theme::semibold(10.5),
+                                        Color32::WHITE,
+                                    );
+                                    let pad = vec2(6.0, 2.5);
+                                    let tsz = galley.size() + pad * 2.0;
+                                    let tx = (hpos.x - tsz.x * 0.5)
+                                        .clamp(track.left() + 4.0, track.right() - tsz.x - 4.0);
+                                    let trect = Rect::from_min_size(
+                                        pos2(tx, track.top() - tsz.y - 7.0),
+                                        tsz,
+                                    );
+                                    ui.painter().rect_filled(
+                                        trect,
+                                        4.0,
+                                        Color32::from_black_alpha(220),
+                                    );
+                                    ui.painter().galley(trect.min + pad, galley, Color32::WHITE);
                                 }
                             }
                         } else if is_live {
@@ -7135,6 +7187,7 @@ impl YtApp {
                                 ui.allocate_exact_size(Vec2::new(pip_w, 4.0), Sense::hover());
                             ui.painter().rect_filled(bar_rect, 0.0, theme::YT_RED);
                         }
+                        ctx.data_mut(|d| d.insert_temp(pip_seek_hot_id, bar_hot_this_frame));
 
                         // Compact bottom metadata bar: Title + Queue/Channel info + Windows PiP + Queue toggle
                         Frame::new()

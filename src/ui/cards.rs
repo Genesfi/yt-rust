@@ -26,6 +26,8 @@ pub(super) struct HoverPreviewInput {
 pub(super) struct HoverPreviewOutput {
     pub hovered_id: Option<String>,
     pub toggle_mute: bool,
+    pub seek_to: Option<f64>,
+    pub dragging_seek: bool,
 }
 
 pub(super) fn hover_input_id() -> egui::Id {
@@ -43,6 +45,7 @@ pub(super) enum GridAction {
     PlayNext(VideoItem),
     AddQueue(VideoItem),
     ToggleWatchLater(VideoItem),
+    ToggleReminder(VideoItem),
     OpenPlaylistPicker(VideoItem),
     Download { item: VideoItem, audio_only: bool },
     CopyUrl(String),
@@ -508,8 +511,9 @@ pub(super) fn draw_history_feed(
 
     let scroll_out = ScrollArea::vertical()
         .id_salt(("history_feed_scroll", heading))
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            let avail = (ui.available_width() - 8.0).max(200.0);
+            let avail = (ui.available_width() - 18.0).max(200.0);
             match *filter {
                 super::HistoryFilter::All => {
                     if !shorts.is_empty() {
@@ -655,8 +659,9 @@ pub(super) fn draw_shorts_portrait_grid(
     }
     ScrollArea::vertical()
         .id_salt(("shorts_grid", heading))
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            let avail = (ui.available_width() - 8.0).max(200.0);
+            let avail = (ui.available_width() - 18.0).max(200.0);
             let cols = ((avail / 188.0).floor() as usize).clamp(2, 7);
             let spacing = 14.0;
             let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).clamp(150.0, 210.0);
@@ -747,7 +752,7 @@ fn draw_feed_grid_body_inner(
     split_shorts_shelf: bool,
     action: &mut Option<GridAction>,
 ) {
-    let avail = (ui.available_width() - 14.0).max(200.0);
+    let avail = (ui.available_width() - 18.0).max(200.0);
     let cols = ((avail / 305.0).floor() as usize).clamp(1, 5);
     let spacing = 16.0;
     let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(180.0);
@@ -863,7 +868,10 @@ fn draw_feed_grid_inner(
         return None;
     }
 
-    let scroll_out = ScrollArea::vertical().id_salt(heading).show(ui, |ui| {
+    let scroll_out = ScrollArea::vertical()
+        .id_salt(heading)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
         draw_feed_grid_body_inner(
             ui,
             heading,
@@ -1240,11 +1248,12 @@ fn draw_video_card_row(
         .unwrap_or_default();
     let any_popup_open = egui::Popup::is_any_open(ui.ctx());
 
+    let row_has_upcoming = row.iter().any(|it| it.is_upcoming);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = spacing;
         for item in row.iter() {
             let item = *item;
-            let card_h = thumb_h + 92.0;
+            let card_h = thumb_h + if row_has_upcoming { 150.0 } else { 92.0 };
             let (card_rect, card_resp) =
                 ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
             let visible_rect = card_rect.intersect(ui.clip_rect());
@@ -1268,6 +1277,7 @@ fn draw_video_card_row(
             }
 
             let can_hover_meta = !item.is_short()
+                && !item.is_upcoming
                 && item.playlist_browse_id.is_none()
                 && item.mix_playlist_id.is_none()
                 && !any_popup_open;
@@ -1351,6 +1361,134 @@ fn draw_video_card_row(
                             d.insert_temp(hover_output_id(), out);
                         });
                     }
+
+                    // Scrubbable seekbar at bottom of hover preview thumbnail
+                    if !item.is_live && hover_in.duration > 0.5 {
+                        let seek_hit = Rect::from_min_max(
+                            pos2(thumb_rect.left(), thumb_rect.bottom() - 16.0),
+                            thumb_rect.max,
+                        );
+                        let seek_id = ui.scope_id().with(("hover_seek", &item.id));
+                        let seek_resp = ui
+                            .interact(seek_hit, seek_id, Sense::click_and_drag())
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        let hot = seek_resp.hovered() || seek_resp.dragged();
+                        let drag_state_id = egui::Id::unique(("hover_seek_pos", &item.id));
+                        let last_emit_id = egui::Id::unique(("hover_seek_emit", &item.id));
+                        let mut display_pos = hover_in.time_pos.clamp(0.0, hover_in.duration);
+                        let mut seek_target: Option<f64> = None;
+
+                        if seek_resp.dragged() || seek_resp.clicked() {
+                            if let Some(ptr) = seek_resp.interact_pointer_pos() {
+                                let frac = ((ptr.x - thumb_rect.left()) / thumb_rect.width())
+                                    .clamp(0.0, 1.0)
+                                    as f64;
+                                display_pos = frac * hover_in.duration;
+                                ui.ctx().data_mut(|d| d.insert_temp(drag_state_id, display_pos));
+                                if seek_resp.clicked() {
+                                    seek_target = Some(display_pos);
+                                } else {
+                                    let now = ui.ctx().input(|i| i.time);
+                                    let last = ui
+                                        .ctx()
+                                        .data_mut(|d| d.get_temp::<f64>(last_emit_id))
+                                        .unwrap_or(-1.0);
+                                    if now - last >= 0.11 {
+                                        ui.ctx().data_mut(|d| d.insert_temp(last_emit_id, now));
+                                        seek_target = Some(display_pos);
+                                    }
+                                }
+                            }
+                        } else if seek_resp.drag_stopped() {
+                            if let Some(p) = ui
+                                .ctx()
+                                .data_mut(|d| d.get_temp::<f64>(drag_state_id))
+                            {
+                                display_pos = p;
+                                seek_target = Some(p);
+                            }
+                            ui.ctx()
+                                .data_mut(|d| d.remove::<f64>(drag_state_id));
+                        } else {
+                            ui.ctx()
+                                .data_mut(|d| d.remove::<f64>(drag_state_id));
+                        }
+
+                        let bar_h = if hot { 5.5 } else { 3.5 };
+                        let track = Rect::from_min_max(
+                            pos2(thumb_rect.left(), thumb_rect.bottom() - bar_h),
+                            thumb_rect.max,
+                        );
+                        ui.painter()
+                            .rect_filled(track, 0.0, Color32::from_white_alpha(85));
+                        let frac = (display_pos / hover_in.duration).clamp(0.0, 1.0) as f32;
+                        let fill_x = (track.left() + track.width() * frac).max(track.left() + 3.0);
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
+                            0.0,
+                            Color32::from_rgb(255, 0, 0),
+                        );
+
+                        if hot {
+                            let knob_center = pos2(fill_x.clamp(track.left() + 5.0, track.right() - 5.0), track.center().y);
+                            ui.painter().circle_filled(
+                                knob_center,
+                                6.0,
+                                Color32::from_rgb(255, 0, 0),
+                            );
+                            ui.painter().circle_stroke(
+                                knob_center,
+                                6.0,
+                                Stroke::new(1.2, Color32::from_white_alpha(200)),
+                            );
+                            if let Some(hpos) =
+                                seek_resp.interact_pointer_pos().or_else(|| seek_resp.hover_pos())
+                            {
+                                let hf = ((hpos.x - thumb_rect.left()) / thumb_rect.width())
+                                    .clamp(0.0, 1.0)
+                                    as f64;
+                                let tip = format_duration(hf * hover_in.duration);
+                                let galley = ui.painter().layout_no_wrap(
+                                    tip,
+                                    theme::semibold(10.5),
+                                    Color32::WHITE,
+                                );
+                                let pad = vec2(6.0, 2.5);
+                                let tsz = galley.size() + pad * 2.0;
+                                let tx = (hpos.x - tsz.x * 0.5)
+                                    .clamp(thumb_rect.left() + 4.0, thumb_rect.right() - tsz.x - 4.0);
+                                let trect = Rect::from_min_size(
+                                    pos2(tx, track.top() - tsz.y - 6.0),
+                                    tsz,
+                                );
+                                ui.painter().rect_filled(
+                                    trect,
+                                    4.0,
+                                    Color32::from_black_alpha(220),
+                                );
+                                ui.painter().galley(trect.min + pad, galley, Color32::WHITE);
+                            }
+                        }
+
+                        if hot || seek_resp.clicked() || seek_resp.drag_stopped() {
+                            child_clicked_override = true;
+                        }
+                        if seek_target.is_some() || seek_resp.dragged() {
+                            ui.ctx().data_mut(|d| {
+                                let mut out = d
+                                    .get_temp::<HoverPreviewOutput>(hover_output_id())
+                                    .unwrap_or_default();
+                                out.hovered_id = Some(item.id.clone());
+                                if seek_resp.dragged() {
+                                    out.dragging_seek = true;
+                                }
+                                if let Some(t) = seek_target {
+                                    out.seek_to = Some(t);
+                                }
+                                d.insert_temp(hover_output_id(), out);
+                            });
+                        }
+                    }
                 }
                 if item.is_members_only {
                     let green = Color32::from_rgb(72, 232, 148);
@@ -1400,10 +1538,16 @@ fn draw_video_card_row(
                     }
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.set_max_width((card_w - 72.0).max(90.0));
+                        let text_w = (card_w - 72.0).max(90.0);
+                        ui.set_max_width(text_w);
+                        let display_title = if item.is_upcoming {
+                            clamp_two_lines(ui, &item.title, theme::semibold(13.8), text_w - 2.0)
+                        } else {
+                            item.title.clone()
+                        };
                         ui.add(
                             egui::Label::new(
-                                RichText::new(&item.title)
+                                RichText::new(display_title)
                                     .font(theme::semibold(13.8))
                                     .color(theme::TEXT),
                             )
@@ -1481,24 +1625,27 @@ fn draw_video_card_row(
                             );
                             egui::Popup::menu(&mresp).show(|ui| {
                                 draw_video_context_menu(ui, item, action, false);
+                                if show_remove_history || show_remove_playlist {
+                                    draw_menu_divider(ui);
+                                }
                                 if show_remove_history
-                                    && ui
-                                        .button(format!(
-                                            "{}  Remove from history",
-                                            icon::TRASH_2
-                                        ))
-                                        .clicked()
+                                    && draw_menu_action_row(
+                                        ui,
+                                        icon::TRASH_2,
+                                        "Remove from history",
+                                        true,
+                                    )
                                 {
                                     *action = Some(GridAction::RemoveFromHistory(item.clone()));
                                     ui.close();
                                 }
                                 if show_remove_playlist
-                                    && ui
-                                        .button(format!(
-                                            "{}  Remove from playlist",
-                                            icon::TRASH_2
-                                        ))
-                                        .clicked()
+                                    && draw_menu_action_row(
+                                        ui,
+                                        icon::TRASH_2,
+                                        "Remove from playlist",
+                                        true,
+                                    )
                                 {
                                     *action = Some(GridAction::RemoveFromPlaylist(item.clone()));
                                     ui.close();
@@ -1510,22 +1657,96 @@ fn draw_video_card_row(
                         });
                     });
                 });
+
+                if item.is_upcoming {
+                    ui.add_space(6.0);
+                    let (nrect, nresp) = ui.allocate_exact_size(
+                        Vec2::new(card_w, 32.0),
+                        Sense::click(),
+                    );
+                    let nhov = nresp.hovered();
+                    if nhov {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let (bg, fg, stroke) = if item.reminder_set {
+                        (
+                            if nhov {
+                                Color32::from_rgba_unmultiplied(62, 166, 255, 52)
+                            } else {
+                                Color32::from_rgba_unmultiplied(62, 166, 255, 34)
+                            },
+                            theme::YT_BLUE,
+                            Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.55)),
+                        )
+                    } else {
+                        (
+                            if nhov { theme::CHIP_HOVER } else { theme::CHIP },
+                            theme::TEXT,
+                            Stroke::new(1.0, Color32::from_white_alpha(18)),
+                        )
+                    };
+                    ui.painter().rect_filled(nrect, 16.0, bg);
+                    ui.painter()
+                        .rect_stroke(nrect, 16.0, stroke, egui::StrokeKind::Inside);
+                    let label = if item.reminder_set {
+                        "Notification on"
+                    } else {
+                        "Notify me"
+                    };
+                    let galley =
+                        ui.painter()
+                            .layout_no_wrap(label.to_owned(), theme::semibold(12.5), fg);
+                    let total_w = 16.0 + 7.0 + galley.size().x;
+                    let start_x = nrect.center().x - total_w * 0.5;
+                    if item.reminder_set {
+                        theme::draw_icon_centered(
+                            ui.painter(),
+                            pos2(start_x + 7.0, nrect.center().y),
+                            icon::CHECK,
+                            14.0,
+                            fg,
+                        );
+                    } else {
+                        theme::draw_bell(
+                            ui.painter(),
+                            pos2(start_x + 7.0, nrect.center().y),
+                            13.5,
+                            fg,
+                        );
+                    }
+                    ui.painter().galley(
+                        pos2(start_x + 21.0, nrect.center().y - galley.size().y * 0.5),
+                        galley,
+                        fg,
+                    );
+                    let tip = if item.reminder_set {
+                        "Click to turn off reminder"
+                    } else {
+                        "Notifications will be sent at the scheduled start time"
+                    };
+                    let nresp = nresp.on_hover_text(tip);
+                    if nresp.hovered() || nresp.clicked() {
+                        child_clicked_override = true;
+                    }
+                    if nresp.clicked() {
+                        *action = Some(GridAction::ToggleReminder(item.clone()));
+                    }
+                }
             });
 
             card_resp.context_menu(|ui| {
                 draw_video_context_menu(ui, item, action, false);
+                if show_remove_history || show_remove_playlist {
+                    draw_menu_divider(ui);
+                }
                 if show_remove_history
-                    && ui
-                        .button(format!("{}  Remove from history", icon::TRASH_2))
-                        .clicked()
+                    && draw_menu_action_row(ui, icon::TRASH_2, "Remove from history", true)
                 {
                     *action = Some(GridAction::RemoveFromHistory(item.clone()));
                     ui.close();
                 }
                 if show_remove_playlist
-                    && ui
-                        .button(format!("{}  Remove from playlist", icon::TRASH_2))
-                        .clicked()
+                    && draw_menu_action_row(ui, icon::TRASH_2, "Remove from playlist", true)
                 {
                     *action = Some(GridAction::RemoveFromPlaylist(item.clone()));
                     ui.close();
@@ -1553,65 +1774,132 @@ fn draw_video_card_row(
     });
 }
 
+const CONTEXT_MENU_WIDTH: f32 = 224.0;
+
+pub(super) fn draw_menu_action_row(
+    ui: &mut egui::Ui,
+    ico: char,
+    label: &str,
+    danger: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(CONTEXT_MENU_WIDTH, 34.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, 8.0, Color32::from_white_alpha(28));
+    } else if hovered {
+        let fill = if danger {
+            Color32::from_rgba_unmultiplied(255, 72, 72, 34)
+        } else {
+            Color32::from_white_alpha(18)
+        };
+        ui.painter().rect_filled(rect, 8.0, fill);
+    }
+    let fg = if danger && hovered {
+        Color32::from_rgb(255, 118, 118)
+    } else if danger {
+        Color32::from_rgb(240, 140, 140)
+    } else if hovered {
+        Color32::WHITE
+    } else {
+        theme::TEXT
+    };
+    let icon_col = if danger {
+        fg
+    } else if hovered {
+        Color32::WHITE
+    } else {
+        theme::TEXT_DIM
+    };
+    theme::draw_icon_centered(
+        ui.painter(),
+        pos2(rect.left() + 18.0, rect.center().y),
+        ico,
+        15.0,
+        icon_col,
+    );
+    ui.painter().text(
+        pos2(rect.left() + 40.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::medium(13.2),
+        fg,
+    );
+    resp.clicked()
+}
+
+pub(super) fn draw_menu_divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(CONTEXT_MENU_WIDTH, 9.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            pos2(rect.left() + 8.0, rect.center().y),
+            pos2(rect.right() - 8.0, rect.center().y),
+        ],
+        Stroke::new(1.0, Color32::from_white_alpha(18)),
+    );
+}
+
 pub(super) fn draw_video_context_menu(
     ui: &mut egui::Ui,
     item: &VideoItem,
     action: &mut Option<GridAction>,
     show_play_next: bool,
 ) {
+    ui.set_width(CONTEXT_MENU_WIDTH);
+    ui.set_max_width(CONTEXT_MENU_WIDTH);
+    ui.spacing_mut().item_spacing.y = 2.0;
     if item.mix_playlist_id.is_some() {
-        if ui
-            .button(format!("{}  Start Radio Mix", icon::RADIO))
-            .clicked()
-        {
+        if draw_menu_action_row(ui, icon::RADIO, "Start Radio Mix", false) {
             *action = Some(GridAction::Open(item.clone()));
             ui.close();
         }
         return;
     }
+    if item.is_upcoming {
+        let lbl = if item.reminder_set {
+            "Turn off reminder"
+        } else {
+            "Notify me"
+        };
+        let ico = if item.reminder_set {
+            icon::CHECK
+        } else {
+            icon::SPARKLES
+        };
+        if draw_menu_action_row(ui, ico, lbl, false) {
+            *action = Some(GridAction::ToggleReminder(item.clone()));
+            ui.close();
+        }
+        draw_menu_divider(ui);
+    }
     if !item.is_short()
         && item.playlist_browse_id.is_none()
-        && ui
-            .button(format!("{}  Open in 2nd Player Tab", icon::PLAY))
-            .clicked()
+        && draw_menu_action_row(ui, icon::PLAY, "Open in 2nd Player Tab", false)
     {
         *action = Some(GridAction::OpenInSecondTab(item.clone()));
         ui.close();
     }
-    if show_play_next
-        && ui
-            .button(format!("{}  Play Next", icon::PLAY))
-            .clicked()
-    {
+    if show_play_next && draw_menu_action_row(ui, icon::PLAY, "Play Next", false) {
         *action = Some(GridAction::PlayNext(item.clone()));
         ui.close();
     }
-    if ui
-        .button(format!("{}  Add to Queue", icon::LIST_PLUS))
-        .clicked()
-    {
+    if draw_menu_action_row(ui, icon::LIST_PLUS, "Add to Queue", false) {
         *action = Some(GridAction::AddQueue(item.clone()));
         ui.close();
     }
-    if ui
-        .button(format!("{}  Save to Watch Later", icon::LIBRARY))
-        .clicked()
-    {
+    if draw_menu_action_row(ui, icon::LIBRARY, "Save to Watch Later", false) {
         *action = Some(GridAction::ToggleWatchLater(item.clone()));
         ui.close();
     }
-    if ui
-        .button(format!("{}  Save to playlist...", icon::LIST_MUSIC))
-        .clicked()
-    {
+    if draw_menu_action_row(ui, icon::LIST_MUSIC, "Save to playlist...", false) {
         *action = Some(GridAction::OpenPlaylistPicker(item.clone()));
         ui.close();
     }
     if let Some(cid) = item.channel_id.clone() {
-        if ui
-            .button(format!("{}  Go to channel", icon::USER))
-            .clicked()
-        {
+        if draw_menu_action_row(ui, icon::USER, "Go to channel", false) {
             *action = Some(GridAction::OpenChannel {
                 channel_id: cid,
                 name: item.channel.clone(),
@@ -1619,28 +1907,22 @@ pub(super) fn draw_video_context_menu(
             ui.close();
         }
     }
-    ui.separator();
-    if ui
-        .button(format!("{}  Download MP4", icon::DOWNLOAD))
-        .clicked()
-    {
+    draw_menu_divider(ui);
+    if draw_menu_action_row(ui, icon::DOWNLOAD, "Download MP4", false) {
         *action = Some(GridAction::Download {
             item: item.clone(),
             audio_only: false,
         });
         ui.close();
     }
-    if ui
-        .button(format!("{}  Download Audio", icon::HEADPHONES))
-        .clicked()
-    {
+    if draw_menu_action_row(ui, icon::HEADPHONES, "Download Audio", false) {
         *action = Some(GridAction::Download {
             item: item.clone(),
             audio_only: true,
         });
         ui.close();
     }
-    if ui.button(format!("{}  Copy URL", icon::COPY)).clicked() {
+    if draw_menu_action_row(ui, icon::COPY, "Copy URL", false) {
         *action = Some(GridAction::CopyUrl(item.id.clone()));
         ui.close();
     }
@@ -1762,7 +2044,11 @@ fn draw_thumbnail_with_hover(
         }
     }
 
-    let active_pct = if let Some(p) = playing_frame {
+    // Interactive hover-preview cards draw their own scrubbable seekbar on top;
+    // draw static progress bar only when not playing a seekable live hover preview.
+    let active_pct = if playing_frame.is_some_and(|p| p.duration > 0.5 && !duration.eq_ignore_ascii_case("LIVE")) {
+        None
+    } else if let Some(p) = playing_frame {
         (p.duration > 0.0).then_some((p.time_pos / p.duration).clamp(0.0, 1.0) as f32)
     } else {
         watched_percent.filter(|&p| p > 0.01)
@@ -1797,6 +2083,7 @@ fn draw_thumbnail_with_hover(
     if !badge_text.is_empty() {
         let is_live = badge_text.eq_ignore_ascii_case("LIVE");
         let is_mix = badge_text.eq_ignore_ascii_case("Mix");
+        let is_upcoming = badge_text.eq_ignore_ascii_case("Upcoming");
         let display_badge = if is_mix {
             format!("{} Mix", icon::RADIO)
         } else {
@@ -1806,6 +2093,8 @@ fn draw_thumbnail_with_hover(
             theme::YT_RED
         } else if is_mix {
             Color32::from_rgba_unmultiplied(36, 48, 78, 232)
+        } else if is_upcoming {
+            Color32::from_rgba_unmultiplied(28, 30, 36, 232)
         } else {
             Color32::from_black_alpha(210)
         };

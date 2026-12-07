@@ -3074,6 +3074,7 @@ impl YtApp {
             playlist_browse_id: None,
             mix_playlist_id: None,
             playlist_set_video_id: None,
+            ..Default::default()
         };
         self.record_history(hist_item);
         if let Some(tok) = data.comments_token.clone() {
@@ -3435,6 +3436,7 @@ impl YtApp {
                     playlist_set_video_id: None,
                     is_new: false,
                     is_members_only: false,
+                    ..Default::default()
                 };
                 self.open_short(item, Vec::new());
             } else {
@@ -3827,6 +3829,23 @@ impl YtApp {
         });
     }
 
+    fn set_upcoming_reminder_flag(&mut self, video_id: &str, reminder_set: bool) {
+        for list in [
+            &mut self.home_items,
+            &mut self.subs_items,
+            &mut self.trending_items,
+            &mut self.channel_items,
+            &mut self.search_items,
+            &mut self.playlist_items,
+        ] {
+            for item in list.iter_mut() {
+                if item.id == video_id {
+                    item.reminder_set = reminder_set;
+                }
+            }
+        }
+    }
+
     fn handle_grid_action(
         &mut self,
         ctx: &egui::Context,
@@ -3901,6 +3920,29 @@ impl YtApp {
                     self.saved.insert(0, it);
                     self.toast("Saved to Watch Later");
                 }
+            }
+            GridAction::ToggleReminder(it) => {
+                if !self.signed_in {
+                    self.toast("Sign in with Google to set reminders");
+                    return;
+                }
+                let add = !it.reminder_set;
+                let params = if add {
+                    it.reminder_add_params.clone()
+                } else {
+                    it.reminder_remove_params.clone()
+                };
+                self.set_upcoming_reminder_flag(&it.id, add);
+                let _ = self.backend.tx.send(Request::SetUpcomingReminder {
+                    video_id: it.id,
+                    params,
+                    add,
+                });
+                self.toast(if add {
+                    "Notification on — we'll notify you when it starts"
+                } else {
+                    "Reminder turned off"
+                });
             }
             GridAction::OpenPlaylistPicker(it) => {
                 self.open_playlist_picker(it);
@@ -5029,6 +5071,19 @@ impl YtApp {
                     });
                 }
                 Response::WatchLaterUpdated => {}
+                Response::UpcomingReminderSet {
+                    video_id,
+                    reminder_set,
+                    ok,
+                    error,
+                } => {
+                    self.set_upcoming_reminder_flag(&video_id, reminder_set);
+                    if !ok {
+                        if let Some(err) = error {
+                            self.toast(err);
+                        }
+                    }
+                }
                 Response::PlaylistEdited {
                     playlist_title,
                     added,
@@ -8384,7 +8439,7 @@ impl eframe::App for YtApp {
         } else {
             Margin {
                 left: 12,
-                right: 18,
+                right: 6,
                 top: 12,
                 bottom: 14,
             }
@@ -8627,6 +8682,12 @@ impl YtApp {
             if let Some(mpv) = &self.hover_preview_mpv {
                 mpv.set_mute(self.hover_preview_muted);
                 mpv.set_volume(self.volume);
+            }
+        }
+        if let Some(target) = out.seek_to {
+            if let Some(mpv) = &self.hover_preview_mpv {
+                mpv.seek_abs(target);
+                self.hover_preview_playback.time_pos = target;
             }
         }
 
