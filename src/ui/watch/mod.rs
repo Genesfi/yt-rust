@@ -22,11 +22,13 @@ use pip::draw_pip_dock_placeholder;
 impl YtApp {
     pub(super) fn draw_watch_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.fullscreen {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchVideoSurface);
             let avail = ui.available_size();
             self.draw_video_surface(ui, ctx, avail, true, false);
             return;
         }
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchTabBar);
         self.draw_player_tab_bar(ui);
 
         let wide = ui.available_width() >= 920.0 && !self.theater_mode;
@@ -75,6 +77,9 @@ impl YtApp {
                                     self.scroll_watch_to_top = true;
                                 }
                             } else {
+                                crate::diag::set_ui_subphase(
+                                    crate::diag::UiSubPhase::WatchVideoSurface,
+                                );
                                 self.draw_video_surface(
                                     ui,
                                     ctx,
@@ -84,6 +89,7 @@ impl YtApp {
                                 );
                             }
                             ui.add_space(12.0);
+                            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchMetadata);
                             self.draw_watch_metadata(ui);
                         });
                         auto_left.finish(ctx, &scroll_out);
@@ -169,6 +175,7 @@ impl YtApp {
                         self.scroll_watch_to_top = true;
                     }
                 } else {
+                    crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchVideoSurface);
                     self.draw_video_surface(ui, ctx, Vec2::new(content_w, video_h), false, false);
                 }
                 ui.add_space(12.0);
@@ -194,6 +201,9 @@ impl YtApp {
                             |ui| {
                                 ui.set_min_width(left_w);
                                 ui.set_max_width(left_w);
+                                crate::diag::set_ui_subphase(
+                                    crate::diag::UiSubPhase::WatchMetadata,
+                                );
                                 self.draw_watch_metadata(ui);
                             },
                         );
@@ -208,6 +218,7 @@ impl YtApp {
                         );
                     });
                 } else {
+                    crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchMetadata);
                     self.draw_watch_metadata(ui);
                     ui.add_space(16.0);
                     self.draw_related_panel(ui, ctx, false);
@@ -847,6 +858,7 @@ impl YtApp {
 
         // Comments section
         ui.add_space(14.0);
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchComments);
         self.draw_comments(ui, &w);
     }
 

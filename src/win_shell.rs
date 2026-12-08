@@ -186,9 +186,6 @@ mod imp {
     const WM_DISPLAYCHANGE: u32 = 0x007E;
     const WM_COMMAND: u32 = 0x0111;
     const MONITORINFOF_PRIMARY: u32 = 0x0000_0001;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOZORDER: u32 = 0x0004;
-    const SWP_NOACTIVATE: u32 = 0x0010;
     const WM_LBUTTONUP: u32 = 0x0202;
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
@@ -474,15 +471,6 @@ mod imp {
         ) -> i32;
         fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
         fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut WinRect) -> i32;
-        fn SetWindowPos(
-            hwnd: Hwnd,
-            hwnd_insert_after: Hwnd,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            u_flags: u32,
-        ) -> i32;
     }
 
     unsafe extern "system" fn enum_monitors_proc(
@@ -1561,20 +1549,6 @@ mod imp {
             }
         }
 
-        pub fn set_window_pos(&self, x: i32, y: i32) {
-            unsafe {
-                SetWindowPos(
-                    self.app_hwnd,
-                    std::ptr::null_mut(),
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-            }
-        }
-
         pub fn monitor_work_areas(&self) -> Vec<super::MonitorWorkArea> {
             enumerate_monitor_work_areas()
         }
@@ -1706,8 +1680,6 @@ mod imp {
         pub fn window_rect(&self) -> Option<(i32, i32, i32, i32)> {
             None
         }
-
-        pub fn set_window_pos(&self, _x: i32, _y: i32) {}
 
         pub fn monitor_work_areas(&self) -> Vec<super::MonitorWorkArea> {
             Vec::new()

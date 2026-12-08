@@ -55,13 +55,146 @@ impl UiPhase {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiSubPhase {
+    None = 0,
+    TopBar = 1,
+    Sidebar = 2,
+    PageContent = 3,
+    WatchTabBar = 4,
+    WatchVideoSurface = 5,
+    WatchMetadata = 6,
+    WatchComments = 7,
+    WatchRelatedUpNext = 8,
+    WatchRelatedQueue = 9,
+    WatchRelatedLiveChat = 10,
+    WatchRelatedTranscript = 11,
+    HoverPreview = 12,
+    MiniPlayer = 13,
+    Modals = 14,
+    ToastAndNav = 15,
+    PageHome = 16,
+    PageSettings = 17,
+    PagePlaylists = 18,
+    PageOther = 19,
+    WinPip = 20,
+    InputShortcuts = 21,
+    InputOsMedia = 22,
+    InputWinShell = 23,
+    PollSleepTimer = 24,
+    PollShorts = 25,
+    PollBgTabs = 26,
+    PollMpvState = 27,
+    PollProxyCheck = 28,
+    PollAbrAndDecoder = 29,
+    PollFlushDisk = 30,
+    PollLiveChat = 31,
+    PollSponsorBlock = 32,
+    PollAutoplay = 33,
+    PollOsMedia = 34,
+}
+
+impl UiSubPhase {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TopBar,
+            2 => Self::Sidebar,
+            3 => Self::PageContent,
+            4 => Self::WatchTabBar,
+            5 => Self::WatchVideoSurface,
+            6 => Self::WatchMetadata,
+            7 => Self::WatchComments,
+            8 => Self::WatchRelatedUpNext,
+            9 => Self::WatchRelatedQueue,
+            10 => Self::WatchRelatedLiveChat,
+            11 => Self::WatchRelatedTranscript,
+            12 => Self::HoverPreview,
+            13 => Self::MiniPlayer,
+            14 => Self::Modals,
+            15 => Self::ToastAndNav,
+            16 => Self::PageHome,
+            17 => Self::PageSettings,
+            18 => Self::PagePlaylists,
+            19 => Self::PageOther,
+            20 => Self::WinPip,
+            21 => Self::InputShortcuts,
+            22 => Self::InputOsMedia,
+            23 => Self::InputWinShell,
+            24 => Self::PollSleepTimer,
+            25 => Self::PollShorts,
+            26 => Self::PollBgTabs,
+            27 => Self::PollMpvState,
+            28 => Self::PollProxyCheck,
+            29 => Self::PollAbrAndDecoder,
+            30 => Self::PollFlushDisk,
+            31 => Self::PollLiveChat,
+            32 => Self::PollSponsorBlock,
+            33 => Self::PollAutoplay,
+            34 => Self::PollOsMedia,
+            _ => Self::None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::TopBar => "TopBar",
+            Self::Sidebar => "Sidebar",
+            Self::PageContent => "PageContent",
+            Self::WatchTabBar => "Watch:TabBar",
+            Self::WatchVideoSurface => "Watch:VideoSurface",
+            Self::WatchMetadata => "Watch:Metadata",
+            Self::WatchComments => "Watch:Comments",
+            Self::WatchRelatedUpNext => "Watch:UpNext",
+            Self::WatchRelatedQueue => "Watch:Queue",
+            Self::WatchRelatedLiveChat => "Watch:LiveChat",
+            Self::WatchRelatedTranscript => "Watch:Transcript",
+            Self::HoverPreview => "HoverPreview",
+            Self::MiniPlayer => "MiniPlayer",
+            Self::Modals => "Modals",
+            Self::ToastAndNav => "ToastAndNav",
+            Self::PageHome => "Page:Home",
+            Self::PageSettings => "Page:Settings",
+            Self::PagePlaylists => "Page:Playlists",
+            Self::PageOther => "Page:Other",
+            Self::WinPip => "WinPip",
+            Self::InputShortcuts => "Shortcuts",
+            Self::InputOsMedia => "OsMedia",
+            Self::InputWinShell => "WinShell",
+            Self::PollSleepTimer => "SleepTimer",
+            Self::PollShorts => "Shorts",
+            Self::PollBgTabs => "BgTabs",
+            Self::PollMpvState => "MpvState",
+            Self::PollProxyCheck => "ProxyCheck",
+            Self::PollAbrAndDecoder => "AbrDecoder",
+            Self::PollFlushDisk => "FlushDisk",
+            Self::PollLiveChat => "LiveChat",
+            Self::PollSponsorBlock => "SponsorBlock",
+            Self::PollAutoplay => "Autoplay",
+            Self::PollOsMedia => "OsMedia",
+        }
+    }
+}
+
 static EPOCH_START: OnceLock<Instant> = OnceLock::new();
+static UI_THREAD_ID: OnceLock<std::thread::ThreadId> = OnceLock::new();
 static UI_ACTIVE: AtomicBool = AtomicBool::new(false);
 static UI_ENTERED_MS: AtomicU64 = AtomicU64::new(0);
 static UI_PHASE: AtomicU8 = AtomicU8::new(UiPhase::Idle as u8);
+static UI_SUBPHASE: AtomicU8 = AtomicU8::new(UiSubPhase::None as u8);
 static UI_STALLED: AtomicBool = AtomicBool::new(false);
 static UI_CONTEXT: OnceLock<Mutex<String>> = OnceLock::new();
 static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn format_phase_label(phase: UiPhase, sub: UiSubPhase) -> String {
+    let s = sub.as_str();
+    if s.is_empty() {
+        phase.as_str().to_owned()
+    } else {
+        format!("{}/{s}", phase.as_str())
+    }
+}
 
 fn monotonic_ms() -> u64 {
     EPOCH_START
@@ -89,9 +222,11 @@ pub fn ui_context_snapshot() -> String {
 }
 
 pub fn ui_frame_begin(context_summary: &str) {
+    let _ = UI_THREAD_ID.set(std::thread::current().id());
     set_ui_context(context_summary);
     UI_ENTERED_MS.store(monotonic_ms(), Ordering::Release);
     UI_PHASE.store(UiPhase::RetireMpvGl as u8, Ordering::Release);
+    UI_SUBPHASE.store(UiSubPhase::None as u8, Ordering::Release);
     UI_ACTIVE.store(true, Ordering::Release);
 }
 
@@ -112,27 +247,34 @@ impl Drop for UiFrameGuard {
 
 pub fn set_ui_phase(phase: UiPhase) {
     UI_PHASE.store(phase as u8, Ordering::Release);
+    UI_SUBPHASE.store(UiSubPhase::None as u8, Ordering::Release);
+}
+
+pub fn set_ui_subphase(sub: UiSubPhase) {
+    UI_SUBPHASE.store(sub as u8, Ordering::Release);
 }
 
 pub fn ui_frame_end() {
     let entered = UI_ENTERED_MS.load(Ordering::Acquire);
     let elapsed_ms = monotonic_ms().saturating_sub(entered);
     let last_phase = UiPhase::from_u8(UI_PHASE.load(Ordering::Acquire));
+    let last_sub = UiSubPhase::from_u8(UI_SUBPHASE.load(Ordering::Acquire));
     UI_ACTIVE.store(false, Ordering::Release);
     UI_PHASE.store(UiPhase::Idle as u8, Ordering::Release);
+    UI_SUBPHASE.store(UiSubPhase::None as u8, Ordering::Release);
 
     if UI_STALLED.swap(false, Ordering::AcqRel) {
         log::warn!(
             "UI thread recovered after {:.2}s (last_phase={}, {})",
             elapsed_ms as f64 / 1000.0,
-            last_phase.as_str(),
+            format_phase_label(last_phase, last_sub),
             ui_context_snapshot()
         );
     } else if elapsed_ms >= 350 {
         log::warn!(
             "Slow UI frame: {}ms (last_phase={}, {})",
             elapsed_ms,
-            last_phase.as_str(),
+            format_phase_label(last_phase, last_sub),
             ui_context_snapshot()
         );
     }
@@ -140,8 +282,12 @@ pub fn ui_frame_end() {
 
 /// RAII phase guard used around GL callbacks (`MpvGlRender`, `MpvGlDestroy`, `MpvCreate`)
 /// so the watchdog can pinpoint stalls even outside `eframe::App::ui()`.
+/// Background threads (e.g. off-thread `MpvPlayer::drop`) are ignored so they never
+/// clobber the main UI thread's watchdog state.
 pub struct UiPhaseGuard {
+    active_on_ui_thread: bool,
     prev_phase: u8,
+    prev_subphase: u8,
     was_active: bool,
     started_ms: u64,
     phase: UiPhase,
@@ -150,14 +296,31 @@ pub struct UiPhaseGuard {
 
 impl UiPhaseGuard {
     pub fn enter(phase: UiPhase, warn_threshold_ms: u64) -> Self {
+        let on_ui_thread = UI_THREAD_ID
+            .get()
+            .is_none_or(|id| *id == std::thread::current().id());
+        if !on_ui_thread {
+            return Self {
+                active_on_ui_thread: false,
+                prev_phase: 0,
+                prev_subphase: 0,
+                was_active: false,
+                started_ms: 0,
+                phase,
+                warn_threshold_ms,
+            };
+        }
         let now = monotonic_ms();
         let was_active = UI_ACTIVE.swap(true, Ordering::AcqRel);
         if !was_active {
             UI_ENTERED_MS.store(now, Ordering::Release);
         }
         let prev_phase = UI_PHASE.swap(phase as u8, Ordering::AcqRel);
+        let prev_subphase = UI_SUBPHASE.swap(UiSubPhase::None as u8, Ordering::AcqRel);
         Self {
+            active_on_ui_thread: true,
             prev_phase,
+            prev_subphase,
             was_active,
             started_ms: now,
             phase,
@@ -168,8 +331,12 @@ impl UiPhaseGuard {
 
 impl Drop for UiPhaseGuard {
     fn drop(&mut self) {
+        if !self.active_on_ui_thread {
+            return;
+        }
         let elapsed = monotonic_ms().saturating_sub(self.started_ms);
         UI_PHASE.store(self.prev_phase, Ordering::Release);
+        UI_SUBPHASE.store(self.prev_subphase, Ordering::Release);
         if !self.was_active {
             UI_ACTIVE.store(false, Ordering::Release);
             if UI_STALLED.swap(false, Ordering::AcqRel) {
@@ -224,11 +391,12 @@ pub fn start_ui_watchdog(data_dir: PathBuf) {
                 last_report_sec = elapsed_sec;
                 UI_STALLED.store(true, Ordering::Release);
                 let phase = UiPhase::from_u8(UI_PHASE.load(Ordering::Acquire));
+                let sub = UiSubPhase::from_u8(UI_SUBPHASE.load(Ordering::Acquire));
                 let ctx = ui_context_snapshot();
                 let msg = format!(
                     "UI THREAD STALL ({:.1}s) phase={} ({})",
                     elapsed_ms as f64 / 1000.0,
-                    phase.as_str(),
+                    format_phase_label(phase, sub),
                     ctx
                 );
                 log::error!("{msg}");

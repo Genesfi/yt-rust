@@ -816,7 +816,11 @@ impl YtApp {
         if let Some((safe_x, safe_y)) =
             crate::win_shell::rescue_offscreen_window_pos(rect, &monitors)
         {
-            ws.set_window_pos(safe_x, safe_y);
+            let ppp = ctx.pixels_per_point().max(0.5);
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+                safe_x as f32 / ppp,
+                safe_y as f32 / ppp,
+            )));
             self.win_pip_last_pos = Some((safe_x, safe_y));
             let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
@@ -842,9 +846,11 @@ impl YtApp {
             ctx.request_repaint();
             if self.win_pip_pending_frames == 0 {
                 if let Some((px, py)) = self.win_pip_pending_pos.take() {
-                    if let Some(ws) = &self.win_shell {
-                        ws.set_window_pos(px, py);
-                    }
+                    let ppp = ctx.pixels_per_point().max(0.5);
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::pos2(
+                        px as f32 / ppp,
+                        py as f32 / ppp,
+                    )));
                     self.ensure_pip_on_visible_monitor(ctx);
                 }
             }
@@ -1250,6 +1256,7 @@ impl YtApp {
             return;
         }
         let was_eof = self.playback.eof;
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollMpvState);
         if let Some(mpv) = &self.mpv {
             self.playback = mpv.poll_state();
             if self.playing_hls_master {
@@ -1279,6 +1286,7 @@ impl YtApp {
             .watch
             .as_ref()
             .is_some_and(|w| !w.id.starts_with("local:"));
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollProxyCheck);
         let proxy_403 = self.backend.is_proxy_forbidden(&self.active_stream_urls.0)
             || self
                 .active_stream_urls
@@ -1432,6 +1440,7 @@ impl YtApp {
             self.stall_since = None;
         }
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollAbrAndDecoder);
         self.poll_adaptive_quality(is_remote_watch, is_live);
         self.check_frozen_video_decoder(is_live);
     }
@@ -1754,6 +1763,7 @@ impl YtApp {
     }
 
     pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSleepTimer);
         match self.sleep_timer {
             SleepTimer::Until(deadline) => {
                 let now = Instant::now();
@@ -1794,6 +1804,7 @@ impl YtApp {
                 self.restore_sleep_volume();
             }
         }
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollShorts);
         if self.page != Page::Shorts || self.shorts_grid_view {
             if self.shorts_slot.watch.is_some() && !self.shorts_slot.playback.paused {
                 if let Some(mpv) = &self.shorts_slot.mpv {
@@ -1835,6 +1846,7 @@ impl YtApp {
             }
         }
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollBgTabs);
         let bg_count = self.bg_player_tabs.len();
         let mut any_bg_playing = false;
         for idx in 0..bg_count {
@@ -1855,7 +1867,8 @@ impl YtApp {
         }
 
         if self.watch.is_none() || self.mpv.is_none() {
-            if let Some(om) = &mut self.os_media {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollOsMedia);
+        if let Some(om) = &mut self.os_media {
                 om.sync_playback(false, true, 0.0);
             }
             return;
@@ -1863,6 +1876,7 @@ impl YtApp {
         let was_eof = self.playback.eof;
         self.poll_active_stream_health(false);
         if !self.watch_loading {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollFlushDisk);
             self.backend
                 .cursor
                 .update(self.playback.time_pos, self.playback.paused);
@@ -1875,6 +1889,7 @@ impl YtApp {
         if !self.playback.paused && self.page == Page::Watch {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollLiveChat);
         if self.page == Page::Watch || (self.page == Page::Shorts && !self.shorts_grid_view) {
             self.maybe_check_dropboard(false);
         }
@@ -1934,6 +1949,7 @@ impl YtApp {
         }
 
         // Expire Undo SponsorBlock pill after 6.5 seconds
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSponsorBlock);
         if self
             .last_sponsor_skip
             .is_some_and(|s| s.at.elapsed() >= Duration::from_secs_f32(6.5))
@@ -2014,6 +2030,7 @@ impl YtApp {
             }
         }
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollAutoplay);
         let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
         if cfg!(windows)
             && !self.watch_loading
@@ -2068,6 +2085,7 @@ impl YtApp {
             }
         }
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollOsMedia);
         if let Some(om) = &mut self.os_media {
             if let Some(w) = &self.watch {
                 let cover = (!w.id.starts_with("local:"))

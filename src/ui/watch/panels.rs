@@ -372,6 +372,7 @@ impl YtApp {
             self.request_transcript(None);
         }
         if has_transcript && self.right_tab == RightTab::Transcript {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedTranscript);
             self.draw_transcript_panel(ui, ctx);
             return;
         }
@@ -380,6 +381,7 @@ impl YtApp {
         };
 
         if has_queue && self.right_tab == RightTab::Queue {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedQueue);
             let mut clear_queue = false;
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 26.0),
@@ -881,6 +883,7 @@ impl YtApp {
         }
 
         if has_chat && self.right_tab == RightTab::LiveChat {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedLiveChat);
             let can_send = !self.live_chat_is_replay
                 && self.signed_in
                 && self.live_chat_send_params.is_some();
@@ -1880,6 +1883,7 @@ impl YtApp {
             return;
         }
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedUpNext);
         let chips = build_up_next_chips(w);
         let mut clicked_chip: Option<(usize, crate::model::UpNextFilterMode, String, Option<String>)> =
             None;

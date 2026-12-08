@@ -36,6 +36,7 @@ pub enum Request {
     LoadDeArrowBatch {
         video_ids: Vec<String>,
     },
+    RefreshGuide,
     LoadSubscriptions {
         continuation: Option<String>,
     },
@@ -1115,6 +1116,20 @@ impl Backend {
                         let hover_gen = hover_gen.clone();
 
                         match req {
+                            Request::RefreshGuide => {
+                                if let Some(s) = session.clone() {
+                                    tokio::spawn(load_guide_and_backfill_thumbs(
+                                        http.clone(),
+                                        cfg.clone(),
+                                        s,
+                                        thumb_cache.clone(),
+                                        latest_guide_channels.clone(),
+                                        dir_clone.clone(),
+                                        resp_tx.clone(),
+                                        wake.clone(),
+                                    ));
+                                }
+                            }
                             Request::LoadHome {
                                 params,
                                 continuation,

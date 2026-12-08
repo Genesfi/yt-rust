@@ -532,6 +532,9 @@ pub(crate) fn draw_emoji_picker_panel(
                                 Sense::click()
                             },
                         );
+                        if !ui.is_rect_visible(erect) {
+                            continue;
+                        }
                         if !em.is_locked && eresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             ui.painter().rect_filled(erect, 6.0, theme::CHIP_HOVER);
@@ -641,6 +644,9 @@ pub(crate) fn draw_emoji_picker_panel(
                                             vec2(28.0, 28.0),
                                             Sense::click(),
                                         );
+                                        if !ui.is_rect_visible(erect) {
+                                            continue;
+                                        }
                                         if eresp.hovered() {
                                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                             ui.painter().rect_filled(
@@ -674,6 +680,9 @@ pub(crate) fn draw_emoji_picker_panel(
                                 for em in std_builtin {
                                     let (erect, eresp) =
                                         ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                                    if !ui.is_rect_visible(erect) {
+                                        continue;
+                                    }
                                     if eresp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         ui.painter().rect_filled(erect, 6.0, theme::CHIP_HOVER);

@@ -1728,7 +1728,7 @@ impl YtApp {
 
     pub(super) fn clear_last_watched(&mut self) {
         self.last_watched = None;
-        let _ = std::fs::remove_file(last_watched_path(&self.backend.data_dir));
+        enqueue_persist_write(last_watched_path(&self.backend.data_dir), None);
     }
 
     fn flush_last_watched_now(&mut self) {
@@ -3187,14 +3187,18 @@ impl eframe::App for YtApp {
         crate::diag::set_ui_phase(crate::diag::UiPhase::DrainBackend);
         self.drain_backend(&ctx);
         crate::diag::set_ui_phase(crate::diag::UiPhase::HandleInputAndShell);
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::InputShortcuts);
         self.handle_shortcuts(&ctx);
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::InputOsMedia);
         self.handle_os_media();
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::InputWinShell);
         self.handle_win_shell(&ctx);
         crate::diag::set_ui_phase(crate::diag::UiPhase::PollPlayback);
         self.poll_playback_and_sponsorblock(&ctx);
 
         if self.win_pip_mode {
             crate::diag::set_ui_phase(crate::diag::UiPhase::DrawPage);
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WinPip);
             theme::set_backdrop_flags(false, false);
             self.sync_win_pip_window(&ctx);
             if self.watch.is_none() {
@@ -3219,10 +3223,30 @@ impl eframe::App for YtApp {
         self.sync_and_paint_ambient_backdrop(&ctx, screen);
 
         crate::diag::set_ui_phase(crate::diag::UiPhase::DrawPage);
+        let page_before_chrome = self.page;
         if !self.fullscreen {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::TopBar);
             self.draw_top_bar(ui);
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::Sidebar);
             self.draw_sidebar(ui);
         }
+        if self.page != page_before_chrome {
+            let vid = if self.page == Page::Shorts {
+                self.shorts_slot.active_watch_id.as_deref().unwrap_or("-")
+            } else {
+                self.active_watch_id.as_deref().unwrap_or("-")
+            };
+            let loading = if self.page == Page::Shorts {
+                self.shorts_slot.watch_loading
+            } else {
+                self.watch_loading
+            };
+            crate::diag::set_ui_context(&format!(
+                "page={:?} vid={} pip={} loading={}",
+                self.page, vid, self.win_pip_mode, loading
+            ));
+        }
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageContent);
 
         let central_margin = if self.fullscreen && self.page == Page::Watch {
             Margin::ZERO
@@ -3436,11 +3460,24 @@ impl eframe::App for YtApp {
                 self.begin_dearrow_card_frame(&ctx);
                 self.begin_hover_preview_frame(&ctx);
                 match self.page {
-                    Page::Home => self.draw_home_page(ui),
-                    Page::Shorts => self.draw_shorts_page(ui),
-                    Page::Subscriptions => self.draw_subscriptions_page(ui),
-                    Page::AllSubscriptions => self.draw_all_subscriptions_page(ui),
+                    Page::Home => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageHome);
+                        self.draw_home_page(ui);
+                    }
+                    Page::Shorts => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_shorts_page(ui);
+                    }
+                    Page::Subscriptions => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_subscriptions_page(ui);
+                    }
+                    Page::AllSubscriptions => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_all_subscriptions_page(ui);
+                    }
                     Page::Trending => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
                         let items = self.trending_items.clone();
                         let loading = self.trending_loading;
                         if let Some(act) =
@@ -3449,12 +3486,28 @@ impl eframe::App for YtApp {
                             self.handle_grid_action(&ctx, act, |_| {});
                         }
                     }
-                    Page::Playlists => self.draw_playlists_library_page(ui, &ctx),
-                    Page::Playlist => self.draw_playlist_page(ui, &ctx),
-                    Page::Channel => self.draw_channel_page(ui, &ctx),
-                    Page::Search => self.draw_search_page(ui, &ctx),
-                    Page::History => self.draw_history_page(ui, &ctx),
+                    Page::Playlists => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PagePlaylists);
+                        self.draw_playlists_library_page(ui, &ctx);
+                    }
+                    Page::Playlist => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PagePlaylists);
+                        self.draw_playlist_page(ui, &ctx);
+                    }
+                    Page::Channel => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_channel_page(ui, &ctx);
+                    }
+                    Page::Search => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_search_page(ui, &ctx);
+                    }
+                    Page::History => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_history_page(ui, &ctx);
+                    }
                     Page::Saved => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
                         let items = self.saved.clone();
                         if let Some(act) =
                             draw_video_grid(ui, "Watch Later", &items, false, false)
@@ -3462,12 +3515,19 @@ impl eframe::App for YtApp {
                             self.handle_grid_action(&ctx, act, |_| {});
                         }
                     }
-                    Page::Downloads => self.draw_downloads_page(ui),
-                    Page::Settings => self.draw_settings_page(ui),
+                    Page::Downloads => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
+                        self.draw_downloads_page(ui);
+                    }
+                    Page::Settings => {
+                        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageSettings);
+                        self.draw_settings_page(ui);
+                    }
                     Page::Watch => self.draw_watch_page(ui, &ctx),
                 }
             });
 
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::HoverPreview);
         self.end_hover_preview_frame(&ctx);
         self.end_dearrow_card_frame(&ctx);
 
@@ -3477,10 +3537,13 @@ impl eframe::App for YtApp {
             && self.page != Page::Shorts
             && (self.page != Page::Watch || self.watch_scrolled_into_pip)
         {
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::MiniPlayer);
             self.draw_mini_player(&ctx);
         }
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::Modals);
         self.draw_playlist_picker_modal(&ctx);
         self.draw_playlist_crud_modals(&ctx);
+        crate::diag::set_ui_subphase(crate::diag::UiSubPhase::ToastAndNav);
         self.draw_toast_snackbar(&ctx);
         self.record_nav_transition();
     }
@@ -3788,16 +3851,43 @@ fn load_last_watched_file(data_dir: &std::path::Path) -> Option<LastWatched> {
     serde_json::from_str::<LastWatched>(&raw).ok()
 }
 
+/// Single serialized background thread for non-blocking atomic JSON writes
+/// (`last_watch.json`, `queue.json`, `live_poll_votes.json`) so disk I/O never stalls UI frames.
+fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<(PathBuf, Option<String>)>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<(PathBuf, Option<String>)>();
+        let _ = std::thread::Builder::new()
+            .name("yt-rust-persist".into())
+            .spawn(move || {
+                while let Ok((dest, content)) = rx.recv() {
+                    match content {
+                        None => {
+                            let _ = std::fs::remove_file(&dest);
+                        }
+                        Some(json) => {
+                            let mut tmp_os = dest.as_os_str().to_os_string();
+                            tmp_os.push(".tmp");
+                            let tmp = PathBuf::from(tmp_os);
+                            if std::fs::write(&tmp, &json).is_ok() {
+                                if std::fs::rename(&tmp, &dest).is_err() {
+                                    let _ = std::fs::write(&dest, &json);
+                                    let _ = std::fs::remove_file(&tmp);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send((dest, content));
+}
+
 fn save_last_watched_file(data_dir: &std::path::Path, lw: &LastWatched) {
     if let Ok(json) = serde_json::to_string(lw) {
-        let dest = last_watched_path(data_dir);
-        let tmp = data_dir.join("last_watch.json.tmp");
-        if std::fs::write(&tmp, &json).is_ok() {
-            if std::fs::rename(&tmp, &dest).is_err() {
-                let _ = std::fs::write(&dest, &json);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        enqueue_persist_write(last_watched_path(data_dir), Some(json));
     }
 }
 
@@ -3815,17 +3905,11 @@ fn load_queue_file(data_dir: &std::path::Path) -> Vec<VideoItem> {
 fn save_queue_file(data_dir: &std::path::Path, queue: &[VideoItem]) {
     let dest = queue_path(data_dir);
     if queue.is_empty() {
-        let _ = std::fs::remove_file(&dest);
+        enqueue_persist_write(dest, None);
         return;
     }
     if let Ok(json) = serde_json::to_string(queue) {
-        let tmp = data_dir.join("queue.json.tmp");
-        if std::fs::write(&tmp, &json).is_ok() {
-            if std::fs::rename(&tmp, &dest).is_err() {
-                let _ = std::fs::write(&dest, &json);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        enqueue_persist_write(dest, Some(json));
     }
 }
 
@@ -3843,17 +3927,11 @@ fn load_live_poll_votes_file(data_dir: &std::path::Path) -> Vec<SavedLivePollVot
 fn save_live_poll_votes_file(data_dir: &std::path::Path, votes: &[SavedLivePollVote]) {
     let dest = live_poll_votes_path(data_dir);
     if votes.is_empty() {
-        let _ = std::fs::remove_file(&dest);
+        enqueue_persist_write(dest, None);
         return;
     }
     if let Ok(json) = serde_json::to_string(votes) {
-        let tmp = data_dir.join("live_poll_votes.json.tmp");
-        if std::fs::write(&tmp, &json).is_ok() {
-            if std::fs::rename(&tmp, &dest).is_err() {
-                let _ = std::fs::write(&dest, &json);
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        enqueue_persist_write(dest, Some(json));
     }
 }
 

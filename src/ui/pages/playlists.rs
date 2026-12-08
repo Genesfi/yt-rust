@@ -62,6 +62,26 @@ impl YtApp {
                         self.playlist_create_desc.clear();
                         self.playlist_create_privacy = PlaylistPrivacy::Private;
                     }
+                    ui.add_space(6.0);
+                    let (rrect, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                    let rhov = ui
+                        .ctx()
+                        .animate_bool_with_time(rresp.id, rresp.hovered(), 0.12);
+                    if rresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if rhov > 0.01 {
+                        ui.painter().circle_filled(
+                            rrect.center(),
+                            15.5,
+                            Color32::from_white_alpha((26.0 * rhov) as u8),
+                        );
+                    }
+                    theme::draw_refresh_icon(ui.painter(), rrect.center(), 14.5, theme::TEXT);
+                    if rresp.on_hover_text("Refresh playlists").clicked() {
+                        let _ = self.backend.tx.send(Request::RefreshGuide);
+                        self.toast("Refreshing playlists...");
+                    }
                 });
             }
         });
@@ -182,15 +202,18 @@ impl YtApp {
             .id_salt("playlists_library_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let avail = (ui.available_width() - 8.0).max(200.0);
+                let avail = (ui.available_width() - 12.0).max(160.0);
                 let cols = ((avail / 270.0).floor() as usize).clamp(1, 5);
                 let spacing = 16.0;
-                let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).max(170.0);
+                let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32)
+                    .max(140.0)
+                    .min(avail);
                 let thumb_h = card_w * 9.0 / 16.0;
 
                 for row in filtered.chunks(cols) {
                     ui.horizontal_top(|ui| {
-                        for (col_idx, pl) in row.iter().enumerate() {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        for pl in row.iter() {
                             let is_owned = is_playlist_owned(pl, account_name.as_deref());
                             let card_h = thumb_h + 74.0;
                             let (card_rect, card_resp) =
@@ -491,9 +514,6 @@ impl YtApp {
                                     pl.browse_id.clone(),
                                     pl.title.clone(),
                                 ));
-                            }
-                            if col_idx + 1 < row.len() {
-                                ui.add_space(spacing);
                             }
                         }
                     });

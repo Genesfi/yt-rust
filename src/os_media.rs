@@ -6,15 +6,31 @@ mod imp {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use crossbeam_channel::{Receiver, unbounded};
+    use crossbeam_channel::{Receiver, Sender, unbounded};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use souvlaki::{
         MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
         PlatformConfig,
     };
 
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_coinit: u32) -> i32;
+        fn CoUninitialize();
+    }
+
     /// How far Windows's SMTC timeline clock may drift before we re-sync it.
     const DRIFT: Duration = Duration::from_secs(2);
+
+    enum OsMediaCmd {
+        SetMetadata {
+            title: String,
+            artist: String,
+            cover_url: Option<String>,
+            duration: Option<Duration>,
+        },
+        SetPlayback(MediaPlayback),
+    }
 
     struct SentPlayback {
         playing: bool,
@@ -42,7 +58,7 @@ mod imp {
     }
 
     pub struct OsMedia {
-        controls: MediaControls,
+        cmd_tx: Sender<OsMediaCmd>,
         rx: Receiver<MediaControlEvent>,
         track: Option<SentTrack>,
         playback: Option<SentPlayback>,
@@ -61,30 +77,82 @@ mod imp {
             cc: &eframe::CreationContext<'_>,
             wake: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
-            let hwnd = extract_hwnd(cc)?;
-            let config = PlatformConfig {
-                display_name: "yt-rust",
-                dbus_name: "yt_rust",
-                hwnd: Some(hwnd),
-            };
-            let mut controls = match MediaControls::new(config) {
-                Ok(c) => c,
-                Err(e) => {
-                    log::warn!("SMTC init unavailable: {e}");
-                    return None;
-                }
-            };
-            let (tx, rx) = unbounded();
-            if let Err(e) = controls.attach(move |ev| {
-                let _ = tx.send(ev);
-                wake();
-            }) {
-                log::warn!("SMTC attach failed: {e}");
-                return None;
-            }
+            let hwnd_addr = extract_hwnd(cc)? as usize;
+            let (ev_tx, ev_rx) = unbounded();
+            let (cmd_tx, cmd_rx) = unbounded::<OsMediaCmd>();
+            // Offload all Windows SMTC WinRT/COM IPC calls onto a dedicated MTA worker thread
+            // so slow ShellExperienceHost responses can never stall the UI frame thread.
+            let _ = std::thread::Builder::new()
+                .name("yt-rust-os-media".into())
+                .spawn(move || {
+                    const COINIT_MULTITHREADED: u32 = 0x0;
+                    let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
+                    let com_inited = hr >= 0;
+                    let config = PlatformConfig {
+                        display_name: "yt-rust",
+                        dbus_name: "yt_rust",
+                        hwnd: Some(hwnd_addr as *mut c_void),
+                    };
+                    let mut controls = match MediaControls::new(config) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            log::warn!("SMTC init unavailable: {e}");
+                            if com_inited {
+                                unsafe { CoUninitialize() };
+                            }
+                            return;
+                        }
+                    };
+                    if let Err(e) = controls.attach(move |ev| {
+                        let _ = ev_tx.send(ev);
+                        wake();
+                    }) {
+                        log::warn!("SMTC attach failed: {e}");
+                        drop(controls);
+                        if com_inited {
+                            unsafe { CoUninitialize() };
+                        }
+                        return;
+                    }
+                    while let Ok(first) = cmd_rx.recv() {
+                        let mut latest_meta: Option<(String, String, Option<String>, Option<Duration>)> = None;
+                        let mut latest_pb: Option<MediaPlayback> = None;
+                        let mut consume = |cmd: OsMediaCmd| match cmd {
+                            OsMediaCmd::SetMetadata {
+                                title,
+                                artist,
+                                cover_url,
+                                duration,
+                            } => latest_meta = Some((title, artist, cover_url, duration)),
+                            OsMediaCmd::SetPlayback(pb) => latest_pb = Some(pb),
+                        };
+                        consume(first);
+                        while let Ok(more) = cmd_rx.try_recv() {
+                            consume(more);
+                        }
+                        if let Some((title, artist, cover_url, duration)) = latest_meta {
+                            if let Err(e) = controls.set_metadata(MediaMetadata {
+                                title: Some(&title),
+                                artist: Some(&artist),
+                                album: None,
+                                cover_url: cover_url.as_deref(),
+                                duration,
+                            }) {
+                                log::debug!("SMTC set_metadata failed: {e}");
+                            }
+                        }
+                        if let Some(pb) = latest_pb {
+                            let _ = controls.set_playback(pb);
+                        }
+                    }
+                    drop(controls);
+                    if com_inited {
+                        unsafe { CoUninitialize() };
+                    }
+                });
             Some(Self {
-                controls,
-                rx,
+                cmd_tx,
+                rx: ev_rx,
                 track: None,
                 playback: None,
                 resend_playback: false,
@@ -119,15 +187,12 @@ mod imp {
                 return;
             }
             let duration = (rounded_dur > 0).then(|| Duration::from_secs(rounded_dur));
-            if let Err(e) = self.controls.set_metadata(MediaMetadata {
-                title: Some(&next.title),
-                artist: Some(&next.channel),
-                album: None,
-                cover_url: next.cover_url.as_deref(),
+            let _ = self.cmd_tx.send(OsMediaCmd::SetMetadata {
+                title: next.title.clone(),
+                artist: next.channel.clone(),
+                cover_url: next.cover_url.clone(),
                 duration,
-            }) {
-                log::debug!("SMTC set_metadata failed: {e}");
-            }
+            });
             self.track = Some(next);
             // Windows SMTC resets timeline position on metadata update; re-push next sync.
             self.resend_playback = true;
@@ -149,7 +214,7 @@ mod imp {
         pub fn sync_playback(&mut self, active: bool, paused: bool, pos_secs: f64) {
             if !active {
                 if self.playback.take().is_some() {
-                    let _ = self.controls.set_playback(MediaPlayback::Stopped);
+                    let _ = self.cmd_tx.send(OsMediaCmd::SetPlayback(MediaPlayback::Stopped));
                 }
                 self.track = None;
                 self.resend_playback = false;
@@ -182,7 +247,7 @@ mod imp {
             } else {
                 MediaPlayback::Paused { progress }
             };
-            let _ = self.controls.set_playback(state);
+            let _ = self.cmd_tx.send(OsMediaCmd::SetPlayback(state));
         }
     }
 

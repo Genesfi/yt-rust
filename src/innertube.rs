@@ -768,12 +768,20 @@ pub async fn fetch_guide_fast(
     let (guide_res, pl_res, lib_res) = tokio::join!(guide_fut, pl_fut, lib_fut);
     let guide_val = guide_res?;
     let (channels, mut playlists) = parse_guide_response(&guide_val);
+    let mut pl_pages = 0usize;
     if let Ok(mut pl_val) = pl_res {
+        pl_pages = 1;
         merge_playlists_from_browse(&pl_val, &mut playlists);
-        for _ in 0..4 {
-            let Some(cont) = find_continuation(&pl_val) else {
+        let mut seen_conts = HashSet::new();
+        for _ in 0..15 {
+            let Some(cont) = find_continuation_item_token(&pl_val)
+                .or_else(|| find_next_continuation_data(&pl_val))
+            else {
                 break;
             };
+            if !seen_conts.insert(cont.clone()) {
+                break;
+            }
             let Ok(next_pl) = post_web(
                 http,
                 "browse",
@@ -785,6 +793,7 @@ pub async fn fetch_guide_fast(
             else {
                 break;
             };
+            pl_pages += 1;
             merge_playlists_from_browse(&next_pl, &mut playlists);
             pl_val = next_pl;
         }
@@ -792,6 +801,12 @@ pub async fn fetch_guide_fast(
     if let Ok(lib_val) = lib_res {
         merge_playlists_from_browse(&lib_val, &mut playlists);
     }
+    log::info!(
+        "Guide loaded: {} channels, {} playlists (FEplaylist_aggregations pages={})",
+        channels.len(),
+        playlists.len(),
+        pl_pages
+    );
     Ok((channels, playlists))
 }
 
@@ -1120,13 +1135,17 @@ pub(crate) fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSumma
                             );
                         }
                     }
-                } else if let Some(pl) = map.get("playlistRenderer") {
+                } else if let Some(pl) = map
+                    .get("playlistRenderer")
+                    .or_else(|| map.get("compactPlaylistRenderer"))
+                {
                     if let (Some(pid), Some(title)) =
                         (pl["playlistId"].as_str(), text(&pl["title"]))
                     {
                         if pid != "WL" && pid != "LL" {
                             let bid = format!("VL{pid}");
                             let video_count_text = text(&pl["videoCountText"])
+                                .or_else(|| text(&pl["videoCountShortText"]))
                                 .or_else(|| {
                                     pl["videoCount"]
                                         .as_str()
@@ -1140,6 +1159,7 @@ pub(crate) fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSumma
                             let is_owned = owner_name.is_empty();
                             let subtitle = video_count_text.clone();
                             let thumbnail_url = find_first_thumb_url(&pl["thumbnails"])
+                                .or_else(|| find_first_thumb_url(&pl["thumbnail"]))
                                 .or_else(|| find_first_thumb_url(pl));
                             upsert_playlist(
                                 out,
@@ -1159,17 +1179,25 @@ pub(crate) fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSumma
                     }
                 } else if let Some(lm) = map.get("lockupViewModel") {
                     let ctype = lm["contentType"].as_str().unwrap_or_default();
-                    if ctype.contains("PLAYLIST") {
-                        if let (Some(pid), Some(title)) = (
-                            lm["contentId"].as_str(),
-                            lm["metadata"]["lockupMetadataViewModel"]["title"]["content"].as_str(),
-                        ) {
-                            if pid != "WL" && pid != "LL" {
-                                let bid = if pid.starts_with("VL") {
-                                    pid.to_owned()
-                                } else {
-                                    format!("VL{pid}")
-                                };
+                    let tap_bid = find_first_vl_browse_id(lm);
+                    let is_playlist_like = ctype.contains("PLAYLIST")
+                        || ctype.contains("PODCAST")
+                        || ctype.contains("COURSE")
+                        || ctype.contains("ALBUM")
+                        || tap_bid.is_some();
+                    if is_playlist_like {
+                        let raw_pid = lm["contentId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .or(tap_bid);
+                        let title = lm["metadata"]["lockupMetadataViewModel"]["title"]["content"]
+                            .as_str()
+                            .filter(|s| !s.is_empty());
+                        if let (Some(pid), Some(title)) = (raw_pid, title) {
+                            let stripped = pid.strip_prefix("VL").unwrap_or(&pid);
+                            if !stripped.is_empty() && stripped != "WL" && stripped != "LL" {
+                                let bid = format!("VL{stripped}");
                                 let mut privacy = None;
                                 let mut updated_text = String::new();
                                 let mut owner_name = String::new();
@@ -9615,6 +9643,52 @@ fn find_continuation_item_token(v: &Value) -> Option<String> {
             None
         }
         Value::Array(arr) => arr.iter().find_map(find_continuation_item_token),
+        _ => None,
+    }
+}
+
+fn find_first_vl_browse_id(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(bid) = map
+                .get("browseEndpoint")
+                .and_then(|b| b.get("browseId"))
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("VL") && *s != "VLWL" && *s != "VLLL")
+            {
+                return Some(bid.to_owned());
+            }
+            for val in map.values() {
+                if let Some(found) = find_first_vl_browse_id(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_first_vl_browse_id),
+        _ => None,
+    }
+}
+
+fn find_next_continuation_data(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(tok) = map
+                .get("nextContinuationData")
+                .and_then(|d| d.get("continuation"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_owned());
+            }
+            for val in map.values() {
+                if let Some(tok) = find_next_continuation_data(val) {
+                    return Some(tok);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_next_continuation_data),
         _ => None,
     }
 }
