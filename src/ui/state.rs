@@ -124,16 +124,18 @@ pub(crate) enum SettingsTab {
     Engine,
     Connections,
     Shortcuts,
+    Diagnostics,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Account,
         Self::Playback,
         Self::Appearance,
         Self::Engine,
         Self::Connections,
         Self::Shortcuts,
+        Self::Diagnostics,
     ];
 
     pub fn label(self) -> &'static str {
@@ -144,6 +146,7 @@ impl SettingsTab {
             Self::Engine => "Downloads & Engine",
             Self::Connections => "Connections",
             Self::Shortcuts => "Keyboard shortcuts",
+            Self::Diagnostics => "Health & Diagnostics",
         }
     }
 }

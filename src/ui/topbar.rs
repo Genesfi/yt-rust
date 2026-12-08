@@ -439,17 +439,23 @@ impl YtApp {
                             let own_cid = self.account_channel_id.clone();
                             let draw_account_menu =
                                 |ui: &mut egui::Ui, app: &mut YtApp| {
-                                    ui.label(
-                                        RichText::new(&label)
-                                            .font(theme::semibold(13.0))
-                                            .color(Color32::WHITE),
+                                    ui.set_width(236.0);
+                                    ui.set_max_width(236.0);
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    super::cards::draw_menu_account_header(
+                                        ui,
+                                        avatar.as_deref(),
+                                        &label,
+                                        "Google Account",
                                     );
-                                    ui.separator();
+                                    super::cards::draw_menu_divider(ui);
                                     if let Some(cid) = own_cid.clone() {
-                                        if ui
-                                            .button(format!("{}  View your channel", icon::USER))
-                                            .clicked()
-                                        {
+                                        if super::cards::draw_menu_action_row(
+                                            ui,
+                                            icon::USER,
+                                            "View your channel",
+                                            false,
+                                        ) {
                                             ui.close();
                                             app.open_channel(cid, label.clone());
                                         }
@@ -459,36 +465,95 @@ impl YtApp {
                                     } else {
                                         "Show name in top bar"
                                     };
-                                    if ui
-                                        .button(format!("{}  {name_toggle}", icon::CIRCLE_USER))
-                                        .clicked()
-                                    {
+                                    if super::cards::draw_menu_action_row(
+                                        ui,
+                                        icon::CIRCLE_USER,
+                                        name_toggle,
+                                        false,
+                                    ) {
                                         app.show_topbar_account_name =
                                             !app.show_topbar_account_name;
                                         ui.close();
                                     }
-                                    if ui
-                                        .button(format!("{}  Settings", icon::SETTINGS))
-                                        .clicked()
-                                    {
+                                    if super::cards::draw_menu_action_row(
+                                        ui,
+                                        icon::SETTINGS,
+                                        "Settings",
+                                        false,
+                                    ) {
                                         ui.close();
                                         app.page = Page::Settings;
                                     }
-                                    if ui
-                                        .button(format!("{}  Sign out", icon::LOG_OUT))
-                                        .clicked()
-                                    {
+                                    super::cards::draw_menu_divider(ui);
+                                    if super::cards::draw_menu_action_row(
+                                        ui,
+                                        icon::LOG_OUT,
+                                        "Sign out",
+                                        true,
+                                    ) {
                                         ui.close();
                                         let _ = app.backend.tx.send(Request::SignOut);
                                     }
                                 };
                             if self.show_topbar_account_name {
-                                ui.horizontal(|ui| {
-                                    draw_avatar(ui, avatar.as_deref(), &label, 26.0);
-                                    ui.menu_button(
-                                        RichText::new(&label).font(theme::medium(13.0)),
-                                        |ui| draw_account_menu(ui, self),
-                                    );
+                                let galley = ui.painter().layout_no_wrap(
+                                    label.clone(),
+                                    theme::medium(13.0),
+                                    Color32::WHITE,
+                                );
+                                let text_w = galley.size().x.min(130.0);
+                                let pill_w = 8.0 + 26.0 + 8.0 + text_w + 6.0 + 14.0 + 10.0;
+                                let (pill_rect, pill_resp) = ui.allocate_exact_size(
+                                    Vec2::new(pill_w, 34.0),
+                                    Sense::click(),
+                                );
+                                let pill_resp = pill_resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(format!("{label} — Account menu"));
+                                let pill_fill = if pill_resp.is_pointer_button_down_on() {
+                                    Color32::from_white_alpha(28)
+                                } else if pill_resp.hovered() {
+                                    theme::CHIP_HOVER
+                                } else if theme::is_translucent() {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                                } else {
+                                    theme::CHIP
+                                };
+                                ui.painter().rect_filled(pill_rect, 17.0, pill_fill);
+                                ui.painter().rect_stroke(
+                                    pill_rect,
+                                    17.0,
+                                    Stroke::new(1.0, theme::card_stroke()),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let av_rect = Rect::from_min_size(
+                                    pos2(pill_rect.left() + 4.0, pill_rect.center().y - 13.0),
+                                    Vec2::splat(26.0),
+                                );
+                                super::cards::paint_avatar_at(
+                                    ui,
+                                    av_rect,
+                                    avatar.as_deref(),
+                                    &label,
+                                );
+                                let clip = Rect::from_min_max(
+                                    pos2(av_rect.right() + 7.0, pill_rect.top()),
+                                    pos2(pill_rect.right() - 24.0, pill_rect.bottom()),
+                                );
+                                ui.painter().with_clip_rect(clip).galley(
+                                    pos2(clip.left(), pill_rect.center().y - galley.size().y * 0.5),
+                                    galley,
+                                    Color32::WHITE,
+                                );
+                                theme::draw_icon_centered(
+                                    ui.painter(),
+                                    pos2(pill_rect.right() - 13.0, pill_rect.center().y),
+                                    icon::CHEVRON_DOWN,
+                                    12.0,
+                                    theme::TEXT_DIM,
+                                );
+                                egui::Popup::menu(&pill_resp).show(|ui| {
+                                    draw_account_menu(ui, self);
                                 });
                             } else {
                                 let (av_outer, av_resp) =

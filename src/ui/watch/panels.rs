@@ -702,15 +702,32 @@ impl YtApp {
                     );
 
                     row_resp.context_menu(|ui| {
-                        if ui.button("Play now").clicked() {
+                        ui.set_width(204.0);
+                        ui.set_max_width(204.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if crate::ui::cards::draw_menu_action_row(ui, icon::PLAY, "Play now", false)
+                        {
                             play_idx = Some(qi);
                             ui.close();
                         }
-                        if qi > 0 && ui.button("Move to top").clicked() {
+                        if qi > 0
+                            && crate::ui::cards::draw_menu_action_row(
+                                ui,
+                                icon::CHEVRON_UP,
+                                "Move to top",
+                                false,
+                            )
+                        {
                             move_top_idx = Some(qi);
                             ui.close();
                         }
-                        if ui.button("Remove from queue").clicked() {
+                        crate::ui::cards::draw_menu_divider(ui);
+                        if crate::ui::cards::draw_menu_action_row(
+                            ui,
+                            icon::TRASH_2,
+                            "Remove from queue",
+                            true,
+                        ) {
                             remove_idx = Some(qi);
                             ui.close();
                         }

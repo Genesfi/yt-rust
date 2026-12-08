@@ -58,6 +58,7 @@ pub struct YtApp {
     pub(super) os_media: Option<OsMedia>,
     pub(super) win_shell: Option<WinShell>,
     pub(super) mpv_error: Option<String>,
+    pub(super) libmpv_installed: bool,
     pub(super) get_proc_address: Option<GlProcAddrFn>,
     pub(super) downloading_mpv: bool,
     pub(super) updating_stream_tools: bool,
@@ -432,6 +433,10 @@ pub struct YtApp {
     pub(super) settings_tab: SettingsTab,
     pub(super) settings_query: String,
     pub(super) settings_search_in_group: bool,
+    pub(super) diagnostics_snapshot: Option<crate::diag::DiagnosticsSnapshot>,
+    pub(super) diagnostics_loading: bool,
+    pub(super) diagnostics_clearing_cache: bool,
+    pub(super) diagnostics_show_logs: bool,
     pub(super) notif_filter: NotifFilter,
     pub(super) history_filter: HistoryFilter,
     pub(super) sub_font_size: u32,
@@ -499,9 +504,10 @@ impl YtApp {
         let get_proc_address = cc.get_proc_address.clone();
         // Lazy-initialize libmpv when playback starts so sitting on Home/Search uses 0 MB of libmpv/GL RAM.
         let mpv: Option<MpvPlayer> = None;
+        let libmpv_installed = crate::mpv::find_libmpv(&backend.data_dir).is_some();
         let mpv_error = if get_proc_address.is_none() {
             Some("OpenGL get_proc_address unavailable".to_owned())
-        } else if crate::mpv::find_libmpv(&backend.data_dir).is_none() {
+        } else if !libmpv_installed {
             Some("libmpv-2.dll not found".to_owned())
         } else {
             None
@@ -550,6 +556,10 @@ impl YtApp {
         let mut hover_preview_quality = HoverPreviewQuality::P480;
         let mut hover_preview_muted = true;
         let mut show_topbar_account_name = false;
+        let mut cached_signed_in = false;
+        let mut cached_account_name: Option<String> = None;
+        let mut cached_account_avatar: Option<String> = None;
+        let mut cached_account_channel_id: Option<String> = None;
         let mut sleep_timer = SleepTimer::Off;
         let mut sleep_fade_enabled = true;
         let mut hwdec_mode = HwdecMode::AutoCopy;
@@ -662,6 +672,20 @@ impl YtApp {
             }
             if let Some(sn) = storage.get_string("show_topbar_account_name") {
                 show_topbar_account_name = sn == "1";
+            }
+            if let Some(si) = storage.get_string("account_signed_in") {
+                cached_signed_in = si == "1";
+            }
+            if cached_signed_in {
+                cached_account_name = storage
+                    .get_string("account_name")
+                    .filter(|s| !s.trim().is_empty());
+                cached_account_avatar = storage
+                    .get_string("account_avatar")
+                    .filter(|s| !s.trim().is_empty());
+                cached_account_channel_id = storage
+                    .get_string("account_channel_id")
+                    .filter(|s| !s.trim().is_empty());
             }
             let sleep_mode = storage.get_string("sleep_timer_mode");
             let sleep_until = storage
@@ -861,6 +885,7 @@ impl YtApp {
             os_media,
             win_shell,
             mpv_error,
+            libmpv_installed,
             get_proc_address,
             downloading_mpv: false,
             updating_stream_tools: false,
@@ -874,11 +899,11 @@ impl YtApp {
             nav_applying: false,
             sidebar_expanded,
             sidebar_width,
-            signed_in: false,
+            signed_in: cached_signed_in,
             signing_in: false,
-            account_name: None,
-            account_avatar: None,
-            account_channel_id: None,
+            account_name: cached_account_name,
+            account_avatar: cached_account_avatar,
+            account_channel_id: cached_account_channel_id,
             show_topbar_account_name,
             tv_auth_linked: false,
             tv_link_pending: false,
@@ -1219,6 +1244,10 @@ impl YtApp {
             settings_tab: SettingsTab::Account,
             settings_query: String::new(),
             settings_search_in_group: false,
+            diagnostics_snapshot: None,
+            diagnostics_loading: false,
+            diagnostics_clearing_cache: false,
+            diagnostics_show_logs: false,
             notif_filter: NotifFilter::All,
             history_filter: HistoryFilter::All,
             sub_font_size,
@@ -2945,6 +2974,34 @@ impl eframe::App for YtApp {
         storage.set_string(
             "show_topbar_account_name",
             if self.show_topbar_account_name { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "account_signed_in",
+            if self.signed_in { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "account_name",
+            if self.signed_in {
+                self.account_name.clone().unwrap_or_default()
+            } else {
+                String::new()
+            },
+        );
+        storage.set_string(
+            "account_avatar",
+            if self.signed_in {
+                self.account_avatar.clone().unwrap_or_default()
+            } else {
+                String::new()
+            },
+        );
+        storage.set_string(
+            "account_channel_id",
+            if self.signed_in {
+                self.account_channel_id.clone().unwrap_or_default()
+            } else {
+                String::new()
+            },
         );
         let pt = match self.po_token_mode {
             PoTokenMode::Auto => "auto",

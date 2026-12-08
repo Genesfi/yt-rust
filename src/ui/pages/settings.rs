@@ -48,7 +48,7 @@ impl YtApp {
                             .show(ui, |ui| {
                                 ui.set_width(max_body_w);
                                 self.draw_settings_groups(ui);
-                                ui.add_space(28.0);
+                                ui.add_space(12.0);
                             });
                     },
                 );
@@ -367,10 +367,13 @@ impl YtApp {
                 SettingsTab::Engine => self.draw_settings_engine_group(ui, group_name, &words),
                 SettingsTab::Connections => self.draw_settings_connections_group(ui, group_name, &words),
                 SettingsTab::Shortcuts => self.draw_settings_shortcuts_group(ui, group_name, &words),
+                SettingsTab::Diagnostics => self.draw_settings_diagnostics_group(ui, group_name, &words),
             };
             if rendered {
                 shown_groups += 1;
-                ui.add_space(18.0);
+                if filtering && !self.settings_search_in_group {
+                    ui.add_space(18.0);
+                }
             }
         }
 
@@ -391,7 +394,7 @@ impl YtApp {
                         .color(theme::TEXT_DIM),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Clear search").clicked() {
+                        if settings_pill_btn(ui, "Clear search", Some(icon::X)).clicked() {
                             self.settings_query.clear();
                         }
                     });
@@ -424,7 +427,14 @@ impl YtApp {
         if !show_auth && !show_tv_link && !show_sync && !show_topbar_name {
             return false;
         }
-        settings_group_frame(ui, group, None, |ui| {
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
+            ui,
+            group,
+            None,
+            if self.signed_in { Some("Reset defaults") } else { None },
+            &mut reset_clicked,
+            |ui| {
             if show_auth {
                 any = true;
                 if self.signed_in {
@@ -562,6 +572,11 @@ impl YtApp {
                 );
             }
         });
+        if reset_clicked {
+            self.show_topbar_account_name = false;
+            self.sync_history = true;
+            self.toast("Account preferences reset to defaults");
+        }
         any
     }
 
@@ -616,7 +631,14 @@ impl YtApp {
         {
             return false;
         }
-        settings_group_frame(ui, group, None, |ui| {
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
+            ui,
+            group,
+            None,
+            Some("Reset defaults"),
+            &mut reset_clicked,
+            |ui| {
             let mut count = 0usize;
             if m_quality {
                 count += 1;
@@ -625,13 +647,14 @@ impl YtApp {
                     "Preferred quality",
                     Some("Default resolution target when opening or auto-playing videos."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_quality")
-                            .selected_text(self.preferred_quality.label())
-                            .show_ui(ui, |ui| {
-                                for q in PreferredQuality::ALL {
-                                    ui.selectable_value(&mut self.preferred_quality, q, q.label());
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_quality",
+                            164.0,
+                            &mut self.preferred_quality,
+                            PreferredQuality::ALL,
+                            PreferredQuality::label,
+                        );
                     },
                 );
                 settings_divider(ui);
@@ -647,14 +670,14 @@ impl YtApp {
                     }
                 };
                 settings_row(ui, "Quality mode", Some(mode_desc), |ui| {
-                    egui::ComboBox::from_id_salt("settings_quality_mode")
-                        .width(210.0)
-                        .selected_text(self.quality_mode.label())
-                        .show_ui(ui, |ui| {
-                            for m in crate::model::QualitySelectionMode::ALL {
-                                ui.selectable_value(&mut self.quality_mode, m, m.label());
-                            }
-                        });
+                    settings_dropdown(
+                        ui,
+                        "settings_quality_mode",
+                        214.0,
+                        &mut self.quality_mode,
+                        crate::model::QualitySelectionMode::ALL,
+                        crate::model::QualitySelectionMode::label,
+                    );
                 });
             }
             if m_hover {
@@ -668,17 +691,14 @@ impl YtApp {
                     "Hover video preview",
                     Some("Play an inline preview when hovering video cards on feeds (with mute/unmute toggle)."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_hover_preview")
-                            .selected_text(self.hover_preview_quality.label())
-                            .show_ui(ui, |ui| {
-                                for q in crate::model::HoverPreviewQuality::ALL {
-                                    ui.selectable_value(
-                                        &mut self.hover_preview_quality,
-                                        q,
-                                        q.label(),
-                                    );
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_hover_preview",
+                            164.0,
+                            &mut self.hover_preview_quality,
+                            crate::model::HoverPreviewQuality::ALL,
+                            crate::model::HoverPreviewQuality::label,
+                        );
                     },
                 );
                 if self.hover_preview_quality != prev_hover
@@ -734,14 +754,14 @@ impl YtApp {
                     "Shorts recommendation feed",
                     Some("Choose between YouTube's evolving recommendation algorithm (For You) or subscribed channels first."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_shorts_feed_mode")
-                            .width(190.0)
-                            .selected_text(picked_mode.label())
-                            .show_ui(ui, |ui| {
-                                for m in ShortsFeedMode::ALL {
-                                    ui.selectable_value(&mut picked_mode, m, m.label());
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_shorts_feed_mode",
+                            196.0,
+                            &mut picked_mode,
+                            ShortsFeedMode::ALL,
+                            ShortsFeedMode::label,
+                        );
                     },
                 );
                 if picked_mode != self.shorts_feed_mode {
@@ -776,18 +796,14 @@ impl YtApp {
                     "BotGuard PO Token",
                     Some("Mint Proof-of-Origin tokens on demand via hidden WebView2 when yt-dlp fallback hits bot checks or 403."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_potoken_mode")
-                            .width(190.0)
-                            .selected_text(self.po_token_mode.label())
-                            .show_ui(ui, |ui| {
-                                for mode in PoTokenMode::ALL {
-                                    ui.selectable_value(
-                                        &mut self.po_token_mode,
-                                        mode,
-                                        mode.label(),
-                                    );
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_potoken_mode",
+                            196.0,
+                            &mut self.po_token_mode,
+                            PoTokenMode::ALL,
+                            PoTokenMode::label,
+                        );
                     },
                 );
                 if self.po_token_mode != prev_pot {
@@ -819,32 +835,27 @@ impl YtApp {
                             self.audio_device.clone()
                         }
                     });
+                let mut dev_options: Vec<(String, String)> = Vec::with_capacity(devices.len() + 1);
+                dev_options.push(("auto".to_owned(), "System Default (Auto)".to_owned()));
+                for (name, desc) in &devices {
+                    if name != "auto" {
+                        dev_options.push((name.clone(), desc.clone()));
+                    }
+                }
                 let prev_dev = self.audio_device.clone();
                 settings_row(
                     ui,
                     "Audio output device",
                     Some("Follows Windows default output automatically when set to System Default (Auto)."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_audio_device")
-                            .width(230.0)
-                            .selected_text(current_label)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.audio_device,
-                                    "auto".to_owned(),
-                                    "System Default (Auto)",
-                                );
-                                for (name, desc) in &devices {
-                                    if name == "auto" {
-                                        continue;
-                                    }
-                                    ui.selectable_value(
-                                        &mut self.audio_device,
-                                        name.clone(),
-                                        desc,
-                                    );
-                                }
-                            });
+                        settings_dropdown_str(
+                            ui,
+                            "settings_audio_device",
+                            232.0,
+                            &mut self.audio_device,
+                            &current_label,
+                            &dev_options,
+                        );
                         if settings_pill_btn(ui, "Reload", None)
                             .on_hover_text("Rebind audio output to current Windows device")
                             .clicked()
@@ -879,18 +890,14 @@ impl YtApp {
                     "Equalizer preset",
                     Some("Multi-band audio EQ applied live across playback tabs."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_eq_preset")
-                            .width(170.0)
-                            .selected_text(self.eq_preset.label())
-                            .show_ui(ui, |ui| {
-                                for preset in crate::model::EqPreset::ALL {
-                                    ui.selectable_value(
-                                        &mut self.eq_preset,
-                                        preset,
-                                        preset.label(),
-                                    );
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_eq_preset",
+                            176.0,
+                            &mut self.eq_preset,
+                            crate::model::EqPreset::ALL,
+                            crate::model::EqPreset::label,
+                        );
                     },
                 );
                 if self.loudnorm_enabled != prev_ln || self.eq_preset != prev_eq {
@@ -903,6 +910,31 @@ impl YtApp {
                 }
             }
         });
+        if reset_clicked {
+            self.preferred_quality = PreferredQuality::P1080;
+            self.quality_mode = crate::model::QualitySelectionMode::RememberLast;
+            self.hover_preview_quality = crate::model::HoverPreviewQuality::P480;
+            self.autoplay_next = true;
+            self.default_audio_only = false;
+            self.auto_resume_on_start = false;
+            self.po_token_mode = PoTokenMode::Auto;
+            let _ = self
+                .backend
+                .tx
+                .send(Request::SetPoTokenMode(self.po_token_mode));
+            if self.shorts_feed_mode != ShortsFeedMode::Recommended {
+                self.set_shorts_feed_mode(ShortsFeedMode::Recommended);
+            }
+            let audio_changed = self.audio_device != "auto";
+            self.audio_device = "auto".to_owned();
+            if audio_changed {
+                self.reload_audio_devices_all();
+            }
+            self.loudnorm_enabled = false;
+            self.eq_preset = crate::model::EqPreset::Flat;
+            self.apply_audio_filters_all();
+            self.toast("Playback settings reset to defaults");
+        }
         true
     }
 
@@ -952,7 +984,14 @@ impl YtApp {
             return false;
         }
 
-        settings_group_frame(ui, group, None, |ui| {
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
+            ui,
+            group,
+            None,
+            Some("Reset defaults"),
+            &mut reset_clicked,
+            |ui| {
             let mut count = 0usize;
             if m_mat {
                 count += 1;
@@ -962,14 +1001,14 @@ impl YtApp {
                     "Window material",
                     Some("Windows 11 translucent backdrop style (Acrylic / Mica) applied live."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_window_material")
-                            .width(155.0)
-                            .selected_text(self.window_material.label())
-                            .show_ui(ui, |ui| {
-                                for m in WindowMaterial::ALL {
-                                    ui.selectable_value(&mut self.window_material, m, m.label());
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_window_material",
+                            164.0,
+                            &mut self.window_material,
+                            WindowMaterial::ALL,
+                            WindowMaterial::label,
+                        );
                     },
                 );
                 if self.window_material != prev {
@@ -986,14 +1025,14 @@ impl YtApp {
                     "Ambient background",
                     Some("Video Ambilight syncs live to playing video frames; Soft Blur & Tiled use smooth artwork."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_ambient_mode")
-                            .width(155.0)
-                            .selected_text(self.ambient_mode.label())
-                            .show_ui(ui, |ui| {
-                                for mode in AmbientMode::ALL {
-                                    ui.selectable_value(&mut self.ambient_mode, mode, mode.label());
-                                }
-                            });
+                        settings_dropdown(
+                            ui,
+                            "settings_ambient_mode",
+                            176.0,
+                            &mut self.ambient_mode,
+                            AmbientMode::ALL,
+                            AmbientMode::label,
+                        );
                     },
                 );
             }
@@ -1008,15 +1047,14 @@ impl YtApp {
                     Some("How subtly the blurred artwork blends into the app backdrop."),
                     |ui| {
                         let mut pct = (self.ambient_opacity * 100.0).round() as u32;
-                        ui.label(
-                            RichText::new(format!("{pct}%"))
-                                .font(theme::medium(12.5))
-                                .color(theme::TEXT_DIM),
-                        );
-                        if ui
-                            .add(egui::Slider::new(&mut pct, 5..=70).show_value(false))
-                            .changed()
-                        {
+                        if settings_slider_u32(
+                            ui,
+                            "settings_ambient_opacity",
+                            &mut pct,
+                            5..=70,
+                            148.0,
+                            "%",
+                        ) {
                             self.ambient_opacity = pct as f32 / 100.0;
                         }
                     },
@@ -1057,18 +1095,14 @@ impl YtApp {
                         "Audio spectrum theme",
                         Some("Visual style of the reactive spectrum in Audio-Only mode."),
                         |ui| {
-                            egui::ComboBox::from_id_salt("settings_spectrum_theme")
-                                .width(155.0)
-                                .selected_text(self.audio_spectrum_theme.label())
-                                .show_ui(ui, |ui| {
-                                    for th in crate::model::SpectrumTheme::ALL {
-                                        ui.selectable_value(
-                                            &mut self.audio_spectrum_theme,
-                                            th,
-                                            th.label(),
-                                        );
-                                    }
-                                });
+                            settings_dropdown(
+                                ui,
+                                "settings_spectrum_theme",
+                                164.0,
+                                &mut self.audio_spectrum_theme,
+                                crate::model::SpectrumTheme::ALL,
+                                crate::model::SpectrumTheme::label,
+                            );
                         },
                     );
                 }
@@ -1080,15 +1114,14 @@ impl YtApp {
                 }
                 count += 1;
                 settings_row(ui, "Caption font size", None, |ui| {
-                    ui.label(
-                        RichText::new(format!("{} px", self.sub_font_size))
-                            .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
-                    );
-                    if ui
-                        .add(egui::Slider::new(&mut self.sub_font_size, 24..=80).show_value(false))
-                        .changed()
-                    {
+                    if settings_slider_u32(
+                        ui,
+                        "settings_sub_font_size",
+                        &mut self.sub_font_size,
+                        24..=80,
+                        148.0,
+                        " px",
+                    ) {
                         sub_changed = true;
                     }
                 });
@@ -1100,15 +1133,14 @@ impl YtApp {
                 count += 1;
                 settings_row(ui, "Caption background opacity", None, |ui| {
                     let mut pct = (self.sub_bg_opacity * 100.0).round() as u32;
-                    ui.label(
-                        RichText::new(format!("{pct}%"))
-                            .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
-                    );
-                    if ui
-                        .add(egui::Slider::new(&mut pct, 0..=100).show_value(false))
-                        .changed()
-                    {
+                    if settings_slider_u32(
+                        ui,
+                        "settings_sub_bg_opacity",
+                        &mut pct,
+                        0..=100,
+                        148.0,
+                        "%",
+                    ) {
                         self.sub_bg_opacity = pct as f32 / 100.0;
                         sub_changed = true;
                     }
@@ -1116,51 +1148,54 @@ impl YtApp {
                 settings_divider(ui);
                 let prev_c1 = self.sub_color;
                 settings_row(ui, "Primary caption color", None, |ui| {
-                    egui::ComboBox::from_id_salt("settings_sub_color")
-                        .width(140.0)
-                        .selected_text(self.sub_color.label())
-                        .show_ui(ui, |ui| {
-                            for c in crate::model::SubtitleColorPreset::ALL {
-                                ui.selectable_value(&mut self.sub_color, c, c.label());
-                            }
-                        });
+                    settings_dropdown(
+                        ui,
+                        "settings_sub_color",
+                        152.0,
+                        &mut self.sub_color,
+                        crate::model::SubtitleColorPreset::ALL,
+                        crate::model::SubtitleColorPreset::label,
+                    );
                 });
                 if self.sub_color != prev_c1 {
                     sub_changed = true;
                 }
                 settings_divider(ui);
                 settings_row(ui, "Secondary caption font size (dual subs)", None, |ui| {
-                    ui.label(
-                        RichText::new(format!("{} px", self.sec_sub_font_size))
-                            .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
-                    );
-                    if ui
-                        .add(egui::Slider::new(&mut self.sec_sub_font_size, 20..=72).show_value(false))
-                        .changed()
-                    {
+                    if settings_slider_u32(
+                        ui,
+                        "settings_sec_sub_font_size",
+                        &mut self.sec_sub_font_size,
+                        20..=72,
+                        148.0,
+                        " px",
+                    ) {
                         sub_changed = true;
                     }
                 });
                 settings_divider(ui);
                 let prev_c2 = self.sec_sub_color;
                 settings_row(ui, "Secondary caption color & backdrop", None, |ui| {
+                    settings_dropdown(
+                        ui,
+                        "settings_sec_sub_color",
+                        140.0,
+                        &mut self.sec_sub_color,
+                        crate::model::SubtitleColorPreset::ALL,
+                        crate::model::SubtitleColorPreset::label,
+                    );
                     let mut sec_pct = (self.sec_sub_bg_opacity * 100.0).round() as u32;
-                    if ui
-                        .add(egui::Slider::new(&mut sec_pct, 0..=100).show_value(false))
-                        .changed()
-                    {
+                    if settings_slider_u32(
+                        ui,
+                        "settings_sec_sub_bg_opacity",
+                        &mut sec_pct,
+                        0..=100,
+                        110.0,
+                        "%",
+                    ) {
                         self.sec_sub_bg_opacity = sec_pct as f32 / 100.0;
                         sub_changed = true;
                     }
-                    egui::ComboBox::from_id_salt("settings_sec_sub_color")
-                        .width(130.0)
-                        .selected_text(self.sec_sub_color.label())
-                        .show_ui(ui, |ui| {
-                            for c in crate::model::SubtitleColorPreset::ALL {
-                                ui.selectable_value(&mut self.sec_sub_color, c, c.label());
-                            }
-                        });
                 });
                 if self.sec_sub_color != prev_c2 {
                     sub_changed = true;
@@ -1215,6 +1250,26 @@ impl YtApp {
                 );
             }
         });
+        if reset_clicked {
+            let ctx = ui.ctx().clone();
+            self.window_material = WindowMaterial::None;
+            self.ambient_mode = AmbientMode::SoftBlur;
+            self.ambient_opacity = 0.28;
+            self.ambient_glow = true;
+            self.audio_spectrum_enabled = true;
+            self.audio_spectrum_theme = crate::model::SpectrumTheme::NeonBars;
+            self.sub_font_size = 46;
+            self.sub_bg_opacity = 0.70;
+            self.sub_color = crate::model::SubtitleColorPreset::White;
+            self.sec_sub_font_size = 38;
+            self.sec_sub_bg_opacity = 0.70;
+            self.sec_sub_color = crate::model::SubtitleColorPreset::Yellow;
+            self.close_to_tray = false;
+            self.minimize_to_tray = false;
+            self.set_always_on_top(&ctx, false);
+            self.apply_subtitle_style_all();
+            self.toast("Appearance settings reset to defaults");
+        }
         true
     }
 
@@ -1239,7 +1294,14 @@ impl YtApp {
         if !m_dl && !m_hw && !m_mpv && !m_tools {
             return false;
         }
-        settings_group_frame(ui, group, None, |ui| {
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
+            ui,
+            group,
+            None,
+            Some("Reset defaults"),
+            &mut reset_clicked,
+            |ui| {
             let mut count = 0usize;
             if m_dl {
                 count += 1;
@@ -1247,9 +1309,10 @@ impl YtApp {
                 let active_dir = self.effective_download_dir();
                 ui.label(
                     RichText::new("Download folder")
-                        .font(theme::medium(14.0))
+                        .font(theme::medium(13.5))
                         .color(Color32::WHITE),
                 );
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new("Leave empty to use the default app downloads directory.")
                         .font(theme::regular(12.0))
@@ -1257,23 +1320,39 @@ impl YtApp {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let edit_w = (ui.available_width() - 210.0).max(160.0);
-                    ui.add_sized(
-                        Vec2::new(edit_w, 30.0),
-                        egui::TextEdit::singleline(&mut self.download_dir)
-                            .hint_text(default_dir.display().to_string()),
-                    );
-                    if !self.download_dir.trim().is_empty() && ui.button("Reset").clicked() {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let has_custom = !self.download_dir.trim().is_empty();
+                    let btn_reserve = if has_custom { 222.0 } else { 130.0 };
+                    let edit_w = (ui.available_width() - btn_reserve).max(160.0);
+                    let input_fill = if theme::is_translucent() {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+                    } else {
+                        Color32::from_rgb(20, 20, 23)
+                    };
+                    Frame::new()
+                        .fill(input_fill)
+                        .stroke(Stroke::new(1.0, theme::card_stroke()))
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(10, 5))
+                        .show(ui, |ui| {
+                            ui.add_sized(
+                                Vec2::new((edit_w - 20.0).max(120.0), 22.0),
+                                egui::TextEdit::singleline(&mut self.download_dir)
+                                    .frame(Frame::NONE)
+                                    .font(theme::regular(12.5))
+                                    .hint_text(
+                                        RichText::new(default_dir.display().to_string())
+                                            .font(theme::regular(12.5))
+                                            .color(theme::TEXT_FAINT),
+                                    ),
+                            );
+                        });
+                    if has_custom && settings_pill_btn(ui, "Reset", None).clicked() {
                         self.download_dir.clear();
                     }
                     if settings_pill_btn(ui, "Open folder", Some(icon::FOLDER_OPEN)).clicked() {
                         let _ = std::fs::create_dir_all(&active_dir);
-                        #[cfg(windows)]
-                        let _ = std::process::Command::new("explorer").arg(&active_dir).spawn();
-                        #[cfg(target_os = "macos")]
-                        let _ = std::process::Command::new("open").arg(&active_dir).spawn();
-                        #[cfg(all(unix, not(target_os = "macos")))]
-                        let _ = std::process::Command::new("xdg-open").arg(&active_dir).spawn();
+                        open_path_in_os(&active_dir);
                     }
                 });
             }
@@ -1288,21 +1367,16 @@ impl YtApp {
                     "Hardware decoding (hwdec)",
                     Some("Use GPU decoding when supported or fall back to CPU stability."),
                     |ui| {
-                        egui::ComboBox::from_id_salt("settings_hwdec")
-                            .width(260.0)
-                            .selected_text(self.hwdec_mode.label())
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.hwdec_mode,
-                                    HwdecMode::AutoCopy,
-                                    HwdecMode::AutoCopy.label(),
-                                );
-                                ui.selectable_value(
-                                    &mut self.hwdec_mode,
-                                    HwdecMode::Software,
-                                    HwdecMode::Software.label(),
-                                );
-                            });
+                        const HWDEC_MODES: [HwdecMode; 2] =
+                            [HwdecMode::AutoCopy, HwdecMode::Software];
+                        settings_dropdown(
+                            ui,
+                            "settings_hwdec",
+                            252.0,
+                            &mut self.hwdec_mode,
+                            &HWDEC_MODES,
+                            HwdecMode::label,
+                        );
                     },
                 );
                 if self.hwdec_mode != prev {
@@ -1335,7 +1409,7 @@ impl YtApp {
                 };
                 settings_row(ui, "libmpv Engine", Some(&status_desc), |ui| {
                     if mpv_ready {
-                        ui.colored_label(Color32::from_rgb(110, 215, 135), "Ready");
+                        settings_status_badge(ui, "Ready", crate::diag::HealthLevel::Ok);
                     } else if self.downloading_mpv {
                         ui.spinner();
                     } else if settings_pill_btn(ui, "Download libmpv-2.dll", Some(icon::DOWNLOAD))
@@ -1390,6 +1464,14 @@ impl YtApp {
                 );
             }
         });
+        if reset_clicked {
+            self.download_dir.clear();
+            self.hwdec_mode = HwdecMode::AutoCopy;
+            if let Some(mpv) = &self.mpv {
+                mpv.set_hwdec(self.hwdec_mode);
+            }
+            self.toast("Downloads & Engine settings reset to defaults");
+        }
         true
     }
 
@@ -1413,10 +1495,13 @@ impl YtApp {
         if !m_sb && !m_da && !m_ryd {
             return false;
         }
-        settings_group_frame(
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
             ui,
             group,
             Some("Optional privacy-friendly third-party enhancements."),
+            Some("Reset defaults"),
+            &mut reset_clicked,
             |ui| {
                 let mut count = 0usize;
                 if m_sb {
@@ -1962,6 +2047,30 @@ impl YtApp {
                 }
             },
         );
+        if reset_clicked {
+            self.sponsorblock_enabled = true;
+            self.sponsorblock_rules = SponsorCategory::default_rules();
+            self.sponsorblock_skip_bg = true;
+            self.sponsorblock_show_undo = true;
+            self.sponsorblock_whitelist.clear();
+            self.dearrow_enabled = false;
+            self.dearrow_titles = true;
+            self.dearrow_thumbnails = true;
+            self.dearrow_feed_cards = true;
+            self.ryd_enabled = false;
+            if let Some(w) = &mut self.watch {
+                w.dislikes_text = None;
+            }
+            for slot in &mut self.bg_player_tabs {
+                if let Some(w) = &mut slot.watch {
+                    w.dislikes_text = None;
+                }
+            }
+            if let Some(w) = &mut self.shorts_slot.watch {
+                w.dislikes_text = None;
+            }
+            self.toast("Connections settings reset to defaults");
+        }
         true
     }
 
@@ -1986,21 +2095,14 @@ impl YtApp {
         if slots.is_empty() {
             return false;
         }
-        settings_group_frame(
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
             ui,
             group,
             Some("Click any shortcut pill and press a key combination (Esc cancels)."),
+            Some("Reset defaults"),
+            &mut reset_clicked,
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if settings_pill_btn(ui, "Reset defaults", None).clicked() {
-                            self.shortcuts = crate::model::ShortcutConfig::default();
-                            self.rebinding_shortcut = None;
-                            self.toast("Keyboard shortcuts reset to defaults");
-                        }
-                    });
-                });
-                ui.add_space(6.0);
                 for (idx, slot) in slots.into_iter().enumerate() {
                     if idx > 0 {
                         settings_divider(ui);
@@ -2021,24 +2123,336 @@ impl YtApp {
                                     theme::TEXT
                                 }),
                         )
-                        .min_size(Vec2::new(112.0, 28.0))
+                        .min_size(Vec2::new(118.0, 30.0))
                         .fill(if listening {
                             theme::YT_BLUE
                         } else if theme::is_translucent() {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
                         } else {
                             theme::CHIP
                         })
-                        .corner_radius(8);
-                        if ui.add(btn).clicked() {
+                        .stroke(Stroke::new(
+                            1.0,
+                            if listening {
+                                theme::YT_BLUE
+                            } else {
+                                theme::card_stroke()
+                            },
+                        ))
+                        .corner_radius(10);
+                        if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                             self.rebinding_shortcut = if listening { None } else { Some(slot) };
                         }
                     });
                 }
             },
         );
+        if reset_clicked {
+            self.shortcuts = crate::model::ShortcutConfig::default();
+            self.rebinding_shortcut = None;
+            self.toast("Keyboard shortcuts reset to defaults");
+        }
         true
     }
+
+    fn draw_settings_diagnostics_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &str,
+        words: &[String],
+    ) -> bool {
+        let matched = settings_match(
+            words,
+            group,
+            "Health Diagnostics status libmpv yt-dlp QuickJS EJS WebView2 PO Token SponsorBlock API cache storage logs copy report",
+        );
+        if !matched {
+            return false;
+        }
+        if self.diagnostics_snapshot.is_none() && !self.diagnostics_loading {
+            self.diagnostics_loading = true;
+            let _ = self.backend.tx.send(Request::RunDiagnostics);
+        }
+
+        let mut rerun_clicked = false;
+        let sub = match &self.diagnostics_snapshot {
+            Some(snap) => format!(
+                "yt-rust v{} ({}/{}) · Last checked {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                snap.checked_at
+            ),
+            None => format!(
+                "yt-rust v{} ({}/{}) · Checking local components & APIs...",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ),
+        };
+
+        settings_group_frame_ex(
+            ui,
+            group,
+            Some(&sub),
+            if self.diagnostics_loading {
+                None
+            } else {
+                Some("Re-run checks")
+            },
+            &mut rerun_clicked,
+            |ui| {
+                if self.diagnostics_loading && self.diagnostics_snapshot.is_none() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Running component & connectivity checks...")
+                                .font(theme::regular(13.0))
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                    return;
+                }
+
+                let Some(snap) = self.diagnostics_snapshot.clone() else {
+                    return;
+                };
+
+                // Enrich libmpv & WebView checks with live UI runtime state
+                let mut mpv_item = snap.libmpv.clone();
+                if let Some(mpv) = &self.mpv {
+                    mpv_item.status = if mpv.is_audio_only() {
+                        "Active (Audio-Only)".into()
+                    } else {
+                        "Active".into()
+                    };
+                    mpv_item.detail = format!(
+                        "{} · hwdec={}",
+                        mpv.dll_path.display(),
+                        self.hwdec_mode.mpv_value()
+                    );
+                    mpv_item.level = crate::diag::HealthLevel::Ok;
+                } else if mpv_item.level == crate::diag::HealthLevel::Ok {
+                    mpv_item.status = "Standby".into();
+                    mpv_item.detail = format!(
+                        "{} · hwdec={}",
+                        mpv_item.detail,
+                        self.hwdec_mode.mpv_value()
+                    );
+                    mpv_item.level = crate::diag::HealthLevel::Info;
+                }
+
+                let mut wv_item = snap.webview.clone();
+                wv_item.detail = format!(
+                    "{} · PO Token mode: {}",
+                    wv_item.detail,
+                    self.po_token_mode.label()
+                );
+
+                let checks = [
+                    mpv_item,
+                    snap.ytdlp.clone(),
+                    snap.quickjs.clone(),
+                    wv_item,
+                    snap.sponsorblock.clone(),
+                ];
+
+                for (idx, item) in checks.iter().enumerate() {
+                    if idx > 0 {
+                        settings_divider(ui);
+                    }
+                    settings_row(ui, &item.name, Some(&item.detail), |ui| {
+                        settings_status_badge(ui, &item.status, item.level);
+                    });
+                }
+
+                settings_divider(ui);
+
+                // Cache & Storage Usage card
+                let cache = &snap.cache;
+                let cache_sub = format!(
+                    "Total app cache & logs: {} (excludes offline downloads folder)",
+                    crate::diag::format_bytes(cache.total_bytes)
+                );
+                settings_row(ui, "Cache & Storage", Some(&cache_sub), |ui| {
+                    if settings_pill_btn(ui, "Open data folder", Some(icon::FOLDER_OPEN)).clicked() {
+                        open_path_in_os(&self.backend.data_dir);
+                    }
+                    if self.diagnostics_clearing_cache {
+                        ui.spinner();
+                    } else if settings_pill_btn(ui, "Clear temp cache", Some(icon::TRASH_2))
+                        .on_hover_text("Clears playback-cache and yt-dlp cache without signing you out")
+                        .clicked()
+                    {
+                        self.diagnostics_clearing_cache = true;
+                        let _ = self.backend.tx.send(Request::ClearTempCaches);
+                    }
+                });
+
+                ui.add_space(10.0);
+                Frame::new()
+                    .fill(Color32::from_white_alpha(7))
+                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let rows = [
+                            ("Playback cache", crate::diag::format_bytes(cache.playback_cache_bytes)),
+                            ("yt-dlp cache", crate::diag::format_bytes(cache.ytdlp_cache_bytes)),
+                            ("EJS cipher solver", crate::diag::format_bytes(cache.ejs_bytes)),
+                            ("WebView profiles", crate::diag::format_bytes(cache.webview_bytes)),
+                            (
+                                "Logs (app / hang / crash)",
+                                format!(
+                                    "{} · {} stall(s){}",
+                                    crate::diag::format_bytes(cache.logs_bytes),
+                                    cache.hang_log_lines,
+                                    if cache.crash_log_exists {
+                                        " · crash.log present"
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                            ),
+                        ];
+                        for (i, (label, value)) in rows.iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(5.0);
+                                let (sep_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 1.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter()
+                                    .rect_filled(sep_rect, 0.0, Color32::from_white_alpha(12));
+                                ui.add_space(5.0);
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(*label)
+                                        .font(theme::medium(12.5))
+                                        .color(theme::TEXT),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(value)
+                                            .font(theme::medium(12.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                });
+                            });
+                        }
+                    });
+
+                settings_divider(ui);
+
+                // Logs & 1-click Copy Report
+                let log_path = self.backend.data_dir.join("app.log");
+                let log_sub = if cache.app_log_exists {
+                    format!("Log file: {}", log_path.display())
+                } else {
+                    "No app.log written yet.".to_owned()
+                };
+                settings_row(ui, "Diagnostics Report & Logs", Some(&log_sub), |ui| {
+                    if settings_pill_btn(ui, "Copy report & logs", Some(icon::COPY)).clicked() {
+                        let open_tabs =
+                            usize::from(self.watch.is_some()) + self.bg_player_tabs.len();
+                        let runtime = vec![
+                            ("Signed in", self.signed_in.to_string()),
+                            ("TV Playback Link", self.tv_auth_linked.to_string()),
+                            ("Active player tabs", open_tabs.to_string()),
+                            ("hwdec", self.hwdec_mode.mpv_value().to_owned()),
+                            ("PO Token mode", self.po_token_mode.label().to_owned()),
+                            (
+                                "SponsorBlock / DeArrow / RYD",
+                                format!(
+                                    "{} / {} / {}",
+                                    self.sponsorblock_enabled,
+                                    self.dearrow_enabled,
+                                    self.ryd_enabled
+                                ),
+                            ),
+                        ];
+                        let report = crate::diag::build_diagnostics_report(&snap, &runtime);
+                        ui.ctx().copy_text(report);
+                        self.toast("Copied diagnostics report & recent logs");
+                    }
+                    if cache.app_log_exists
+                        && settings_pill_btn(ui, "Open app.log", Some(icon::LINK)).clicked()
+                    {
+                        open_path_in_os(&log_path);
+                    }
+                    let log_toggle_lbl = if self.diagnostics_show_logs {
+                        "Hide logs"
+                    } else {
+                        "Preview logs"
+                    };
+                    if settings_pill_btn(ui, log_toggle_lbl, None).clicked() {
+                        self.diagnostics_show_logs = !self.diagnostics_show_logs;
+                    }
+                });
+
+                if self.diagnostics_show_logs {
+                    ui.add_space(10.0);
+                    let log_h = (ui.available_height() - 18.0).clamp(260.0, 520.0);
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(12, 12, 14, 224))
+                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
+                        .corner_radius(10)
+                        .inner_margin(Margin {
+                            left: 12,
+                            right: 4,
+                            top: 8,
+                            bottom: 8,
+                        })
+                        .show(ui, |ui| {
+                            let inner_w = ui.available_width().max(200.0);
+                            ui.set_width(inner_w);
+                            ScrollArea::vertical()
+                                .id_salt("diagnostics_log_preview")
+                                .auto_shrink([false, false])
+                                .min_scrolled_height(log_h)
+                                .max_height(log_h)
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    ui.set_width((inner_w - 14.0).max(160.0));
+                                    let text = if snap.recent_log_tail.trim().is_empty() {
+                                        "(No recent log entries in app.log)"
+                                    } else {
+                                        snap.recent_log_tail.trim()
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(text)
+                                                .font(egui::FontId::monospace(11.0))
+                                                .color(theme::TEXT_DIM),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                });
+                        });
+                }
+            },
+        );
+
+        if rerun_clicked {
+            self.diagnostics_loading = true;
+            let _ = self.backend.tx.send(Request::RunDiagnostics);
+            self.toast("Refreshing diagnostics...");
+        }
+        true
+    }
+}
+
+fn open_path_in_os(path: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
 pub(super) fn settings_match(words: &[String], group: &str, text: &str) -> bool {
@@ -2057,6 +2471,7 @@ fn settings_tab_icon(tab: SettingsTab) -> char {
         SettingsTab::Engine => icon::SETTINGS,
         SettingsTab::Connections => icon::LINK,
         SettingsTab::Shortcuts => icon::COMPASS,
+        SettingsTab::Diagnostics => icon::RADIO,
     }
 }
 
@@ -2065,9 +2480,10 @@ fn settings_group_icon(title: &str) -> char {
         "Account" => icon::CIRCLE_USER,
         "Playback" => icon::PLAY,
         "Appearance" => icon::SPARKLES,
-        "Engine & Storage" | "Engine" => icon::SETTINGS,
+        "Downloads & Engine" | "Engine & Storage" | "Engine" => icon::SETTINGS,
         "Connections" => icon::LINK,
-        "Shortcuts" => icon::COMPASS,
+        "Keyboard shortcuts" | "Shortcuts" => icon::COMPASS,
+        "Health & Diagnostics" => icon::RADIO,
         _ => icon::SETTINGS,
     }
 }
@@ -2076,6 +2492,18 @@ fn settings_group_frame(
     ui: &mut egui::Ui,
     title: &str,
     subtitle: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let mut ignored = false;
+    settings_group_frame_ex(ui, title, subtitle, None, &mut ignored, add);
+}
+
+fn settings_group_frame_ex(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    header_action: Option<&str>,
+    header_action_clicked: &mut bool,
     add: impl FnOnce(&mut egui::Ui),
 ) {
     Frame::new()
@@ -2116,6 +2544,27 @@ fn settings_group_frame(
                         );
                     }
                 });
+                if let Some(act_lbl) = header_action {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(act_lbl)
+                                        .font(theme::medium(11.5))
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .fill(Color32::from_white_alpha(10))
+                                .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
+                                .corner_radius(14)
+                                .min_size(Vec2::new(0.0, 26.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            *header_action_clicked = true;
+                        }
+                    });
+                }
             });
             settings_divider(ui);
             add(ui);
@@ -2244,6 +2693,274 @@ pub(super) fn settings_pill_btn(ui: &mut egui::Ui, label: &str, ico: Option<char
             .min_size(Vec2::new(86.0, 30.0)),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn paint_dropdown_trigger(ui: &mut egui::Ui, width: f32, selected_label: &str) -> egui::Response {
+    let w = width.min(ui.available_width().max(120.0));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let fill = if resp.is_pointer_button_down_on() {
+        Color32::from_white_alpha(28)
+    } else if resp.hovered() {
+        if theme::is_translucent() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+        } else {
+            theme::CHIP_HOVER
+        }
+    } else if theme::is_translucent() {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+    } else {
+        theme::CHIP
+    };
+    let stroke_col = if resp.hovered() {
+        Color32::from_white_alpha(48)
+    } else {
+        theme::card_stroke()
+    };
+    ui.painter().rect_filled(rect, 10.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        10.0,
+        Stroke::new(1.0, stroke_col),
+        egui::StrokeKind::Inside,
+    );
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        selected_label.to_owned(),
+        theme::medium(12.5),
+        Color32::WHITE,
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: (rect.width() - 36.0).max(40.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(rect.left() + 12.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        Color32::WHITE,
+    );
+    theme::draw_icon_centered(
+        ui.painter(),
+        pos2(rect.right() - 15.0, rect.center().y),
+        icon::CHEVRON_DOWN,
+        12.5,
+        theme::TEXT_DIM,
+    );
+    resp
+}
+
+fn settings_dropdown<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    current: &mut T,
+    items: impl AsRef<[T]>,
+    label_fn: impl Fn(T) -> &'static str,
+) -> bool {
+    let mut changed = false;
+    let items = items.as_ref();
+    ui.push_id(id_salt, |ui| {
+        let trigger = paint_dropdown_trigger(ui, width, label_fn(*current));
+        let menu_w = width.max(196.0);
+        egui::Popup::menu(&trigger).show(|ui| {
+            ui.set_width(menu_w);
+            ui.set_max_width(menu_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for &item in items {
+                let selected = *current == item;
+                if crate::ui::cards::draw_menu_option_row(ui, label_fn(item), selected, true) {
+                    if !selected {
+                        *current = item;
+                        changed = true;
+                    }
+                    ui.close();
+                }
+            }
+        });
+    });
+    changed
+}
+
+fn settings_dropdown_str(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    current_key: &mut String,
+    current_label: &str,
+    items: &[(String, String)],
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        let trigger = paint_dropdown_trigger(ui, width, current_label);
+        let menu_w = width.max(248.0);
+        egui::Popup::menu(&trigger).show(|ui| {
+            ui.set_width(menu_w);
+            ui.set_max_width(menu_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ScrollArea::vertical()
+                .id_salt(("settings_dd_scroll", id_salt))
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    ui.set_width(menu_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (key, label) in items {
+                        let selected = current_key == key;
+                        if crate::ui::cards::draw_menu_option_row(ui, label, selected, true) {
+                            if !selected {
+                                *current_key = key.clone();
+                                changed = true;
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    });
+    changed
+}
+
+fn settings_slider_u32(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    track_width: f32,
+    suffix: &str,
+) -> bool {
+    let min_v = *range.start();
+    let max_v = *range.end().max(&min_v);
+    let span = (max_v - min_v).max(1) as f32;
+    let mut changed = false;
+    let badge_w = 50.0;
+    let total_w = (track_width + 10.0 + badge_w).min(ui.available_width().max(130.0));
+    let eff_track_w = (total_w - badge_w - 10.0).max(70.0);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(total_w, 28.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (rect, resp) = ui.allocate_exact_size(
+                Vec2::new(eff_track_w, 26.0),
+                Sense::click_and_drag(),
+            );
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            let pad = 8.0;
+            let bar_left = rect.left() + pad;
+            let bar_right = (rect.right() - pad).max(bar_left + 1.0);
+            let bar_w = bar_right - bar_left;
+
+            if resp.clicked() || resp.dragged() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let frac = ((pos.x - bar_left) / bar_w).clamp(0.0, 1.0);
+                    let next = min_v + (frac * span).round() as u32;
+                    let clamped = next.clamp(min_v, max_v);
+                    if clamped != *value {
+                        *value = clamped;
+                        changed = true;
+                    }
+                }
+            }
+
+            let frac = ((*value).clamp(min_v, max_v) - min_v) as f32 / span;
+            let cy = rect.center().y;
+            let track_rect = Rect::from_min_max(pos2(bar_left, cy - 2.5), pos2(bar_right, cy + 2.5));
+            let track_bg = if theme::is_translucent() {
+                Color32::from_white_alpha(34)
+            } else {
+                theme::CHIP_HOVER
+            };
+            ui.painter().rect_filled(track_rect, 2.5, track_bg);
+
+            let thumb_x = bar_left + frac * bar_w;
+            let fill_rect = Rect::from_min_max(pos2(bar_left, cy - 2.5), pos2(thumb_x, cy + 2.5));
+            ui.painter().rect_filled(fill_rect, 2.5, theme::YT_BLUE);
+
+            let active_t = ui.ctx().animate_bool_with_time(
+                egui::Id::unique(("settings_slider_thumb", id_salt)),
+                resp.hovered() || resp.dragged(),
+                0.12,
+            );
+            if active_t > 0.02 {
+                ui.painter().circle_filled(
+                    pos2(thumb_x, cy),
+                    10.5 * active_t,
+                    theme::YT_BLUE.gamma_multiply(0.24 * active_t),
+                );
+            }
+            let thumb_r = 6.5 + 1.2 * active_t;
+            ui.painter().circle_filled(pos2(thumb_x, cy), thumb_r, Color32::WHITE);
+
+            let (badge_rect, _) = ui.allocate_exact_size(Vec2::new(badge_w, 24.0), Sense::hover());
+            ui.painter().rect_filled(
+                badge_rect,
+                7.0,
+                Color32::from_white_alpha(12),
+            );
+            ui.painter().rect_stroke(
+                badge_rect,
+                7.0,
+                Stroke::new(1.0, Color32::from_white_alpha(18)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                badge_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                format!("{}{suffix}", *value),
+                theme::medium(11.5),
+                theme::TEXT,
+            );
+        },
+    );
+    changed
+}
+
+fn settings_status_badge(ui: &mut egui::Ui, label: &str, level: crate::diag::HealthLevel) {
+    let (dot, bg, border, txt) = match level {
+        crate::diag::HealthLevel::Ok => (
+            Color32::from_rgb(82, 214, 122),
+            Color32::from_rgba_unmultiplied(82, 214, 122, 24),
+            Color32::from_rgba_unmultiplied(82, 214, 122, 72),
+            Color32::from_rgb(154, 236, 178),
+        ),
+        crate::diag::HealthLevel::Warn => (
+            Color32::from_rgb(245, 186, 66),
+            Color32::from_rgba_unmultiplied(245, 186, 66, 24),
+            Color32::from_rgba_unmultiplied(245, 186, 66, 72),
+            Color32::from_rgb(252, 215, 130),
+        ),
+        crate::diag::HealthLevel::Error => (
+            Color32::from_rgb(255, 96, 96),
+            Color32::from_rgba_unmultiplied(255, 96, 96, 26),
+            Color32::from_rgba_unmultiplied(255, 96, 96, 76),
+            Color32::from_rgb(255, 152, 152),
+        ),
+        crate::diag::HealthLevel::Info => (
+            theme::YT_BLUE,
+            theme::YT_BLUE.gamma_multiply(0.16),
+            theme::YT_BLUE.gamma_multiply(0.45),
+            Color32::WHITE,
+        ),
+    };
+    Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (drect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(drect.center(), 3.5, dot);
+                ui.label(
+                    RichText::new(label)
+                        .font(theme::medium(12.0))
+                        .color(txt),
+                );
+            });
+        });
 }
 
 fn sb_preset_chip(ui: &mut egui::Ui, label: &str) -> bool {

@@ -2126,63 +2126,187 @@ fn draw_video_card_row(
 
 const CONTEXT_MENU_WIDTH: f32 = 224.0;
 
+fn paint_menu_label(
+    painter: &egui::Painter,
+    left_x: f32,
+    center_y: f32,
+    max_w: f32,
+    label: &str,
+    font: egui::FontId,
+    color: Color32,
+) {
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_w.max(24.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = painter.layout_job(job);
+    let pos = pos2(left_x, center_y - galley.size().y * 0.5);
+    painter.galley(pos, galley, color);
+}
+
+pub(super) fn draw_menu_account_header(
+    ui: &mut egui::Ui,
+    avatar_url: Option<&str>,
+    name: &str,
+    subtitle: &str,
+) {
+    let w = ui.available_width().max(180.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 50.0), Sense::hover());
+    let av_rect = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 17.0), Vec2::splat(34.0));
+    paint_avatar_at(ui, av_rect, avatar_url, name);
+    let text_x = av_rect.right() + 10.0;
+    let max_w = (rect.right() - text_x - 10.0).max(40.0);
+    paint_menu_label(
+        ui.painter(),
+        text_x,
+        rect.center().y - 8.5,
+        max_w,
+        name,
+        theme::semibold(13.5),
+        Color32::WHITE,
+    );
+    paint_menu_label(
+        ui.painter(),
+        text_x,
+        rect.center().y + 9.0,
+        max_w,
+        subtitle,
+        theme::regular(11.5),
+        theme::TEXT_DIM,
+    );
+}
+
 pub(super) fn draw_menu_action_row(
     ui: &mut egui::Ui,
     ico: char,
     label: &str,
     danger: bool,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(CONTEXT_MENU_WIDTH, 34.0), Sense::click());
-    let hovered = resp.hovered();
+    draw_menu_action_row_ex(ui, Some(ico), label, false, true, danger)
+}
+
+pub(super) fn draw_menu_option_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+) -> bool {
+    draw_menu_action_row_ex(ui, None, label, selected, enabled, false)
+}
+
+pub(super) fn draw_menu_action_row_ex(
+    ui: &mut egui::Ui,
+    ico: Option<char>,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    danger: bool,
+) -> bool {
+    let w = ui.available_width().max(140.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), sense);
+    let hovered = enabled && resp.hovered();
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    if resp.is_pointer_button_down_on() {
+    if enabled && resp.is_pointer_button_down_on() {
         ui.painter()
             .rect_filled(rect, 8.0, Color32::from_white_alpha(28));
     } else if hovered {
         let fill = if danger {
             Color32::from_rgba_unmultiplied(255, 72, 72, 34)
+        } else if selected {
+            theme::YT_BLUE.gamma_multiply(0.24)
         } else {
             Color32::from_white_alpha(18)
         };
         ui.painter().rect_filled(rect, 8.0, fill);
+    } else if selected {
+        ui.painter()
+            .rect_filled(rect, 8.0, theme::YT_BLUE.gamma_multiply(0.14));
     }
-    let fg = if danger && hovered {
+
+    let fg = if !enabled {
+        theme::TEXT_FAINT
+    } else if danger && hovered {
         Color32::from_rgb(255, 118, 118)
     } else if danger {
         Color32::from_rgb(240, 140, 140)
-    } else if hovered {
+    } else if selected || hovered {
         Color32::WHITE
     } else {
         theme::TEXT
     };
-    let icon_col = if danger {
-        fg
-    } else if hovered {
-        Color32::WHITE
-    } else {
-        theme::TEXT_DIM
+
+    let left_icon = match ico {
+        Some(ch) if ch != ' ' => Some((
+            ch,
+            if !enabled {
+                theme::TEXT_FAINT
+            } else if danger {
+                fg
+            } else if selected {
+                theme::YT_BLUE
+            } else if hovered {
+                Color32::WHITE
+            } else {
+                theme::TEXT_DIM
+            },
+        )),
+        _ if selected => Some((icon::CHECK, if enabled { theme::YT_BLUE } else { theme::TEXT_FAINT })),
+        _ => None,
     };
-    theme::draw_icon_centered(
+
+    if let Some((ch, icon_col)) = left_icon {
+        theme::draw_icon_centered(
+            ui.painter(),
+            pos2(rect.left() + 18.0, rect.center().y),
+            ch,
+            15.0,
+            icon_col,
+        );
+    }
+
+    let has_right_check = ico.is_some_and(|c| c != ' ') && selected;
+    let text_left = rect.left() + 40.0;
+    let text_right = if has_right_check {
+        rect.right() - 32.0
+    } else {
+        rect.right() - 10.0
+    };
+    paint_menu_label(
         ui.painter(),
-        pos2(rect.left() + 18.0, rect.center().y),
-        ico,
-        15.0,
-        icon_col,
-    );
-    ui.painter().text(
-        pos2(rect.left() + 40.0, rect.center().y),
-        Align2::LEFT_CENTER,
+        text_left,
+        rect.center().y,
+        (text_right - text_left).max(40.0),
         label,
-        theme::medium(13.2),
+        if selected {
+            theme::semibold(13.2)
+        } else {
+            theme::medium(13.2)
+        },
         fg,
     );
-    resp.clicked()
+
+    if has_right_check {
+        theme::draw_icon_centered(
+            ui.painter(),
+            pos2(rect.right() - 16.0, rect.center().y),
+            icon::CHECK,
+            14.0,
+            theme::YT_BLUE,
+        );
+    }
+
+    enabled && resp.clicked()
 }
 
 pub(super) fn draw_menu_divider(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(CONTEXT_MENU_WIDTH, 9.0), Sense::hover());
+    let w = ui.available_width().max(120.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
     ui.painter().line_segment(
         [
             pos2(rect.left() + 8.0, rect.center().y),
@@ -2707,29 +2831,18 @@ pub(super) fn draw_subscribe_bell_button(
     );
 
     egui::Popup::menu(&sresp).show(|ui| {
-        ui.set_min_width(170.0);
+        ui.set_width(196.0);
+        ui.set_max_width(196.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
         if notifications.has_controls() {
             for lvl in [
                 NotificationLevel::All,
                 NotificationLevel::Personalized,
                 NotificationLevel::None,
             ] {
-                let mark = if notifications.level == lvl {
-                    icon::CHECK
-                } else {
-                    ' '
-                };
+                let selected = notifications.level == lvl;
                 let p_opt = notifications.params_for(lvl);
-                if ui
-                    .add_enabled(
-                        p_opt.is_some(),
-                        egui::Button::new(
-                            RichText::new(format!("{mark}  {}", lvl.label()))
-                                .font(theme::regular(13.0)),
-                        ),
-                    )
-                    .clicked()
-                {
+                if draw_menu_option_row(ui, lvl.label(), selected, p_opt.is_some()) {
                     if let Some(params) = p_opt {
                         let _ = tx.send(Request::SetChannelNotifications {
                             channel_id: channel_id.clone(),
@@ -2740,16 +2853,9 @@ pub(super) fn draw_subscribe_bell_button(
                     ui.close();
                 }
             }
-            ui.separator();
+            draw_menu_divider(ui);
         }
-        if ui
-            .button(
-                RichText::new(format!("{}  Unsubscribe", icon::X))
-                    .font(theme::regular(13.0))
-                    .color(theme::TEXT),
-            )
-            .clicked()
-        {
+        if draw_menu_action_row(ui, icon::X, "Unsubscribe", true) {
             let _ = tx.send(Request::SetSubscribe {
                 channel_id: channel_id.clone(),
                 subscribe: false,

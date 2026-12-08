@@ -1388,12 +1388,12 @@ impl YtApp {
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
                 egui::Popup::menu(&sort_btn).show(|ui| {
-                    ui.set_width(168.0);
+                    ui.set_width(176.0);
+                    ui.set_max_width(176.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for mode in PlaylistSortMode::ALL {
                         let active = app.playlist_sort == mode;
-                        let ico = if active { icon::CHECK } else { ' ' };
-                        if crate::ui::cards::draw_menu_action_row(ui, ico, mode.label(), false) {
+                        if crate::ui::cards::draw_menu_option_row(ui, mode.label(), active, true) {
                             app.playlist_sort = mode;
                             ui.close();
                         }

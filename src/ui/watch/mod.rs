@@ -1015,50 +1015,84 @@ impl YtApp {
                     theme::TEXT,
                 );
                 egui::Popup::menu(&mresp).show(|ui| {
-                    if ui
-                        .button(format!("{}  Open in Browser", icon::LINK))
-                        .clicked()
-                    {
+                    ui.set_width(248.0);
+                    ui.set_max_width(248.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if super::cards::draw_menu_action_row(
+                        ui,
+                        icon::LINK,
+                        "Open in Browser",
+                        false,
+                    ) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&watch_url));
                         ui.close();
                     }
-                    if ui
-                        .button(format!("{}  Download Audio (M4A)", icon::HEADPHONES))
-                        .clicked()
-                    {
+                    if super::cards::draw_menu_action_row(
+                        ui,
+                        icon::HEADPHONES,
+                        "Download Audio (M4A)",
+                        false,
+                    ) {
                         app.start_download(w.id.clone(), w.title.clone(), true);
                         ui.close();
                     }
-                    if ui
-                        .button(if app.audio_only_mode {
+                    super::cards::draw_menu_divider(ui);
+                    if super::cards::draw_menu_action_row(
+                        ui,
+                        if app.audio_only_mode {
+                            icon::PLAY
+                        } else {
+                            icon::VOLUME_2
+                        },
+                        if app.audio_only_mode {
                             "Restore Video Mode"
                         } else {
-                            "Audio-Only Mode (Low Bandwidth)"
-                        })
-                        .clicked()
-                    {
+                            "Audio-Only Mode"
+                        },
+                        false,
+                    ) {
                         app.toggle_audio_only_mode();
                         ui.close();
                     }
-                    if ui.button("Show Transcript").clicked() {
+                    if super::cards::draw_menu_action_row(
+                        ui,
+                        icon::LIST_MUSIC,
+                        "Show Transcript",
+                        false,
+                    ) {
                         app.right_tab = RightTab::Transcript;
                         if app.transcript.is_empty() && !app.transcript_loading {
                             app.request_transcript(None);
                         }
                         ui.close();
                     }
-                    if ui.button("Save Lossless PNG Snapshot").clicked() {
+                    if super::cards::draw_menu_action_row(
+                        ui,
+                        icon::DOWNLOAD,
+                        "Save Lossless PNG Snapshot",
+                        false,
+                    ) {
                         app.save_video_snapshot_file();
                         ui.close();
                     }
-                    if ui.button("Reload Stream (F5)").clicked() {
+                    super::cards::draw_menu_divider(ui);
+                    if super::cards::draw_menu_action_row(
+                        ui,
+                        icon::HISTORY,
+                        "Reload Stream (F5)",
+                        false,
+                    ) {
                         app.reload_active_stream();
                         ui.close();
                     }
-                    if ui
-                        .button(format!("{}  Stats for Nerds (Ctrl+I)", icon::SETTINGS))
-                        .clicked()
-                    {
+                    if super::cards::draw_menu_action_row_ex(
+                        ui,
+                        Some(icon::SETTINGS),
+                        "Stats for Nerds (Ctrl+I)",
+                        app.show_stats_for_nerds,
+                        true,
+                        false,
+                    ) {
                         app.show_stats_for_nerds = !app.show_stats_for_nerds;
                         ui.close();
                     }

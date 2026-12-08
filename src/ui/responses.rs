@@ -1402,17 +1402,27 @@ impl YtApp {
                     name,
                     avatar,
                     channel_id,
+                    restored,
                 } => {
+                    let was_signed_in = self.signed_in;
                     self.signed_in = true;
                     self.signing_in = false;
-                    self.account_name = name;
-                    self.account_avatar = avatar;
-                    self.account_channel_id = channel_id;
-                    self.home_is_fallback = false;
-                    self.home_items.clear();
-                    self.home_chips.clear();
-                    self.home_continuation = None;
-                    self.home_loading = true;
+                    if name.is_some() || !restored {
+                        self.account_name = name;
+                    }
+                    if avatar.is_some() || !restored {
+                        self.account_avatar = avatar;
+                    }
+                    if channel_id.is_some() || !restored {
+                        self.account_channel_id = channel_id;
+                    }
+                    if !restored || self.home_is_fallback {
+                        self.home_is_fallback = false;
+                        self.home_items.clear();
+                        self.home_chips.clear();
+                        self.home_continuation = None;
+                        self.home_loading = true;
+                    }
                     if self
                         .last_error
                         .as_deref()
@@ -1420,18 +1430,33 @@ impl YtApp {
                     {
                         self.last_error = None;
                     }
-                    if self.page != Page::Shorts {
-                        self.reset_shorts_feed_state(true);
-                    } else {
-                        self.shorts_sequence_continuation = None;
-                        self.shorts_sequence_loading = false;
+                    if !restored {
+                        if self.page != Page::Shorts {
+                            self.reset_shorts_feed_state(true);
+                        } else {
+                            self.shorts_sequence_continuation = None;
+                            self.shorts_sequence_loading = false;
+                        }
                     }
-                    let _ = self.backend.tx.send(Request::LoadNotifications);
-                    self.toast("Signed in to YouTube");
+                    if !restored
+                        || (!was_signed_in && self.notifications_loaded_at.is_none())
+                        || (self.notifications_loaded_at.is_none() && !self.notifications_loading)
+                    {
+                        self.notifications_loading = true;
+                        let _ = self.backend.tx.send(Request::LoadNotifications);
+                    }
+                    if !restored {
+                        self.toast("Signed in to YouTube");
+                    }
                 }
                 Response::SignedOut => {
                     self.reset_signed_out_state();
                     self.toast("Signed out");
+                }
+                Response::SessionRestoreSignedOut => {
+                    if self.signed_in {
+                        self.reset_signed_out_state();
+                    }
                 }
                 Response::SessionRevoked => {
                     self.reset_signed_out_state();
@@ -1485,6 +1510,7 @@ impl YtApp {
                     self.downloading_mpv = false;
                     match res {
                         Ok(path) => {
+                            self.libmpv_installed = true;
                             self.mpv_error = None;
                             if let Some(gpa) = self.get_proc_address.clone() {
                                 match MpvPlayer::new(&self.backend.data_dir, gpa, ctx.clone()) {
@@ -1510,6 +1536,20 @@ impl YtApp {
                     } else {
                         self.toast(format!("Stream tools: {status}"));
                     }
+                }
+                Response::DiagnosticsReady(snapshot) => {
+                    self.diagnostics_loading = false;
+                    self.diagnostics_snapshot = Some(snapshot);
+                }
+                Response::TempCachesCleared { freed_bytes, usage } => {
+                    self.diagnostics_clearing_cache = false;
+                    if let Some(snap) = &mut self.diagnostics_snapshot {
+                        snap.cache = usage;
+                    }
+                    self.toast(format!(
+                        "Cleared temporary caches ({})",
+                        crate::diag::format_bytes(freed_bytes)
+                    ));
                 }
                 Response::AmbientArtReady {
                     key,

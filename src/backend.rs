@@ -253,6 +253,8 @@ pub enum Request {
     UnlinkTvAuth,
     DownloadLibmpv,
     UpdateStreamTools,
+    RunDiagnostics,
+    ClearTempCaches,
     ResolveChannelAvatars {
         channel_ids: Vec<String>,
     },
@@ -592,8 +594,10 @@ pub enum Response {
         name: Option<String>,
         avatar: Option<String>,
         channel_id: Option<String>,
+        restored: bool,
     },
     SignedOut,
+    SessionRestoreSignedOut,
     SessionRevoked,
     TvAuthStatus {
         linked: bool,
@@ -610,6 +614,11 @@ pub enum Response {
     StreamToolsUpdated {
         status: String,
         ok: bool,
+    },
+    DiagnosticsReady(crate::diag::DiagnosticsSnapshot),
+    TempCachesCleared {
+        freed_bytes: u64,
+        usage: crate::diag::CacheUsage,
     },
     AmbientArtReady {
         key: String,
@@ -913,34 +922,58 @@ impl Backend {
                         Arc::new(Mutex::new(Vec::new()));
                     ytdlp::remove_leftover_cookies(&dir_clone);
                     let _ = std::fs::remove_file(dir_clone.join("notif_debug.json"));
-                    let mut session = Session::load(&dir_clone);
+                    let session = Session::load(&dir_clone);
+                    if let Some(ref s) = session {
+                        let _ = resp_tx.send(Response::SignedIn {
+                            name: s.account_name.clone(),
+                            avatar: s.account_avatar.clone(),
+                            channel_id: s.account_channel_id.clone(),
+                            restored: true,
+                        });
+                        wake();
+                    } else {
+                        let _ = resp_tx.send(Response::SessionRestoreSignedOut);
+                        wake();
+                    }
                     let tv_linked = init_tv_auth(&dir_clone).await;
                     let _ = resp_tx.send(Response::TvAuthStatus { linked: tv_linked });
                     let mut cfg = innertube::fetch_web_config(&http, session.as_ref()).await;
 
-                    if let Some(ref mut s) = session {
-                        if let Some((name, avatar, channel_id)) =
-                            innertube::fetch_account_info(&http, &cfg, s).await
+                    if let Some(ref s) = session {
+                        // Refresh account display name/avatar/channel_id in the background so
+                        // startup Home & Watch auto-resume are never blocked on an extra RTT.
                         {
-                            s.account_name = Some(name.clone());
-                            s.account_avatar = avatar.clone();
-                            if channel_id.is_some() {
-                                s.account_channel_id = channel_id.clone();
-                            }
-                            s.save(&dir_clone);
-                            let _ = resp_tx.send(Response::SignedIn {
-                                name: Some(name),
-                                avatar,
-                                channel_id: s.account_channel_id.clone(),
+                            let http_acc = http.clone();
+                            let cfg_acc = cfg.clone();
+                            let mut s_acc = s.clone();
+                            let dir_acc = dir_clone.clone();
+                            let tx_acc = resp_tx.clone();
+                            let wake_acc = wake.clone();
+                            tokio::spawn(async move {
+                                if let Some((name, avatar, channel_id)) =
+                                    innertube::fetch_account_info(&http_acc, &cfg_acc, &s_acc).await
+                                {
+                                    let changed = s_acc.account_name.as_deref() != Some(name.as_str())
+                                        || s_acc.account_avatar != avatar
+                                        || (channel_id.is_some()
+                                            && s_acc.account_channel_id != channel_id);
+                                    s_acc.account_name = Some(name.clone());
+                                    s_acc.account_avatar = avatar.clone();
+                                    if channel_id.is_some() {
+                                        s_acc.account_channel_id = channel_id.clone();
+                                    }
+                                    if changed {
+                                        s_acc.save(&dir_acc);
+                                        let _ = tx_acc.send(Response::SignedIn {
+                                            name: Some(name),
+                                            avatar,
+                                            channel_id: s_acc.account_channel_id.clone(),
+                                            restored: true,
+                                        });
+                                        wake_acc();
+                                    }
+                                }
                             });
-                            wake();
-                        } else {
-                            let _ = resp_tx.send(Response::SignedIn {
-                                name: s.account_name.clone(),
-                                avatar: s.account_avatar.clone(),
-                                channel_id: s.account_channel_id.clone(),
-                            });
-                            wake();
                         }
                         tokio::spawn(load_guide_and_backfill_thumbs(
                             http.clone(),
@@ -3781,6 +3814,7 @@ impl Backend {
                                                 name,
                                                 avatar,
                                                 channel_id,
+                                                restored: false,
                                             });
                                             wake();
                                             // Automatically refresh Home feed with authenticated session
@@ -3995,6 +4029,126 @@ impl Backend {
                                     };
                                     let _ = resp_tx.send(Response::StreamToolsUpdated { status, ok });
                                     wake();
+                                });
+                            }
+                            Request::RunDiagnostics => {
+                                tokio::spawn(async move {
+                                    let sb_fut = sponsorblock::ping_sponsorblock(&http);
+                                    let dd = data_dir.clone();
+                                    let local_fut = tokio::task::spawn_blocking(move || {
+                                        let mpv_path = mpv::find_libmpv(&dd);
+                                        let libmpv = match mpv_path {
+                                            Some(p) => crate::diag::HealthCheckItem {
+                                                name: "libmpv".into(),
+                                                status: "Ready".into(),
+                                                detail: p.display().to_string(),
+                                                level: crate::diag::HealthLevel::Ok,
+                                            },
+                                            None => crate::diag::HealthCheckItem {
+                                                name: "libmpv".into(),
+                                                status: "Missing".into(),
+                                                detail: "libmpv library not found (install in Downloads & Engine)".into(),
+                                                level: crate::diag::HealthLevel::Error,
+                                            },
+                                        };
+
+                                        let ytdlp_lbl = ytdlp::installed_ytdlp_label(&dd);
+                                        let ytdlp_missing = ytdlp_lbl
+                                            .to_ascii_lowercase()
+                                            .contains("not installed");
+                                        let ytdlp_item = crate::diag::HealthCheckItem {
+                                            name: "yt-dlp".into(),
+                                            status: if ytdlp_missing {
+                                                "Not installed".into()
+                                            } else {
+                                                "Ready".into()
+                                            },
+                                            detail: ytdlp_lbl,
+                                            level: if ytdlp_missing {
+                                                crate::diag::HealthLevel::Warn
+                                            } else {
+                                                crate::diag::HealthLevel::Ok
+                                            },
+                                        };
+
+                                        let ejs_lbl = crate::jsc::Solver::active_version_label(&dd);
+                                        let quickjs = crate::diag::HealthCheckItem {
+                                            name: "QuickJS / EJS Solver".into(),
+                                            status: "Ready".into(),
+                                            detail: format!("In-process rquickjs · EJS {ejs_lbl}"),
+                                            level: crate::diag::HealthLevel::Ok,
+                                        };
+
+                                        let webview = match crate::diag::detect_webview_version() {
+                                            Ok(ver) => crate::diag::HealthCheckItem {
+                                                name: "WebView2 / PO Token".into(),
+                                                status: "Available".into(),
+                                                detail: format!("WebView runtime v{ver}"),
+                                                level: crate::diag::HealthLevel::Ok,
+                                            },
+                                            Err(err) => crate::diag::HealthCheckItem {
+                                                name: "WebView2 / PO Token".into(),
+                                                status: "Unavailable".into(),
+                                                detail: err,
+                                                level: crate::diag::HealthLevel::Warn,
+                                            },
+                                        };
+
+                                        let cache = crate::diag::scan_cache_usage(&dd);
+                                        let recent_log_tail = crate::diag::read_recent_logs(&dd, 120);
+                                        (libmpv, ytdlp_item, quickjs, webview, cache, recent_log_tail)
+                                    });
+
+                                    let (sb_res, local_res) = tokio::join!(sb_fut, local_fut);
+                                    if let Ok((libmpv, ytdlp_item, quickjs, webview, cache, recent_log_tail)) =
+                                        local_res
+                                    {
+                                        let sponsorblock = match sb_res {
+                                            Ok(ms) => crate::diag::HealthCheckItem {
+                                                name: "SponsorBlock API".into(),
+                                                status: format!("Reachable ({ms} ms)"),
+                                                detail: "https://sponsor.ajay.app/api/status".into(),
+                                                level: crate::diag::HealthLevel::Ok,
+                                            },
+                                            Err(err) => crate::diag::HealthCheckItem {
+                                                name: "SponsorBlock API".into(),
+                                                status: "Unreachable".into(),
+                                                detail: err,
+                                                level: crate::diag::HealthLevel::Warn,
+                                            },
+                                        };
+                                        let snapshot = crate::diag::DiagnosticsSnapshot {
+                                            checked_at: crate::diag::current_utc_timestamp(),
+                                            libmpv,
+                                            ytdlp: ytdlp_item,
+                                            quickjs,
+                                            webview,
+                                            sponsorblock,
+                                            cache,
+                                            recent_log_tail,
+                                        };
+                                        let _ = resp_tx.send(Response::DiagnosticsReady(snapshot));
+                                        wake();
+                                    }
+                                });
+                            }
+                            Request::ClearTempCaches => {
+                                tokio::spawn(async move {
+                                    let dd = data_dir.clone();
+                                    if let Ok((freed_bytes, usage)) =
+                                        tokio::task::spawn_blocking(move || {
+                                            let freed = crate::diag::clear_temp_caches(&dd);
+                                            let usage = crate::diag::scan_cache_usage(&dd);
+                                            (freed, usage)
+                                        })
+                                        .await
+                                    {
+                                        let _ = resp_tx.send(Response::TempCachesCleared {
+                                            freed_bytes,
+                                            usage,
+                                        });
+                                        wake();
+                                    }
                                 });
                             }
                             Request::ResolveChannelAvatars { channel_ids } => {

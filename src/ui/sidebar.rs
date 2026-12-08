@@ -540,18 +540,27 @@ impl YtApp {
                 });
                 let _ = scroll_scope;
 
-                if self.mpv.is_none() {
+                if self.mpv.is_none() && !self.libmpv_installed {
                     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                         if expand_t > 0.35 {
                             let a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
-                            let r = ui.add(
-                                egui::Button::new(
-                                    RichText::new("● Install libmpv")
-                                        .font(theme::medium(11.5))
-                                        .color(Color32::from_rgb(255, 185, 85).gamma_multiply(a)),
+                            let label = if self.downloading_mpv {
+                                "● Installing libmpv..."
+                            } else {
+                                "● Install libmpv"
+                            };
+                            let r = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(label)
+                                            .font(theme::medium(11.5))
+                                            .color(
+                                                Color32::from_rgb(255, 185, 85).gamma_multiply(a),
+                                            ),
+                                    )
+                                    .fill(Color32::from_rgb(38, 30, 18).gamma_multiply(a)),
                                 )
-                                .fill(Color32::from_rgb(38, 30, 18).gamma_multiply(a)),
-                            );
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
                             if r.clicked() && !self.downloading_mpv {
                                 self.downloading_mpv = true;
                                 let _ = self.backend.tx.send(Request::DownloadLibmpv);

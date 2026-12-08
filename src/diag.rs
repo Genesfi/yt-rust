@@ -387,6 +387,277 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m as u32, d as u32)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthLevel {
+    Ok,
+    Warn,
+    Error,
+    Info,
+}
+
+#[derive(Clone, Debug)]
+pub struct HealthCheckItem {
+    pub name: String,
+    pub status: String,
+    pub detail: String,
+    pub level: HealthLevel,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CacheUsage {
+    pub playback_cache_bytes: u64,
+    pub ytdlp_cache_bytes: u64,
+    pub ejs_bytes: u64,
+    pub webview_bytes: u64,
+    pub logs_bytes: u64,
+    pub total_bytes: u64,
+    pub app_log_exists: bool,
+    pub hang_log_lines: usize,
+    pub crash_log_exists: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagnosticsSnapshot {
+    pub checked_at: String,
+    pub libmpv: HealthCheckItem,
+    pub ytdlp: HealthCheckItem,
+    pub quickjs: HealthCheckItem,
+    pub webview: HealthCheckItem,
+    pub sponsorblock: HealthCheckItem,
+    pub cache: CacheUsage,
+    pub recent_log_tail: String,
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn dir_size_recursive(path: &Path, depth: u8) -> u64 {
+    if depth == 0 {
+        return 0;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let mut sum = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            sum = sum.saturating_add(dir_size_recursive(&entry.path(), depth - 1));
+        }
+    }
+    sum
+}
+
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    dir_size_recursive(path, 12)
+}
+
+pub fn scan_cache_usage(data_dir: &Path) -> CacheUsage {
+    let playback_cache_bytes = dir_size_bytes(&data_dir.join("playback-cache"));
+    let ytdlp_cache_bytes = dir_size_bytes(&data_dir.join("ytdlp-cache"));
+    let ejs_bytes = dir_size_bytes(&data_dir.join("ejs"));
+    let webview_bytes = dir_size_bytes(&data_dir.join("login-webview"))
+        .saturating_add(dir_size_bytes(&data_dir.join("potoken_webview")));
+
+    let mut logs_bytes = 0u64;
+    if let Ok(entries) = std::fs::read_dir(data_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                if name.ends_with(".log") || name.ends_with(".log.old") {
+                    if let Ok(m) = entry.metadata() {
+                        if m.is_file() {
+                            logs_bytes = logs_bytes.saturating_add(m.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let app_log_exists = data_dir.join("app.log").is_file();
+    let crash_log_exists = data_dir.join("crash.log").is_file();
+    let hang_log_lines = std::fs::read_to_string(data_dir.join("hang.log"))
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0);
+
+    let total_bytes = playback_cache_bytes
+        .saturating_add(ytdlp_cache_bytes)
+        .saturating_add(ejs_bytes)
+        .saturating_add(webview_bytes)
+        .saturating_add(logs_bytes);
+
+    CacheUsage {
+        playback_cache_bytes,
+        ytdlp_cache_bytes,
+        ejs_bytes,
+        webview_bytes,
+        logs_bytes,
+        total_bytes,
+        app_log_exists,
+        hang_log_lines,
+        crash_log_exists,
+    }
+}
+
+/// Removes temporary playback and yt-dlp cache files while leaving auth, settings,
+/// downloads, and installed binaries untouched. Returns estimated bytes freed.
+pub fn clear_temp_caches(data_dir: &Path) -> u64 {
+    let mut freed = 0u64;
+    for sub in ["playback-cache", "ytdlp-cache"] {
+        let dir = data_dir.join(sub);
+        if !dir.is_dir() {
+            continue;
+        }
+        let before = dir_size_bytes(&dir);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    let _ = std::fs::remove_dir_all(&p);
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        let after = dir_size_bytes(&dir);
+        freed = freed.saturating_add(before.saturating_sub(after));
+    }
+    freed
+}
+
+/// Reads the last `max_lines` lines from `app.log` (bounded to the trailing 64 KiB).
+pub fn read_recent_logs(data_dir: &Path, max_lines: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    if max_lines == 0 {
+        return String::new();
+    }
+    let path = data_dir.join("app.log");
+    let Ok(mut f) = File::open(&path) else {
+        return String::new();
+    };
+    let Ok(meta) = f.metadata() else {
+        return String::new();
+    };
+    const TAIL_BYTES: u64 = 64 * 1024;
+    let len = meta.len();
+    let start = len.saturating_sub(TAIL_BYTES);
+    if start > 0 && f.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::with_capacity((len - start).min(TAIL_BYTES) as usize);
+    if f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    // If we seeked mid-line, drop the partial first line when more lines exist.
+    if start > 0 && lines.len() > 1 {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(max_lines);
+    lines[skip..].join("\n")
+}
+
+pub fn detect_webview_version() -> Result<String, String> {
+    wry::webview_version().map_err(|e| e.to_string())
+}
+
+pub fn current_utc_timestamp() -> String {
+    utc_timestamp_now()
+}
+
+pub fn build_diagnostics_report(
+    snapshot: &DiagnosticsSnapshot,
+    runtime_fields: &[(&str, String)],
+) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "yt-rust v{} ({} / {})\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    out.push_str(&format!("Checked at: {}\n", snapshot.checked_at));
+    if !runtime_fields.is_empty() {
+        out.push_str("\n[Runtime]\n");
+        for (k, v) in runtime_fields {
+            out.push_str(&format!("- {k}: {v}\n"));
+        }
+    }
+    out.push_str("\n[Health Checks]\n");
+    for item in [
+        &snapshot.libmpv,
+        &snapshot.ytdlp,
+        &snapshot.quickjs,
+        &snapshot.webview,
+        &snapshot.sponsorblock,
+    ] {
+        out.push_str(&format!(
+            "- {}: {} ({})\n",
+            item.name, item.status, item.detail
+        ));
+    }
+    out.push_str("\n[Cache & Storage]\n");
+    out.push_str(&format!(
+        "- Total app cache & logs: {}\n",
+        format_bytes(snapshot.cache.total_bytes)
+    ));
+    out.push_str(&format!(
+        "- Playback cache: {}\n",
+        format_bytes(snapshot.cache.playback_cache_bytes)
+    ));
+    out.push_str(&format!(
+        "- yt-dlp cache: {}\n",
+        format_bytes(snapshot.cache.ytdlp_cache_bytes)
+    ));
+    out.push_str(&format!(
+        "- EJS solver: {}\n",
+        format_bytes(snapshot.cache.ejs_bytes)
+    ));
+    out.push_str(&format!(
+        "- WebView profiles: {}\n",
+        format_bytes(snapshot.cache.webview_bytes)
+    ));
+    out.push_str(&format!(
+        "- Logs: {} (hang entries: {}, crash.log: {})\n",
+        format_bytes(snapshot.cache.logs_bytes),
+        snapshot.cache.hang_log_lines,
+        if snapshot.cache.crash_log_exists {
+            "present"
+        } else {
+            "none"
+        }
+    ));
+    if !snapshot.recent_log_tail.trim().is_empty() {
+        out.push_str("\n[Recent app.log]\n");
+        out.push_str(snapshot.recent_log_tail.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +671,93 @@ mod tests {
             parse_log_levels("yt_rust=debug,warn"),
             (log::LevelFilter::Debug, log::LevelFilter::Warn)
         );
+    }
+
+    #[test]
+    fn formats_byte_sizes_human_readably() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+    }
+
+    #[test]
+    fn scans_reads_clears_caches_and_builds_report() {
+        let base = std::env::temp_dir().join(format!(
+            "yt-rust-diag-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(base.join("playback-cache"));
+        let _ = std::fs::create_dir_all(base.join("ytdlp-cache"));
+        let _ = std::fs::create_dir_all(base.join("ejs"));
+        std::fs::write(base.join("playback-cache").join("chunk.bin"), vec![1u8; 2048]).unwrap();
+        std::fs::write(base.join("ytdlp-cache").join("sig.json"), vec![2u8; 1024]).unwrap();
+        std::fs::write(base.join("ejs").join("solver.js"), vec![3u8; 512]).unwrap();
+        std::fs::write(base.join("app.log"), "line1\nline2\nline3\nline4\n").unwrap();
+        std::fs::write(base.join("hang.log"), "[t] stall 1\n").unwrap();
+
+        let usage = scan_cache_usage(&base);
+        assert_eq!(usage.playback_cache_bytes, 2048);
+        assert_eq!(usage.ytdlp_cache_bytes, 1024);
+        assert_eq!(usage.ejs_bytes, 512);
+        assert!(usage.app_log_exists);
+        assert_eq!(usage.hang_log_lines, 1);
+        assert!(!usage.crash_log_exists);
+        assert!(usage.total_bytes >= 3584);
+
+        let tail = read_recent_logs(&base, 2);
+        assert_eq!(tail, "line3\nline4");
+
+        let snap = DiagnosticsSnapshot {
+            checked_at: "2026-01-01T00:00:00.000Z".into(),
+            libmpv: HealthCheckItem {
+                name: "libmpv".into(),
+                status: "Ready".into(),
+                detail: "libmpv-2.dll".into(),
+                level: HealthLevel::Ok,
+            },
+            ytdlp: HealthCheckItem {
+                name: "yt-dlp".into(),
+                status: "Ready".into(),
+                detail: "2026.01.01".into(),
+                level: HealthLevel::Ok,
+            },
+            quickjs: HealthCheckItem {
+                name: "QuickJS / EJS".into(),
+                status: "Ready".into(),
+                detail: "v0.1.0".into(),
+                level: HealthLevel::Ok,
+            },
+            webview: HealthCheckItem {
+                name: "WebView2 / PO Token".into(),
+                status: "Available".into(),
+                detail: "131.0".into(),
+                level: HealthLevel::Ok,
+            },
+            sponsorblock: HealthCheckItem {
+                name: "SponsorBlock API".into(),
+                status: "Reachable".into(),
+                detail: "42 ms".into(),
+                level: HealthLevel::Ok,
+            },
+            cache: usage,
+            recent_log_tail: tail,
+        };
+        let report = build_diagnostics_report(&snap, &[("hwdec", "auto-copy".into())]);
+        assert!(report.contains("yt-rust v"));
+        assert!(report.contains("hwdec: auto-copy"));
+        assert!(report.contains("SponsorBlock API: Reachable (42 ms)"));
+        assert!(report.contains("line3\nline4"));
+
+        let freed = clear_temp_caches(&base);
+        assert_eq!(freed, 3072);
+        assert_eq!(scan_cache_usage(&base).playback_cache_bytes, 0);
+        assert_eq!(scan_cache_usage(&base).ejs_bytes, 512);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -339,6 +339,28 @@ pub async fn fetch_dislikes_count(http: &reqwest::Client, video_id: &str) -> Opt
     None
 }
 
+pub async fn ping_sponsorblock(http: &reqwest::Client) -> Result<u128, String> {
+    let started = std::time::Instant::now();
+    match http
+        .get("https://sponsor.ajay.app/api/status")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let ms = started.elapsed().as_millis();
+            if status.is_success() {
+                Ok(ms)
+            } else {
+                Err(format!("HTTP {status} ({ms} ms)"))
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
