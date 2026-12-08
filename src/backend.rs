@@ -25,6 +25,7 @@ pub enum Request {
         params: Option<String>,
         continuation: Option<String>,
         append: bool,
+        auth_epoch: u64,
     },
     LoadCommunityMeta {
         video_id: String,
@@ -72,11 +73,13 @@ pub enum Request {
     LoadTrending,
     LoadShorts {
         mode: ShortsFeedMode,
+        auth_epoch: u64,
     },
     LoadShortsQueue {
         seed_video_id: String,
         continuation: Option<String>,
         mode: ShortsFeedMode,
+        auth_epoch: u64,
     },
     LoadChannel {
         channel_id: String,
@@ -776,12 +779,17 @@ pub struct Backend {
     pub data_dir: PathBuf,
     proxy: Option<StreamProxy>,
     pub cursor: Arc<PlaybackCursor>,
+    auth_epoch: Arc<AtomicU64>,
     http: reqwest::Client,
     rt: tokio::runtime::Handle,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Backend {
+    pub fn auth_epoch(&self) -> u64 {
+        self.auth_epoch.load(Ordering::SeqCst)
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -857,6 +865,8 @@ impl Backend {
         let (proxy_tx, proxy_rx) = std::sync::mpsc::channel::<Option<StreamProxy>>();
         let cursor = Arc::new(PlaybackCursor::new());
         let cursor_bg = cursor.clone();
+        let auth_epoch = Arc::new(AtomicU64::new(0));
+        let auth_epoch_bg = auth_epoch.clone();
         let dir_clone = data_dir.clone();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1024,11 +1034,15 @@ impl Backend {
                     {
                         let rot_http = http.clone();
                         let rot_sess = shared_session.clone();
+                        let rot_epoch = auth_epoch_bg.clone();
                         let rot_dir = dir_clone.clone();
                         let rot_tx = resp_tx.clone();
                         let rot_wake = wake.clone();
                         tokio::spawn(async move {
-                            rotate_cookies_loop(rot_http, rot_sess, rot_dir, rot_tx, rot_wake).await;
+                            rotate_cookies_loop(
+                                rot_http, rot_sess, rot_epoch, rot_dir, rot_tx, rot_wake,
+                            )
+                            .await;
                         });
                     }
 
@@ -1056,7 +1070,11 @@ impl Backend {
                                 params,
                                 continuation,
                                 append,
+                                auth_epoch: req_epoch,
                             } => {
+                                if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
+                                    continue;
+                                }
                                 match innertube::home_feed(
                                     &http,
                                     params.as_deref(),
@@ -1074,6 +1092,9 @@ impl Backend {
                                         is_fallback_trending,
                                         ..
                                     }) => {
+                                        if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
+                                            continue;
+                                        }
                                         if visitor_data.is_some() {
                                             cfg.visitor_data = visitor_data;
                                         }
@@ -1089,6 +1110,9 @@ impl Backend {
                                         });
                                     }
                                     Err(e) => {
+                                        if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
+                                            continue;
+                                        }
                                         let _ = resp_tx.send(Response::Error(format!(
                                             "Home feed failed: {e:#}"
                                         )));
@@ -1505,32 +1529,59 @@ impl Backend {
                                 }
                                 wake();
                             }
-                            Request::LoadShorts { mode } => {
-                                match innertube::shorts_feed(&http, &cfg, session.as_ref(), mode)
-                                    .await
-                                {
-                                    Ok((items, continuation)) => {
-                                        let _ = resp_tx.send(Response::ShortsLoaded {
-                                            items,
-                                            continuation,
-                                            mode,
-                                        });
-                                    }
-                                    Err(e) => {
-                                        let _ = resp_tx.send(Response::Error(format!(
-                                            "Shorts load failed: {e:#}"
-                                        )));
-                                    }
+                            Request::LoadShorts {
+                                mode,
+                                auth_epoch: req_epoch,
+                            } => {
+                                if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
+                                    continue;
                                 }
-                                wake();
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                let epoch_ref = auth_epoch_bg.clone();
+                                tokio::spawn(async move {
+                                    match innertube::shorts_feed(
+                                        &http,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                        mode,
+                                    )
+                                    .await
+                                    {
+                                        Ok((items, continuation)) => {
+                                            if epoch_ref.load(Ordering::SeqCst) != req_epoch {
+                                                return;
+                                            }
+                                            let _ = resp_tx.send(Response::ShortsLoaded {
+                                                items,
+                                                continuation,
+                                                mode,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            if epoch_ref.load(Ordering::SeqCst) != req_epoch {
+                                                return;
+                                            }
+                                            let _ = resp_tx.send(Response::Error(format!(
+                                                "Shorts load failed: {e:#}"
+                                            )));
+                                        }
+                                    }
+                                    wake();
+                                });
                             }
                             Request::LoadShortsQueue {
                                 seed_video_id,
                                 continuation,
                                 mode,
+                                auth_epoch: req_epoch,
                             } => {
+                                if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
+                                    continue;
+                                }
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
+                                let epoch_ref = auth_epoch_bg.clone();
                                 tokio::spawn(async move {
                                     let res = innertube::fetch_shorts_sequence(
                                         &http,
@@ -1559,6 +1610,9 @@ impl Backend {
                                         }
                                         _ => (Vec::new(), None),
                                     };
+                                    if epoch_ref.load(Ordering::SeqCst) != req_epoch {
+                                        return;
+                                    }
                                     let _ = resp_tx.send(Response::ShortsQueueLoaded {
                                         seed_video_id,
                                         items,
@@ -3622,21 +3676,16 @@ impl Backend {
                                             let avatar = s.account_avatar.clone();
                                             let channel_id = s.account_channel_id.clone();
                                             *shared_session.lock().unwrap() = Some(s.clone());
+                                            auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
                                             let session_ref = Some(s);
                                             let _ = resp_tx.send(Response::SignedIn {
                                                 name,
                                                 avatar,
                                                 channel_id,
                                             });
+                                            wake();
                                             // Automatically refresh Home feed with authenticated session
-                                            if let Ok(FeedPage {
-                                                items,
-                                                chips,
-                                                continuation,
-                                                visitor_data,
-                                                is_fallback_trending,
-                                                ..
-                                            }) = innertube::home_feed(
+                                            match innertube::home_feed(
                                                 &http,
                                                 None,
                                                 None,
@@ -3645,17 +3694,32 @@ impl Backend {
                                             )
                                             .await
                                             {
-                                                if visitor_data.is_some() {
-                                                    cfg.visitor_data = visitor_data;
-                                                }
-                                                *latest_home_items.lock().unwrap() = items.clone();
-                                                let _ = resp_tx.send(Response::HomeLoaded {
+                                                Ok(FeedPage {
                                                     items,
                                                     chips,
                                                     continuation,
-                                                    append: false,
+                                                    visitor_data,
                                                     is_fallback_trending,
-                                                });
+                                                    ..
+                                                }) => {
+                                                    if visitor_data.is_some() {
+                                                        cfg.visitor_data = visitor_data;
+                                                    }
+                                                    *latest_home_items.lock().unwrap() =
+                                                        items.clone();
+                                                    let _ = resp_tx.send(Response::HomeLoaded {
+                                                        items,
+                                                        chips,
+                                                        continuation,
+                                                        append: false,
+                                                        is_fallback_trending,
+                                                    });
+                                                }
+                                                Err(e) => {
+                                                    let _ = resp_tx.send(Response::Error(format!(
+                                                        "Home feed failed: {e:#}"
+                                                    )));
+                                                }
                                             }
                                             if let Some(ref s) = session_ref {
                                                 tokio::spawn(load_guide_and_backfill_thumbs(
@@ -3701,6 +3765,7 @@ impl Backend {
                             }
                             Request::SignOut => {
                                 *shared_session.lock().unwrap() = None;
+                                auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
                                 Session::clear(&data_dir);
                                 login::forget(&data_dir.join("login-webview"));
                                 cfg = innertube::fetch_web_config(&http, None).await;
@@ -4223,6 +4288,7 @@ impl Backend {
             data_dir,
             proxy,
             cursor,
+            auth_epoch,
             http: http_for_struct,
             rt: rt_handle,
             wake: wake_for_struct,
@@ -4233,6 +4299,7 @@ impl Backend {
 async fn rotate_cookies_loop(
     http: reqwest::Client,
     shared_session: Arc<Mutex<Option<Session>>>,
+    auth_epoch: Arc<AtomicU64>,
     data_dir: PathBuf,
     resp_tx: Sender<Response>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -4264,6 +4331,7 @@ async fn rotate_cookies_loop(
                 }
                 Err(e) if e.is::<crate::auth::RevokedError>() => {
                     *shared_session.lock().unwrap() = None;
+                    auth_epoch.fetch_add(1, Ordering::SeqCst);
                     Session::clear(&data_dir);
                     let _ = resp_tx.send(Response::SessionRevoked);
                     wake();

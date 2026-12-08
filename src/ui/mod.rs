@@ -1293,6 +1293,7 @@ impl YtApp {
             params: None,
             continuation: None,
             append: false,
+            auth_epoch: backend.auth_epoch(),
         });
 
         let mut app = Self {
@@ -1706,6 +1707,51 @@ impl YtApp {
         self.status_toast = Some((msg.into(), Instant::now()));
     }
 
+    pub(super) fn is_feed_only_error(msg: &str) -> bool {
+        msg.starts_with("Home feed failed:")
+            || msg.starts_with("Subscriptions failed:")
+            || msg.starts_with("Subscribed channels failed:")
+            || msg.starts_with("Watch history failed:")
+            || msg.starts_with("Trending feed failed:")
+            || msg.starts_with("Shorts load failed:")
+            || msg.starts_with("Channel load failed:")
+            || msg.starts_with("Search failed:")
+            || msg.starts_with("Playlist load failed:")
+            || msg.starts_with("Comments load failed:")
+            || msg.starts_with("Post comments failed:")
+            || msg.starts_with("Mix queue load failed:")
+            || msg.starts_with("Sign in to ")
+    }
+
+    pub(super) fn is_stream_error_active(&self) -> bool {
+        self.last_error
+            .as_deref()
+            .is_some_and(|e| !Self::is_feed_only_error(e))
+    }
+
+    fn reset_shorts_feed_state(&mut self, stop_player: bool) {
+        self.shorts_items.clear();
+        self.shorts_queue.clear();
+        self.shorts_idx = 0;
+        self.shorts_sequence_continuation = None;
+        self.shorts_sequence_loading = false;
+        self.shorts_loading = false;
+        self.shorts_slide_anim = None;
+        self.shorts_outgoing = None;
+        if stop_player {
+            self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
+            self.shorts_slot.active_stream_urls = (String::new(), None);
+            if let Some(m) = &self.shorts_slot.mpv {
+                m.stop();
+            }
+            self.shorts_slot.watch = None;
+            self.shorts_slot.active_watch_id = None;
+            self.shorts_slot.watch_loading = false;
+            self.shorts_slot.watch_loading_since = None;
+            self.shorts_slot.playback = PlaybackState::default();
+        }
+    }
+
     fn reset_signed_out_state(&mut self) {
         self.signed_in = false;
         self.signing_in = false;
@@ -1729,13 +1775,26 @@ impl YtApp {
         self.active_playlist_id = None;
         self.remote_history.clear();
         self.remote_history_continuation = None;
+        self.home_items.clear();
         self.home_chips.clear();
+        self.home_continuation = None;
         self.home_loading = true;
+        self.last_error = None;
+        self.reset_shorts_feed_state(true);
+        let auth_epoch = self.backend.auth_epoch();
         let _ = self.backend.tx.send(Request::LoadHome {
             params: None,
             continuation: None,
             append: false,
+            auth_epoch,
         });
+        if self.page == Page::Shorts {
+            self.shorts_loading = true;
+            let _ = self.backend.tx.send(Request::LoadShorts {
+                mode: self.shorts_feed_mode,
+                auth_epoch,
+            });
+        }
     }
 
     pub(super) fn trigger_hud(&mut self, ico: HudIcon, msg: impl Into<String>) {
@@ -2619,6 +2678,7 @@ impl YtApp {
             params,
             continuation,
             append: false,
+            auth_epoch: self.backend.auth_epoch(),
         });
         if self.signed_in && !self.subs_loading {
             let _ = self
@@ -2650,7 +2710,10 @@ impl YtApp {
         self.shorts_slot.watch_loading = false;
         self.shorts_slot.playback = PlaybackState::default();
         self.shorts_loading = true;
-        let _ = self.backend.tx.send(Request::LoadShorts { mode });
+        let _ = self.backend.tx.send(Request::LoadShorts {
+            mode,
+            auth_epoch: self.backend.auth_epoch(),
+        });
         self.toast(format!("Shorts feed: {}", mode.label()));
     }
 
@@ -2680,6 +2743,7 @@ impl YtApp {
                 seed_video_id: seed_video_id.to_owned(),
                 continuation,
                 mode: self.shorts_feed_mode,
+                auth_epoch: self.backend.auth_epoch(),
             });
         }
     }
@@ -2697,6 +2761,7 @@ impl YtApp {
             self.shorts_loading = true;
             let _ = self.backend.tx.send(Request::LoadShorts {
                 mode: self.shorts_feed_mode,
+                auth_epoch: self.backend.auth_epoch(),
             });
         }
         if self.shorts_slot.watch.is_some() || self.shorts_slot.active_watch_id.is_some() {
@@ -2828,6 +2893,7 @@ impl YtApp {
         self.shorts_opened_at = Some(Instant::now());
         self.shorts_slot.clear_for_new_video(&item.id);
         self.shorts_slot.pending_resume = None;
+        self.last_error = None;
         let _ = self.backend.tx.send(Request::Watch {
             video_id: item.id,
             quality: self.shorts_quality(),
@@ -4250,6 +4316,7 @@ impl YtApp {
                         params: None,
                         continuation: None,
                         append: false,
+                        auth_epoch: self.backend.auth_epoch(),
                     });
                 }
             }
@@ -4400,6 +4467,13 @@ impl YtApp {
                 } => {
                     self.home_loading = false;
                     self.home_is_fallback = is_fallback_trending;
+                    if self
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("Home feed failed:"))
+                    {
+                        self.last_error = None;
+                    }
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
                     if !chips.is_empty() {
@@ -4646,10 +4720,17 @@ impl YtApp {
                     mode,
                 } => {
                     if mode != self.shorts_feed_mode {
-                        return;
+                        continue;
                     }
                     self.shorts_loading = false;
                     self.shorts_sequence_loading = false;
+                    if self
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.starts_with("Shorts load failed:"))
+                    {
+                        self.last_error = None;
+                    }
                     self.shorts_sequence_continuation = continuation;
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
@@ -4679,7 +4760,7 @@ impl YtApp {
                 } => {
                     self.shorts_sequence_loading = false;
                     if mode != self.shorts_feed_mode {
-                        return;
+                        continue;
                     }
                     if continuation.is_some() {
                         self.shorts_sequence_continuation = continuation;
@@ -5751,6 +5832,23 @@ impl YtApp {
                     self.account_avatar = avatar;
                     self.account_channel_id = channel_id;
                     self.home_is_fallback = false;
+                    self.home_items.clear();
+                    self.home_chips.clear();
+                    self.home_continuation = None;
+                    self.home_loading = true;
+                    if self
+                        .last_error
+                        .as_deref()
+                        .is_some_and(Self::is_feed_only_error)
+                    {
+                        self.last_error = None;
+                    }
+                    if self.page != Page::Shorts {
+                        self.reset_shorts_feed_state(true);
+                    } else {
+                        self.shorts_sequence_continuation = None;
+                        self.shorts_sequence_loading = false;
+                    }
                     let _ = self.backend.tx.send(Request::LoadNotifications);
                     self.toast("Signed in to YouTube");
                 }
@@ -5957,28 +6055,36 @@ impl YtApp {
                     });
                 }
                 Response::Error(msg) => {
-                    self.home_loading = false;
-                    self.subs_loading = false;
-                    self.all_subs_loading = false;
-                    self.playlist_loading = false;
-                    self.remote_history_loading = false;
-                    self.trending_loading = false;
-                    self.shorts_loading = false;
-                    self.channel_loading = false;
-                    self.search_loading = false;
-                    self.watch_loading = false;
-                    self.watch_loading_since = None;
-                    for bg in &mut self.bg_player_tabs {
-                        bg.watch_loading = false;
-                        bg.watch_loading_since = None;
+                    if msg.starts_with("Home feed failed:") {
+                        self.home_loading = false;
+                        self.home_continuation = None;
+                    } else if msg.starts_with("Shorts load failed:") {
+                        self.shorts_loading = false;
+                        self.shorts_sequence_loading = false;
+                    } else {
+                        self.home_loading = false;
+                        self.subs_loading = false;
+                        self.all_subs_loading = false;
+                        self.playlist_loading = false;
+                        self.remote_history_loading = false;
+                        self.trending_loading = false;
+                        self.shorts_loading = false;
+                        self.channel_loading = false;
+                        self.search_loading = false;
+                        self.watch_loading = false;
+                        self.watch_loading_since = None;
+                        for bg in &mut self.bg_player_tabs {
+                            bg.watch_loading = false;
+                            bg.watch_loading_since = None;
+                        }
+                        self.shorts_slot.watch_loading = false;
+                        self.shorts_slot.watch_loading_since = None;
+                        self.comments_loading = false;
+                        self.post_comments_loading = false;
+                        self.active_mix_loading = false;
+                        self.notifications_loading = false;
+                        self.signing_in = false;
                     }
-                    self.shorts_slot.watch_loading = false;
-                    self.shorts_slot.watch_loading_since = None;
-                    self.comments_loading = false;
-                    self.post_comments_loading = false;
-                    self.active_mix_loading = false;
-                    self.notifications_loading = false;
-                    self.signing_in = false;
                     self.last_error = Some(msg);
                 }
             }
@@ -8908,8 +9014,9 @@ impl eframe::App for YtApp {
             )
             .show(ui, |ui| {
                 if let Some(err) = self.last_error.clone() {
-                    let can_reload_stream =
-                        self.watch.is_some() || self.active_watch_id.is_some();
+                    let can_reload_stream = (self.watch.is_some()
+                        || self.active_watch_id.is_some())
+                        && !Self::is_feed_only_error(&err);
                     Frame::new()
                         .fill(Color32::from_rgb(56, 20, 22))
                         .corner_radius(10)

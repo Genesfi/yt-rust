@@ -1226,7 +1226,7 @@ impl YtApp {
             }
         } else if !self.watch_loading
             && self.stream_recovering.is_none()
-            && self.last_error.is_some()
+            && self.is_stream_error_active()
         {
             let err_msg = self.last_error.clone().unwrap_or_default();
             if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
@@ -1352,7 +1352,8 @@ impl YtApp {
 
         // Buffering / Stream Error overlays (never show buffering spinner once a terminal stream error is active)
         let is_recovering = self.stream_recovering.is_some();
-        let has_stream_err = self.last_error.is_some() && !self.watch_loading && !is_recovering;
+        let has_stream_err =
+            self.is_stream_error_active() && !self.watch_loading && !is_recovering;
         let is_initial_wait = self.watch.is_some()
             && !self.audio_only_mode
             && (self.playback.video_h == 0
@@ -8166,7 +8167,8 @@ impl YtApp {
 
         // Buffering / Stream Error indicator inside PiP so failures never look silently black or spin forever
         let pip_recovering = self.stream_recovering.is_some();
-        let pip_has_err = self.last_error.is_some() && !self.watch_loading && !pip_recovering;
+        let pip_has_err =
+            self.is_stream_error_active() && !self.watch_loading && !pip_recovering;
         let pip_initial_wait = !self.audio_only_mode
             && self.playback.video_h == 0
             && !self.playback.paused

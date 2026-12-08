@@ -31,6 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Decide whether to build
         id: gate
@@ -41,8 +42,19 @@ jobs:
           $short = (git rev-parse --short HEAD).Trim()
           $should = "true"
           if ("${{ github.event_name }}" -eq "schedule" -and $tag -eq "nightly") {
-            $prev = git rev-list -n 1 "refs/tags/nightly" 2>$null
-            if ($prev -and $prev.Trim() -eq $head) {
+            $prev = $null
+            $oldNativeErr = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+              $out = git rev-list -n 1 "refs/tags/nightly" 2>$null
+              if ($LASTEXITCODE -eq 0 -and $out) {
+                $prev = "$out".Trim()
+              }
+            } finally {
+              $PSNativeCommandUseErrorActionPreference = $oldNativeErr
+              $global:LASTEXITCODE = 0
+            }
+            if ($prev -and $prev -eq $head) {
               Write-Host "No new commits on main since last nightly ($short); skipping build."
               $should = "false"
             }

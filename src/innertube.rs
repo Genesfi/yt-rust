@@ -243,6 +243,14 @@ async fn post_web(
     Ok(resp)
 }
 
+const SEARCH_CONTINUATION_PREFIX: &str = "__search__:";
+const SHORTS_SEQUENCE_PARAMS: &str = "CA8%3D";
+
+fn tag_search_continuation(tok: Option<String>) -> Option<String> {
+    tok.filter(|s| !s.is_empty())
+        .map(|s| format!("{SEARCH_CONTINUATION_PREFIX}{s}"))
+}
+
 pub async fn home_feed(
     http: &reqwest::Client,
     params: Option<&str>,
@@ -250,6 +258,19 @@ pub async fn home_feed(
     cfg: &WebConfig,
     session: Option<&Session>,
 ) -> anyhow::Result<FeedPage> {
+    if let Some(search_tok) =
+        continuation.and_then(|c| c.strip_prefix(SEARCH_CONTINUATION_PREFIX))
+    {
+        let sp = search(http, "", None, Some(search_tok), cfg, session).await?;
+        return Ok(FeedPage {
+            items: sp.items,
+            chips: Vec::new(),
+            continuation: tag_search_continuation(sp.continuation),
+            visitor_data: sp.visitor_data,
+            is_fallback_trending: true,
+            ..Default::default()
+        });
+    }
     let body = match continuation {
         Some(token) => json!({ "continuation": token }),
         None => {
@@ -2061,7 +2082,7 @@ pub async fn trending_feed(
         .map(|sp| FeedPage {
             items: sp.items,
             chips: sp.chips,
-            continuation: sp.continuation,
+            continuation: tag_search_continuation(sp.continuation),
             visitor_data: sp.visitor_data,
             is_fallback_trending: false,
             ..Default::default()
@@ -7949,7 +7970,7 @@ pub async fn shorts_feed(
 
     match mode {
         crate::model::ShortsFeedMode::Recommended => {
-            // 1. Native seedless Shorts reel sequence (YouTube's evolving personalized Shorts algorithm)
+            // 1. Native seedless Shorts reel sequence (YouTube's evolving Shorts algorithm — works both signed-in and signed-out)
             if let Ok((seq, cont)) = fetch_shorts_sequence(http, None, None, cfg, session).await {
                 if cont.is_some() {
                     continuation = cont;
@@ -7960,11 +7981,14 @@ pub async fn shorts_feed(
                     }
                 }
             }
-            // 2. Pull algorithmic Shorts directly from personalized Home feed (not subscription-locked)
-            if let Ok(home) = home_feed(http, None, None, cfg, session).await {
-                for it in home.items {
-                    if it.is_short() && seen.insert(it.id.clone()) {
-                        out.push(it);
+            // 2. Pull algorithmic Shorts directly from personalized Home feed when signed in
+            //    (signed-out Home falls back to video-only Trending search and contains no Shorts)
+            if let Some(sess) = session {
+                if let Ok(home) = home_feed(http, None, None, cfg, Some(sess)).await {
+                    for it in home.items {
+                        if it.is_short() && seen.insert(it.id.clone()) {
+                            out.push(it);
+                        }
                     }
                 }
             }
@@ -7985,7 +8009,7 @@ pub async fn shorts_feed(
                     }
                 }
             }
-            // 4. Fallback for signed-out / sparse Home feeds
+            // 4. Fallback for sparse feeds
             if out.len() < 12 {
                 if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
                     for mut it in sp.items {
@@ -8016,7 +8040,7 @@ pub async fn shorts_feed(
             }
         }
         crate::model::ShortsFeedMode::Subscriptions => {
-            // 1. Prioritize Shorts from Subscriptions first when signed in
+            // 1. Prioritize Shorts from Subscriptions first when signed in; when signed out, use native seedless reel sequence
             if let Some(sess) = session {
                 if let Ok(subs) = subscriptions_feed(http, None, cfg, sess).await {
                     for mut it in subs.items {
@@ -8035,6 +8059,17 @@ pub async fn shorts_feed(
                         }
                     }
                 }
+            } else if let Ok((seq, cont)) =
+                fetch_shorts_sequence(http, None, None, cfg, None).await
+            {
+                if cont.is_some() {
+                    continuation = cont;
+                }
+                for it in seq {
+                    if seen.insert(it.id.clone()) {
+                        out.push(it);
+                    }
+                }
             }
             // 2. Supplement via Shorts search / #shorts query so dedicated Shorts tab is always populated
             if out.len() < 16 {
@@ -8051,14 +8086,16 @@ pub async fn shorts_feed(
                     }
                 }
             }
-            if let Some(first_id) = out.first().map(|s| s.id.clone()) {
-                if let Ok((seq, cont)) =
-                    fetch_shorts_sequence(http, Some(&first_id), None, cfg, session).await
-                {
-                    continuation = cont;
-                    for it in seq {
-                        if seen.insert(it.id.clone()) {
-                            out.push(it);
+            if continuation.is_none() {
+                if let Some(first_id) = out.first().map(|s| s.id.clone()) {
+                    if let Ok((seq, cont)) =
+                        fetch_shorts_sequence(http, Some(&first_id), None, cfg, session).await
+                    {
+                        continuation = cont;
+                        for it in seq {
+                            if seen.insert(it.id.clone()) {
+                                out.push(it);
+                            }
                         }
                     }
                 }
@@ -8068,26 +8105,11 @@ pub async fn shorts_feed(
     Ok((out, continuation))
 }
 
-pub async fn fetch_shorts_sequence(
-    http: &reqwest::Client,
-    seed_video_id: Option<&str>,
-    continuation: Option<&str>,
-    cfg: &WebConfig,
-    session: Option<&Session>,
-) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
-    let body = if let Some(tok) = continuation.filter(|s| !s.is_empty()) {
-        json!({ "continuation": tok })
-    } else if let Some(seed) = seed_video_id.filter(|s| !s.is_empty()) {
-        json!({ "seedVideoId": seed })
-    } else {
-        json!({ "inputType": "REEL_WATCH_INPUT_TYPE_SEEDLESS" })
-    };
-    let v = post_web(http, "reel/reel_watch_sequence", body, cfg, session).await?;
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(seed) = seed_video_id {
-        seen.insert(seed.to_owned());
-    }
+fn parse_shorts_sequence_response(
+    v: &Value,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<VideoItem>,
+) -> Option<String> {
     if let Some(entries) = v["entries"].as_array() {
         for e in entries {
             let ep = &e["command"]["reelWatchEndpoint"];
@@ -8099,15 +8121,39 @@ pub async fn fetch_shorts_sequence(
             }
             let thumb = pick_thumb(&ep["thumbnail"]["thumbnails"], vid);
             let hdr = &ep["overlay"]["reelPlayerOverlayRenderer"]["reelPlayerHeaderSupportedRenderers"]["reelPlayerHeaderRenderer"];
+            let prefetch_player = &ep["unserializedPrefetchData"]["playerResponse"];
+            let prefetch_details = &prefetch_player["videoDetails"];
             let title = text(&hdr["reelTitleText"])
                 .or_else(|| {
                     text(&ep["overlay"]["reelPlayerOverlayRenderer"]["metapanel"]["reelMetapanelViewModel"]["metadataItems"][0]["reelTitleViewModel"]["title"])
                 })
+                .or_else(|| {
+                    prefetch_details["title"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    text(&prefetch_player["microformat"]["playerMicroformatRenderer"]["title"])
+                })
                 .unwrap_or_else(|| format!("Short {vid}"));
-            let channel = text(&hdr["channelTitleText"]).unwrap_or_default();
+            let channel = text(&hdr["channelTitleText"])
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    prefetch_details["author"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
             let channel_id = hdr["channelNavigationEndpoint"]["browseEndpoint"]["browseId"]
                 .as_str()
                 .filter(|s| s.starts_with("UC"))
+                .or_else(|| {
+                    prefetch_details["channelId"]
+                        .as_str()
+                        .filter(|s| s.starts_with("UC"))
+                })
                 .map(str::to_owned);
             out.push(VideoItem {
                 id: vid.to_owned(),
@@ -8131,11 +8177,63 @@ pub async fn fetch_shorts_sequence(
             });
         }
     }
-    let next_cont = v["continuationEndpoint"]["continuationCommand"]["token"]
+    v["continuationEndpoint"]["continuationCommand"]["token"]
         .as_str()
         .or_else(|| v["continuation"].as_str())
         .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+        .map(str::to_owned)
+}
+
+pub async fn fetch_shorts_sequence(
+    http: &reqwest::Client,
+    seed_video_id: Option<&str>,
+    continuation: Option<&str>,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
+    let has_continuation = continuation.is_some_and(|s| !s.is_empty());
+    let body = if let Some(tok) = continuation.filter(|s| !s.is_empty()) {
+        json!({ "continuation": tok })
+    } else if let Some(seed) = seed_video_id.filter(|s| !s.is_empty()) {
+        json!({
+            "seedVideoId": seed,
+            "sequenceParams": SHORTS_SEQUENCE_PARAMS,
+        })
+    } else {
+        json!({
+            "inputType": "REEL_WATCH_INPUT_TYPE_SEEDLESS",
+            "sequenceParams": SHORTS_SEQUENCE_PARAMS,
+        })
+    };
+    let v = post_web(http, "reel/reel_watch_sequence", body, cfg, session).await?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(seed) = seed_video_id {
+        seen.insert(seed.to_owned());
+    }
+    let mut next_cont = parse_shorts_sequence_response(&v, &mut seen, &mut out);
+
+    // Initial seedless/seeded reel_watch_sequence responses return only 1 seed Short plus
+    // a continuation token; immediately follow that continuation once to return a full reel batch.
+    if !has_continuation && out.len() < 4 {
+        if let Some(tok) = next_cont.clone() {
+            if let Ok(v2) = post_web(
+                http,
+                "reel/reel_watch_sequence",
+                json!({ "continuation": tok }),
+                cfg,
+                session,
+            )
+            .await
+            {
+                let next2 = parse_shorts_sequence_response(&v2, &mut seen, &mut out);
+                if next2.is_some() {
+                    next_cont = next2;
+                }
+            }
+        }
+    }
+
     Ok((out, next_cont))
 }
 
@@ -11224,5 +11322,48 @@ mod tests {
         let (ni, drc) = extract_video_feedback_tokens(&lockup);
         assert_eq!(ni.as_deref(), Some("LM_NI"));
         assert_eq!(drc.as_deref(), Some("LM_DRC"));
+    }
+
+    #[test]
+    fn parses_shorts_sequence_prefetch_metadata_and_continuation() {
+        let v = json!({
+            "entries": [{
+                "command": {
+                    "reelWatchEndpoint": {
+                        "videoId": "mfWhJHwTVwk",
+                        "thumbnail": { "thumbnails": [{ "url": "https://i.ytimg.com/vi/mfWhJHwTVwk/frame0.jpg" }] },
+                        "overlay": { "reelPlayerOverlayRenderer": { "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS" } },
+                        "unserializedPrefetchData": {
+                            "playerResponse": {
+                                "videoDetails": {
+                                    "title": "Sample Prefetched Short",
+                                    "author": "KoToons",
+                                    "channelId": "UC4jU_Qtxlu3A0CCdJKwu7kg"
+                                }
+                            }
+                        }
+                    }
+                }
+            }],
+            "continuationEndpoint": {
+                "continuationCommand": { "token": "NEXT_REEL_TOKEN" }
+            }
+        });
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let next = parse_shorts_sequence_response(&v, &mut seen, &mut out);
+        assert_eq!(next.as_deref(), Some("NEXT_REEL_TOKEN"));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "mfWhJHwTVwk");
+        assert_eq!(out[0].title, "Sample Prefetched Short");
+        assert_eq!(out[0].channel, "KoToons");
+        assert_eq!(
+            out[0].channel_id.as_deref(),
+            Some("UC4jU_Qtxlu3A0CCdJKwu7kg")
+        );
+        assert_eq!(
+            tag_search_continuation(Some("ABC123".to_owned())).as_deref(),
+            Some("__search__:ABC123")
+        );
     }
 }

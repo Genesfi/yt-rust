@@ -219,6 +219,7 @@ impl YtApp {
                 params,
                 continuation,
                 append: false,
+                auth_epoch: self.backend.auth_epoch(),
             });
         } else if let Some((idx, query)) = clicked_guest {
             self.selected_topic_chip = idx;
@@ -229,6 +230,7 @@ impl YtApp {
                         params: None,
                         continuation: None,
                         append: false,
+                        auth_epoch: self.backend.auth_epoch(),
                     });
                 }
                 Some(q) => {
@@ -459,6 +461,7 @@ impl YtApp {
                     params: None,
                     continuation: cont,
                     append: true,
+                    auth_epoch: app.backend.auth_epoch(),
                 });
             });
         }
@@ -559,6 +562,7 @@ impl YtApp {
                     self.shorts_loading = true;
                     let _ = self.backend.tx.send(Request::LoadShorts {
                         mode: self.shorts_feed_mode,
+                        auth_epoch: self.backend.auth_epoch(),
                     });
                 }
                 if let Some(first) = self.shorts_items.first().cloned() {

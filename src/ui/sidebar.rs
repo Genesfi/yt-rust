@@ -86,6 +86,7 @@ impl YtApp {
                                     params: None,
                                     continuation: None,
                                     append: false,
+                                    auth_epoch: self.backend.auth_epoch(),
                                 });
                             }
                         }
