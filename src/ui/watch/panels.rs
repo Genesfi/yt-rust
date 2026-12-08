@@ -900,18 +900,12 @@ impl YtApp {
                 .as_deref()
                 .is_some_and(|s| s.chars().count() > 36);
             let composer_h = if can_send {
-                68.0 + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
+                86.0 + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
             } else if show_restricted_bar {
                 if restricted_is_detailed { 84.0 } else { 50.0 }
             } else {
                 0.0
             };
-            let picker_reserve = if can_send && self.live_chat_emote_picker_open {
-                238.0
-            } else {
-                0.0
-            };
-            let below_feed_reserve = composer_h + picker_reserve + 16.0;
             let mut switch_view_idx: Option<usize> = None;
             let mut live_poll_vote: Option<(usize, String, serde_json::Value)> = None;
             let mut live_poll_toast: Option<&'static str> = None;
@@ -1338,17 +1332,23 @@ impl YtApp {
 
                     // 2. Chat Messages Feed
                     // Measure exact height already consumed by the header + poll card above so the
-                    // outer Live Chat frame stays completely steady when collapsing/expanding polls.
-                    let feed_min_h = if self.live_chat_poll.is_some()
-                        && self.live_chat_emote_picker_open
-                    {
-                        72.0
-                    } else {
-                        120.0
-                    };
+                    // outer Live Chat frame stays steady and the composer never clips off the bottom
+                    // when both a poll and the emoji picker are open in a compact window.
                     let used_above = (ui.cursor().top() - inner_top).max(0.0);
                     let inner_total_h = (frame_target_h - 18.0).max(220.0);
-                    let feed_h = (inner_total_h - used_above - below_feed_reserve).max(feed_min_h);
+                    let avail_for_feed_and_picker =
+                        (inner_total_h - used_above - composer_h - 10.0).max(100.0);
+                    let picker_scroll_h = if can_send && self.live_chat_emote_picker_open {
+                        let max_picker_total = (avail_for_feed_and_picker - 44.0).max(148.0);
+                        (max_picker_total - 92.0).clamp(56.0, 164.0)
+                    } else {
+                        0.0
+                    };
+                    let feed_h = if can_send && self.live_chat_emote_picker_open {
+                        (avail_for_feed_and_picker - (picker_scroll_h + 92.0)).max(44.0)
+                    } else {
+                        avail_for_feed_and_picker.max(120.0)
+                    };
                     let metrics_id = ui.make_persistent_id(("live_chat_feed_metrics", &w.id));
                     let prev_metrics = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(metrics_id));
                     let mut sa = ScrollArea::vertical()
@@ -1515,7 +1515,7 @@ impl YtApp {
                                     &self.live_chat_emotes,
                                     &mut self.live_chat_emote_tab,
                                     &mut self.live_chat_emote_search,
-                                    164.0,
+                                    picker_scroll_h,
                                 ) {
                                     apply_emoji_pick(&mut self.live_chat_draft, pick, true);
                                 }
