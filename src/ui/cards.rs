@@ -1,6 +1,6 @@
 use egui::{
-    Align, Align2, Color32, CursorIcon, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense,
-    Stroke, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, Vec2, pos2, vec2,
 };
 
 use crate::backend::Request;
@@ -1766,14 +1766,20 @@ fn draw_video_card_row(
                 }
                 ui.add_space(10.0);
                 ui.horizontal_top(|ui| {
+                    let is_mix_card = item.mix_playlist_id.is_some()
+                        || item.duration_text.eq_ignore_ascii_case("Mix");
                     let avatar_r = ui
                         .horizontal(|ui| {
-                            draw_avatar(
-                                ui,
-                                item.channel_avatar_url.as_deref(),
-                                &item.channel,
-                                34.0,
-                            );
+                            if is_mix_card && item.channel_avatar_url.is_none() {
+                                draw_mix_avatar(ui, 34.0);
+                            } else {
+                                draw_avatar(
+                                    ui,
+                                    item.channel_avatar_url.as_deref(),
+                                    &item.channel,
+                                    34.0,
+                                );
+                            }
                         })
                         .response;
                     if item.channel_id.is_some()
@@ -2258,6 +2264,25 @@ pub(super) fn draw_avatar(ui: &mut egui::Ui, url: Option<&str>, name: &str, size
     paint_avatar_at(ui, rect, url, name);
 }
 
+pub(super) fn draw_mix_avatar(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let radius = size * 0.5;
+    ui.painter()
+        .circle_filled(rect.center(), radius, Color32::from_rgb(36, 48, 78));
+    ui.painter().circle_stroke(
+        rect.center(),
+        radius - 0.5,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 182, 255, 76)),
+    );
+    theme::draw_icon_centered(
+        ui.painter(),
+        rect.center(),
+        icon::LIST_MUSIC,
+        size * 0.50,
+        Color32::from_rgb(214, 230, 255),
+    );
+}
+
 pub(super) fn draw_thumbnail(
     ui: &mut egui::Ui,
     url: &str,
@@ -2281,7 +2306,57 @@ fn draw_thumbnail_with_hover(
     preview: Option<&HoverPreviewInput>,
     preview_loading: bool,
 ) -> Rect {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (outer_rect, _) = ui.allocate_exact_size(size, Sense::hover());
+
+    let is_mix_thumb = duration.eq_ignore_ascii_case("Mix");
+    let rect = if is_mix_thumb && size.y > 70.0 {
+        let large = size.y > 110.0;
+        let stack_h = if large { 12.0 } else { 8.0 };
+        let step = stack_h * 0.5;
+        let gap = if large { 2.0 } else { 1.5 };
+        let inset_back = (size.x * 0.085).clamp(12.0, 28.0);
+        let inset_mid = inset_back * 0.5;
+
+        let back_rect = Rect::from_min_max(
+            pos2(outer_rect.left() + inset_back, outer_rect.top()),
+            pos2(outer_rect.right() - inset_back, outer_rect.top() + step - gap),
+        );
+        ui.painter().rect_filled(
+            back_rect,
+            CornerRadius {
+                nw: if large { 6 } else { 4 },
+                ne: if large { 6 } else { 4 },
+                sw: 0,
+                se: 0,
+            },
+            Color32::from_rgba_unmultiplied(168, 186, 224, 78),
+        );
+
+        let mid_rect = Rect::from_min_max(
+            pos2(outer_rect.left() + inset_mid, outer_rect.top() + step),
+            pos2(
+                outer_rect.right() - inset_mid,
+                outer_rect.top() + stack_h - gap,
+            ),
+        );
+        ui.painter().rect_filled(
+            mid_rect,
+            CornerRadius {
+                nw: if large { 8 } else { 5 },
+                ne: if large { 8 } else { 5 },
+                sw: 0,
+                se: 0,
+            },
+            Color32::from_rgba_unmultiplied(192, 208, 240, 132),
+        );
+
+        Rect::from_min_max(
+            pos2(outer_rect.left(), outer_rect.top() + stack_h),
+            outer_rect.max,
+        )
+    } else {
+        outer_rect
+    };
 
     // Slightly flatten radius on hover just like YouTube
     let cur_radius = (radius - 4.0 * hover_t).max(4.0);
