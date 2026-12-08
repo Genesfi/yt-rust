@@ -1031,8 +1031,8 @@ impl MpvPlayer {
     pub fn set_live_stream_tuning(&self, is_live: bool) {
         if is_live {
             self.set_property_str("demuxer-readahead-secs", "15");
-            self.set_property_str("cache-pause-wait", "1.5");
-            self.set_property_str("demuxer-lavf-o", "live_start_index=-4");
+            self.set_property_str("cache-pause-wait", "0.5");
+            self.set_property_str("demuxer-lavf-o", "live_start_index=-2");
         } else if self.is_short {
             self.set_property_str("demuxer-readahead-secs", "10");
             self.set_property_str("cache-pause-wait", "0.25");
@@ -1232,6 +1232,16 @@ impl MpvPlayer {
         }
         let s = format!("{:.3}", secs.max(0.0));
         self.command(&["seek", &s, "absolute"]);
+    }
+
+    /// Keyframe-aligned seek used when jumping to the live edge so `hr-seek=yes`
+    /// never stalls decoding at the unbuffered tip of a live HLS playlist.
+    pub fn seek_live_edge(&self, secs: f64) {
+        if let Ok(mut g) = self.last_seek_at.lock() {
+            *g = Some(Instant::now());
+        }
+        let s = format!("{:.3}", secs.max(0.0));
+        self.command(&["seek", &s, "absolute+keyframes"]);
     }
 
     pub fn seek_rel(&self, delta: f64) {

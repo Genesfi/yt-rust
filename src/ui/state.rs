@@ -280,6 +280,7 @@ pub(crate) struct PlayerSlot {
     pub live_chat_poll_collapsed: bool,
     pub right_tab: RightTab,
     pub start_paused: bool,
+    pub live_needs_resync: bool,
     pub related_base: Vec<VideoItem>,
     pub related_base_continuation: Option<String>,
     pub up_next_active_chip: usize,
@@ -380,6 +381,7 @@ impl PlayerSlot {
             live_chat_poll_collapsed: false,
             right_tab: RightTab::UpNext,
             start_paused: false,
+            live_needs_resync: false,
             related_base: Vec::new(),
             related_base_continuation: None,
             up_next_active_chip: 0,
@@ -400,6 +402,7 @@ impl PlayerSlot {
         self.watch_loading_since = Some(Instant::now());
         self.used_ytdlp = false;
         self.start_paused = false;
+        self.live_needs_resync = false;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
         self.playing_hls_master = false;

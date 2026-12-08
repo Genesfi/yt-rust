@@ -816,11 +816,11 @@ impl YtApp {
         let mut pos = self.seeking_pos.unwrap_or(self.playback.time_pos);
         let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
         let live_behind = (dur - pos).max(0.0);
-        // YouTube HLS live playback with `live_start_index=-4` naturally trails the manifest
-        // tip by ~12-20s depending on segment length; treat <= 24s as live edge so the red
-        // Live indicator doesn't flicker to grey `-0:14` / `-0:19` right after clicking Live.
+        // YouTube HLS live playback with `live_start_index=-3` naturally trails the manifest
+        // tip by ~10-20s depending on segment length & multi-tab switching; treat <= 28s as
+        // live edge so the red Live indicator doesn't flicker to `-0:25` on normal jitter.
         let at_live_edge =
-            is_live && self.seeking_pos.is_none() && (dur <= 0.0 || live_behind <= 24.0);
+            is_live && self.seeking_pos.is_none() && (dur <= 0.0 || live_behind <= 28.0);
 
         let pad_x = 14.0;
         let controls_h = 52.0;
@@ -1179,15 +1179,19 @@ impl YtApp {
             }
             if bar_resp.drag_stopped() || bar_resp.clicked() {
                 if let Some(target) = self.seeking_pos.take() {
-                    let seek_to = if is_live && dur > 6.0 && target >= (dur - 6.0) {
-                        (dur - 6.0).max(0.0)
+                    let seek_to = if is_live && dur > 10.0 && target >= (dur - 10.0) {
+                        (dur - 10.0).max(0.0)
                     } else if !is_live && dur > 2.0 && target >= (dur - 0.25) {
                         (dur - 0.25).max(0.0)
                     } else {
                         target
                     };
                     if let Some(mpv) = &self.mpv {
-                        mpv.seek_abs(seek_to);
+                        if is_live && dur > 10.0 && seek_to >= (dur - 12.0) {
+                            mpv.seek_live_edge(seek_to);
+                        } else {
+                            mpv.seek_abs(seek_to);
+                        }
                         if self.playback.eof {
                             mpv.set_paused(false);
                         }
@@ -1412,8 +1416,51 @@ impl YtApp {
                     && dur > 2.0
                 {
                     any_interacted = true;
-                    if let Some(mpv) = &self.mpv {
-                        mpv.seek_abs((dur - 6.0).max(0.0));
+                    let vid = self.active_watch_id.as_deref().unwrap_or("");
+                    let jump_id = egui::Id::unique(("live_jump_at", vid));
+                    let soft_reload_id = egui::Id::unique(("live_soft_reload_at", vid));
+                    let recent_jump = !at_live_edge
+                        && ui
+                            .ctx()
+                            .data(|d| d.get_temp::<Instant>(jump_id))
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+                    let recent_soft_reload = !at_live_edge
+                        && ui
+                            .ctx()
+                            .data(|d| d.get_temp::<Instant>(soft_reload_id))
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+
+                    if recent_soft_reload {
+                        ui.ctx().data_mut(|d| {
+                            d.remove::<Instant>(jump_id);
+                            d.remove::<Instant>(soft_reload_id);
+                        });
+                        self.reload_active_stream();
+                        self.toast("Re-syncing live edge...");
+                    } else if (live_behind > 35.0 || recent_jump)
+                        && !self.active_stream_urls.0.is_empty()
+                    {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(soft_reload_id, Instant::now());
+                            d.insert_temp(jump_id, Instant::now());
+                        });
+                        if let Some(mpv) = &self.mpv {
+                            mpv.set_live_stream_tuning(true);
+                            mpv.load_stream(
+                                &self.active_stream_urls.0,
+                                self.active_stream_urls.1.as_deref(),
+                                None,
+                            );
+                            mpv.set_paused(false);
+                        }
+                    } else {
+                        ui.ctx().data_mut(|d| d.insert_temp(jump_id, Instant::now()));
+                        if let Some(mpv) = &self.mpv {
+                            mpv.seek_live_edge((dur - 10.0).max(0.0));
+                            if self.playback.paused {
+                                mpv.set_paused(false);
+                            }
+                        }
                     }
                 }
             } else {

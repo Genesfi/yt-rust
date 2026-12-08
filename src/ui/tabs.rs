@@ -181,6 +181,7 @@ impl YtApp {
         );
         std::mem::swap(&mut self.right_tab, &mut slot.right_tab);
         std::mem::swap(&mut self.start_paused, &mut slot.start_paused);
+        std::mem::swap(&mut self.live_needs_resync, &mut slot.live_needs_resync);
         std::mem::swap(&mut self.related_base, &mut slot.related_base);
         std::mem::swap(
             &mut self.related_base_continuation,
@@ -230,9 +231,20 @@ impl YtApp {
             }
         }
         // Re-enable video decode on the newly active tab
+        let resync_live = self.live_needs_resync && self.watch.as_ref().is_some_and(|w| w.is_live);
+        self.live_needs_resync = false;
         if let Some(m) = &self.mpv {
             if !self.audio_only_mode && !self.video_track_hidden {
                 m.set_video_enabled(true);
+            }
+            if resync_live && !self.active_stream_urls.0.is_empty() {
+                m.set_live_stream_tuning(true);
+                m.load_stream(
+                    &self.active_stream_urls.0,
+                    self.active_stream_urls.1.as_deref(),
+                    None,
+                );
+                m.set_paused(false);
             }
         }
         self.bg_player_tabs.insert(insert_idx, slot);
@@ -1083,6 +1095,9 @@ impl YtApp {
                 mpv.set_loop_file(is_shorts);
                 if self.start_paused || (is_shorts && (self.page != Page::Shorts || self.shorts_grid_view)) {
                     mpv.set_paused(true);
+                    self.live_needs_resync = data.is_live;
+                } else {
+                    self.live_needs_resync = false;
                 }
             }
             self.start_paused = false;
