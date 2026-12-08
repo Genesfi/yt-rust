@@ -1739,8 +1739,11 @@ impl YtApp {
         let mut pos = self.seeking_pos.unwrap_or(self.playback.time_pos);
         let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
         let live_behind = (dur - pos).max(0.0);
+        // YouTube HLS live playback with `live_start_index=-4` naturally trails the manifest
+        // tip by ~12-20s depending on segment length; treat <= 24s as live edge so the red
+        // Live indicator doesn't flicker to grey `-0:14` / `-0:19` right after clicking Live.
         let at_live_edge =
-            is_live && self.seeking_pos.is_none() && (dur <= 0.0 || live_behind <= 12.0);
+            is_live && self.seeking_pos.is_none() && (dur <= 0.0 || live_behind <= 24.0);
 
         let pad_x = 14.0;
         let controls_h = 52.0;
@@ -5004,45 +5007,75 @@ impl YtApp {
             && (w.transcript_params.is_some() || !w.captions.is_empty());
         let mut load_transcript = false;
         if has_chat || has_queue || has_transcript {
+            let draw_panel_tab = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
+                let font = theme::semibold(12.5);
+                let text_col = if selected {
+                    Color32::WHITE
+                } else {
+                    theme::TEXT_DIM
+                };
+                let galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_col);
+                let tab_w = (galley.size().x + 18.0).ceil();
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 28.0), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let fill = if selected {
+                    theme::YT_BLUE.gamma_multiply(0.26)
+                } else if resp.hovered() {
+                    Color32::from_white_alpha(22)
+                } else {
+                    Color32::from_white_alpha(10)
+                };
+                ui.painter().rect_filled(rect, 8.0, fill);
+                if selected {
+                    ui.painter().rect_stroke(
+                        rect,
+                        8.0,
+                        Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.55)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let text_pos = pos2(
+                    rect.center().x - galley.size().x * 0.5,
+                    rect.center().y - galley.size().y * 0.5,
+                );
+                ui.painter().galley(
+                    text_pos,
+                    galley,
+                    if selected || resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        theme::TEXT_DIM
+                    },
+                );
+                resp.clicked()
+            };
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(
-                        self.right_tab == RightTab::UpNext,
-                        RichText::new("Up Next").font(theme::semibold(14.0)),
-                    )
-                    .clicked()
-                {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if draw_panel_tab(ui, "Up Next", self.right_tab == RightTab::UpNext) {
                     self.right_tab = RightTab::UpNext;
                 }
                 if has_queue
-                    && ui
-                        .selectable_label(
-                            self.right_tab == RightTab::Queue,
-                            RichText::new(format!("Queue ({})", self.queue.len()))
-                                .font(theme::semibold(14.0)),
-                        )
-                        .clicked()
+                    && draw_panel_tab(
+                        ui,
+                        &format!("Queue ({})", self.queue.len()),
+                        self.right_tab == RightTab::Queue,
+                    )
                 {
                     self.right_tab = RightTab::Queue;
                 }
                 if has_chat
-                    && ui
-                        .selectable_label(
-                            self.right_tab == RightTab::LiveChat,
-                            RichText::new(if is_live { "Live Chat" } else { "Chat Replay" })
-                                .font(theme::semibold(14.0)),
-                        )
-                        .clicked()
+                    && draw_panel_tab(
+                        ui,
+                        if is_live { "Live Chat" } else { "Chat Replay" },
+                        self.right_tab == RightTab::LiveChat,
+                    )
                 {
                     self.right_tab = RightTab::LiveChat;
                 }
                 if has_transcript
-                    && ui
-                        .selectable_label(
-                            self.right_tab == RightTab::Transcript,
-                            RichText::new("Transcript").font(theme::semibold(14.0)),
-                        )
-                        .clicked()
+                    && draw_panel_tab(ui, "Transcript", self.right_tab == RightTab::Transcript)
                 {
                     self.right_tab = RightTab::Transcript;
                     if self.transcript.is_empty() && !self.transcript_loading {
@@ -5069,95 +5102,92 @@ impl YtApp {
 
         if has_queue && self.right_tab == RightTab::Queue {
             let mut clear_queue = false;
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} queued", self.queue.len()))
-                        .font(theme::semibold(12.5))
-                        .color(theme::TEXT_DIM),
-                );
-                if self.queue.len() > 1 {
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 26.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
                     ui.label(
-                        RichText::new("· Hold & drag to reorder")
-                            .font(theme::regular(11.5))
-                            .color(theme::TEXT_FAINT),
+                        RichText::new(format!("{} queued", self.queue.len()))
+                            .font(theme::semibold(12.5))
+                            .color(theme::TEXT_DIM),
                     );
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (crect, cresp) =
-                        ui.allocate_exact_size(Vec2::new(66.0, 26.0), Sense::click());
-                    let chov = ui
-                        .ctx()
-                        .animate_bool_with_time(cresp.id, cresp.hovered(), 0.12);
-                    if cresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    ui.painter().rect_filled(
-                        crect,
-                        8.0,
-                        theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, chov),
-                    );
-                    theme::draw_icon_centered(
-                        ui.painter(),
-                        pos2(crect.left() + 15.0, crect.center().y),
-                        icon::TRASH_2,
-                        12.5,
-                        theme::TEXT,
-                    );
-                    ui.painter().text(
-                        pos2(crect.left() + 26.0, crect.center().y),
-                        Align2::LEFT_CENTER,
-                        "Clear",
-                        theme::medium(12.0),
-                        theme::TEXT,
-                    );
-                    if cresp.clicked() {
-                        clear_queue = true;
-                    }
-
-                    if self.signed_in {
-                        ui.add_space(6.0);
-                        let (srect, sresp) =
-                            ui.allocate_exact_size(Vec2::new(64.0, 26.0), Sense::click());
-                        let shov = ui
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let (crect, cresp) =
+                            ui.allocate_exact_size(Vec2::new(66.0, 26.0), Sense::click());
+                        let chov = ui
                             .ctx()
-                            .animate_bool_with_time(sresp.id, sresp.hovered(), 0.12);
-                        if sresp.hovered() {
+                            .animate_bool_with_time(cresp.id, cresp.hovered(), 0.12);
+                        if cresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        let sfill = if self.save_queue_open {
-                            theme::YT_BLUE.gamma_multiply(0.22)
-                        } else {
-                            theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, shov)
-                        };
-                        let scol = if self.save_queue_open {
-                            theme::YT_BLUE
-                        } else {
-                            theme::TEXT
-                        };
-                        ui.painter().rect_filled(srect, 8.0, sfill);
+                        ui.painter().rect_filled(
+                            crect,
+                            8.0,
+                            theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, chov),
+                        );
                         theme::draw_icon_centered(
                             ui.painter(),
-                            pos2(srect.left() + 15.0, srect.center().y),
-                            icon::LIST_PLUS,
-                            13.0,
-                            scol,
+                            pos2(crect.left() + 15.0, crect.center().y),
+                            icon::TRASH_2,
+                            12.5,
+                            theme::TEXT,
                         );
                         ui.painter().text(
-                            pos2(srect.left() + 27.0, srect.center().y),
+                            pos2(crect.left() + 26.0, crect.center().y),
                             Align2::LEFT_CENTER,
-                            "Save",
+                            "Clear",
                             theme::medium(12.0),
-                            scol,
+                            theme::TEXT,
                         );
-                        if sresp.on_hover_text("Save queue as playlist").clicked() {
-                            self.save_queue_open = !self.save_queue_open;
-                            if self.save_queue_open && self.save_queue_title.is_empty() {
-                                self.save_queue_title = "Saved Queue".to_owned();
+                        if cresp.clicked() {
+                            clear_queue = true;
+                        }
+
+                        if self.signed_in {
+                            let (srect, sresp) =
+                                ui.allocate_exact_size(Vec2::new(64.0, 26.0), Sense::click());
+                            let shov = ui
+                                .ctx()
+                                .animate_bool_with_time(sresp.id, sresp.hovered(), 0.12);
+                            if sresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let sfill = if self.save_queue_open {
+                                theme::YT_BLUE.gamma_multiply(0.22)
+                            } else {
+                                theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, shov)
+                            };
+                            let scol = if self.save_queue_open {
+                                theme::YT_BLUE
+                            } else {
+                                theme::TEXT
+                            };
+                            ui.painter().rect_filled(srect, 8.0, sfill);
+                            theme::draw_icon_centered(
+                                ui.painter(),
+                                pos2(srect.left() + 15.0, srect.center().y),
+                                icon::LIST_PLUS,
+                                13.0,
+                                scol,
+                            );
+                            ui.painter().text(
+                                pos2(srect.left() + 27.0, srect.center().y),
+                                Align2::LEFT_CENTER,
+                                "Save",
+                                theme::medium(12.0),
+                                scol,
+                            );
+                            if sresp.on_hover_text("Save queue as playlist").clicked() {
+                                self.save_queue_open = !self.save_queue_open;
+                                if self.save_queue_open && self.save_queue_title.is_empty() {
+                                    self.save_queue_title = "Saved Queue".to_owned();
+                                }
                             }
                         }
-                    }
-                });
-            });
+                    });
+                },
+            );
             if clear_queue {
                 self.queue.clear();
                 self.active_mix_id = None;
@@ -6594,6 +6624,7 @@ impl YtApp {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().button_padding = vec2(10.0, 4.0);
                             for (idx, (mode, title, cont)) in chips.iter().enumerate() {
                                 let selected = if self.up_next_active_chip < chips.len() {
                                     idx == self.up_next_active_chip

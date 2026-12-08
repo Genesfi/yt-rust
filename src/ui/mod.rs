@@ -7853,6 +7853,7 @@ impl YtApp {
             || self.hidden_to_tray
             || self.was_minimized
             || self.seeking_pos.is_some()
+            || mpv.recently_seeked(Duration::from_secs(4))
             || self.playback.paused
             || self.playback.buffering
             || self.playback.idle
@@ -7880,7 +7881,14 @@ impl YtApp {
         let elapsed = self
             .frame_stall_since
             .map_or(Duration::ZERO, |t| t.elapsed());
-        if elapsed < Duration::from_secs(5) || advanced < 3.0 {
+        // Ignore seek jumps where playback time leaped faster than real playback speed.
+        if advanced > elapsed.as_secs_f64() * (self.speed.max(1.0) * 1.8) + 1.5 {
+            self.frame_stall_count = presented;
+            self.frame_stall_pos = self.playback.time_pos;
+            self.frame_stall_since = Some(Instant::now());
+            return;
+        }
+        if !is_genuine_frame_stall(elapsed.as_secs_f64(), advanced, self.speed, false) {
             return;
         }
 
@@ -9887,7 +9895,26 @@ mod ui_tests {
         assert_eq!(super::clamped_live_seek_target(111.0, 120.0, 5.0), Some(114.0));
         assert_eq!(super::clamped_live_seek_target(114.0, 120.0, 5.0), None);
         assert_eq!(super::clamped_live_seek_target(118.0, 120.0, 10.0), None);
+
+        // Frozen-decoder detector ignores recent seeks and forward seek leaps
+        assert!(super::is_genuine_frame_stall(5.5, 5.0, 1.0, false));
+        assert!(!super::is_genuine_frame_stall(5.5, 5.0, 1.0, true));
+        assert!(!super::is_genuine_frame_stall(5.5, 25.0, 1.0, false));
+        assert!(!super::is_genuine_frame_stall(3.0, 3.0, 1.0, false));
     }
+}
+
+pub(super) fn is_genuine_frame_stall(
+    elapsed_secs: f64,
+    advanced_secs: f64,
+    speed: f64,
+    recently_seeked: bool,
+) -> bool {
+    if recently_seeked || elapsed_secs < 5.0 || advanced_secs < 3.0 {
+        return false;
+    }
+    // Real stall advances near real-time playback speed; larger leaps are seek jumps.
+    advanced_secs <= elapsed_secs * (speed.max(1.0) * 1.8) + 1.5
 }
 
 pub(super) fn clamped_live_seek_target(pos: f64, dur: f64, delta: f64) -> Option<f64> {

@@ -350,6 +350,16 @@ struct ObservedState {
     pub container_fps: f64,
     pub raw_cache_duration: f64,
     pub raw_cache_time: f64,
+    pub video_tracks: Vec<MpvVideoTrack>,
+    pub audio_devices: Vec<(String, String)>,
+}
+
+enum MpvBgOp {
+    SetDualSubtitles {
+        primary: Option<String>,
+        secondary: Option<String>,
+    },
+    RefreshAudioDevices,
 }
 
 impl ObservedState {
@@ -384,6 +394,7 @@ impl ObservedState {
         self.container_fps = 0.0;
         self.raw_cache_duration = 0.0;
         self.raw_cache_time = 0.0;
+        self.video_tracks.clear();
     }
 }
 
@@ -392,6 +403,8 @@ pub struct MpvPlayer {
     handle: *mut MpvHandle,
     render: Arc<Mutex<Option<RenderContextHolder>>>,
     observed: Arc<Mutex<ObservedState>>,
+    bg_ops: Arc<Mutex<std::collections::VecDeque<MpvBgOp>>>,
+    last_seek_at: Mutex<Option<Instant>>,
     presented_frames: Arc<AtomicU64>,
     awaiting_start_file: Arc<AtomicBool>,
     file_loaded: Arc<AtomicBool>,
@@ -647,6 +660,7 @@ impl MpvPlayer {
             }
 
             let observed = Arc::new(Mutex::new(ObservedState::default()));
+            let bg_ops = Arc::new(Mutex::new(std::collections::VecDeque::new()));
             let presented_frames = Arc::new(AtomicU64::new(0));
             let awaiting_start_file = Arc::new(AtomicBool::new(false));
             let file_loaded = Arc::new(AtomicBool::new(false));
@@ -662,6 +676,7 @@ impl MpvPlayer {
                 vt.clone(),
                 handle as usize,
                 observed.clone(),
+                bg_ops.clone(),
                 awaiting_start_file.clone(),
                 file_loaded.clone(),
                 video_dims_ready.clone(),
@@ -678,6 +693,8 @@ impl MpvPlayer {
                     handle,
                     render: Arc::new(Mutex::new(None)),
                     observed,
+                    bg_ops,
+                    last_seek_at: Mutex::new(None),
                     presented_frames,
                     awaiting_start_file,
                     file_loaded,
@@ -767,6 +784,8 @@ impl MpvPlayer {
                     _wake_box: wake_box,
                 }))),
                 observed,
+                bg_ops,
+                last_seek_at: Mutex::new(None),
                 presented_frames,
                 awaiting_start_file,
                 file_loaded,
@@ -899,26 +918,14 @@ impl MpvPlayer {
         };
         self.set_property_str("audio-device", dev);
         self.command(&["ao-reload"]);
+        self.push_bg_op(MpvBgOp::RefreshAudioDevices);
     }
 
     pub fn audio_devices(&self) -> Vec<(String, String)> {
-        let Some(raw) = self.get_string("audio-device-list") else {
-            return Vec::new();
-        };
-        let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for item in arr {
-            let Some(name) = item["name"].as_str() else {
-                continue;
-            };
-            let desc = item["description"].as_str().unwrap_or(name).to_owned();
-            if !name.is_empty() {
-                out.push((name.to_owned(), desc));
-            }
-        }
-        out
+        self.observed
+            .lock()
+            .map(|g| g.audio_devices.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_audio_filters_with_loudness(
@@ -946,89 +953,19 @@ impl MpvPlayer {
     }
 
     pub fn video_tracks(&self) -> Vec<MpvVideoTrack> {
-        let count = self.get_double("track-list/count").unwrap_or(0.0) as usize;
-        let mut out = Vec::new();
-        for i in 0..count.min(64) {
-            let Some(ty) = self.get_string(&format!("track-list/{i}/type")) else {
-                continue;
-            };
-            if ty != "video" {
-                continue;
-            }
-            let Some(id) = self.get_double(&format!("track-list/{i}/id")) else {
-                continue;
-            };
-            let width = self
-                .get_double(&format!("track-list/{i}/demux-w"))
-                .unwrap_or(0.0) as u32;
-            let height = self
-                .get_double(&format!("track-list/{i}/demux-h"))
-                .unwrap_or(0.0) as u32;
-            let fps = self
-                .get_double(&format!("track-list/{i}/demux-fps"))
-                .unwrap_or(0.0);
-            let selected = self
-                .get_flag(&format!("track-list/{i}/selected"))
-                .unwrap_or(false);
-            out.push(MpvVideoTrack {
-                id: id as i64,
-                width,
-                height,
-                fps,
-                selected,
-            });
-        }
-        out
+        self.observed
+            .lock()
+            .map(|g| g.video_tracks.clone())
+            .unwrap_or_default()
     }
 
     pub fn set_dual_subtitles(&self, primary_url: Option<&str>, secondary_url: Option<&str>) {
-        let sub_ids = self.sub_track_ids();
-        for id in sub_ids.into_iter().rev() {
-            self.command_sync(&["sub-remove", &id.to_string()]);
-        }
-        self.set_property_str("sub-files", "");
-        match primary_url {
-            Some(url) => {
-                self.set_property_str("sub-visibility", "yes");
-                self.command_sync(&["sub-add", url, "select"]);
-            }
-            None => {
-                self.set_property_str("sub-visibility", "no");
-                self.set_property_str("sid", "no");
-            }
-        }
-        match secondary_url {
-            Some(url) => {
-                let primary_id = self.get_double("sid").map(|v| v as i64);
-                self.command_sync(&["sub-add", url, "auto"]);
-                let sec_id = self
-                    .sub_track_ids()
-                    .into_iter()
-                    .rev()
-                    .find(|id| Some(*id) != primary_id);
-                if let Some(id) = sec_id {
-                    self.set_property_str("secondary-sid", &id.to_string());
-                    self.set_property_str("secondary-sub-visibility", "yes");
-                }
-            }
-            None => {
-                self.set_property_str("secondary-sid", "no");
-                self.set_property_str("secondary-sub-visibility", "no");
-            }
-        }
-    }
-
-    fn sub_track_ids(&self) -> Vec<i64> {
-        let count = self.get_double("track-list/count").unwrap_or(0.0) as usize;
-        let mut ids = Vec::new();
-        for i in 0..count.min(64) {
-            if self.get_string(&format!("track-list/{i}/type")).as_deref() == Some("sub") {
-                if let Some(id) = self.get_double(&format!("track-list/{i}/id")) {
-                    ids.push(id as i64);
-                }
-            }
-        }
-        ids
+        // Dispatch to the background mpv event thread so synchronous `sub-add` / `track-list`
+        // queries never block or deadlock the UI / OpenGL render thread during stream loads.
+        self.push_bg_op(MpvBgOp::SetDualSubtitles {
+            primary: primary_url.map(str::to_owned),
+            secondary: secondary_url.map(str::to_owned),
+        });
     }
 
     pub fn set_subtitle_style(&self, font_size: u32, bg_opacity: f32) {
@@ -1111,13 +1048,39 @@ impl MpvPlayer {
     }
 
     pub fn seek_abs(&self, secs: f64) {
+        if let Ok(mut g) = self.last_seek_at.lock() {
+            *g = Some(Instant::now());
+        }
         let s = format!("{:.3}", secs.max(0.0));
         self.command(&["seek", &s, "absolute"]);
     }
 
     pub fn seek_rel(&self, delta: f64) {
+        let rapid = if let Ok(mut g) = self.last_seek_at.lock() {
+            let now = Instant::now();
+            let is_rapid = g.is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(350));
+            *g = Some(now);
+            is_rapid
+        } else {
+            false
+        };
         let s = format!("{delta:+.3}");
-        self.command(&["seek", &s, "relative"]);
+        // On rapid arrow-key repeats, hop keyframes instead of piling up exact hr-seek
+        // flushes that can stall Windows D3D11VA hardware decoders.
+        let mode = if rapid {
+            "relative+keyframes"
+        } else {
+            "relative"
+        };
+        self.command(&["seek", &s, mode]);
+    }
+
+    pub fn recently_seeked(&self, window: Duration) -> bool {
+        self.last_seek_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|t| t.elapsed() < window)
     }
 
     pub fn set_volume(&self, volume_0_100: f64) {
@@ -1166,7 +1129,7 @@ impl MpvPlayer {
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("Invalid screenshot temp path"))?;
         self.set_property_str("screenshot-format", "png");
-        self.command_sync(&["screenshot-to-file", path_str, "video"]);
+        self.command(&["screenshot-to-file", path_str, "video"]);
 
         let mut bytes = Vec::new();
         for _ in 0..20 {
@@ -1248,6 +1211,23 @@ impl MpvPlayer {
         }
     }
 
+    fn push_bg_op(&self, op: MpvBgOp) {
+        if let Ok(mut q) = self.bg_ops.lock() {
+            match &op {
+                MpvBgOp::SetDualSubtitles { .. } => {
+                    q.retain(|existing| !matches!(existing, MpvBgOp::SetDualSubtitles { .. }));
+                }
+                MpvBgOp::RefreshAudioDevices => {
+                    q.retain(|existing| !matches!(existing, MpvBgOp::RefreshAudioDevices));
+                }
+            }
+            q.push_back(op);
+        }
+        unsafe {
+            (self.vt.mpv_wakeup)(self.handle);
+        }
+    }
+
     fn command(&self, args: &[&str]) {
         let cstrings: Vec<CString> = args
             .iter()
@@ -1260,21 +1240,6 @@ impl MpvPlayer {
         ptrs.push(std::ptr::null());
         unsafe {
             (self.vt.mpv_command_async)(self.handle, 0, ptrs.as_ptr());
-        }
-    }
-
-    fn command_sync(&self, args: &[&str]) {
-        let cstrings: Vec<CString> = args
-            .iter()
-            .filter_map(|s| CString::new(*s).ok())
-            .collect();
-        if cstrings.len() != args.len() {
-            return;
-        }
-        let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
-        ptrs.push(std::ptr::null());
-        unsafe {
-            (self.vt.mpv_command)(self.handle, ptrs.as_ptr());
         }
     }
 
@@ -1300,45 +1265,6 @@ impl MpvPlayer {
             }
         }
     }
-
-    fn get_double(&self, name: &str) -> Option<f64> {
-        let cn = CString::new(name).ok()?;
-        let mut out: c_double = 0.0;
-        let rc = unsafe {
-            (self.vt.mpv_get_property)(
-                self.handle,
-                cn.as_ptr(),
-                MPV_FORMAT_DOUBLE,
-                (&mut out as *mut c_double) as *mut c_void,
-            )
-        };
-        (rc >= 0).then_some(out)
-    }
-
-    fn get_flag(&self, name: &str) -> Option<bool> {
-        let cn = CString::new(name).ok()?;
-        let mut out: c_int = 0;
-        let rc = unsafe {
-            (self.vt.mpv_get_property)(
-                self.handle,
-                cn.as_ptr(),
-                MPV_FORMAT_FLAG,
-                (&mut out as *mut c_int) as *mut c_void,
-            )
-        };
-        (rc >= 0).then_some(out != 0)
-    }
-
-    fn get_string(&self, name: &str) -> Option<String> {
-        let cn = CString::new(name).ok()?;
-        let ptr = unsafe { (self.vt.mpv_get_property_string)(self.handle, cn.as_ptr()) };
-        if ptr.is_null() {
-            return None;
-        }
-        let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-        unsafe { (self.vt.mpv_free)(ptr as *mut c_void) };
-        Some(s)
-    }
 }
 
 impl Drop for MpvPlayer {
@@ -1358,11 +1284,186 @@ impl Drop for MpvPlayer {
     }
 }
 
+fn mpv_raw_command_sync(vt: &MpvVtable, handle: *mut MpvHandle, args: &[&str]) {
+    let cstrings: Vec<CString> = args.iter().filter_map(|s| CString::new(*s).ok()).collect();
+    if cstrings.len() != args.len() {
+        return;
+    }
+    let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
+    ptrs.push(std::ptr::null());
+    unsafe {
+        (vt.mpv_command)(handle, ptrs.as_ptr());
+    }
+}
+
+fn mpv_raw_set_property_str(vt: &MpvVtable, handle: *mut MpvHandle, name: &str, value: &str) {
+    if let (Ok(cn), Ok(cv)) = (CString::new(name), CString::new(value)) {
+        let mut val_ptr: *const c_char = cv.as_ptr();
+        unsafe {
+            (vt.mpv_set_property_async)(
+                handle,
+                0,
+                cn.as_ptr(),
+                MPV_FORMAT_STRING,
+                (&mut val_ptr as *mut *const c_char) as *mut c_void,
+            );
+        }
+    }
+}
+
+fn mpv_raw_get_double(vt: &MpvVtable, handle: *mut MpvHandle, name: &str) -> Option<f64> {
+    let cn = CString::new(name).ok()?;
+    let mut out: c_double = 0.0;
+    let rc = unsafe {
+        (vt.mpv_get_property)(
+            handle,
+            cn.as_ptr(),
+            MPV_FORMAT_DOUBLE,
+            (&mut out as *mut c_double) as *mut c_void,
+        )
+    };
+    (rc >= 0).then_some(out)
+}
+
+fn mpv_raw_get_flag(vt: &MpvVtable, handle: *mut MpvHandle, name: &str) -> Option<bool> {
+    let cn = CString::new(name).ok()?;
+    let mut out: c_int = 0;
+    let rc = unsafe {
+        (vt.mpv_get_property)(
+            handle,
+            cn.as_ptr(),
+            MPV_FORMAT_FLAG,
+            (&mut out as *mut c_int) as *mut c_void,
+        )
+    };
+    (rc >= 0).then_some(out != 0)
+}
+
+fn mpv_raw_get_string(vt: &MpvVtable, handle: *mut MpvHandle, name: &str) -> Option<String> {
+    let cn = CString::new(name).ok()?;
+    let ptr = unsafe { (vt.mpv_get_property_string)(handle, cn.as_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    let s = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+    unsafe { (vt.mpv_free)(ptr as *mut c_void) };
+    Some(s)
+}
+
+fn query_audio_devices(vt: &MpvVtable, handle: *mut MpvHandle) -> Vec<(String, String)> {
+    let Some(raw) = mpv_raw_get_string(vt, handle, "audio-device-list") else {
+        return Vec::new();
+    };
+    let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(name) = item["name"].as_str() else {
+            continue;
+        };
+        let desc = item["description"].as_str().unwrap_or(name).to_owned();
+        if !name.is_empty() {
+            out.push((name.to_owned(), desc));
+        }
+    }
+    out
+}
+
+fn query_video_tracks(vt: &MpvVtable, handle: *mut MpvHandle) -> Vec<MpvVideoTrack> {
+    let count = mpv_raw_get_double(vt, handle, "track-list/count").unwrap_or(0.0) as usize;
+    let mut out = Vec::new();
+    for i in 0..count.min(64) {
+        let Some(ty) = mpv_raw_get_string(vt, handle, &format!("track-list/{i}/type")) else {
+            continue;
+        };
+        if ty != "video" {
+            continue;
+        }
+        let Some(id) = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/id")) else {
+            continue;
+        };
+        let width = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/demux-w"))
+            .unwrap_or(0.0) as u32;
+        let height = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/demux-h"))
+            .unwrap_or(0.0) as u32;
+        let fps = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/demux-fps"))
+            .unwrap_or(0.0);
+        let selected = mpv_raw_get_flag(vt, handle, &format!("track-list/{i}/selected"))
+            .unwrap_or(false);
+        out.push(MpvVideoTrack {
+            id: id as i64,
+            width,
+            height,
+            fps,
+            selected,
+        });
+    }
+    out
+}
+
+fn query_sub_track_ids(vt: &MpvVtable, handle: *mut MpvHandle) -> Vec<i64> {
+    let count = mpv_raw_get_double(vt, handle, "track-list/count").unwrap_or(0.0) as usize;
+    let mut ids = Vec::new();
+    for i in 0..count.min(64) {
+        if mpv_raw_get_string(vt, handle, &format!("track-list/{i}/type")).as_deref()
+            == Some("sub")
+        {
+            if let Some(id) = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/id")) {
+                ids.push(id as i64);
+            }
+        }
+    }
+    ids
+}
+
+fn apply_dual_subtitles_bg(
+    vt: &MpvVtable,
+    handle: *mut MpvHandle,
+    primary_url: Option<&str>,
+    secondary_url: Option<&str>,
+) {
+    let sub_ids = query_sub_track_ids(vt, handle);
+    for id in sub_ids.into_iter().rev() {
+        mpv_raw_command_sync(vt, handle, &["sub-remove", &id.to_string()]);
+    }
+    mpv_raw_set_property_str(vt, handle, "sub-files", "");
+    match primary_url {
+        Some(url) => {
+            mpv_raw_set_property_str(vt, handle, "sub-visibility", "yes");
+            mpv_raw_command_sync(vt, handle, &["sub-add", url, "select"]);
+        }
+        None => {
+            mpv_raw_set_property_str(vt, handle, "sub-visibility", "no");
+            mpv_raw_set_property_str(vt, handle, "sid", "no");
+        }
+    }
+    match secondary_url {
+        Some(url) => {
+            let primary_id = mpv_raw_get_double(vt, handle, "sid").map(|v| v as i64);
+            mpv_raw_command_sync(vt, handle, &["sub-add", url, "auto"]);
+            let sec_id = query_sub_track_ids(vt, handle)
+                .into_iter()
+                .rev()
+                .find(|id| Some(*id) != primary_id);
+            if let Some(id) = sec_id {
+                mpv_raw_set_property_str(vt, handle, "secondary-sid", &id.to_string());
+                mpv_raw_set_property_str(vt, handle, "secondary-sub-visibility", "yes");
+            }
+        }
+        None => {
+            mpv_raw_set_property_str(vt, handle, "secondary-sid", "no");
+            mpv_raw_set_property_str(vt, handle, "secondary-sub-visibility", "no");
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_mpv_event_thread(
     vt: Arc<MpvVtable>,
     handle_addr: usize,
     observed: Arc<Mutex<ObservedState>>,
+    bg_ops: Arc<Mutex<std::collections::VecDeque<MpvBgOp>>>,
     awaiting_start_file: Arc<AtomicBool>,
     file_loaded: Arc<AtomicBool>,
     video_dims_ready: Arc<AtomicBool>,
@@ -1376,6 +1477,39 @@ fn spawn_mpv_event_thread(
         .name("yt-rust-mpv-events".into())
         .spawn(move || {
             let handle = handle_addr as *mut MpvHandle;
+            let initial_devices = query_audio_devices(&vt, handle);
+            if let Ok(mut g) = observed.lock() {
+                g.audio_devices = initial_devices;
+            }
+            let drain_bg_ops = |vt: &MpvVtable,
+                                handle: *mut MpvHandle,
+                                bg_ops: &Mutex<std::collections::VecDeque<MpvBgOp>>,
+                                observed: &Mutex<ObservedState>,
+                                stop: &AtomicBool| {
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let next_op = bg_ops.lock().ok().and_then(|mut q| q.pop_front());
+                    let Some(op) = next_op else { break };
+                    match op {
+                        MpvBgOp::SetDualSubtitles { primary, secondary } => {
+                            apply_dual_subtitles_bg(
+                                vt,
+                                handle,
+                                primary.as_deref(),
+                                secondary.as_deref(),
+                            );
+                        }
+                        MpvBgOp::RefreshAudioDevices => {
+                            let devs = query_audio_devices(vt, handle);
+                            if let Ok(mut g) = observed.lock() {
+                                g.audio_devices = devs;
+                            }
+                        }
+                    }
+                }
+            };
             #[cfg(windows)]
             let mut counted_playing = false;
             #[cfg(windows)]
@@ -1417,6 +1551,10 @@ fn spawn_mpv_event_thread(
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                drain_bg_ops(&vt, handle, &bg_ops, &observed, &stop);
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
                 let ev_ptr = unsafe { (vt.mpv_wait_event)(handle, 0.5) };
                 if ev_ptr.is_null() {
                     continue;
@@ -1433,6 +1571,7 @@ fn spawn_mpv_event_thread(
                     if let Ok(mut g) = observed.lock() {
                         g.state.idle = false;
                         g.state.eof = false;
+                        g.video_tracks.clear();
                     }
                     continue;
                 }
@@ -1440,12 +1579,19 @@ fn spawn_mpv_event_thread(
                     file_loaded.store(false, Ordering::Release);
                     video_dims_ready.store(false, Ordering::Release);
                     fresh_frame_ready.store(false, Ordering::Release);
+                    if let Ok(mut g) = observed.lock() {
+                        g.video_tracks.clear();
+                    }
                     continue;
                 }
                 if ev.event_id == MPV_EVENT_FILE_LOADED || ev.event_id == MPV_EVENT_PLAYBACK_RESTART
                 {
                     if !awaiting_start_file.load(Ordering::Acquire) {
                         file_loaded.store(true, Ordering::Release);
+                        let tracks = query_video_tracks(&vt, handle);
+                        if let Ok(mut g) = observed.lock() {
+                            g.video_tracks = tracks;
+                        }
                         if let Some(ctx) = &wake_ctx {
                             ctx.request_repaint();
                         }
