@@ -1,4 +1,4 @@
-name: Nightly Pre-release
+name: Beta Pre-release
 
 on:
   schedule:
@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Pre-release tag (leave as 'nightly' for rolling build, or e.g. 'v0.3.3-beta.1')"
+        description: "Pre-release tag (leave as 'beta' for rolling beta build, or e.g. 'v0.3.3-beta.2')"
         required: false
-        default: "nightly"
+        default: "beta"
         type: string
 
 env:
   CARGO_TERM_COLOR: always
 
 concurrency:
-  group: nightly-prerelease
+  group: beta-prerelease
   cancel-in-progress: false
 
 jobs:
@@ -37,16 +37,16 @@ jobs:
         id: gate
         shell: pwsh
         run: |
-          $tag = if ("${{ inputs.tag_name }}".Trim()) { "${{ inputs.tag_name }}".Trim() } else { "nightly" }
+          $tag = if ("${{ inputs.tag_name }}".Trim()) { "${{ inputs.tag_name }}".Trim() } else { "beta" }
           $head = (git rev-parse HEAD).Trim()
           $short = (git rev-parse --short HEAD).Trim()
           $should = "true"
-          if ("${{ github.event_name }}" -eq "schedule" -and $tag -eq "nightly") {
-            $hasTag = (git tag --list "nightly" | Out-String).Trim()
+          if ("${{ github.event_name }}" -eq "schedule" -and $tag -eq "beta") {
+            $hasTag = (git tag --list "beta" | Out-String).Trim()
             if ($hasTag) {
-              $prev = (git rev-list -n 1 "refs/tags/nightly").Trim()
+              $prev = (git rev-list -n 1 "refs/tags/beta").Trim()
               if ($prev -eq $head) {
-                Write-Host "No new commits on main since last nightly ($short); skipping build."
+                Write-Host "No new commits on main since last beta ($short); skipping build."
                 $should = "false"
               }
             }
@@ -118,7 +118,7 @@ jobs:
           echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: nightly-${{ matrix.asset_suffix }}
+          name: beta-${{ matrix.asset_suffix }}
           path: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_mac.outputs.archive }}
 
   publish:
@@ -136,24 +136,24 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Move rolling nightly tag & generate changelog
+      - name: Move rolling beta tag & generate changelog
         id: meta
         run: |
           TAG="${{ needs.check.outputs.tag }}"
           SHA="${{ needs.check.outputs.short_sha }}"
           DATE="$(date -u +%Y-%m-%d)"
-          if [ "$TAG" = "nightly" ]; then
+          if [ "$TAG" = "beta" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f nightly HEAD
-            git push -f origin nightly
-            TITLE="Nightly ($DATE · $SHA)"
+            git tag -f beta HEAD
+            git push -f origin beta
+            TITLE="Beta ($DATE · $SHA)"
           else
             TITLE="$TAG (Pre-release)"
           fi
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
           {
-            echo "> **Pre-release build** from \`main\` commit \`$SHA\` ($DATE). For the latest stable release, use the version marked **Latest**."
+            echo "> **Rolling Beta Pre-release** from \`main\` commit \`$SHA\` ($DATE). For the latest stable release, use the version marked **Latest**."
             echo ""
             echo "### Recent Changes"
             git log -n 10 --pretty=format:"- %s (\`%h\`)"
