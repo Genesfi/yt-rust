@@ -4465,10 +4465,16 @@ async fn populate_hls_variants_if_needed(
         ua,
     )
     .await;
-    let hls_max_h = fmts.iter().map(|f| f.height).max().unwrap_or(0);
+    let hls_max_h = fmts.iter().map(|f| f.quality_class()).max().unwrap_or(0);
     let hls_tiers: std::collections::HashSet<u32> =
         fmts.iter().map(|f| f.quality_class()).collect();
+    let hls_only_dubbed_muxed = audio.is_empty()
+        && !fmts.is_empty()
+        && fmts
+            .iter()
+            .all(|f| f.has_audio && innertube::url_is_dubbed_audio(&f.url));
     let upgraded = !fmts.is_empty()
+        && !(hls_only_dubbed_muxed && !data.video_formats.is_empty())
         && (data.is_live
             || data.video_formats.is_empty()
             || hls_max_h > cur_max_h
@@ -4479,7 +4485,9 @@ async fn populate_hls_variants_if_needed(
     if (data.is_live
         || data.audio_tracks.is_empty()
         || data.video_formats.is_empty()
-        || (upgraded && data.video_formats.iter().any(|f| !f.has_audio)))
+        || (upgraded
+            && data.video_formats.iter().any(|f| !f.has_audio)
+            && audio.len() >= data.audio_tracks.len()))
         && !audio.is_empty()
     {
         data.audio_url = audio.first().map(|t| t.url.clone());
@@ -5101,7 +5109,11 @@ fn select_and_wrap_watch_height(
 }
 
 fn max_watch_height(data: &WatchData) -> u32 {
-    data.video_formats.iter().map(|f| f.height).max().unwrap_or(0)
+    data.video_formats
+        .iter()
+        .map(|f| f.quality_class())
+        .max()
+        .unwrap_or(0)
 }
 
 fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Option<&'static str> {
@@ -5340,6 +5352,14 @@ async fn resolve_web_native(
                     } else {
                         "InnerTube (WEB_SAFARI+jsc auth)"
                     };
+                    let chosen_raw_v = idx
+                        .and_then(|i| data.video_formats.get(i))
+                        .map(|f| f.url.as_str())
+                        .unwrap_or("");
+                    let is_dubbed_only = !data.is_live
+                        && data.audio_tracks.is_empty()
+                        && (innertube::url_is_dubbed_audio(chosen_raw_v)
+                            || innertube::url_is_dubbed_audio(&v_url));
                     let resp = Response::WatchReady {
                         selected_video_url: v_url,
                         selected_audio_url: a_url,
@@ -5348,10 +5368,16 @@ async fn resolve_web_native(
                         used_ytdlp: false,
                         stream_source: source.to_owned(),
                     };
-                    if is_sd_capped {
-                        log::warn!(
-                            "WEB_SAFARI+jsc auth for {video_id} only returned {max_h}p; keeping as SD fallback"
-                        );
+                    if is_sd_capped || is_dubbed_only {
+                        if is_dubbed_only {
+                            log::warn!(
+                                "WEB_SAFARI+jsc auth for {video_id} only returned dubbed muxed audio with no track options; keeping as fallback"
+                            );
+                        } else {
+                            log::warn!(
+                                "WEB_SAFARI+jsc auth for {video_id} only returned {max_h}p; keeping as SD fallback"
+                            );
+                        }
                         if sd_fallback.is_none() {
                             sd_fallback = Some(resp);
                         }
@@ -6228,8 +6254,8 @@ pub fn pick_format_index(formats: &[VideoFormat], max_height: u32) -> Option<usi
     }
     formats
         .iter()
-        .position(|f| f.height <= max_height && !f.has_audio)
-        .or_else(|| formats.iter().position(|f| f.height <= max_height))
+        .position(|f| f.quality_class() <= max_height && !f.has_audio)
+        .or_else(|| formats.iter().position(|f| f.quality_class() <= max_height))
         .or_else(|| Some(formats.len() - 1))
 }
 
@@ -6547,6 +6573,27 @@ mod tests {
         assert_eq!(pick_format_index(&formats, 1080), Some(1));
         assert_eq!(pick_format_index(&formats, 720), Some(2));
         assert_eq!(pick_format_index(&[], 1080), None);
+
+        // Vertical Shorts (e.g. 1080x1920, 720x1280, 360x640) must match by quality_class(), not raw height.
+        let vfmt = |width: u32, height: u32, has_audio: bool| VideoFormat {
+            itag: 0,
+            url: format!("u{width}x{height}"),
+            mime: "video/mp4; codecs=\"avc1\"".into(),
+            width,
+            height,
+            fps: 30,
+            bitrate: 1_000_000,
+            content_length: 0,
+            has_audio,
+        };
+        let vertical = vec![
+            vfmt(1080, 1920, false),
+            vfmt(720, 1280, false),
+            vfmt(480, 854, false),
+            vfmt(360, 640, true),
+        ];
+        assert_eq!(pick_format_index(&vertical, 720), Some(1));
+        assert_eq!(pick_format_index(&vertical, 1080), Some(0));
     }
 
     #[test]

@@ -6131,6 +6131,18 @@ fn hls_codec_mime(codecs: &str) -> String {
     }
 }
 
+pub(crate) fn url_is_dubbed_audio(url: &str) -> bool {
+    let lc = url.to_ascii_lowercase();
+    lc.contains("acont=dubbed")
+        || lc.contains("acont%3ddubbed")
+        || lc.contains("dubbed-auto")
+}
+
+fn url_is_original_audio(url: &str) -> bool {
+    let lc = url.to_ascii_lowercase();
+    lc.contains("acont=original") || lc.contains("acont%3doriginal")
+}
+
 pub fn parse_hls_master_variants(
     manifest: &str,
     base_url: &str,
@@ -6146,7 +6158,7 @@ pub fn parse_hls_master_variants(
         trimmed.to_owned()
     };
 
-    let mut audio_tracks: Vec<AudioTrack> = Vec::new();
+    let mut audio_tracks: Vec<(u8, u32, AudioTrack)> = Vec::new();
     let mut raw_formats: Vec<VideoFormat> = Vec::new();
     let lines: Vec<&str> = manifest.lines().map(str::trim).collect();
 
@@ -6161,20 +6173,44 @@ pub fn parse_hls_master_variants(
                 continue;
             };
             let group_id = get("GROUP-ID").unwrap_or_default().to_owned();
+            let content_id = get("YT-EXT-AUDIO-CONTENT-ID").unwrap_or_default();
             let name = get("NAME")
                 .or_else(|| get("LANGUAGE"))
                 .unwrap_or("Default")
                 .to_owned();
-            let is_default = get("DEFAULT").is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+            let yt_default = get("DEFAULT").is_some_and(|v| v.eq_ignore_ascii_case("YES"));
             let resolved = resolve(uri);
-            if !audio_tracks.iter().any(|t| t.url == resolved) {
-                audio_tracks.push(AudioTrack {
-                    id: group_id,
-                    label: name,
-                    is_default,
-                    url: resolved,
-                    content_length: 0,
-                });
+            let lc_name = name.to_ascii_lowercase();
+            let is_auto_dubbed = lc_name.contains("dubbed") || url_is_dubbed_audio(&resolved);
+            let is_original = !is_auto_dubbed
+                && (lc_name.contains("original")
+                    || lc_name.contains("asli")
+                    || content_id.ends_with(".4")
+                    || url_is_original_audio(&resolved));
+            let tier: u8 = if is_original {
+                3
+            } else if yt_default && !is_auto_dubbed {
+                2
+            } else if !is_auto_dubbed {
+                1
+            } else {
+                0
+            };
+            // Prefer higher-bitrate HLS audio groups (e.g. 234 = 128k AAC over 233 = 48k AAC).
+            let group_rank: u32 = group_id.parse::<u32>().unwrap_or(0);
+            let is_default = is_original || (yt_default && !is_auto_dubbed);
+            if !audio_tracks.iter().any(|(_, _, t)| t.url == resolved) {
+                audio_tracks.push((
+                    tier,
+                    group_rank,
+                    AudioTrack {
+                        id: group_id,
+                        label: name,
+                        is_default,
+                        url: resolved,
+                        content_length: 0,
+                    },
+                ));
             }
         } else if let Some(rest) = line.strip_prefix("#EXT-X-STREAM-INF:") {
             let Some(uri_line) = lines[idx + 1..]
@@ -6187,8 +6223,8 @@ pub fn parse_hls_master_variants(
             let attrs = parse_m3u8_attrs(rest);
             let get = |k: &str| attrs.iter().find(|(ak, _)| ak == k).map(|(_, v)| v.as_str());
             let Some((width, height)) = get("RESOLUTION").and_then(|r| {
-                let (w, h) = r.split_once('x')?;
-                Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+                let (ws, hs) = r.split_once('x')?;
+                Some((ws.parse::<u32>().ok()?, hs.parse::<u32>().ok()?))
             }) else {
                 continue;
             };
@@ -6220,25 +6256,23 @@ pub fn parse_hls_master_variants(
     }
 
     audio_tracks.sort_by(|a, b| {
-        let orig = |t: &AudioTrack| {
-            let lc = t.label.to_ascii_lowercase();
-            lc.contains("original") && !lc.contains("dubbed")
-        };
-        orig(b)
-            .cmp(&orig(a))
-            .then_with(|| b.is_default.cmp(&a.is_default))
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.label.cmp(&b.2.label))
     });
     let mut dedup_audio: Vec<AudioTrack> = Vec::new();
-    for tr in audio_tracks {
+    for (_, _, tr) in audio_tracks {
         if !dedup_audio.iter().any(|x| x.label == tr.label) {
             dedup_audio.push(tr);
         }
     }
 
+    let is_muxed_dubbed = |f: &VideoFormat| f.has_audio && url_is_dubbed_audio(&f.url);
     raw_formats.sort_by(|a, b| {
         b.height
             .cmp(&a.height)
             .then_with(|| b.fps.cmp(&a.fps))
+            .then_with(|| (!is_muxed_dubbed(b)).cmp(&(!is_muxed_dubbed(a))))
             .then_with(|| codec_rank(&b.mime).cmp(&codec_rank(&a.mime)))
             .then_with(|| b.bitrate.cmp(&a.bitrate))
     });
@@ -6344,12 +6378,17 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
         let lc_label = label.to_ascii_lowercase();
         let is_auto_dubbed = f["isAutoDubbed"].as_bool().unwrap_or(false)
             || at["isAutoDubbed"].as_bool().unwrap_or(false)
-            || lc_label.contains("dubbed");
-        // YouTube marks the creator's original track with "original" in displayName and/or
-        // track-type `.4` in `audioTrack.id` (e.g. `id.4`), whereas `audioIsDefault` can be
-        // forced onto an English AI-dubbed track when `hl=en`. Always prioritize original!
+            || lc_label.contains("dubbed")
+            || url_is_dubbed_audio(url);
+        // YouTube marks the creator's original track with "original" in displayName,
+        // `acont=original` in URL `xtags`, and/or track-type `.4` in `audioTrack.id` (e.g. `id.4`),
+        // whereas `audioIsDefault` can be forced onto an English AI-dubbed track when `hl=en`.
+        // Always prioritize original!
         let is_original = !is_auto_dubbed
-            && (lc_label.contains("original") || id.ends_with(".4"));
+            && (lc_label.contains("original")
+                || lc_label.contains("asli")
+                || id.ends_with(".4")
+                || url_is_original_audio(url));
         let yt_default = at["audioIsDefault"].as_bool().unwrap_or(false);
         let tier: u8 = if is_original {
             3
@@ -6361,7 +6400,9 @@ fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
             0
         };
         let is_default = is_original || (yt_default && !is_auto_dubbed);
-        let score = itag_score(itag, bitrate);
+        // Prefer non-DRC (dynamic range compressed) tracks as a tie-breaker at equal itag/bitrate.
+        let non_drc_bonus = u64::from(!url.contains("drc=1"));
+        let score = itag_score(itag, bitrate) * 2 + non_drc_bonus;
         if let Some((best_score, best_tier, existing)) =
             best_by_id.iter_mut().find(|(_, _, t)| t.id == id)
         {
@@ -6862,11 +6903,12 @@ async fn fetch_player(
     _session: Option<&Session>,
 ) -> anyhow::Result<(Value, PlayerClient)> {
     let visitor_data = cfg.visitor_data.as_deref();
+    let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
 
     // Run both fast direct clients concurrently (~0.3s total instead of sequential timeouts).
     let (vis_res, avr_res) = tokio::join!(
-        player_visionos(http, video_id, visitor_data),
-        player_android_vr(http, video_id, visitor_data),
+        player_visionos(http, video_id, visitor_data, gl),
+        player_android_vr(http, video_id, visitor_data, gl),
     );
 
     match select_best_player_response([
@@ -6877,7 +6919,7 @@ async fn fetch_player(
         Err(first_err) => {
             // YouTube Kids and some restricted streams are refused to VisionOS/Android VR
             // but succeed via the iOS HLS client.
-            match player_ios(http, video_id, visitor_data).await {
+            match player_ios(http, video_id, visitor_data, gl).await {
                 Ok(v) => Ok((v, PlayerClient::Ios)),
                 Err(_) => Err(first_err),
             }
@@ -6889,6 +6931,7 @@ async fn player_ios(
     http: &reqwest::Client,
     video_id: &str,
     visitor_data: Option<&str>,
+    gl: &str,
 ) -> anyhow::Result<Value> {
     const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
     let mut client = json!({
@@ -6900,7 +6943,7 @@ async fn player_ios(
         "osName": "iPhone",
         "osVersion": "18.3.2.22D82",
         "hl": "en",
-        "gl": "US",
+        "gl": gl,
     });
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         client["visitorData"] = json!(vd);
@@ -7116,8 +7159,11 @@ fn max_format_video_height(v: &Value, bucket: &str) -> u32 {
                             .as_str()
                             .is_some_and(|u| !is_noclen_live_tail(f, u))
                 })
-                .filter_map(|f| f["height"].as_u64())
-                .map(|h| h as u32)
+                .filter_map(|f| {
+                    let h = f["height"].as_u64()? as u32;
+                    let w = f["width"].as_u64().unwrap_or(0) as u32;
+                    Some(if w > 0 && h > 0 { w.min(h) } else { h })
+                })
                 .max()
                 .unwrap_or(0)
         })
@@ -7199,6 +7245,7 @@ async fn player_visionos(
     http: &reqwest::Client,
     video_id: &str,
     visitor_data: Option<&str>,
+    gl: &str,
 ) -> anyhow::Result<Value> {
     let mut client = json!({
         "clientName": "VISIONOS",
@@ -7209,7 +7256,7 @@ async fn player_visionos(
         "osName": "visionOS",
         "osVersion": "26.5.23O471",
         "hl": "en",
-        "gl": "US",
+        "gl": gl,
     });
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         client["visitorData"] = json!(vd);
@@ -7240,6 +7287,7 @@ async fn player_android_vr(
     http: &reqwest::Client,
     video_id: &str,
     visitor_data: Option<&str>,
+    gl: &str,
 ) -> anyhow::Result<Value> {
     const VERSION: &str = "1.73.21";
     let mut client = json!({
@@ -7251,7 +7299,7 @@ async fn player_android_vr(
         "osVersion": "10",
         "androidSdkVersion": 29,
         "hl": "en",
-        "gl": "US",
+        "gl": gl,
     });
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         client["visitorData"] = json!(vd);
@@ -11365,5 +11413,65 @@ mod tests {
             tag_search_continuation(Some("ABC123".to_owned())).as_deref(),
             Some("__search__:ABC123")
         );
+    }
+
+    #[test]
+    fn prefers_original_over_url_dubbed_audio_and_picks_higher_hls_audio_group() {
+        let adaptive = vec![
+            json!({
+                "itag": 140,
+                "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                "bitrate": 128000,
+                "url": "https://rr1.googlevideo.com/videoplayback?itag=140&xtags=acont%3Ddubbed-auto%3Alang%3Den-US",
+                "audioTrack": {
+                    "id": "en-US.10",
+                    "displayName": "English (US)",
+                    "audioIsDefault": true
+                }
+            }),
+            json!({
+                "itag": 140,
+                "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                "bitrate": 128000,
+                "url": "https://rr1.googlevideo.com/videoplayback?itag=140&drc=1&xtags=acont%3Doriginal%3Alang%3Did",
+                "audioTrack": {
+                    "id": "id.4",
+                    "displayName": "Indonesian",
+                    "audioIsDefault": false
+                }
+            }),
+            json!({
+                "itag": 140,
+                "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                "bitrate": 128000,
+                "url": "https://rr1.googlevideo.com/videoplayback?itag=140&xtags=acont%3Doriginal%3Alang%3Did",
+                "audioTrack": {
+                    "id": "id.4",
+                    "displayName": "Indonesian",
+                    "audioIsDefault": false
+                }
+            }),
+        ];
+        let tracks = parse_audio_tracks(&adaptive);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, "id.4");
+        assert!(!tracks[0].url.contains("drc=1"), "should prefer non-DRC track");
+        assert_eq!(tracks[1].id, "en-US.10");
+
+        let manifest = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"English (US)\",DEFAULT=YES,YT-EXT-AUDIO-CONTENT-ID=\"en-US.10\",URI=\"https://cdn.example/a233_en.m3u8?xtags=acont=dubbed-auto:lang=en-US\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"233\",NAME=\"Indonesian\",DEFAULT=NO,YT-EXT-AUDIO-CONTENT-ID=\"id.4\",URI=\"https://cdn.example/a233_id.m3u8?xtags=acont=original:lang=id\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Indonesian\",DEFAULT=NO,YT-EXT-AUDIO-CONTENT-ID=\"id.4\",URI=\"https://cdn.example/a234_id.m3u8?xtags=acont=original:lang=id\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"English (US)\",DEFAULT=YES,YT-EXT-AUDIO-CONTENT-ID=\"en-US.10\",URI=\"https://cdn.example/a234_en.m3u8?xtags=acont=dubbed-auto:lang=en-US\"
+#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=720x1280,FRAME-RATE=30.000,CODECS=\"avc1.4d401f\",AUDIO=\"234\"
+https://cdn.example/v720.m3u8
+";
+        let (_fmts, hls_audio) = parse_hls_master_variants(manifest, "https://cdn.example/master.m3u8");
+        assert_eq!(hls_audio.len(), 2);
+        assert_eq!(hls_audio[0].label, "Indonesian");
+        assert_eq!(hls_audio[0].id, "234", "should keep 128k group 234 over 48k group 233");
+        assert_eq!(hls_audio[1].label, "English (US)");
+        assert_eq!(hls_audio[1].id, "234");
     }
 }

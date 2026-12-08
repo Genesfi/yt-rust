@@ -523,40 +523,43 @@ impl YtApp {
         let page_rect = ui.available_rect_before_wrap();
         let full_rect = ctx.content_rect();
         let mut action = ShortsUiAction::None;
+        let narrow_header = page_rect.width() < 640.0;
 
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 if let Some(vtitle) = resume_video_title {
-                    let short_v: String = if vtitle.chars().count() > 28 {
-                        let s: String = vtitle.chars().take(27).collect();
-                        format!("{s}…")
+                    let btn_label = if narrow_header {
+                        format!("{}  Back", icon::CHEVRON_LEFT)
                     } else {
-                        vtitle.to_owned()
+                        let short_v: String = if vtitle.chars().count() > 28 {
+                            let s: String = vtitle.chars().take(27).collect();
+                            format!("{s}…")
+                        } else {
+                            vtitle.to_owned()
+                        };
+                        format!("{}  Back to video: {short_v}", icon::CHEVRON_LEFT)
                     };
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!(
-                                    "{}  Back to video: {short_v}",
-                                    icon::CHEVRON_LEFT
-                                ))
-                                .font(theme::medium(12.5))
-                                .color(theme::TEXT),
+                                RichText::new(btn_label)
+                                    .font(theme::medium(if narrow_header { 12.0 } else { 12.5 }))
+                                    .color(theme::TEXT),
                             )
                             .fill(theme::CHIP)
                             .corner_radius(16),
                         )
-                        .on_hover_text("Return to your regular video player")
+                        .on_hover_text(format!("Return to video: {vtitle}"))
                         .clicked()
                     {
                         action = ShortsUiAction::ReturnToVideo;
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(if narrow_header { 4.0 } else { 6.0 });
                 }
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Grid View")
+                            RichText::new(if narrow_header { "Grid" } else { "Grid View" })
                                 .font(theme::medium(12.0))
                                 .color(theme::TEXT_DIM),
                         )
@@ -564,23 +567,32 @@ impl YtApp {
                         .stroke(Stroke::new(1.0, theme::BORDER))
                         .corner_radius(16),
                     )
+                    .on_hover_text("Browse Shorts in Grid View")
                     .clicked()
                 {
                     action = ShortsUiAction::GridView;
                 }
-                ui.add_space(10.0);
+                ui.add_space(if narrow_header { 6.0 } else { 10.0 });
                 let (irec, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                 theme::draw_shorts_icon(ui.painter(), irec.center(), 16.0, theme::YT_RED);
                 let pos_text = if self.shorts_queue.len() > 1 {
-                    format!("Shorts  ·  {} / {}", self.shorts_idx + 1, self.shorts_queue.len())
+                    if narrow_header {
+                        format!("{} / {}", self.shorts_idx + 1, self.shorts_queue.len())
+                    } else {
+                        format!("Shorts  ·  {} / {}", self.shorts_idx + 1, self.shorts_queue.len())
+                    }
+                } else if narrow_header {
+                    String::new()
                 } else {
                     "Shorts".to_owned()
                 };
-                ui.label(
-                    RichText::new(pos_text)
-                        .font(theme::medium(13.0))
-                        .color(theme::TEXT_DIM),
-                );
+                if !pos_text.is_empty() {
+                    ui.label(
+                        RichText::new(pos_text)
+                            .font(theme::medium(if narrow_header { 12.0 } else { 13.0 }))
+                            .color(theme::TEXT_DIM),
+                    );
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     Frame::new()
                         .fill(theme::SURFACE)
@@ -627,31 +639,48 @@ impl YtApp {
             ui.add_space(8.0);
 
             let body_rect = ui.available_rect_before_wrap();
-            let rail_w = 58.0_f32;
-            let rail_gap = 12.0_f32;
-            let drawer_gap = 14.0_f32;
-            let sh = (body_rect.height() - 12.0).clamp(360.0, 820.0);
-            let max_sw_for_comments = if self.shorts_comments_open {
-                (body_rect.width() - rail_w - rail_gap - drawer_gap - 280.0 - 24.0).max(240.0)
-            } else {
-                (body_rect.width() - rail_w - rail_gap - 24.0).max(240.0)
-            };
-            let sw = (sh * 9.0 / 16.0).min(max_sw_for_comments);
-            let drawer_w = if self.shorts_comments_open {
-                (body_rect.width() - sw - rail_w - rail_gap - drawer_gap - 62.0).clamp(260.0, 340.0)
-            } else {
-                0.0
-            };
+            let side_by_side_comments = body_rect.width() >= 760.0;
+            let rail_w = if side_by_side_comments { 60.0_f32 } else { 56.0_f32 };
+            let rail_gap = if side_by_side_comments { 12.0_f32 } else { 8.0_f32 };
+            let drawer_right_pad = 10.0_f32;
 
-            // Lock video horizontally to the full window center so opening Sidebar or Comments never shifts it.
+            let can_prev = self.shorts_idx > 0;
+            let can_next = (!self.shorts_queue.is_empty()
+                && self.shorts_idx + 1 < self.shorts_queue.len())
+                || self
+                    .watch
+                    .as_ref()
+                    .is_some_and(|w| !w.related.is_empty());
+            let has_nav = can_prev || can_next;
+
+            let max_sh = (body_rect.height() - 12.0).clamp(320.0, 820.0);
+            let (drawer_w, drawer_left, left_area_right) =
+                if self.shorts_comments_open && side_by_side_comments {
+                    let dw = (body_rect.width() * 0.28).clamp(290.0, 360.0);
+                    let dl = body_rect.right() - dw - drawer_right_pad;
+                    (dw, dl, (dl - 16.0).max(body_rect.left() + 260.0))
+                } else {
+                    (0.0, body_rect.right(), body_rect.right() - 8.0)
+                };
+
+            let avail_w_for_vid =
+                (left_area_right - body_rect.left() - rail_w - rail_gap - 16.0).max(180.0);
+            // Always preserve true 9:16 portrait aspect ratio so narrow/portrait windows never add black letterbox bars.
+            let sw = (max_sh * 9.0 / 16.0).min(avail_w_for_vid);
+            let sh = (sw * 16.0 / 9.0).min(max_sh);
+
             let min_vid_left = body_rect.left() + 8.0;
-            let max_vid_left = if self.shorts_comments_open {
-                (body_rect.right() - drawer_w - drawer_gap - rail_w - rail_gap - sw - 54.0)
-                    .max(min_vid_left)
+            let max_vid_left = (left_area_right - rail_w - rail_gap - sw).max(min_vid_left);
+            let preferred_vid_left = if side_by_side_comments {
+                // Keep video locked horizontally to the full window center whenever there is room
+                // so opening Comments never shifts the video unnecessarily.
+                full_rect.center().x - sw * 0.5
             } else {
-                (body_rect.right() - rail_w - rail_gap - sw - 16.0).max(min_vid_left)
+                // In portrait / narrow mode, center the video + rail pair cleanly inside body_rect.
+                let group_w = sw + rail_gap + rail_w;
+                body_rect.center().x - group_w * 0.5
             };
-            let vid_left = (full_rect.center().x - sw * 0.5).clamp(min_vid_left, max_vid_left);
+            let vid_left = preferred_vid_left.clamp(min_vid_left, max_vid_left);
             let vid_top = body_rect.top() + ((body_rect.height() - sh) * 0.5).max(0.0);
             let base_vid_rect = Rect::from_min_size(pos2(vid_left, vid_top), Vec2::new(sw, sh));
             let travel = sh + 20.0;
@@ -711,7 +740,8 @@ impl YtApp {
             {
                 action = ShortsUiAction::OpenChannel(cid, cname);
             }
-            if ui.rect_contains_pointer(base_vid_rect) {
+            let bottom_sheet_open = self.shorts_comments_open && !side_by_side_comments;
+            if !bottom_sheet_open && ui.rect_contains_pointer(base_vid_rect) {
                 let wy = ctx.input(|i| i.smooth_scroll_delta.y);
                 let cooldown_ok = self
                     .shorts_last_wheel_at
@@ -734,10 +764,61 @@ impl YtApp {
                     .max_rect(rail_rect)
                     .layout(Layout::top_down(Align::Center)),
             );
+            rail_ui.spacing_mut().item_spacing.y = 0.0;
+
+            // Group Up/Down arrows directly above Like / Dislike / Comments / Share / Save
+            // as one cohesive bottom-aligned vertical stack so Up/Down sit comfortably near
+            // mid-height instead of stranded at the very top of tall videos.
+            let nav_sz = if side_by_side_comments { 40.0 } else { 36.0 };
+            let nav_sp = if side_by_side_comments { 8.0 } else { 6.0 };
+            let nav_count = u8::from(can_prev) + u8::from(can_next);
+            let nav_h = if nav_count == 0 {
+                0.0
+            } else {
+                nav_count as f32 * nav_sz + if nav_count == 2 { nav_sp } else { 0.0 }
+            };
+            let has_watch_actions = self.watch.is_some();
+            let compact_rail = sh - nav_h < 395.0;
+            let item_gap = if compact_rail { 4.0 } else { 10.0 };
+            let divider_h = if has_nav && has_watch_actions {
+                if compact_rail { 12.0 } else { 20.0 }
+            } else {
+                0.0
+            };
+            let actions_h = if has_watch_actions {
+                5.0 * 62.0 + 4.0 * item_gap + 10.0
+            } else {
+                0.0
+            };
+            let stack_h = nav_h + divider_h + actions_h;
+            rail_ui.add_space((sh - stack_h).max(4.0));
+
+            if has_nav {
+                if can_prev
+                    && shorts_nav_circle_sized(&mut rail_ui, icon::CHEVRON_UP, "Previous (Up)", nav_sz)
+                {
+                    action = ShortsUiAction::Step(-1);
+                }
+                if can_prev && can_next {
+                    rail_ui.add_space(nav_sp);
+                }
+                if can_next
+                    && shorts_nav_circle_sized(&mut rail_ui, icon::CHEVRON_DOWN, "Next (Down)", nav_sz)
+                {
+                    action = ShortsUiAction::Step(1);
+                }
+            }
+
             if let Some(w) = self.watch.clone() {
-                rail_ui.spacing_mut().item_spacing.y = 0.0;
-                let rail_total_h = 5.0 * 62.0 + 4.0 * 10.0 + 14.0;
-                rail_ui.add_space((sh - rail_total_h).max(4.0));
+                if has_nav {
+                    let (div_rect, _) =
+                        rail_ui.allocate_exact_size(Vec2::new(rail_w, divider_h), Sense::hover());
+                    let c = div_rect.center();
+                    rail_ui.painter().line_segment(
+                        [pos2(c.x - 10.0, c.y), pos2(c.x + 10.0, c.y)],
+                        Stroke::new(1.0, Color32::from_white_alpha(32)),
+                    );
+                }
 
                 let like_lbl = if w.likes_text.is_empty() {
                     "Like"
@@ -759,7 +840,7 @@ impl YtApp {
                         like: !liked,
                     });
                 }
-                rail_ui.add_space(10.0);
+                rail_ui.add_space(item_gap);
 
                 let dislike_lbl = w
                     .dislikes_text
@@ -790,7 +871,7 @@ impl YtApp {
                         dislike: !w.is_disliked,
                     });
                 }
-                rail_ui.add_space(10.0);
+                rail_ui.add_space(item_gap);
 
                 let c_label = if self.comments.is_empty() {
                     "Comments".to_owned()
@@ -821,7 +902,7 @@ impl YtApp {
                         }
                     }
                 }
-                rail_ui.add_space(10.0);
+                rail_ui.add_space(item_gap);
 
                 if shorts_rail_button(
                     &mut rail_ui,
@@ -835,7 +916,7 @@ impl YtApp {
                     ctx.copy_text(format!("https://www.youtube.com/shorts/{}", w.id));
                     self.toast("Copied Shorts URL");
                 }
-                rail_ui.add_space(10.0);
+                rail_ui.add_space(item_gap);
 
                 if shorts_rail_button(
                     &mut rail_ui,
@@ -856,40 +937,50 @@ impl YtApp {
                 }
             }
 
-            if self.shorts_comments_open {
+            // Wide mode: right-docked Comments drawer, strictly clipped to drawer_rect so long
+            // comment text never expands the outer panel past the viewport right edge.
+            if self.shorts_comments_open && side_by_side_comments {
                 if let Some(w) = self.watch.clone() {
+                    let drawer_h = (body_rect.height() - 12.0).clamp(360.0, 820.0);
+                    let drawer_top =
+                        body_rect.top() + ((body_rect.height() - drawer_h) * 0.5).max(0.0);
                     let drawer_rect = Rect::from_min_size(
-                        pos2(rail_rect.right() + drawer_gap, vid_top),
-                        Vec2::new(drawer_w, sh),
+                        pos2(drawer_left, drawer_top),
+                        Vec2::new(drawer_w, drawer_h),
                     );
                     let mut dui = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(drawer_rect)
                             .layout(Layout::top_down(Align::LEFT)),
                     );
+                    dui.set_clip_rect(drawer_rect);
                     Frame::new()
                         .fill(theme::SURFACE)
                         .stroke(Stroke::new(1.0, theme::BORDER))
                         .corner_radius(14)
                         .inner_margin(Margin::same(12))
                         .show(&mut dui, |ui| {
-                            let inner_w = (drawer_w - 24.0).max(160.0);
-                            let inner_h = (sh - 24.0).max(200.0);
-                            ui.set_width(inner_w);
-                            ui.set_height(inner_h);
+                            let inner_w = (drawer_w - 26.0).max(160.0);
+                            let inner_h = (drawer_h - 26.0).max(200.0);
+                            ui.set_min_width(inner_w);
+                            ui.set_max_width(inner_w);
+                            ui.set_min_height(inner_h);
+                            ui.set_max_height(inner_h);
                             ui.vertical(|ui| {
+                                ui.set_max_width(inner_w);
                                 self.draw_comments_header(ui, &w, true);
                                 ui.separator();
                                 ui.add_space(4.0);
                                 let has_composer =
                                     self.signed_in && self.comment_create_params.is_some();
-                                let composer_h = if has_composer { 46.0 } else { 0.0 };
-                                let list_h = (inner_h - 46.0 - composer_h).max(80.0);
+                                let composer_h = if has_composer { 58.0 } else { 0.0 };
+                                let list_h = (ui.available_height() - composer_h).max(60.0);
                                 ScrollArea::vertical()
                                     .id_salt("shorts_comments_drawer")
+                                    .auto_shrink([false, false])
                                     .max_height(list_h)
                                     .show(ui, |ui| {
-                                        ui.set_width(inner_w - 6.0);
+                                        ui.set_max_width((inner_w - 14.0).max(120.0));
                                         self.draw_comments_list(ui, &w);
                                     });
                                 if has_composer {
@@ -902,50 +993,144 @@ impl YtApp {
                 }
             }
 
-            // Right-aligned Up/Down navigation arrows, visible smoothly on hover over the right edge
-            let can_prev = self.shorts_idx > 0;
-            let can_next = (!self.shorts_queue.is_empty()
-                && self.shorts_idx + 1 < self.shorts_queue.len())
-                || self
-                    .watch
-                    .as_ref()
-                    .is_some_and(|w| !w.related.is_empty());
-            if can_prev || can_next {
-                let nav_hover_zone = Rect::from_min_max(
-                    pos2((page_rect.right() - 120.0).max(page_rect.left()), body_rect.top()),
-                    page_rect.max,
-                );
-                let nav_hovered = ui.rect_contains_pointer(nav_hover_zone);
-                let nav_alpha = ctx.animate_bool_with_time(
-                    egui::Id::unique("shorts_right_nav_hover"),
-                    nav_hovered,
-                    0.16,
-                );
-                if nav_alpha > 0.02 {
-                    let btn_group_h = if can_prev && can_next { 100.0 } else { 44.0 };
-                    let nav_rect = Rect::from_center_size(
-                        pos2(page_rect.right() - 26.0, body_rect.center().y),
-                        Vec2::new(48.0, btn_group_h),
+            // Portrait / narrow mode: Comments open as a draggable Bottom Sheet overlay.
+            if bottom_sheet_open {
+                if let Some(w) = self.watch.clone() {
+                    let frac_id = egui::Id::unique("shorts_sheet_height_frac");
+                    let mut height_frac = ctx
+                        .data(|d| d.get_temp::<f32>(frac_id))
+                        .unwrap_or(0.62)
+                        .clamp(0.22, 0.90);
+                    let sheet_w = (body_rect.width() - 16.0).min(520.0).max(240.0);
+                    let avail_h = (body_rect.height() - 16.0).max(220.0);
+                    let sheet_h = (body_rect.height() * height_frac)
+                        .clamp(180.0, avail_h);
+                    let sheet_rect = Rect::from_min_size(
+                        pos2(
+                            body_rect.center().x - sheet_w * 0.5,
+                            body_rect.bottom() - sheet_h - 6.0,
+                        ),
+                        Vec2::new(sheet_w, sheet_h),
                     );
-                    let mut nui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(nav_rect)
-                            .layout(Layout::top_down(Align::Center)),
-                    );
-                    nui.set_opacity(nav_alpha);
-                    if can_prev
-                        && shorts_nav_circle(&mut nui, icon::CHEVRON_UP, "Previous Short (Up)")
-                    {
-                        action = ShortsUiAction::Step(-1);
-                    }
-                    if can_prev && can_next {
-                        nui.add_space(12.0);
-                    }
-                    if can_next
-                        && shorts_nav_circle(&mut nui, icon::CHEVRON_DOWN, "Next Short (Down)")
-                    {
-                        action = ShortsUiAction::Step(1);
-                    }
+                    egui::Area::new(egui::Id::unique("shorts_comments_bottom_sheet"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(body_rect.min)
+                        .show(ctx, |ui| {
+                            ui.set_clip_rect(body_rect);
+                            ui.painter().rect_filled(
+                                body_rect,
+                                0.0,
+                                Color32::from_black_alpha(135),
+                            );
+                            // Clicking the dimmed backdrop outside the sheet (or pressing Esc) closes Comments.
+                            let top_scrim = Rect::from_min_max(
+                                body_rect.min,
+                                pos2(body_rect.max.x, sheet_rect.top()),
+                            );
+                            let scrim_resp = ui.interact(
+                                top_scrim,
+                                egui::Id::unique("shorts_comments_scrim"),
+                                Sense::click(),
+                            );
+                            let clicked_side_scrim = ui.input(|i| i.pointer.primary_clicked())
+                                && ui.rect_contains_pointer(body_rect)
+                                && !ui.rect_contains_pointer(sheet_rect);
+                            let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            if scrim_resp.clicked() || clicked_side_scrim || esc_pressed {
+                                self.shorts_comments_open = false;
+                            }
+
+                            let mut sui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(sheet_rect)
+                                    .layout(Layout::top_down(Align::LEFT)),
+                            );
+                            sui.set_clip_rect(sheet_rect);
+                            Frame::new()
+                                .fill(theme::SURFACE)
+                                .stroke(Stroke::new(1.0, theme::BORDER))
+                                .corner_radius(egui::CornerRadius {
+                                    nw: 16,
+                                    ne: 16,
+                                    sw: 12,
+                                    se: 12,
+                                })
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(&mut sui, |ui| {
+                                    let inner_w = (sheet_w - 26.0).max(160.0);
+                                    let inner_h = (sheet_h - 18.0).max(150.0);
+                                    ui.set_min_width(inner_w);
+                                    ui.set_max_width(inner_w);
+                                    ui.set_min_height(inner_h);
+                                    ui.set_max_height(inner_h);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(inner_w);
+                                        // Interactive drag handle bar: drag up/down to resize, pull down to close,
+                                        // double-click to toggle expanded/medium height.
+                                        let (handle_row, handle_resp) = ui.allocate_exact_size(
+                                            Vec2::new(inner_w, 18.0),
+                                            Sense::click_and_drag(),
+                                        );
+                                        if handle_resp.hovered() || handle_resp.dragged() {
+                                            ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+                                        }
+                                        if handle_resp.dragged() {
+                                            let dy = handle_resp.drag_delta().y;
+                                            let bh = body_rect.height().max(300.0);
+                                            height_frac =
+                                                (height_frac - dy / bh).clamp(0.18, 0.90);
+                                            ctx.data_mut(|d| d.insert_temp(frac_id, height_frac));
+                                        } else if handle_resp.drag_stopped() {
+                                            if height_frac < 0.28 {
+                                                self.shorts_comments_open = false;
+                                                ctx.data_mut(|d| d.insert_temp(frac_id, 0.62_f32));
+                                            }
+                                        } else if handle_resp.double_clicked() {
+                                            height_frac = if height_frac > 0.75 { 0.62 } else { 0.88 };
+                                            ctx.data_mut(|d| d.insert_temp(frac_id, height_frac));
+                                        }
+                                        let pill = Rect::from_center_size(
+                                            handle_row.center(),
+                                            Vec2::new(40.0, 4.5),
+                                        );
+                                        let pill_alpha = if handle_resp.dragged() {
+                                            190
+                                        } else if handle_resp.hovered() {
+                                            145
+                                        } else {
+                                            85
+                                        };
+                                        ui.painter().rect_filled(
+                                            pill,
+                                            2.5,
+                                            Color32::from_white_alpha(pill_alpha),
+                                        );
+                                        let _ = handle_resp
+                                            .on_hover_text("Drag to resize, pull down to close, or double-click to expand");
+                                        ui.add_space(2.0);
+                                        self.draw_comments_header(ui, &w, true);
+                                        ui.separator();
+                                        ui.add_space(4.0);
+                                        let has_composer = self.signed_in
+                                            && self.comment_create_params.is_some();
+                                        let composer_h = if has_composer { 58.0 } else { 0.0 };
+                                        let list_h = (ui.available_height() - composer_h).max(60.0);
+                                        ScrollArea::vertical()
+                                            .id_salt("shorts_comments_sheet")
+                                            .auto_shrink([false, false])
+                                            .max_height(list_h)
+                                            .show(ui, |ui| {
+                                                ui.set_max_width((inner_w - 14.0).max(120.0));
+                                                self.draw_comments_list(ui, &w);
+                                            });
+                                        if has_composer {
+                                            ui.separator();
+                                            ui.add_space(4.0);
+                                            self.draw_comment_composer(ui, &w);
+                                        }
+                                    });
+                                });
+                        });
                 }
             }
 
@@ -4379,7 +4564,7 @@ impl YtApp {
                 .font(theme::semibold(if compact { 15.0 } else { 16.0 })),
             );
             if !self.comment_sort_options.is_empty() {
-                ui.add_space(8.0);
+                ui.add_space(if compact { 4.0 } else { 8.0 });
                 for (idx, (label, tok)) in self.comment_sort_options.iter().enumerate() {
                     let active = idx == self.selected_comment_sort;
                     let (fill, col) = if active {
@@ -4437,7 +4622,7 @@ impl YtApp {
             return;
         };
         ui.horizontal(|ui| {
-            let input_w = (ui.available_width() - 92.0).max(120.0);
+            let input_w = (ui.available_width() - 96.0).max(90.0);
             let te = ui.add_sized(
                 Vec2::new(input_w, 32.0),
                 egui::TextEdit::singleline(&mut self.comment_draft).hint_text("Add a comment..."),
@@ -10688,8 +10873,8 @@ fn draw_win_pip_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, col
     painter.line_segment([tip, pos2(tip.x, tip.y + head)], stroke);
 }
 
-fn shorts_nav_circle(ui: &mut egui::Ui, ico: char, tooltip: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+fn shorts_nav_circle_sized(ui: &mut egui::Ui, ico: char, tooltip: &str, size: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -10698,8 +10883,13 @@ fn shorts_nav_circle(ui: &mut egui::Ui, ico: char, tooltip: &str) -> bool {
     } else {
         theme::CHIP
     };
-    ui.painter().circle_filled(rect.center(), 22.0, fill);
-    theme::draw_icon_centered(ui.painter(), rect.center(), ico, 19.0, theme::TEXT);
+    ui.painter().circle(
+        rect.center(),
+        size * 0.5,
+        fill,
+        Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 48 } else { 26 })),
+    );
+    theme::draw_icon_centered(ui.painter(), rect.center(), ico, size * 0.43, theme::TEXT);
     resp.on_hover_text(tooltip).clicked()
 }
 

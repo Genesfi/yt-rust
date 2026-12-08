@@ -1132,6 +1132,24 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
         }
     };
 
+    let is_dubbed_uri = |uri: &str| -> bool {
+        let lc = uri.to_ascii_lowercase();
+        lc.contains("acont=dubbed")
+            || lc.contains("acont%3ddubbed")
+            || lc.contains("dubbed-auto")
+    };
+    let is_original_uri = |uri: &str| -> bool {
+        let lc = uri.to_ascii_lowercase();
+        lc.contains("acont=original") || lc.contains("acont%3doriginal")
+    };
+    let not_muxed_dubbed = |inf: &str, uri: &str| -> u8 {
+        if hls_attr(inf, "AUDIO").is_none_or(|a| a.is_empty()) && is_dubbed_uri(uri) {
+            0
+        } else {
+            1
+        }
+    };
+
     let cap = if max_height == 0 { u32::MAX } else { max_height };
     let chosen = variants
         .iter()
@@ -1140,13 +1158,21 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
             let h = quality_h(inf);
             h > 0 && h <= cap
         })
-        .max_by_key(|(inf, _)| (quality_h(inf), parse_fps(inf), codec_rank(inf), parse_bw(inf)))
+        .max_by_key(|(inf, uri)| {
+            (
+                not_muxed_dubbed(inf, uri),
+                quality_h(inf),
+                parse_fps(inf),
+                codec_rank(inf),
+                parse_bw(inf),
+            )
+        })
         .or_else(|| {
             variants
                 .iter()
                 .copied()
                 .filter(|(inf, _)| quality_h(inf) > 0)
-                .min_by_key(|(inf, _)| quality_h(inf))
+                .min_by_key(|(inf, uri)| (1 - not_muxed_dubbed(inf, uri), quality_h(inf)))
         })
         .unwrap_or(variants[0]);
 
@@ -1160,19 +1186,30 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
                     && hls_attr(m, "GROUP-ID").as_deref() == Some(grp)
             })
             .collect();
-        group_medias
-            .iter()
-            .copied()
-            .find(|m| {
-                hls_attr(m, "NAME")
-                    .is_some_and(|n| n.to_ascii_lowercase().contains("original"))
-            })
-            .or_else(|| {
-                group_medias
-                    .iter()
-                    .copied()
-                    .find(|m| hls_attr(m, "DEFAULT").as_deref() == Some("YES"))
-            })
+        let media_tier = |m: &str| -> u8 {
+            let name_lc = hls_attr(m, "NAME").unwrap_or_default().to_ascii_lowercase();
+            let uri = hls_attr(m, "URI").unwrap_or_default();
+            let content_id = hls_attr(m, "YT-EXT-AUDIO-CONTENT-ID").unwrap_or_default();
+            let is_dubbed = name_lc.contains("dubbed") || is_dubbed_uri(&uri);
+            let is_orig = !is_dubbed
+                && (content_id.ends_with(".4")
+                    || name_lc.contains("original")
+                    || name_lc.contains("asli")
+                    || is_original_uri(&uri));
+            let is_def = hls_attr(m, "DEFAULT").is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+            if is_orig {
+                3
+            } else if is_def && !is_dubbed {
+                2
+            } else if !is_dubbed {
+                1
+            } else {
+                0
+            }
+        };
+        [3u8, 2, 1, 0]
+            .into_iter()
+            .find_map(|tier| group_medias.iter().copied().find(|m| media_tier(m) == tier))
             .or_else(|| group_medias.first().copied())
     });
 
@@ -1808,6 +1845,21 @@ https://cdn.example/short480.m3u8
         let vout = select_hls_master(vertical, 1080).expect("should pick 1080p vertical Short");
         assert!(vout.contains("short1080.m3u8"), "{vout}");
         assert!(!vout.contains("short480.m3u8"), "{vout}");
+
+        // Original audio detected via YT-EXT-AUDIO-CONTENT-ID (.4) / acont=original beats dubbed DEFAULT=YES.
+        let dubbed_hls = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"English (US)\",DEFAULT=YES,YT-EXT-AUDIO-CONTENT-ID=\"en-US.10\",URI=\"https://cdn.example/a_en.m3u8?xtags=acont=dubbed-auto:lang=en-US\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Indonesian\",DEFAULT=NO,YT-EXT-AUDIO-CONTENT-ID=\"id.4\",URI=\"https://cdn.example/a_id.m3u8?xtags=acont=original:lang=id\"
+#EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=720x1280,FRAME-RATE=30.000,CODECS=\"avc1.4d401f\",AUDIO=\"234\"
+https://cdn.example/short720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=360x640,FRAME-RATE=30.000,CODECS=\"avc1.4d401e\"
+https://cdn.example/short360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
+";
+        let dout = select_hls_master(dubbed_hls, 720).expect("should select 720p with original audio");
+        assert!(dout.contains("short720.m3u8"), "{dout}");
+        assert!(dout.contains("a_id.m3u8"), "{dout}");
+        assert!(!dout.contains("a_en.m3u8"), "{dout}");
     }
 
     #[test]

@@ -33,7 +33,7 @@ use crate::ytdlp;
 
 use cards::{GridAction, draw_video_grid};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     Home,
     Shorts,
@@ -8964,15 +8964,37 @@ impl eframe::App for YtApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let active_vid = if self.page == Page::Shorts {
+            self.shorts_slot.active_watch_id.as_deref().unwrap_or("-")
+        } else {
+            self.active_watch_id.as_deref().unwrap_or("-")
+        };
+        let frame_ctx = format!(
+            "page={:?} vid={} pip={} loading={}",
+            self.page,
+            active_vid,
+            self.win_pip_mode,
+            if self.page == Page::Shorts {
+                self.shorts_slot.watch_loading
+            } else {
+                self.watch_loading
+            }
+        );
+        let _frame_guard = crate::diag::UiFrameGuard::begin(&frame_ctx);
+
         let ctx = ui.ctx().clone();
         self.schedule_retired_mpv_gl_cleanup(&ctx);
+        crate::diag::set_ui_phase(crate::diag::UiPhase::DrainBackend);
         self.drain_backend(&ctx);
+        crate::diag::set_ui_phase(crate::diag::UiPhase::HandleInputAndShell);
         self.handle_shortcuts(&ctx);
         self.handle_os_media();
         self.handle_win_shell(&ctx);
+        crate::diag::set_ui_phase(crate::diag::UiPhase::PollPlayback);
         self.poll_playback_and_sponsorblock(&ctx);
 
         if self.win_pip_mode {
+            crate::diag::set_ui_phase(crate::diag::UiPhase::DrawPage);
             theme::set_backdrop_flags(false, false);
             self.sync_win_pip_window(&ctx);
             if self.watch.is_none() {
@@ -8993,8 +9015,10 @@ impl eframe::App for YtApp {
         }
 
         let screen = ui.max_rect();
+        crate::diag::set_ui_phase(crate::diag::UiPhase::AmbientBackdrop);
         self.sync_and_paint_ambient_backdrop(&ctx, screen);
 
+        crate::diag::set_ui_phase(crate::diag::UiPhase::DrawPage);
         if !self.fullscreen {
             self.draw_top_bar(ui);
             self.draw_sidebar(ui);

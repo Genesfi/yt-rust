@@ -36,6 +36,7 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 8;
 
 const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
@@ -295,6 +296,13 @@ struct GlSurface {
     h: i32,
 }
 
+struct RenderWakeSignal {
+    dirty: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread: std::thread::Thread,
+    join_handle: Option<std::thread::JoinHandle<()>>,
+}
+
 struct RenderContextHolder {
     vt: Arc<MpvVtable>,
     render_ctx: *mut MpvRenderContext,
@@ -311,7 +319,7 @@ struct RenderContextHolder {
     load_generation: Arc<AtomicU64>,
     cleared_generation: u64,
     _proc_box: *mut GlProcAddrFn,
-    _wake_box: *mut egui::Context,
+    _wake_box: *mut RenderWakeSignal,
 }
 
 // SAFETY: RenderContextHolder is only touched from the UI/GL thread via PaintCallback & on_exit.
@@ -336,7 +344,8 @@ impl MpvRenderHandle {
         egui::PaintCallback {
             rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
-                let Ok(mut guard) = holder.lock() else { return };
+                // Never block the GL/UI thread if destroy_gl is tearing down concurrently.
+                let Ok(mut guard) = holder.try_lock() else { return };
                 let Some(ctx) = guard.as_mut() else { return };
                 render_into_egui(ctx, info, painter, top_radius, bottom_radius);
             })),
@@ -449,11 +458,18 @@ unsafe extern "C" fn gl_get_proc_address(
 }
 
 unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
+    // CRITICAL: libmpv invokes this callback while holding its internal vo_libmpv lock.
+    // Never call egui_ctx.request_repaint() (which acquires epaint's RwLock / winit wake
+    // callback) directly here — that causes an AB-BA deadlock / Windows "Not Responding"
+    // freeze when the UI thread simultaneously calls mpv_render_context_render or resizes.
+    // Only do a lock-free atomic store + Thread::unpark() to wake our coalescer thread.
     if ctx.is_null() {
         return;
     }
-    let egui_ctx = unsafe { &*(ctx as *const egui::Context) };
-    egui_ctx.request_repaint();
+    let sig = unsafe { &*(ctx as *const RenderWakeSignal) };
+    if !sig.dirty.swap(true, Ordering::AcqRel) {
+        sig.thread.unpark();
+    }
 }
 
 pub fn find_libmpv(data_dir: &Path) -> Option<PathBuf> {
@@ -547,6 +563,14 @@ impl MpvPlayer {
         gl_init: Option<(GlProcAddrFn, egui::Context)>,
         mode: MpvMode,
     ) -> anyhow::Result<Self> {
+        let _phase = crate::diag::UiPhaseGuard::enter(crate::diag::UiPhase::MpvCreate, 600);
+        let mode_name = match mode {
+            MpvMode::Video => "video",
+            MpvMode::Short => "short",
+            MpvMode::Preview => "preview",
+            MpvMode::AudioOnly => "audio_only",
+        };
+        log::info!("Initializing libmpv instance (mode={mode_name})");
         let dll_path = find_libmpv(data_dir)
             .ok_or_else(|| anyhow::anyhow!("libmpv-2.dll not found"))?;
         let vt = Arc::new(MpvVtable::load(&dll_path)?);
@@ -641,10 +665,15 @@ impl MpvPlayer {
             set_opt("referrer", "https://www.youtube.com/");
             set_opt("terminal", "no");
             if !is_preview {
-                if let Some(log_str) = data_dir.join("mpv.log").to_str() {
+                let log_name = if mode == MpvMode::Short {
+                    "mpv-shorts.log"
+                } else {
+                    "mpv.log"
+                };
+                if let Some(log_str) = data_dir.join(log_name).to_str() {
                     set_opt("log-file", log_str);
                 }
-                set_opt("msg-level", "all=info");
+                set_opt("msg-level", "all=warn,cplayer=info,vo=info,vd=info,ao=info");
             } else {
                 set_opt("msg-level", "all=warn");
             }
@@ -718,7 +747,31 @@ impl MpvPlayer {
             let (get_proc_address, egui_ctx) =
                 gl_init.ok_or_else(|| anyhow::anyhow!("OpenGL init params missing"))?;
             let proc_box = Box::into_raw(Box::new(get_proc_address));
-            let wake_box = Box::into_raw(Box::new(egui_ctx));
+            let wake_dirty = Arc::new(AtomicBool::new(false));
+            let wake_stop = Arc::new(AtomicBool::new(false));
+            let wd = wake_dirty.clone();
+            let ws = wake_stop.clone();
+            let wake_egui = egui_ctx.clone();
+            let wake_jh = std::thread::Builder::new()
+                .name("yt-rust-mpv-wake".into())
+                .spawn(move || {
+                    while !ws.load(Ordering::Acquire) {
+                        if wd.swap(false, Ordering::AcqRel) {
+                            wake_egui.request_repaint();
+                        }
+                        if !wd.load(Ordering::Acquire) && !ws.load(Ordering::Acquire) {
+                            std::thread::park();
+                        }
+                    }
+                })
+                .map_err(|e| anyhow::anyhow!("spawn mpv wake thread: {e}"))?;
+            let wake_sig = RenderWakeSignal {
+                dirty: wake_dirty,
+                stop: wake_stop,
+                thread: wake_jh.thread().clone(),
+                join_handle: Some(wake_jh),
+            };
+            let wake_box = Box::into_raw(Box::new(wake_sig));
 
             let api_type = CString::new("opengl").unwrap();
             let mut init_params = MpvOpenglInitParams {
@@ -748,7 +801,12 @@ impl MpvPlayer {
             );
             if rrc < 0 || render_ctx.is_null() {
                 drop(Box::from_raw(proc_box));
-                drop(Box::from_raw(wake_box));
+                let mut sig = Box::from_raw(wake_box);
+                sig.stop.store(true, Ordering::Release);
+                sig.thread.unpark();
+                if let Some(jh) = sig.join_handle.take() {
+                    let _ = jh.join();
+                }
                 event_stop.store(true, Ordering::Release);
                 (vt.mpv_wakeup)(handle);
                 if let Some(th) = event_thread {
@@ -1189,6 +1247,7 @@ impl MpvPlayer {
     }
 
     pub fn destroy_gl(&self, gl: Option<&glow::Context>) {
+        let _phase = crate::diag::UiPhaseGuard::enter(crate::diag::UiPhase::MpvGlDestroy, 150);
         if let Ok(mut guard) = self.render.lock() {
             if let Some(mut ctx) = guard.take() {
                 unsafe {
@@ -1207,7 +1266,12 @@ impl MpvPlayer {
                     );
                     (ctx.vt.mpv_render_context_free)(ctx.render_ctx);
                     drop(Box::from_raw(ctx._proc_box));
-                    drop(Box::from_raw(ctx._wake_box));
+                    let mut sig = Box::from_raw(ctx._wake_box);
+                    sig.stop.store(true, Ordering::Release);
+                    sig.thread.unpark();
+                    if let Some(jh) = sig.join_handle.take() {
+                        let _ = jh.join();
+                    }
                 }
             }
         }
@@ -1566,6 +1630,9 @@ fn spawn_mpv_event_thread(
                     break;
                 }
                 if ev.event_id == MPV_EVENT_START_FILE {
+                    if track_awake {
+                        log::info!("mpv event: START_FILE (video={has_video_output})");
+                    }
                     awaiting_start_file.store(false, Ordering::Release);
                     file_loaded.store(false, Ordering::Release);
                     video_dims_ready.store(false, Ordering::Release);
@@ -1578,6 +1645,9 @@ fn spawn_mpv_event_thread(
                     continue;
                 }
                 if ev.event_id == MPV_EVENT_END_FILE {
+                    if track_awake {
+                        log::info!("mpv event: END_FILE (video={has_video_output})");
+                    }
                     file_loaded.store(false, Ordering::Release);
                     video_dims_ready.store(false, Ordering::Release);
                     fresh_frame_ready.store(false, Ordering::Release);
@@ -1589,6 +1659,9 @@ fn spawn_mpv_event_thread(
                 if ev.event_id == MPV_EVENT_FILE_LOADED || ev.event_id == MPV_EVENT_PLAYBACK_RESTART
                 {
                     if !awaiting_start_file.load(Ordering::Acquire) {
+                        if track_awake && ev.event_id == MPV_EVENT_FILE_LOADED {
+                            log::info!("mpv event: FILE_LOADED (video={has_video_output})");
+                        }
                         file_loaded.store(true, Ordering::Release);
                         let tracks = query_video_tracks(&vt, handle);
                         if let Ok(mut g) = observed.lock() {
@@ -1777,6 +1850,7 @@ fn render_into_egui(
     top_radius: f32,
     bottom_radius: f32,
 ) {
+    let _phase = crate::diag::UiPhaseGuard::enter(crate::diag::UiPhase::MpvGlRender, 120);
     let gl = painter.gl();
     let vp = info.viewport_in_pixels();
     let w = vp.width_px.max(1);
@@ -1869,6 +1943,9 @@ fn render_into_egui(
                 internal_format: glow::RGBA8 as c_int,
             };
             let mut flip_y: c_int = 1;
+            // CRITICAL: Never allow mpv_render_context_render to sleep/block the UI thread
+            // waiting for frame presentation target time (especially during resize/buffering).
+            let mut block_for_target_time: c_int = 0;
             let mut params = [
                 MpvRenderParam {
                     type_: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -1877,6 +1954,10 @@ fn render_into_egui(
                 MpvRenderParam {
                     type_: MPV_RENDER_PARAM_FLIP_Y,
                     data: (&mut flip_y as *mut c_int) as *mut c_void,
+                },
+                MpvRenderParam {
+                    type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                    data: (&mut block_for_target_time as *mut c_int) as *mut c_void,
                 },
                 MpvRenderParam {
                     type_: MPV_RENDER_PARAM_INVALID,
@@ -1903,7 +1984,9 @@ fn render_into_egui(
         }
 
         // Hardware-downsample the rendered video frame into a tiny 16x10 FBO for Video Ambilight.
-        if ctx.amb_enabled.load(Ordering::Relaxed)
+        // Skip synchronous gl.read_pixels on FBO resize frames so window dragging never stalls GPU/UI.
+        if !needs_alloc
+            && ctx.amb_enabled.load(Ordering::Relaxed)
             && ctx
                 .amb_last_sample
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(30))

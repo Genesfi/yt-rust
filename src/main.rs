@@ -3,6 +3,7 @@
 mod auth;
 mod audio_viz;
 mod backend;
+mod diag;
 mod images;
 mod innertube;
 mod jsc;
@@ -135,9 +136,14 @@ fn main() -> eframe::Result {
         }
     }
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
     let dir = data_dir();
+    let log_path = diag::init_logging(&dir);
+    diag::start_ui_watchdog(dir.clone());
+    log::info!(
+        "yt-rust v{} starting (log={})",
+        env!("CARGO_PKG_VERSION"),
+        log_path.display()
+    );
     install_crash_diagnostics(&dir);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1320.0, 840.0])
