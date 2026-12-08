@@ -1,11 +1,13 @@
+use std::time::Duration;
+
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::model::{SponsorCategory, SponsorSegment};
 
 const API: &str = "https://sponsor.ajay.app/api/skipSegments";
-const CATEGORIES: &str =
-    r#"["sponsor","selfpromo","interaction","intro","outro","music_offtopic"]"#;
+const CATEGORIES: &str = r#"["sponsor","selfpromo","interaction","intro","outro","preview","filler","music_offtopic","poi_highlight"]"#;
+const ACTION_TYPES: &str = r#"["skip","poi"]"#;
 const DEARROW_API: &str = "https://sponsor.ajay.app/api/branding";
 const DEARROW_THUMB_API: &str = "https://dearrow-thumb.ajay.app/api/v1/getThumbnail";
 const RYD_API: &str = "https://returnyoutubedislikeapi.com/votes";
@@ -34,42 +36,122 @@ struct RawSegment {
     duration: f64,
 }
 
-pub async fn fetch_segments(http: &reqwest::Client, video_id: &str) -> anyhow::Result<Vec<SponsorSegment>> {
-    let hash = Sha256::digest(video_id.as_bytes());
-    let url = url::Url::parse_with_params(
-        &format!("{API}/{:02x}{:02x}", hash[0], hash[1]),
-        [("categories", CATEGORIES), ("actionType", "skip")],
-    )?;
-    let resp = http
-        .get(url)
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(Vec::new());
+fn map_category(raw: &str) -> Option<SponsorCategory> {
+    match raw {
+        "sponsor" => Some(SponsorCategory::Sponsor),
+        "selfpromo" => Some(SponsorCategory::SelfPromo),
+        "interaction" => Some(SponsorCategory::Interaction),
+        "intro" => Some(SponsorCategory::Intro),
+        "outro" => Some(SponsorCategory::Outro),
+        "preview" => Some(SponsorCategory::Preview),
+        "filler" => Some(SponsorCategory::Filler),
+        "music_offtopic" => Some(SponsorCategory::MusicOfftopic),
+        "poi_highlight" => Some(SponsorCategory::Highlight),
+        _ => None,
     }
-    let videos: Vec<VideoEntry> = resp.error_for_status()?.json().await?;
+}
+
+pub fn parse_skip_segments_response(video_id: &str, body: &str) -> anyhow::Result<Vec<SponsorSegment>> {
+    let videos: Vec<VideoEntry> = serde_json::from_str(body)?;
     let mut out: Vec<SponsorSegment> = videos
         .into_iter()
         .filter(|v| v.video_id == video_id)
         .flat_map(|v| v.segments)
-        .filter(|s| s.action == "skip" && s.segment[1] > s.segment[0] + 0.5)
-        .map(|s| SponsorSegment {
-            start: s.segment[0],
-            end: s.segment[1],
-            video_duration: s.duration,
-            category: match s.category.as_str() {
-                "sponsor" => SponsorCategory::Sponsor,
-                "selfpromo" => SponsorCategory::SelfPromo,
-                "interaction" => SponsorCategory::Interaction,
-                "intro" => SponsorCategory::Intro,
-                "outro" => SponsorCategory::Outro,
-                _ => SponsorCategory::Other,
-            },
+        .filter_map(|s| {
+            let category = map_category(s.category.as_str())?;
+            let is_poi = s.action == "poi" || category.is_poi();
+            if is_poi {
+                if !s.segment[0].is_finite() || s.segment[0] < 0.0 {
+                    return None;
+                }
+                return Some(SponsorSegment {
+                    start: s.segment[0],
+                    end: s.segment[1].max(s.segment[0]),
+                    video_duration: s.duration,
+                    category: SponsorCategory::Highlight,
+                    is_poi: true,
+                });
+            }
+            if s.action != "skip"
+                || !s.segment[0].is_finite()
+                || !s.segment[1].is_finite()
+                || s.segment[1] <= s.segment[0] + 0.5
+            {
+                return None;
+            }
+            Some(SponsorSegment {
+                start: s.segment[0].max(0.0),
+                end: s.segment[1],
+                video_duration: s.duration,
+                category,
+                is_poi: false,
+            })
         })
         .collect();
-    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out.sort_by(|a, b| {
+        a.start
+            .total_cmp(&b.start)
+            .then_with(|| a.end.total_cmp(&b.end))
+    });
+    // Deduplicate nearly identical segments returned for the same category
+    out.dedup_by(|b, a| {
+        a.category == b.category
+            && a.is_poi == b.is_poi
+            && (a.start - b.start).abs() < 0.25
+            && (a.end - b.end).abs() < 0.25
+    });
     Ok(out)
+}
+
+fn should_retry_status(status: reqwest::StatusCode) -> bool {
+    status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status.is_server_error()
+}
+
+pub async fn fetch_segments(
+    http: &reqwest::Client,
+    video_id: &str,
+) -> anyhow::Result<Vec<SponsorSegment>> {
+    let hash = Sha256::digest(video_id.as_bytes());
+    let url = url::Url::parse_with_params(
+        &format!("{API}/{:02x}{:02x}", hash[0], hash[1]),
+        [("categories", CATEGORIES), ("actionTypes", ACTION_TYPES)],
+    )?;
+
+    let mut last_err: Option<anyhow::Error> = None;
+    for (attempt, timeout_secs) in [6u64, 9u64].into_iter().enumerate() {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        match http
+            .get(url.clone())
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(Vec::new());
+                }
+                if should_retry_status(status) && attempt == 0 {
+                    last_err = Some(anyhow::anyhow!("SponsorBlock HTTP {status}"));
+                    continue;
+                }
+                let body = resp.error_for_status()?.text().await?;
+                return parse_skip_segments_response(video_id, &body);
+            }
+            Err(e) => {
+                last_err = Some(e.into());
+            }
+        }
+    }
+
+    let err = last_err.unwrap_or_else(|| anyhow::anyhow!("SponsorBlock request failed"));
+    log::warn!("sponsorblock fetch failed for {video_id}: {err}");
+    Err(err)
 }
 
 pub fn parse_dearrow_branding(video_id: &str, v: &Value) -> Option<DeArrowBranding> {
@@ -114,7 +196,8 @@ pub async fn fetch_dearrow(http: &reqwest::Client, video_id: &str) -> Option<DeA
     let url = url::Url::parse_with_params(DEARROW_API, [("videoID", video_id)]).ok()?;
     let resp = http
         .get(url)
-        .timeout(std::time::Duration::from_secs(4))
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(5))
         .send()
         .await
         .ok()?;
@@ -146,33 +229,71 @@ pub fn format_compact_count(n: u64) -> String {
 }
 
 pub fn parse_ryd_dislikes(v: &Value) -> Option<String> {
-    let n = v["dislikes"].as_u64()?;
+    let n = v["dislikes"].as_u64().or_else(|| {
+        v["dislikes"]
+            .as_f64()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map(|f| f.round() as u64)
+    })?;
     Some(format_compact_count(n))
 }
 
 pub async fn fetch_dislikes_count(http: &reqwest::Client, video_id: &str) -> Option<String> {
     let url = url::Url::parse_with_params(RYD_API, [("videoId", video_id)]).ok()?;
-    let resp = http
-        .get(url)
-        .timeout(std::time::Duration::from_secs(4))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+    for (attempt, timeout_secs) in [6u64, 9u64].into_iter().enumerate() {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        match http
+            .get(url.clone())
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return None;
+                }
+                if should_retry_status(status) && attempt == 0 {
+                    continue;
+                }
+                if !status.is_success() {
+                    log::warn!("ryd fetch returned HTTP {status} for {video_id}");
+                    return None;
+                }
+                match resp.json::<Value>().await {
+                    Ok(v) => return parse_ryd_dislikes(&v),
+                    Err(e) => {
+                        log::warn!("ryd json decode failed for {video_id}: {e}");
+                        return None;
+                    }
+                }
+            }
+            Err(e) => {
+                if attempt == 1 {
+                    log::warn!("ryd fetch failed for {video_id}: {e}");
+                }
+            }
+        }
     }
-    let v: Value = resp.json().await.ok()?;
-    parse_ryd_dislikes(&v)
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{format_compact_count, parse_dearrow_branding, parse_ryd_dislikes};
+    use super::{
+        format_compact_count, parse_dearrow_branding, parse_ryd_dislikes,
+        parse_skip_segments_response,
+    };
+    use crate::model::SponsorCategory;
 
     #[test]
     fn formats_compact_counts_and_parses_ryd() {
+        assert_eq!(format_compact_count(0), "0");
         assert_eq!(format_compact_count(420), "420");
         assert_eq!(format_compact_count(1450), "1.4K");
         assert_eq!(format_compact_count(24_000), "24K");
@@ -180,6 +301,10 @@ mod tests {
         assert_eq!(
             parse_ryd_dislikes(&json!({ "dislikes": 12450 })).as_deref(),
             Some("12K")
+        );
+        assert_eq!(
+            parse_ryd_dislikes(&json!({ "dislikes": 850.0 })).as_deref(),
+            Some("850")
         );
     }
 
@@ -200,5 +325,43 @@ mod tests {
             b.thumbnail_url.as_deref(),
             Some("https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=vid123&time=14.50")
         );
+    }
+
+    #[test]
+    fn parses_all_sponsorblock_categories_and_poi_highlights() {
+        let payload = json!([
+            {
+                "videoID": "otherVid",
+                "segments": [
+                    { "segment": [0.0, 20.0], "actionType": "skip", "category": "sponsor", "videoDuration": 100.0 }
+                ]
+            },
+            {
+                "videoID": "targetVid",
+                "segments": [
+                    { "segment": [45.0, 45.0], "actionType": "poi", "category": "poi_highlight", "videoDuration": 300.0 },
+                    { "segment": [10.0, 35.0], "actionType": "skip", "category": "sponsor", "videoDuration": 300.0 },
+                    { "segment": [10.1, 35.1], "actionType": "skip", "category": "sponsor", "videoDuration": 300.0 },
+                    { "segment": [120.0, 140.0], "actionType": "skip", "category": "filler", "videoDuration": 300.0 },
+                    { "segment": [280.0, 299.0], "actionType": "skip", "category": "music_offtopic", "videoDuration": 300.0 },
+                    { "segment": [50.0, 50.2], "actionType": "skip", "category": "intro", "videoDuration": 300.0 }
+                ]
+            }
+        ])
+        .to_string();
+
+        let segs = parse_skip_segments_response("targetVid", &payload).unwrap();
+        assert_eq!(segs.len(), 4);
+        assert_eq!(segs[0].category, SponsorCategory::Sponsor);
+        assert!(!segs[0].is_poi);
+        assert_eq!(segs[1].category, SponsorCategory::Highlight);
+        assert!(segs[1].is_poi);
+        assert!((segs[1].start - 45.0).abs() < 0.01);
+        assert_eq!(segs[2].category, SponsorCategory::Filler);
+        assert_eq!(segs[3].category, SponsorCategory::MusicOfftopic);
+        // Relaxed duration fit tolerates normal 6s container/re-encode mismatch
+        assert!(segs[0].fits(306.0));
+        // Still rejects completely mismatched video cuts
+        assert!(!segs[0].fits(600.0));
     }
 }

@@ -26,9 +26,9 @@ use crate::model::{
     LiveChatMessage, LiveChatViewOption, NotificationMenuItem, PlaylistOption, PlaylistPrivacy,
     PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode, PreferredQuality,
     SearchChannelResult, SearchFilter, ShortsFeedMode, ShortcutConfig, ShortcutSlot,
-    SidebarChannel, SpectrumTheme, SponsorCategory, SponsorSegment, SubscribedChannel,
-    SubscriptionSortOption, SubscriptionsSort, SubtitleColorPreset, TranscriptCue,
-    UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
+    SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory, SponsorSegment,
+    SubscribedChannel, SubscriptionSortOption, SubscriptionsSort, SubtitleColorPreset,
+    TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
 };
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, MpvPlayer, PlaybackState};
 use crate::os_media::OsMedia;
@@ -42,9 +42,9 @@ use playback::{
     pick_abr_fallback_action, pick_abr_recovery_idx, should_upgrade_to_target, sleep_fade_gain,
 };
 use state::{
-    ActiveDownload, HistoryFilter, HudIcon, NavEntry, NotifFilter, Page, PlayerMenu, PlayerSlot,
-    RightTab, SettingsTab, ShortsOutgoing, SleepTimer, SubsFilter, WIN_PIP_MAX_SIZE,
-    WIN_PIP_MIN_SIZE,
+    ActiveDownload, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
+    PlayerMenu, PlayerSlot, RightTab, SettingsTab, ShortsOutgoing, SleepTimer, SubsFilter,
+    WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
 use tabs::{bg_index_for_visual_tab, plan_tab_switch, visual_tab_for_bg_index};
 
@@ -243,6 +243,8 @@ pub struct YtApp {
     pub(super) stream_source: String,
     pub(super) sponsor_segments: Vec<SponsorSegment>,
     pub(super) last_skipped_end: f64,
+    pub(super) sponsor_unskipped: Vec<(f64, f64)>,
+    pub(super) last_sponsor_skip: Option<LastSponsorSkip>,
 
     pub(super) comments: Vec<CommentItem>,
     pub(super) comments_next_token: Option<String>,
@@ -355,9 +357,17 @@ pub struct YtApp {
     pub(super) hwdec_mode: HwdecMode,
     pub(super) download_dir: String,
     pub(super) sponsorblock_enabled: bool,
-    pub(super) sponsorblock_categories: HashSet<SponsorCategory>,
+    pub(super) sponsorblock_rules: HashMap<SponsorCategory, SponsorAction>,
+    pub(super) sponsorblock_skip_bg: bool,
+    pub(super) sponsorblock_show_undo: bool,
+    pub(super) sponsorblock_whitelist: Vec<String>,
+    pub(super) sponsorblock_cache: HashMap<String, Vec<SponsorSegment>>,
+    pub(super) sponsorblock_last_ok: Option<bool>,
     pub(super) dearrow_enabled: bool,
+    pub(super) dearrow_cache: HashMap<String, (Option<String>, Option<String>)>,
     pub(super) ryd_enabled: bool,
+    pub(super) ryd_cache: HashMap<String, String>,
+    pub(super) ryd_inflight: HashSet<String>,
     pub(super) sync_history: bool,
     pub(super) autoplay_next: bool,
     pub(super) default_audio_only: bool,
@@ -490,15 +500,10 @@ impl YtApp {
 
         let mut volume = 85.0f64;
         let mut sponsorblock_enabled = true;
-        let mut sponsorblock_categories: HashSet<SponsorCategory> = [
-            SponsorCategory::Sponsor,
-            SponsorCategory::SelfPromo,
-            SponsorCategory::Interaction,
-            SponsorCategory::Intro,
-            SponsorCategory::Outro,
-        ]
-        .into_iter()
-        .collect();
+        let mut sponsorblock_rules = SponsorCategory::default_rules();
+        let mut sponsorblock_skip_bg = true;
+        let mut sponsorblock_show_undo = true;
+        let mut sponsorblock_whitelist: Vec<String> = Vec::new();
         let mut dearrow_enabled = false;
         let mut ryd_enabled = false;
         let mut sync_history = true;
@@ -555,9 +560,47 @@ impl YtApp {
             if let Some(sb) = storage.get_string("sponsorblock") {
                 sponsorblock_enabled = sb != "0";
             }
-            if let Some(sbc) = storage.get_string("sb_categories") {
+            if let Some(sbr) = storage.get_string("sb_rules") {
+                if let Ok(parsed) = serde_json::from_str::<HashMap<SponsorCategory, SponsorAction>>(&sbr) {
+                    for (cat, act) in parsed {
+                        sponsorblock_rules.insert(
+                            cat,
+                            if cat.is_poi() && matches!(act, SponsorAction::AutoSkip | SponsorAction::ManualSkip) {
+                                SponsorAction::SeekbarOnly
+                            } else {
+                                act
+                            },
+                        );
+                    }
+                }
+            } else if let Some(sbc) = storage.get_string("sb_categories") {
+                // Seamless migration from legacy checkbox HashSet
                 if let Ok(parsed) = serde_json::from_str::<HashSet<SponsorCategory>>(&sbc) {
-                    sponsorblock_categories = parsed;
+                    for &cat in SponsorCategory::ALL {
+                        let action = if parsed.contains(&cat) {
+                            if cat.is_poi() {
+                                SponsorAction::SeekbarOnly
+                            } else {
+                                SponsorAction::AutoSkip
+                            }
+                        } else if matches!(cat, SponsorCategory::Highlight) {
+                            SponsorAction::SeekbarOnly
+                        } else {
+                            SponsorAction::Off
+                        };
+                        sponsorblock_rules.insert(cat, action);
+                    }
+                }
+            }
+            if let Some(bg) = storage.get_string("sb_skip_bg") {
+                sponsorblock_skip_bg = bg != "0";
+            }
+            if let Some(un) = storage.get_string("sb_show_undo") {
+                sponsorblock_show_undo = un != "0";
+            }
+            if let Some(wl) = storage.get_string("sb_whitelist") {
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&wl) {
+                    sponsorblock_whitelist = parsed;
                 }
             }
             if let Some(da) = storage.get_string("dearrow") {
@@ -970,6 +1013,8 @@ impl YtApp {
             stream_source: String::new(),
             sponsor_segments: Vec::new(),
             last_skipped_end: -1.0,
+            sponsor_unskipped: Vec::new(),
+            last_sponsor_skip: None,
             comments: Vec::new(),
             comments_next_token: None,
             comments_loading: false,
@@ -1081,9 +1126,17 @@ impl YtApp {
             hwdec_mode,
             download_dir,
             sponsorblock_enabled,
-            sponsorblock_categories,
+            sponsorblock_rules,
+            sponsorblock_skip_bg,
+            sponsorblock_show_undo,
+            sponsorblock_whitelist,
+            sponsorblock_cache: HashMap::new(),
+            sponsorblock_last_ok: None,
             dearrow_enabled,
+            dearrow_cache: HashMap::new(),
             ryd_enabled,
+            ryd_cache: HashMap::new(),
+            ryd_inflight: HashSet::new(),
             sync_history,
             autoplay_next,
             default_audio_only,
@@ -1199,6 +1252,61 @@ impl YtApp {
 
     pub(super) fn toast(&mut self, msg: impl Into<String>) {
         self.status_toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub(super) fn sponsor_action(&self, cat: SponsorCategory) -> SponsorAction {
+        let act = self
+            .sponsorblock_rules
+            .get(&cat)
+            .copied()
+            .unwrap_or_else(|| cat.default_action());
+        if cat.is_poi() && matches!(act, SponsorAction::AutoSkip | SponsorAction::ManualSkip) {
+            SponsorAction::SeekbarOnly
+        } else {
+            act
+        }
+    }
+
+    pub(super) fn is_channel_whitelisted_for_sb(
+        &self,
+        channel_id: Option<&str>,
+        channel_name: &str,
+    ) -> bool {
+        if self.sponsorblock_whitelist.is_empty() {
+            return false;
+        }
+        let cid = channel_id.unwrap_or("").trim();
+        let cname = channel_name.trim();
+        self.sponsorblock_whitelist.iter().any(|entry| {
+            let e = entry.trim();
+            !e.is_empty()
+                && ((!cid.is_empty() && e.eq_ignore_ascii_case(cid))
+                    || (!cname.is_empty() && e.eq_ignore_ascii_case(cname)))
+        })
+    }
+
+    pub(super) fn request_community_meta(&mut self, video_id: &str, force_sb: bool, force_ryd: bool) {
+        if video_id.is_empty() || video_id.starts_with("local:") {
+            return;
+        }
+        let want_sb = self.sponsorblock_enabled
+            && (force_sb || !self.sponsorblock_cache.contains_key(video_id));
+        let want_da = self.dearrow_enabled && !self.dearrow_cache.contains_key(video_id);
+        let want_ryd = self.ryd_enabled
+            && (force_ryd
+                || (!self.ryd_cache.contains_key(video_id)
+                    && !self.ryd_inflight.contains(video_id)));
+        if want_ryd {
+            self.ryd_inflight.insert(video_id.to_owned());
+        }
+        if want_sb || want_da || want_ryd {
+            let _ = self.backend.tx.send(Request::LoadCommunityMeta {
+                video_id: video_id.to_owned(),
+                sponsorblock: want_sb,
+                dearrow: want_da,
+                ryd: want_ryd,
+            });
+        }
     }
 
     pub(super) fn is_feed_only_error(msg: &str) -> bool {
@@ -2650,8 +2758,19 @@ impl eframe::App for YtApp {
             "sponsorblock",
             if self.sponsorblock_enabled { "1" } else { "0" }.into(),
         );
-        if let Ok(sbc) = serde_json::to_string(&self.sponsorblock_categories) {
-            storage.set_string("sb_categories", sbc);
+        if let Ok(sbr) = serde_json::to_string(&self.sponsorblock_rules) {
+            storage.set_string("sb_rules", sbr);
+        }
+        storage.set_string(
+            "sb_skip_bg",
+            if self.sponsorblock_skip_bg { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "sb_show_undo",
+            if self.sponsorblock_show_undo { "1" } else { "0" }.into(),
+        );
+        if let Ok(wl) = serde_json::to_string(&self.sponsorblock_whitelist) {
+            storage.set_string("sb_whitelist", wl);
         }
         storage.set_string(
             "dearrow",

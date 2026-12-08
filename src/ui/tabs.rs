@@ -96,6 +96,8 @@ impl YtApp {
         std::mem::swap(&mut self.stream_source, &mut slot.stream_source);
         std::mem::swap(&mut self.sponsor_segments, &mut slot.sponsor_segments);
         std::mem::swap(&mut self.last_skipped_end, &mut slot.last_skipped_end);
+        std::mem::swap(&mut self.sponsor_unskipped, &mut slot.sponsor_unskipped);
+        std::mem::swap(&mut self.last_sponsor_skip, &mut slot.last_sponsor_skip);
         std::mem::swap(&mut self.pending_resume, &mut slot.pending_resume);
         std::mem::swap(&mut self.comments, &mut slot.comments);
         std::mem::swap(&mut self.comments_next_token, &mut slot.comments_next_token);
@@ -1177,7 +1179,26 @@ impl YtApp {
         } else {
             None
         };
+        // Apply any cached RYD / DeArrow / SponsorBlock data before setting `self.watch`
+        // so fast community API responses that arrived before WatchLoaded are never lost.
+        if self.ryd_enabled {
+            if let Some(d) = self.ryd_cache.get(&data.id) {
+                data.dislikes_text = Some(d.clone());
+            }
+        }
+        if self.dearrow_enabled {
+            if let Some((Some(t), _)) = self.dearrow_cache.get(&data.id) {
+                data.title = t.clone();
+            }
+        }
+        if self.sponsor_segments.is_empty() {
+            if let Some(segs) = self.sponsorblock_cache.get(&data.id) {
+                self.sponsor_segments = segs.clone();
+            }
+        }
+        let vid_for_meta = data.id.clone();
         self.watch = Some(*data);
+        self.request_community_meta(&vid_for_meta, false, false);
         if let Some(req) = auto_chip_req {
             self.up_next_loading = true;
             let _ = self.backend.tx.send(req);
@@ -1230,6 +1251,8 @@ impl YtApp {
         self.last_error = None;
         self.sponsor_segments.clear();
         self.last_skipped_end = -1.0;
+        self.sponsor_unskipped.clear();
+        self.last_sponsor_skip = None;
         self.seeking_pos = None;
         self.selected_format_idx = None;
         self.selected_audio_idx = 0;
@@ -1376,6 +1399,8 @@ impl YtApp {
         self.last_error = None;
         self.sponsor_segments.clear();
         self.last_skipped_end = -1.0;
+        self.sponsor_unskipped.clear();
+        self.last_sponsor_skip = None;
         self.seeking_pos = None;
         self.selected_audio_idx = 0;
         self.selected_caption_idx = None;
@@ -1433,12 +1458,23 @@ impl YtApp {
             quality: self.preferred_quality,
             sync_history: self.sync_history && !self.history_paused,
         });
+        // Watch already fetches SponsorBlock in parallel; request DeArrow/RYD cleanly via cache-aware helper
         if self.dearrow_enabled || self.ryd_enabled {
-            let _ = self.backend.tx.send(Request::LoadCommunityMeta {
-                video_id: video_id.to_owned(),
-                dearrow: self.dearrow_enabled,
-                ryd: self.ryd_enabled,
-            });
+            let want_da = self.dearrow_enabled && !self.dearrow_cache.contains_key(video_id);
+            let want_ryd = self.ryd_enabled
+                && !self.ryd_cache.contains_key(video_id)
+                && !self.ryd_inflight.contains(video_id);
+            if want_ryd {
+                self.ryd_inflight.insert(video_id.to_owned());
+            }
+            if want_da || want_ryd {
+                let _ = self.backend.tx.send(Request::LoadCommunityMeta {
+                    video_id: video_id.to_owned(),
+                    sponsorblock: false,
+                    dearrow: want_da,
+                    ryd: want_ryd,
+                });
+            }
         }
     }
 }

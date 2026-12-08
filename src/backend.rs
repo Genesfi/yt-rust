@@ -29,6 +29,7 @@ pub enum Request {
     },
     LoadCommunityMeta {
         video_id: String,
+        sponsorblock: bool,
         dearrow: bool,
         ryd: bool,
     },
@@ -572,6 +573,7 @@ pub enum Response {
     SponsorSegments {
         video_id: String,
         segments: Vec<SponsorSegment>,
+        ok: bool,
     },
     DeArrowLoaded {
         video_id: String,
@@ -580,7 +582,7 @@ pub enum Response {
     },
     DislikesLoaded {
         video_id: String,
-        dislikes_text: String,
+        dislikes_text: Option<String>,
     },
     SignedIn {
         name: Option<String>,
@@ -1121,9 +1123,32 @@ impl Backend {
                             }
                             Request::LoadCommunityMeta {
                                 video_id,
+                                sponsorblock,
                                 dearrow,
                                 ryd,
                             } => {
+                                if sponsorblock {
+                                    let sb_http = http.clone();
+                                    let sb_id = video_id.clone();
+                                    let sb_tx = resp_tx.clone();
+                                    let sb_wake = wake.clone();
+                                    tokio::spawn(async move {
+                                        let (segments, ok) = match sponsorblock::fetch_segments(
+                                            &sb_http, &sb_id,
+                                        )
+                                        .await
+                                        {
+                                            Ok(segs) => (segs, true),
+                                            Err(_) => (Vec::new(), false),
+                                        };
+                                        let _ = sb_tx.send(Response::SponsorSegments {
+                                            video_id: sb_id,
+                                            segments,
+                                            ok,
+                                        });
+                                        sb_wake();
+                                    });
+                                }
                                 if dearrow {
                                     let da_http = http.clone();
                                     let da_id = video_id.clone();
@@ -1148,16 +1173,14 @@ impl Backend {
                                     let ryd_tx = resp_tx.clone();
                                     let ryd_wake = wake.clone();
                                     tokio::spawn(async move {
-                                        if let Some(dislikes_text) =
+                                        let dislikes_text =
                                             sponsorblock::fetch_dislikes_count(&ryd_http, &ryd_id)
-                                                .await
-                                        {
-                                            let _ = ryd_tx.send(Response::DislikesLoaded {
-                                                video_id: ryd_id,
-                                                dislikes_text,
-                                            });
-                                            ryd_wake();
-                                        }
+                                                .await;
+                                        let _ = ryd_tx.send(Response::DislikesLoaded {
+                                            video_id: ryd_id,
+                                            dislikes_text,
+                                        });
+                                        ryd_wake();
                                     });
                                 }
                             }
@@ -2900,17 +2923,20 @@ impl Backend {
                                     let sb_tx = resp_tx.clone();
                                     let sb_wake = wake.clone();
                                     tokio::spawn(async move {
-                                        if let Ok(segments) =
-                                            sponsorblock::fetch_segments(&sb_http, &sb_id).await
+                                        let (segments, ok) = match sponsorblock::fetch_segments(
+                                            &sb_http, &sb_id,
+                                        )
+                                        .await
                                         {
-                                            if !segments.is_empty() {
-                                                let _ = sb_tx.send(Response::SponsorSegments {
-                                                    video_id: sb_id,
-                                                    segments,
-                                                });
-                                                sb_wake();
-                                            }
-                                        }
+                                            Ok(segs) => (segs, true),
+                                            Err(_) => (Vec::new(), false),
+                                        };
+                                        let _ = sb_tx.send(Response::SponsorSegments {
+                                            video_id: sb_id,
+                                            segments,
+                                            ok,
+                                        });
+                                        sb_wake();
                                     });
 
                                     let po_cli = potoken.clone();

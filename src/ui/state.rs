@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::model::{
-    CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatViewOption, SponsorSegment,
-    TranscriptCue, VideoItem, WatchData,
+    CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatViewOption, SponsorCategory,
+    SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
 
@@ -176,6 +176,15 @@ pub(crate) struct ShortsOutgoing {
     pub channel: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LastSponsorSkip {
+    pub seg_start: f64,
+    pub seg_end: f64,
+    pub from_pos: f64,
+    pub category: SponsorCategory,
+    pub at: Instant,
+}
+
 pub(crate) struct PlayerSlot {
     pub mpv: Option<MpvPlayer>,
     pub watch: Option<WatchData>,
@@ -228,6 +237,8 @@ pub(crate) struct PlayerSlot {
     pub stream_source: String,
     pub sponsor_segments: Vec<SponsorSegment>,
     pub last_skipped_end: f64,
+    pub sponsor_unskipped: Vec<(f64, f64)>,
+    pub last_sponsor_skip: Option<LastSponsorSkip>,
     pub pending_resume: Option<(String, f64, Option<f32>)>,
     pub comments: Vec<CommentItem>,
     pub comments_next_token: Option<String>,
@@ -323,6 +334,8 @@ impl PlayerSlot {
             stream_source: String::new(),
             sponsor_segments: Vec::new(),
             last_skipped_end: -1.0,
+            sponsor_unskipped: Vec::new(),
+            last_sponsor_skip: None,
             pending_resume: None,
             comments: Vec::new(),
             comments_next_token: None,
@@ -402,6 +415,8 @@ impl PlayerSlot {
         self.abr_tried_formats.clear();
         self.sponsor_segments.clear();
         self.last_skipped_end = -1.0;
+        self.sponsor_unskipped.clear();
+        self.last_sponsor_skip = None;
         self.seeking_pos = None;
         self.selected_audio_idx = 0;
         self.selected_caption_idx = None;

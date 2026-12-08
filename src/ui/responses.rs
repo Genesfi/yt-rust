@@ -1326,16 +1326,45 @@ impl YtApp {
                         }
                     }
                 }
-                Response::SponsorSegments { video_id, segments } => {
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
-                        app.sponsor_segments = segments;
-                    });
+                Response::SponsorSegments {
+                    video_id,
+                    segments,
+                    ok,
+                } => {
+                    self.sponsorblock_last_ok = Some(ok);
+                    if ok {
+                        if self.sponsorblock_cache.len() >= 200 {
+                            self.sponsorblock_cache.clear();
+                        }
+                        self.sponsorblock_cache
+                            .insert(video_id.clone(), segments.clone());
+                    }
+                    if self.active_watch_id.as_deref() == Some(video_id.as_str())
+                        || self.watch.as_ref().is_some_and(|w| w.id == video_id)
+                    {
+                        self.sponsor_segments = segments.clone();
+                    }
+                    for slot in &mut self.bg_player_tabs {
+                        if slot.matches_video(&video_id) {
+                            slot.sponsor_segments = segments.clone();
+                        }
+                    }
+                    if self.shorts_slot.matches_video(&video_id) {
+                        self.shorts_slot.sponsor_segments = segments;
+                    }
                 }
                 Response::DeArrowLoaded {
                     video_id,
                     title,
                     thumbnail_url,
                 } => {
+                    if self.dearrow_cache.len() >= 250 {
+                        self.dearrow_cache.clear();
+                    }
+                    self.dearrow_cache.insert(
+                        video_id.clone(),
+                        (title.clone(), thumbnail_url.clone()),
+                    );
                     if let Some(t) = &title {
                         for w in self
                             .watch
@@ -1382,11 +1411,24 @@ impl YtApp {
                     video_id,
                     dislikes_text,
                 } => {
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
-                        if let Some(w) = &mut app.watch {
-                            w.dislikes_text = Some(dislikes_text);
+                    self.ryd_inflight.remove(&video_id);
+                    if let Some(text) = dislikes_text {
+                        if self.ryd_cache.len() >= 300 {
+                            self.ryd_cache.clear();
                         }
-                    });
+                        self.ryd_cache.insert(video_id.clone(), text.clone());
+                        for w in self
+                            .watch
+                            .as_mut()
+                            .into_iter()
+                            .chain(self.bg_player_tabs.iter_mut().filter_map(|b| b.watch.as_mut()))
+                            .chain(self.shorts_slot.watch.as_mut())
+                        {
+                            if w.id == video_id {
+                                w.dislikes_text = Some(text.clone());
+                            }
+                        }
+                    }
                 }
                 Response::SignedIn {
                     name,

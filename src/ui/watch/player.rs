@@ -7,7 +7,7 @@ use egui::{
 
 use crate::audio_viz::NUM_BANDS;
 use crate::backend::Request;
-use crate::model::{SpectrumTheme, SponsorCategory};
+use crate::model::{SpectrumTheme, SponsorAction};
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, LiveAmbientSnapshot};
 use crate::theme::{self, icon};
 use crate::ui::cards::{clamp_two_lines, draw_avatar, draw_members_badge};
@@ -723,6 +723,13 @@ impl YtApp {
             );
         }
 
+        // Floating SponsorBlock Undo / Manual-Skip pill (works even when controls auto-hide)
+        if !is_shorts
+            && self.draw_sponsorblock_overlay_pill(ui, ctx, rect, overlay_alpha > 0.05)
+        {
+            clicked_overlay = true;
+        }
+
         // Floating Settings / CC popovers above the bottom-right controls
         let popup_open = self.player_menu != PlayerMenu::None;
         let popup_hit = self.draw_player_popovers(ctx, rect, toggled_menu);
@@ -879,29 +886,6 @@ impl YtApp {
                 );
             }
 
-            if !is_live && dur > 0.0 {
-                for seg in &self.sponsor_segments {
-                    if !seg.fits(dur) {
-                        continue;
-                    }
-                    let x0 =
-                        track.left() + (seg.start / dur).clamp(0.0, 1.0) as f32 * track.width();
-                    let x1 = track.left() + (seg.end / dur).clamp(0.0, 1.0) as f32 * track.width();
-                    let seg_rect = Rect::from_min_max(
-                        pos2(x0, track.top()),
-                        pos2(x1.max(x0 + 2.0), track.bottom()),
-                    );
-                    let color = match seg.category {
-                        SponsorCategory::Sponsor => Color32::from_rgb(0, 212, 0),
-                        SponsorCategory::SelfPromo => Color32::from_rgb(255, 255, 0),
-                        SponsorCategory::Interaction => Color32::from_rgb(204, 0, 255),
-                        _ => Color32::from_rgb(0, 200, 230),
-                    }
-                    .gamma_multiply(alpha);
-                    cui.painter().rect_filled(seg_rect, 1.5, color);
-                }
-            }
-
             let frac = if at_live_edge {
                 1.0
             } else if dur > 0.0 {
@@ -915,6 +899,47 @@ impl YtApp {
             );
             cui.painter()
                 .rect_filled(fill, h * 0.5, theme::YT_RED.gamma_multiply(alpha));
+
+            // SponsorBlock segment markers rendered on top of played bar so they stay clearly visible
+            if self.sponsorblock_enabled && !is_live && dur > 0.0 {
+                for seg in &self.sponsor_segments {
+                    if !seg.fits(dur) || !self.sponsor_action(seg.category).show_on_seekbar() {
+                        continue;
+                    }
+                    let [r, g, b] = seg.category.color_rgb();
+                    let color = Color32::from_rgb(r, g, b).gamma_multiply(alpha);
+                    if seg.is_poi {
+                        let px =
+                            track.left() + (seg.start / dur).clamp(0.0, 1.0) as f32 * track.width();
+                        let py = track.center().y;
+                        let rad = (h * 0.95).clamp(3.8, 5.8);
+                        let diamond = vec![
+                            pos2(px, py - rad),
+                            pos2(px + rad, py),
+                            pos2(px, py + rad),
+                            pos2(px - rad, py),
+                        ];
+                        cui.painter().add(egui::Shape::convex_polygon(
+                            diamond,
+                            color,
+                            Stroke::new(
+                                1.0,
+                                Color32::from_black_alpha((180.0 * alpha).round() as u8),
+                            ),
+                        ));
+                    } else {
+                        let x0 =
+                            track.left() + (seg.start / dur).clamp(0.0, 1.0) as f32 * track.width();
+                        let x1 =
+                            track.left() + (seg.end / dur).clamp(0.0, 1.0) as f32 * track.width();
+                        let seg_rect = Rect::from_min_max(
+                            pos2(x0, track.top()),
+                            pos2(x1.max(x0 + 2.5), track.bottom()),
+                        );
+                        cui.painter().rect_filled(seg_rect, 1.5, color);
+                    }
+                }
+            }
 
             // Subtle chapter dividers along the seekbar
             if !is_live && dur > 0.0 {
@@ -1056,9 +1081,28 @@ impl YtApp {
                                 .rfind(|c| c.start_secs <= h_secs)
                                 .map(|c| c.title.as_str())
                         });
-                        match ch_title {
-                            Some(t) => format!("{} · {t}", format_duration(h_secs)),
-                            None => format_duration(h_secs),
+                        let sb_tag = if self.sponsorblock_enabled {
+                            self.sponsor_segments.iter().find_map(|seg| {
+                                if !seg.fits(dur)
+                                    || !self.sponsor_action(seg.category).show_on_seekbar()
+                                {
+                                    return None;
+                                }
+                                let hit = if seg.is_poi {
+                                    (h_secs - seg.start).abs() <= (dur * 0.012).clamp(1.5, 6.0)
+                                } else {
+                                    h_secs >= seg.start && h_secs <= seg.end
+                                };
+                                hit.then_some(seg.category.label())
+                            })
+                        } else {
+                            None
+                        };
+                        match (ch_title, sb_tag) {
+                            (Some(t), Some(sb)) => format!("{} · {t} [{sb}]", format_duration(h_secs)),
+                            (Some(t), None) => format!("{} · {t}", format_duration(h_secs)),
+                            (None, Some(sb)) => format!("{} · {sb}", format_duration(h_secs)),
+                            (None, None) => format_duration(h_secs),
                         }
                     };
                     let galley = cui.painter().layout_no_wrap(
@@ -1970,6 +2014,220 @@ impl YtApp {
             fg,
         );
     }
+
+    fn draw_sponsorblock_overlay_pill(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        video_rect: Rect,
+        controls_visible: bool,
+    ) -> bool {
+        let dur = self.playback.duration;
+        let pos = self.playback.time_pos;
+        let bottom_offset = if controls_visible { 78.0 } else { 20.0 };
+
+        // 1. Recent skip Undo pill
+        if self.sponsorblock_show_undo {
+            if let Some(skip) = self.last_sponsor_skip {
+                let elapsed = skip.at.elapsed().as_secs_f32();
+                if elapsed < 6.5 {
+                    ctx.request_repaint_after(Duration::from_millis(60));
+                    let fade = if elapsed > 5.6 {
+                        ((6.5 - elapsed) / 0.9).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let [r, g, b] = skip.category.color_rgb();
+                    let dot_col = Color32::from_rgb(r, g, b).gamma_multiply(fade);
+                    let msg = format!("Skipped {}", skip.category.short_label());
+                    let msg_galley = ui.painter().layout_no_wrap(
+                        msg,
+                        theme::medium(12.0),
+                        Color32::WHITE.gamma_multiply(fade),
+                    );
+                    let undo_galley = ui.painter().layout_no_wrap(
+                        "Undo".to_owned(),
+                        theme::semibold(12.0),
+                        theme::YT_BLUE.gamma_multiply(fade),
+                    );
+                    let pill_h = 32.0;
+                    let pill_w = 14.0
+                        + 8.0
+                        + 8.0
+                        + msg_galley.size().x
+                        + 12.0
+                        + 1.0
+                        + 10.0
+                        + undo_galley.size().x
+                        + 14.0;
+                    let pill_rect = Rect::from_min_size(
+                        pos2(
+                            (video_rect.right() - pill_w - 16.0).max(video_rect.left() + 12.0),
+                            (video_rect.bottom() - bottom_offset - pill_h)
+                                .max(video_rect.top() + 12.0),
+                        ),
+                        vec2(pill_w, pill_h),
+                    );
+                    let bg = Color32::from_rgba_unmultiplied(
+                        18,
+                        18,
+                        22,
+                        (228.0 * fade).round() as u8,
+                    );
+                    ui.painter().rect_filled(pill_rect, 16.0, bg);
+                    ui.painter().rect_stroke(
+                        pill_rect,
+                        16.0,
+                        Stroke::new(
+                            1.0,
+                            Color32::from_white_alpha((44.0 * fade).round() as u8),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    let mut x = pill_rect.left() + 14.0;
+                    let cy = pill_rect.center().y;
+                    ui.painter().circle_filled(pos2(x + 4.0, cy), 4.0, dot_col);
+                    x += 16.0;
+                    ui.painter().galley(
+                        pos2(x, cy - msg_galley.size().y * 0.5),
+                        msg_galley.clone(),
+                        Color32::WHITE.gamma_multiply(fade),
+                    );
+                    x += msg_galley.size().x + 12.0;
+                    ui.painter().line_segment(
+                        [
+                            pos2(x, pill_rect.top() + 7.0),
+                            pos2(x, pill_rect.bottom() - 7.0),
+                        ],
+                        Stroke::new(
+                            1.0,
+                            Color32::from_white_alpha((35.0 * fade).round() as u8),
+                        ),
+                    );
+                    let undo_rect =
+                        Rect::from_min_max(pos2(x + 2.0, pill_rect.top()), pill_rect.max);
+                    let undo_resp = ui.interact(
+                        undo_rect,
+                        ui.scope_id().with("sb_undo_btn"),
+                        Sense::click(),
+                    );
+                    if undo_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(
+                            undo_rect.shrink2(vec2(3.0, 3.0)),
+                            13.0,
+                            Color32::from_white_alpha((24.0 * fade).round() as u8),
+                        );
+                    }
+                    ui.painter().galley(
+                        pos2(
+                            undo_rect.center().x - undo_galley.size().x * 0.5,
+                            cy - undo_galley.size().y * 0.5,
+                        ),
+                        undo_galley,
+                        theme::YT_BLUE.gamma_multiply(fade),
+                    );
+                    let pill_resp = ui.interact(
+                        pill_rect,
+                        ui.scope_id().with("sb_undo_pill"),
+                        Sense::hover(),
+                    );
+                    if undo_resp.clicked() {
+                        self.undo_last_sponsor_skip();
+                        return true;
+                    }
+                    return pill_resp.hovered() || undo_resp.hovered();
+                }
+            }
+        }
+
+        // 2. Manual-Skip pill when playback is inside a ManualSkip segment
+        if !self.sponsorblock_enabled || dur <= 0.0 {
+            return false;
+        }
+        let whitelisted = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| self.is_channel_whitelisted_for_sb(w.channel_id.as_deref(), &w.channel));
+        if whitelisted {
+            return false;
+        }
+        let active_manual = self.sponsor_segments.iter().copied().find(|s| {
+            !s.is_poi
+                && self.sponsor_action(s.category) == SponsorAction::ManualSkip
+                && s.fits(dur)
+                && pos >= s.start
+                && pos < s.end - 0.35
+                && !crate::ui::playback::is_segment_unskipped(&self.sponsor_unskipped, s)
+        });
+        let Some(seg) = active_manual else {
+            return false;
+        };
+        let [r, g, b] = seg.category.color_rgb();
+        let dot_col = Color32::from_rgb(r, g, b);
+        let label = format!("Skip {}", seg.category.short_label());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label, theme::semibold(12.0), Color32::WHITE);
+        let pill_h = 32.0;
+        let pill_w = 14.0 + 8.0 + 8.0 + galley.size().x + 8.0 + 12.0 + 12.0;
+        let pill_rect = Rect::from_min_size(
+            pos2(
+                (video_rect.right() - pill_w - 16.0).max(video_rect.left() + 12.0),
+                (video_rect.bottom() - bottom_offset - pill_h).max(video_rect.top() + 12.0),
+            ),
+            vec2(pill_w, pill_h),
+        );
+        let resp = ui.interact(
+            pill_rect,
+            ui.scope_id().with("sb_manual_skip_pill"),
+            Sense::click(),
+        );
+        let hov = ctx.animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+        if resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        ui.painter().rect_filled(
+            pill_rect,
+            16.0,
+            Color32::from_rgba_unmultiplied(20, 20, 24, (220.0 + 28.0 * hov).round() as u8),
+        );
+        ui.painter().rect_stroke(
+            pill_rect,
+            16.0,
+            Stroke::new(1.2, dot_col.gamma_multiply(0.75 + 0.25 * hov)),
+            egui::StrokeKind::Inside,
+        );
+        let cy = pill_rect.center().y;
+        let mut x = pill_rect.left() + 14.0;
+        ui.painter().circle_filled(pos2(x + 4.0, cy), 4.0, dot_col);
+        x += 16.0;
+        ui.painter().galley(
+            pos2(x, cy - galley.size().y * 0.5),
+            galley.clone(),
+            Color32::WHITE,
+        );
+        x += galley.size().x + 10.0;
+        let gx = x + 4.0;
+        for dx in [-2.5_f32, 2.5_f32] {
+            let tri = vec![
+                pos2(gx + dx - 2.2, cy - 3.6),
+                pos2(gx + dx + 2.6, cy),
+                pos2(gx + dx - 2.2, cy + 3.6),
+            ];
+            ui.painter()
+                .add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+        }
+        let hovered = resp.hovered();
+        if resp
+            .on_hover_text(format!("Skip to {}", format_duration(seg.end)))
+            .clicked()
+        {
+            self.skip_sponsor_segment(seg, pos, dur, false);
+            return true;
+        }
+        hovered
+    }
 }
 
 pub(super) fn overlay_icon_btn(
@@ -2416,8 +2674,14 @@ pub(super) fn find_jump_ahead_target(
     if dur <= 15.0 {
         return None;
     }
-    // 1. Upcoming or active SponsorBlock segment
+    // 1. Upcoming or active SponsorBlock segment (or upcoming Highlight POI)
     for seg in segments {
+        if seg.is_poi {
+            if seg.start <= dur && seg.start > pos + 4.0 && seg.start < dur - 2.0 {
+                return Some((seg.start, "Jump to highlight"));
+            }
+            continue;
+        }
         if seg.end <= dur && pos >= seg.start - 4.0 && pos < seg.end - 2.0 && seg.end > pos + 2.0 {
             return Some((seg.end, "Skip segment"));
         }

@@ -655,7 +655,15 @@ impl YtApp {
                                 .color(theme::YT_BLUE),
                         );
                     }
-                    if !self.sponsor_segments.is_empty() {
+                    let sb_visible_count = if self.sponsorblock_enabled {
+                        self.sponsor_segments
+                            .iter()
+                            .filter(|s| self.sponsor_action(s.category).show_on_seekbar())
+                            .count()
+                    } else {
+                        0
+                    };
+                    if sb_visible_count > 0 {
                         if has_views || has_pub || self.used_ytdlp {
                             ui.label(
                                 RichText::new("·")
@@ -663,13 +671,22 @@ impl YtApp {
                                     .color(theme::TEXT_DIM),
                             );
                         }
+                        let whitelisted = self.is_channel_whitelisted_for_sb(w.channel_id.as_deref(), &w.channel);
+                        let badge = if whitelisted {
+                            format!("{sb_visible_count} SponsorBlock (whitelisted)")
+                        } else if sb_visible_count == 1 {
+                            "1 SponsorBlock segment".to_owned()
+                        } else {
+                            format!("{sb_visible_count} SponsorBlock segments")
+                        };
                         ui.label(
-                            RichText::new(format!(
-                                "{} SponsorBlock segments",
-                                self.sponsor_segments.len()
-                            ))
-                            .font(theme::regular(12.0))
-                            .color(Color32::from_rgb(120, 220, 140)),
+                            RichText::new(badge)
+                                .font(theme::regular(12.0))
+                                .color(if whitelisted {
+                                    theme::TEXT_DIM
+                                } else {
+                                    Color32::from_rgb(120, 220, 140)
+                                }),
                         );
                     }
                 });
@@ -1304,6 +1321,7 @@ mod watch_timestamp_tests {
             end: 22.0,
             category: crate::model::SponsorCategory::Sponsor,
             video_duration: 120.0,
+            is_poi: false,
         }];
         let sb_hit = find_jump_ahead_target(12.0, 120.0, &hm, &segs).unwrap();
         assert!((sb_hit.0 - 22.0).abs() < 0.01);

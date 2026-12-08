@@ -5,7 +5,8 @@ use egui::{
 
 use crate::backend::Request;
 use crate::model::{
-    AmbientMode, HwdecMode, PoTokenMode, PreferredQuality, ShortsFeedMode, WindowMaterial,
+    AmbientMode, HwdecMode, PoTokenMode, PreferredQuality, ShortsFeedMode, SponsorAction,
+    SponsorCategory, WindowMaterial,
 };
 use crate::theme::{self, icon};
 use crate::ytdlp;
@@ -1401,7 +1402,7 @@ impl YtApp {
         let m_sb = settings_match(
             words,
             group,
-            "SponsorBlock auto-skip sponsor intro outro interaction",
+            "SponsorBlock auto-skip sponsor intro outro interaction preview filler music highlight whitelist undo",
         );
         let m_da = settings_match(
             words,
@@ -1420,29 +1421,349 @@ impl YtApp {
                 let mut count = 0usize;
                 if m_sb {
                     count += 1;
-                    settings_row(
-                        ui,
-                        "Auto-skip SponsorBlock segments",
-                        Some("Skip sponsored segments, intros, outros, and reminders automatically."),
-                        |ui| {
-                            settings_toggle(ui, &mut self.sponsorblock_enabled, "sb_enabled");
-                        },
-                    );
+                    let active_watch_id = self
+                        .watch
+                        .as_ref()
+                        .map(|w| w.id.clone())
+                        .filter(|id| !id.starts_with("local:"));
+                    let status_sub = if !self.sponsorblock_enabled {
+                        "Skip or highlight crowd-sourced sponsors, intros, outros, and reminders."
+                            .to_owned()
+                    } else {
+                        let api_hint = match self.sponsorblock_last_ok {
+                            Some(true) => "API connected",
+                            Some(false) => "Last API fetch failed (click Retry)",
+                            None => "Ready",
+                        };
+                        let active_rules = SponsorCategory::ALL
+                            .iter()
+                            .filter(|&&c| self.sponsor_action(c) != SponsorAction::Off)
+                            .count();
+                        if active_watch_id.is_some() {
+                            format!(
+                                "{api_hint} · {active_rules} categories active · {} segments on current video",
+                                self.sponsor_segments.len()
+                            )
+                        } else {
+                            format!("{api_hint} · {active_rules} categories active")
+                        }
+                    };
+
+                    let mut sb_toggled = false;
+                    let mut sb_retry = false;
+                    settings_row(ui, "SponsorBlock", Some(&status_sub), |ui| {
+                        sb_toggled = settings_toggle(ui, &mut self.sponsorblock_enabled, "sb_enabled");
+                        if self.sponsorblock_enabled && active_watch_id.is_some() {
+                            ui.add_space(6.0);
+                            if settings_pill_btn(ui, "Retry", None).clicked() {
+                                sb_retry = true;
+                            }
+                        }
+                    });
+                    if (sb_toggled && self.sponsorblock_enabled) || sb_retry {
+                        if let Some(vid) = active_watch_id.as_deref() {
+                            self.request_community_meta(vid, true, false);
+                            if sb_retry {
+                                self.toast("Refreshing SponsorBlock segments...");
+                            }
+                        }
+                    }
+
                     if self.sponsorblock_enabled {
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                            for &cat in crate::model::SponsorCategory::ALL {
-                                let mut on = self.sponsorblock_categories.contains(&cat);
-                                if ui.checkbox(&mut on, cat.label()).changed() {
-                                    if on {
-                                        self.sponsorblock_categories.insert(cat);
+                        ui.add_space(10.0);
+                        Frame::new()
+                            .fill(Color32::from_white_alpha(7))
+                            .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+                            .corner_radius(12)
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                // Header + quick presets
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("Category rules")
+                                            .font(theme::semibold(12.5))
+                                            .color(theme::TEXT),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("Colors match seekbar markers")
+                                            .font(theme::regular(11.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if sb_preset_chip(ui, "Seekbar only") {
+                                            for &cat in SponsorCategory::ALL {
+                                                self.sponsorblock_rules
+                                                    .insert(cat, SponsorAction::SeekbarOnly);
+                                            }
+                                        }
+                                        if sb_preset_chip(ui, "All auto") {
+                                            for &cat in SponsorCategory::ALL {
+                                                self.sponsorblock_rules.insert(
+                                                    cat,
+                                                    if cat.is_poi() {
+                                                        SponsorAction::SeekbarOnly
+                                                    } else {
+                                                        SponsorAction::AutoSkip
+                                                    },
+                                                );
+                                            }
+                                        }
+                                        if sb_preset_chip(ui, "Recommended") {
+                                            self.sponsorblock_rules =
+                                                SponsorCategory::default_rules();
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(8.0);
+                                let narrow = ui.available_width() < 520.0;
+                                for (idx, &cat) in SponsorCategory::ALL.iter().enumerate() {
+                                    if idx > 0 {
+                                        ui.add_space(5.0);
+                                        let (sep_rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(ui.available_width(), 1.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            sep_rect,
+                                            0.0,
+                                            Color32::from_white_alpha(12),
+                                        );
+                                        ui.add_space(5.0);
+                                    }
+                                    let cur = self.sponsor_action(cat);
+                                    let [r, g, b] = cat.color_rgb();
+                                    let dot_col = Color32::from_rgb(r, g, b);
+                                    let allowed = SponsorAction::allowed_for(cat);
+
+                                    let draw_cat_info = |ui: &mut egui::Ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            let (dot_rect, _) = ui.allocate_exact_size(
+                                                Vec2::new(10.0, 14.0),
+                                                Sense::hover(),
+                                            );
+                                            let dim = if cur == SponsorAction::Off { 0.35 } else { 1.0 };
+                                            ui.painter().circle_filled(
+                                                dot_rect.center(),
+                                                4.5,
+                                                dot_col.gamma_multiply(dim),
+                                            );
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.label(
+                                                    RichText::new(cat.label())
+                                                        .font(theme::medium(12.5))
+                                                        .color(if cur == SponsorAction::Off {
+                                                            theme::TEXT_DIM
+                                                        } else {
+                                                            theme::TEXT
+                                                        }),
+                                                );
+                                                ui.label(
+                                                    RichText::new(cat.description())
+                                                        .font(theme::regular(11.0))
+                                                        .color(theme::TEXT_DIM),
+                                                );
+                                            });
+                                        });
+                                    };
+
+                                    let mut next_action = cur;
+                                    let draw_segmented = |ui: &mut egui::Ui, selected: &mut SponsorAction| {
+                                        Frame::new()
+                                            .fill(Color32::from_black_alpha(68))
+                                            .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+                                            .corner_radius(8)
+                                            .inner_margin(Margin::symmetric(3, 2))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                                    for &opt in allowed {
+                                                        let active = *selected == opt;
+                                                        let fill = if active {
+                                                            if opt == SponsorAction::Off {
+                                                                Color32::from_white_alpha(28)
+                                                            } else {
+                                                                Color32::from_rgba_unmultiplied(
+                                                                    r, g, b, 52,
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Color32::TRANSPARENT
+                                                        };
+                                                        let stroke = if active {
+                                                            if opt == SponsorAction::Off {
+                                                                Stroke::new(
+                                                                    1.0,
+                                                                    Color32::from_white_alpha(55),
+                                                                )
+                                                            } else {
+                                                                Stroke::new(
+                                                                    1.0,
+                                                                    dot_col.gamma_multiply(0.85),
+                                                                )
+                                                            }
+                                                        } else {
+                                                            Stroke::NONE
+                                                        };
+                                                        let txt_col = if active {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            theme::TEXT_DIM
+                                                        };
+                                                        let btn = ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(opt.short_label())
+                                                                        .font(if active {
+                                                                            theme::semibold(11.0)
+                                                                        } else {
+                                                                            theme::medium(11.0)
+                                                                        })
+                                                                        .color(txt_col),
+                                                                )
+                                                                .fill(fill)
+                                                                .stroke(stroke)
+                                                                .corner_radius(6)
+                                                                .min_size(Vec2::new(44.0, 22.0)),
+                                                            )
+                                                            .on_hover_cursor(
+                                                                CursorIcon::PointingHand,
+                                                            )
+                                                            .on_hover_text(opt.label());
+                                                        if btn.clicked() {
+                                                            *selected = opt;
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                    };
+
+                                    if narrow {
+                                        draw_cat_info(ui);
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(18.0);
+                                            draw_segmented(ui, &mut next_action);
+                                        });
                                     } else {
-                                        self.sponsorblock_categories.remove(&cat);
+                                        ui.horizontal(|ui| {
+                                            draw_cat_info(ui);
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    draw_segmented(ui, &mut next_action);
+                                                },
+                                            );
+                                        });
+                                    }
+                                    if next_action != cur {
+                                        self.sponsorblock_rules.insert(cat, next_action);
                                     }
                                 }
+                            });
+
+                        ui.add_space(10.0);
+                        settings_row(
+                            ui,
+                            "Skip in background tabs",
+                            Some("Auto-skip matching segments in unpaused background tabs (podcasts & music)."),
+                            |ui| {
+                                settings_toggle(ui, &mut self.sponsorblock_skip_bg, "sb_skip_bg");
+                            },
+                        );
+                        ui.add_space(6.0);
+                        settings_row(
+                            ui,
+                            "On-player skip notice with Undo",
+                            Some("Show a floating Undo pill after skipping so you can jump back with one click."),
+                            |ui| {
+                                settings_toggle(
+                                    ui,
+                                    &mut self.sponsorblock_show_undo,
+                                    "sb_show_undo",
+                                );
+                            },
+                        );
+
+                        // Channel whitelist controls
+                        ui.add_space(8.0);
+                        let cur_channel = self
+                            .watch
+                            .as_ref()
+                            .filter(|w| !w.id.starts_with("local:") && !w.channel.trim().is_empty())
+                            .map(|w| (w.channel_id.clone(), w.channel.clone()));
+                        settings_row(
+                            ui,
+                            "Whitelisted channels",
+                            Some("Skip nothing on channels you want to support directly."),
+                            |ui| {
+                                if let Some((cid, cname)) = &cur_channel {
+                                    let cid_str = cid.as_deref().unwrap_or("");
+                                    let already =
+                                        self.is_channel_whitelisted_for_sb(cid.as_deref(), cname);
+                                    if already {
+                                        if settings_pill_btn(
+                                            ui,
+                                            &format!("Unwhitelist {}", truncate_label(cname, 18)),
+                                            Some(icon::X),
+                                        )
+                                        .clicked()
+                                        {
+                                            self.sponsorblock_whitelist.retain(|e| {
+                                                !e.eq_ignore_ascii_case(cname)
+                                                    && (cid_str.is_empty()
+                                                        || !e.eq_ignore_ascii_case(cid_str))
+                                            });
+                                        }
+                                    } else if settings_pill_btn(
+                                        ui,
+                                        &format!("+ Whitelist {}", truncate_label(cname, 18)),
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.sponsorblock_whitelist.push(cname.clone());
+                                    }
+                                }
+                            },
+                        );
+                        if !self.sponsorblock_whitelist.is_empty() {
+                            ui.add_space(4.0);
+                            let mut remove_idx: Option<usize> = None;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                for (idx, name) in self.sponsorblock_whitelist.iter().enumerate() {
+                                    let chip = ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(format!("{name}  ×"))
+                                                    .font(theme::medium(11.5))
+                                                    .color(theme::TEXT),
+                                            )
+                                            .fill(Color32::from_white_alpha(14))
+                                            .stroke(Stroke::new(
+                                                1.0,
+                                                Color32::from_white_alpha(24),
+                                            ))
+                                            .corner_radius(14)
+                                            .min_size(Vec2::new(0.0, 24.0)),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text("Click to remove from whitelist");
+                                    if chip.clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                }
+                            });
+                            if let Some(i) = remove_idx {
+                                self.sponsorblock_whitelist.remove(i);
                             }
-                        });
+                        }
                     }
                 }
                 if m_da {
@@ -1460,14 +1781,13 @@ impl YtApp {
                         },
                     );
                     if changed && self.dearrow_enabled {
-                        if let Some(w) = &self.watch {
-                            if !w.id.starts_with("local:") {
-                                let _ = self.backend.tx.send(Request::LoadCommunityMeta {
-                                    video_id: w.id.clone(),
-                                    dearrow: true,
-                                    ryd: false,
-                                });
-                            }
+                        if let Some(vid) = self
+                            .watch
+                            .as_ref()
+                            .map(|w| w.id.clone())
+                            .filter(|id| !id.starts_with("local:"))
+                        {
+                            self.request_community_meta(&vid, false, false);
                         }
                     }
                 }
@@ -1476,27 +1796,93 @@ impl YtApp {
                         settings_divider(ui);
                     }
                     let mut changed = false;
-                    settings_row(
-                        ui,
-                        "Return YouTube Dislike",
-                        Some("Show estimated dislike counts beside the Dislike button."),
-                        |ui| {
-                            changed = settings_toggle(ui, &mut self.ryd_enabled, "ryd");
-                        },
-                    );
-                    if changed {
+                    let mut refresh_ryd = false;
+                    let cur_vid = self
+                        .watch
+                        .as_ref()
+                        .map(|w| (w.id.clone(), w.dislikes_text.clone()))
+                        .filter(|(id, _)| !id.starts_with("local:"));
+                    let ryd_sub = if self.ryd_enabled {
+                        if let Some((vid, cur_dislikes)) = &cur_vid {
+                            if let Some(d) = cur_dislikes {
+                                format!("Showing estimated dislike counts · Current video: {d}")
+                            } else if self.ryd_inflight.contains(vid) {
+                                "Showing estimated dislike counts · Fetching current video..."
+                                    .to_owned()
+                            } else {
+                                "Show estimated dislike counts beside the Dislike button (works on Watch, Tabs & Shorts).".to_owned()
+                            }
+                        } else {
+                            "Show estimated dislike counts beside the Dislike button (works on Watch, Tabs & Shorts).".to_owned()
+                        }
+                    } else {
+                        "Show estimated dislike counts beside the Dislike button.".to_owned()
+                    };
+                    settings_row(ui, "Return YouTube Dislike", Some(&ryd_sub), |ui| {
+                        changed = settings_toggle(ui, &mut self.ryd_enabled, "ryd");
+                        if self.ryd_enabled && cur_vid.is_some() {
+                            ui.add_space(6.0);
+                            if settings_pill_btn(ui, "Refresh", None).clicked() {
+                                refresh_ryd = true;
+                            }
+                        }
+                    });
+                    if changed || refresh_ryd {
                         if self.ryd_enabled {
-                            if let Some(w) = &self.watch {
+                            let mut open_ids: Vec<String> = Vec::new();
+                            if let Some(w) = &mut self.watch {
                                 if !w.id.starts_with("local:") {
-                                    let _ = self.backend.tx.send(Request::LoadCommunityMeta {
-                                        video_id: w.id.clone(),
-                                        dearrow: false,
-                                        ryd: true,
-                                    });
+                                    if !refresh_ryd {
+                                        if let Some(cached) = self.ryd_cache.get(&w.id) {
+                                            w.dislikes_text = Some(cached.clone());
+                                        } else {
+                                            open_ids.push(w.id.clone());
+                                        }
+                                    } else {
+                                        self.ryd_cache.remove(&w.id);
+                                        self.ryd_inflight.remove(&w.id);
+                                        open_ids.push(w.id.clone());
+                                    }
                                 }
                             }
-                        } else if let Some(w) = &mut self.watch {
-                            w.dislikes_text = None;
+                            for slot in &mut self.bg_player_tabs {
+                                if let Some(w) = &mut slot.watch {
+                                    if !w.id.starts_with("local:") {
+                                        if let Some(cached) = self.ryd_cache.get(&w.id) {
+                                            w.dislikes_text = Some(cached.clone());
+                                        } else {
+                                            open_ids.push(w.id.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(w) = &mut self.shorts_slot.watch {
+                                if !w.id.starts_with("local:") {
+                                    if let Some(cached) = self.ryd_cache.get(&w.id) {
+                                        w.dislikes_text = Some(cached.clone());
+                                    } else {
+                                        open_ids.push(w.id.clone());
+                                    }
+                                }
+                            }
+                            for vid in open_ids {
+                                self.request_community_meta(&vid, false, true);
+                            }
+                            if refresh_ryd {
+                                self.toast("Refreshing dislike count...");
+                            }
+                        } else {
+                            if let Some(w) = &mut self.watch {
+                                w.dislikes_text = None;
+                            }
+                            for slot in &mut self.bg_player_tabs {
+                                if let Some(w) = &mut slot.watch {
+                                    w.dislikes_text = None;
+                                }
+                            }
+                            if let Some(w) = &mut self.shorts_slot.watch {
+                                w.dislikes_text = None;
+                            }
                         }
                     }
                 }
@@ -1784,4 +2170,30 @@ pub(super) fn settings_pill_btn(ui: &mut egui::Ui, label: &str, ico: Option<char
             .min_size(Vec2::new(86.0, 30.0)),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn sb_preset_chip(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .font(theme::medium(11.0))
+                .color(theme::TEXT),
+        )
+        .fill(Color32::from_white_alpha(12))
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
+        .corner_radius(10)
+        .min_size(Vec2::new(0.0, 22.0)),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+    .clicked()
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }

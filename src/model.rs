@@ -1283,6 +1283,47 @@ pub struct SponsorSegment {
     pub end: f64,
     pub video_duration: f64,
     pub category: SponsorCategory,
+    pub is_poi: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SponsorAction {
+    AutoSkip,
+    ManualSkip,
+    SeekbarOnly,
+    Off,
+}
+
+impl SponsorAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoSkip => "Auto-skip",
+            Self::ManualSkip => "Manual skip",
+            Self::SeekbarOnly => "Seekbar only",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::AutoSkip => "Auto",
+            Self::ManualSkip => "Manual",
+            Self::SeekbarOnly => "Seekbar",
+            Self::Off => "Off",
+        }
+    }
+
+    pub fn show_on_seekbar(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub fn allowed_for(cat: SponsorCategory) -> &'static [Self] {
+        if cat.is_poi() {
+            &[Self::SeekbarOnly, Self::Off]
+        } else {
+            &[Self::AutoSkip, Self::ManualSkip, Self::SeekbarOnly, Self::Off]
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1292,7 +1333,11 @@ pub enum SponsorCategory {
     Interaction,
     Intro,
     Outro,
-    Other,
+    Preview,
+    Filler,
+    #[serde(alias = "Other")]
+    MusicOfftopic,
+    Highlight,
 }
 
 impl SponsorCategory {
@@ -1302,7 +1347,10 @@ impl SponsorCategory {
         Self::Interaction,
         Self::Intro,
         Self::Outro,
-        Self::Other,
+        Self::Preview,
+        Self::Filler,
+        Self::MusicOfftopic,
+        Self::Highlight,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1310,10 +1358,78 @@ impl SponsorCategory {
             Self::Sponsor => "Sponsor",
             Self::SelfPromo => "Unpaid / Self-Promo",
             Self::Interaction => "Interaction Reminder",
-            Self::Intro => "Intro / Intermission",
-            Self::Outro => "Outro / Endcards",
-            Self::Other => "Other / Highlight",
+            Self::Intro => "Intermission / Intro",
+            Self::Outro => "Endcards / Outro",
+            Self::Preview => "Preview / Recap",
+            Self::Filler => "Filler / Tangent",
+            Self::MusicOfftopic => "Music: Non-Music",
+            Self::Highlight => "Highlight (POI)",
         }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Sponsor => "sponsor",
+            Self::SelfPromo => "self-promo",
+            Self::Interaction => "reminder",
+            Self::Intro => "intro",
+            Self::Outro => "outro",
+            Self::Preview => "recap",
+            Self::Filler => "filler",
+            Self::MusicOfftopic => "non-music",
+            Self::Highlight => "highlight",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Sponsor => "Paid promotions, sponsorships, and direct referrals.",
+            Self::SelfPromo => "Unpaid merch plugs, Patreon mentions, or channel promos.",
+            Self::Interaction => "Reminders to like, subscribe, or follow on socials.",
+            Self::Intro => "Opening animations, title cards, or intermissions.",
+            Self::Outro => "Credits, end-screen cards, and sign-offs.",
+            Self::Preview => "Quick recaps or teasers of clips shown later.",
+            Self::Filler => "Tangential jokes or off-topic filler scenes.",
+            Self::MusicOfftopic => "Non-music intros, skits, or outros in music videos.",
+            Self::Highlight => "Jump marker for the main point of interest in a video.",
+        }
+    }
+
+    pub fn color_rgb(self) -> [u8; 3] {
+        match self {
+            Self::Sponsor => [0, 212, 0],
+            Self::SelfPromo => [255, 255, 0],
+            Self::Interaction => [204, 0, 255],
+            Self::Intro => [0, 255, 255],
+            Self::Outro => [77, 139, 255],
+            Self::Preview => [0, 143, 214],
+            Self::Filler => [168, 85, 247],
+            Self::MusicOfftopic => [255, 153, 0],
+            Self::Highlight => [255, 22, 132],
+        }
+    }
+
+    pub fn is_poi(self) -> bool {
+        matches!(self, Self::Highlight)
+    }
+
+    pub fn default_action(self) -> SponsorAction {
+        match self {
+            Self::Sponsor
+            | Self::SelfPromo
+            | Self::Interaction
+            | Self::Intro
+            | Self::Outro => SponsorAction::AutoSkip,
+            Self::Preview | Self::MusicOfftopic => SponsorAction::ManualSkip,
+            Self::Filler | Self::Highlight => SponsorAction::SeekbarOnly,
+        }
+    }
+
+    pub fn default_rules() -> std::collections::HashMap<Self, SponsorAction> {
+        Self::ALL
+            .iter()
+            .map(|&cat| (cat, cat.default_action()))
+            .collect()
     }
 }
 
@@ -1599,7 +1715,19 @@ impl ShortcutConfig {
 
 impl SponsorSegment {
     pub fn fits(&self, duration: f64) -> bool {
-        self.video_duration <= 0.0 || duration <= 0.0 || (self.video_duration - duration).abs() < 4.0
+        if duration <= 0.0 {
+            return true;
+        }
+        if self.start >= duration + 1.0 {
+            return false;
+        }
+        if self.video_duration <= 0.0 {
+            return true;
+        }
+        // Tolerate minor HLS/DASH container or re-encode duration deltas (up to 5%, min 10s, max 45s)
+        // while still rejecting segments submitted against a completely different cut.
+        let tol = (duration * 0.05).clamp(10.0, 45.0);
+        (self.video_duration - duration).abs() <= tol
     }
 }
 

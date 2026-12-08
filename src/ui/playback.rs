@@ -6,12 +6,13 @@ use egui::ViewportCommand;
 use crate::backend::Request;
 use crate::innertube;
 use crate::model::{
-    HwdecMode, PreferredQuality, SponsorCategory, UpNextFilterMode, VideoItem, WatchData,
+    HwdecMode, PreferredQuality, SponsorAction, SponsorSegment, UpNextFilterMode, VideoItem,
+    WatchData,
 };
 use crate::mpv::{MpvPlayer, PlaybackState};
 use crate::ui::state::{
-    HudIcon, MAIN_WIN_MIN_SIZE, Page, PlayerMenu, PlayerSlot, RightTab, SleepTimer,
-    WIN_PIP_DEFAULT_SIZE, WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
+    HudIcon, LastSponsorSkip, MAIN_WIN_MIN_SIZE, Page, PlayerMenu, PlayerSlot, RightTab,
+    SleepTimer, WIN_PIP_DEFAULT_SIZE, WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
 use crate::ui::{YtApp, format_duration};
 
@@ -1932,29 +1933,83 @@ impl YtApp {
             }
         }
 
+        // Expire Undo SponsorBlock pill after 6.5 seconds
+        if self
+            .last_sponsor_skip
+            .is_some_and(|s| s.at.elapsed() >= Duration::from_secs_f32(6.5))
+        {
+            self.last_sponsor_skip = None;
+        }
+
         if self.sponsorblock_enabled && !self.playback.paused {
-            let pos = self.playback.time_pos;
-            let dur = self.playback.duration;
-            if let Some(seg) = self.sponsor_segments.iter().find(|s| {
-                self.sponsorblock_categories.contains(&s.category)
-                    && s.fits(dur)
-                    && pos >= s.start
-                    && pos < s.end - 0.5
-            }) {
-                if (seg.end - self.last_skipped_end).abs() > 0.5 {
-                    self.last_skipped_end = seg.end;
-                    if let Some(mpv) = &self.mpv {
-                        mpv.seek_abs(seg.end);
+            let whitelisted = self.watch.as_ref().is_some_and(|w| {
+                self.is_channel_whitelisted_for_sb(w.channel_id.as_deref(), &w.channel)
+            });
+            if !whitelisted {
+                let pos = self.playback.time_pos;
+                let dur = self.playback.duration;
+                if let Some(seg) = self
+                    .sponsor_segments
+                    .iter()
+                    .copied()
+                    .find(|s| {
+                        !s.is_poi
+                            && self.sponsor_action(s.category) == SponsorAction::AutoSkip
+                            && s.fits(dur)
+                            && pos >= s.start
+                            && pos < s.end - 0.35
+                            && !is_segment_unskipped(&self.sponsor_unskipped, s)
+                    })
+                {
+                    if (seg.end - self.last_skipped_end).abs() > 0.35 {
+                        self.skip_sponsor_segment(seg, pos, dur, true);
                     }
-                    let label = match seg.category {
-                        SponsorCategory::Sponsor => "sponsor",
-                        SponsorCategory::SelfPromo => "self-promo",
-                        SponsorCategory::Interaction => "reminder",
-                        SponsorCategory::Intro => "intro",
-                        SponsorCategory::Outro => "outro",
-                        SponsorCategory::Other => "segment",
-                    };
-                    self.toast(format!("Skipped {label}"));
+                }
+            }
+        }
+
+        // Also auto-skip SponsorBlock segments in unpaused background tabs (e.g. music/podcasts)
+        if self.sponsorblock_enabled && self.sponsorblock_skip_bg {
+            let rules = &self.sponsorblock_rules;
+            let whitelist = &self.sponsorblock_whitelist;
+            for slot in &mut self.bg_player_tabs {
+                if slot.playback.paused || slot.sponsor_segments.is_empty() {
+                    continue;
+                }
+                let whitelisted = slot.watch.as_ref().is_some_and(|w| {
+                    let cid = w.channel_id.as_deref().unwrap_or("").trim();
+                    let cname = w.channel.trim();
+                    whitelist.iter().any(|e| {
+                        let e = e.trim();
+                        !e.is_empty()
+                            && ((!cid.is_empty() && e.eq_ignore_ascii_case(cid))
+                                || (!cname.is_empty() && e.eq_ignore_ascii_case(cname)))
+                    })
+                });
+                if whitelisted {
+                    continue;
+                }
+                let pos = slot.playback.time_pos;
+                let dur = slot.playback.duration;
+                if let Some(seg) = slot.sponsor_segments.iter().copied().find(|s| {
+                    let act = rules
+                        .get(&s.category)
+                        .copied()
+                        .unwrap_or_else(|| s.category.default_action());
+                    !s.is_poi
+                        && act == SponsorAction::AutoSkip
+                        && s.fits(dur)
+                        && pos >= s.start
+                        && pos < s.end - 0.35
+                        && !is_segment_unskipped(&slot.sponsor_unskipped, s)
+                }) {
+                    if (seg.end - slot.last_skipped_end).abs() > 0.35 {
+                        slot.last_skipped_end = seg.end;
+                        let target = clamp_sponsor_skip_target(seg, dur);
+                        if let Some(mpv) = &slot.mpv {
+                            mpv.seek_abs(target);
+                        }
+                    }
                 }
             }
         }
@@ -2029,6 +2084,63 @@ impl YtApp {
                 om.sync_playback(false, true, 0.0);
             }
         }
+    }
+
+    pub(super) fn skip_sponsor_segment(
+        &mut self,
+        seg: SponsorSegment,
+        from_pos: f64,
+        dur: f64,
+        from_auto: bool,
+    ) {
+        let target = clamp_sponsor_skip_target(seg, dur);
+        self.last_skipped_end = seg.end;
+        if let Some(mpv) = &self.mpv {
+            mpv.seek_abs(target);
+        }
+        self.last_sponsor_skip = Some(LastSponsorSkip {
+            seg_start: seg.start,
+            seg_end: seg.end,
+            from_pos,
+            category: seg.category,
+            at: Instant::now(),
+        });
+        if !self.sponsorblock_show_undo || self.page != Page::Watch || self.win_pip_mode {
+            let verb = if from_auto { "Skipped" } else { "Jumped past" };
+            self.toast(format!("{verb} {}", seg.category.short_label()));
+        }
+    }
+
+    pub(super) fn undo_last_sponsor_skip(&mut self) {
+        let Some(skip) = self.last_sponsor_skip.take() else {
+            return;
+        };
+        if !self
+            .sponsor_unskipped
+            .iter()
+            .any(|&(s, e)| (s - skip.seg_start).abs() < 0.5 && (e - skip.seg_end).abs() < 0.5)
+        {
+            self.sponsor_unskipped.push((skip.seg_start, skip.seg_end));
+        }
+        self.last_skipped_end = -1.0;
+        if let Some(mpv) = &self.mpv {
+            mpv.seek_abs(skip.from_pos.max(0.0));
+        }
+        self.toast(format!("Unskipped {}", skip.category.short_label()));
+    }
+}
+
+pub(super) fn is_segment_unskipped(unskipped: &[(f64, f64)], seg: &SponsorSegment) -> bool {
+    unskipped
+        .iter()
+        .any(|&(s, e)| (s - seg.start).abs() < 0.5 && (e - seg.end).abs() < 0.5)
+}
+
+pub(super) fn clamp_sponsor_skip_target(seg: SponsorSegment, dur: f64) -> f64 {
+    if dur > 1.0 {
+        seg.end.min((dur - 0.15).max(seg.start))
+    } else {
+        seg.end
     }
 }
 
