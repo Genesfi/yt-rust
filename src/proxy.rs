@@ -460,9 +460,9 @@ impl StreamSession {
                     .unwrap_or_else(|| primary.saturating_sub(KEEP_BEHIND));
                 primary.saturating_sub(KEEP_BEHIND).min(active_min)
             };
+            let mut blocks = self.blocks.lock().unwrap();
             let mut flight = self.in_flight.lock().unwrap();
             flight.remove(&idx);
-            let mut blocks = self.blocks.lock().unwrap();
             blocks.insert(idx, data);
             // Evict old blocks far behind the active reader cursor(s) to bound RAM
             blocks.retain(|&k, _| k >= min_keep);
@@ -728,10 +728,10 @@ impl StreamProxy {
         let Some(id) = self.session_id_from_url(url) else {
             return false;
         };
-        self.state
-            .lock()
-            .unwrap()
-            .sessions
+        let Ok(st) = self.state.try_lock() else {
+            return false;
+        };
+        st.sessions
             .get(&id)
             .is_some_and(|s| s.forbidden.load(Ordering::Acquire))
     }
@@ -740,7 +740,9 @@ impl StreamProxy {
         let Some(id) = self.session_id_from_url(url) else {
             return false;
         };
-        let st = self.state.lock().unwrap();
+        let Ok(st) = self.state.try_lock() else {
+            return false;
+        };
         match st.sessions.get(&id) {
             Some(s) => s.failed.load(Ordering::Acquire) || s.cancelled.load(Ordering::Acquire),
             None => true,
