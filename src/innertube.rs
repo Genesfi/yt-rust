@@ -223,7 +223,7 @@ async fn post_web(
         .header("Referer", format!("{ORIGIN}/"))
         .header("X-YouTube-Client-Name", "1")
         .header("X-YouTube-Client-Version", &cfg.client_version)
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(18))
         .json(&body);
 
     if let Some(s) = session {
@@ -751,13 +751,6 @@ pub async fn fetch_guide_fast(
     session: &Session,
 ) -> anyhow::Result<(Vec<SidebarChannel>, Vec<PlaylistSummary>)> {
     let guide_fut = post_web(http, "guide", json!({ "fetchLiveState": true }), cfg, Some(session));
-    let pl_fut = post_web(
-        http,
-        "browse",
-        json!({ "browseId": "FEplaylist_aggregations" }),
-        cfg,
-        Some(session),
-    );
     let lib_fut = post_web(
         http,
         "browse",
@@ -765,11 +758,62 @@ pub async fn fetch_guide_fast(
         cfg,
         Some(session),
     );
-    let (guide_res, pl_res, lib_res) = tokio::join!(guide_fut, pl_fut, lib_fut);
+    let (guide_res, lib_res) = tokio::join!(guide_fut, lib_fut);
     let guide_val = guide_res?;
     let (channels, mut playlists) = parse_guide_response(&guide_val);
+    let lib_val_ok = match lib_res {
+        Ok(v) => {
+            merge_playlists_from_browse(&v, &mut playlists);
+            Some(v)
+        }
+        Err(e) => {
+            log::warn!("FElibrary browse failed: {e}");
+            None
+        }
+    };
+
+    let mut candidates: Vec<(String, Option<String>)> = Vec::new();
+    let mut push_cand = |bid: String, params: Option<String>| {
+        if !candidates.iter().any(|(b, p)| *b == bid && *p == params) {
+            candidates.push((bid, params));
+        }
+    };
+    if let Some((bid, params)) = find_playlists_guide_endpoint(&guide_val) {
+        push_cand(bid, params);
+    }
+    for src in [Some(&guide_val), lib_val_ok.as_ref()].into_iter().flatten() {
+        for (bid, params) in find_fe_playlist_endpoints(src) {
+            push_cand(bid, params);
+        }
+    }
+    push_cand("FEplaylists".to_owned(), None);
+    push_cand("FEplaylist_aggregations".to_owned(), None);
+
+    let mut pl_val_opt = None;
+    for (bid, params) in &candidates {
+        let mut body = json!({ "browseId": bid });
+        if let Some(p) = params {
+            body["params"] = json!(p);
+        }
+        match post_web(http, "browse", body, cfg, Some(session)).await {
+            Ok(v) => {
+                log::info!("Playlists browse succeeded with browseId={bid}");
+                pl_val_opt = Some(v);
+                break;
+            }
+            Err(e) => {
+                log::warn!("Playlists browse failed (browseId={bid}): {e}");
+            }
+        }
+    }
+    if pl_val_opt.is_none() {
+        let mut guide_fes = Vec::new();
+        collect_fe_browse_ids(&guide_val, &mut guide_fes);
+        log::warn!("Guide FE browseIds: {:?}", guide_fes);
+    }
+
     let mut pl_pages = 0usize;
-    if let Ok(mut pl_val) = pl_res {
+    if let Some(mut pl_val) = pl_val_opt {
         pl_pages = 1;
         merge_playlists_from_browse(&pl_val, &mut playlists);
         let mut seen_conts = HashSet::new();
@@ -797,9 +841,6 @@ pub async fn fetch_guide_fast(
             merge_playlists_from_browse(&next_pl, &mut playlists);
             pl_val = next_pl;
         }
-    }
-    if let Ok(lib_val) = lib_res {
-        merge_playlists_from_browse(&lib_val, &mut playlists);
     }
     log::info!(
         "Guide loaded: {} channels, {} playlists (FEplaylist_aggregations pages={})",
@@ -9644,6 +9685,98 @@ fn find_continuation_item_token(v: &Value) -> Option<String> {
         }
         Value::Array(arr) => arr.iter().find_map(find_continuation_item_token),
         _ => None,
+    }
+}
+
+fn find_playlists_guide_endpoint(v: &Value) -> Option<(String, Option<String>)> {
+    match v {
+        Value::Object(map) => {
+            if let Some(entry) = map.get("guideEntryRenderer") {
+                let icon_is_pl = entry["icon"]["iconType"].as_str() == Some("PLAYLISTS");
+                let title_is_pl = text(&entry["formattedTitle"])
+                    .or_else(|| text(&entry["title"]))
+                    .is_some_and(|t| t.eq_ignore_ascii_case("playlists"));
+                if icon_is_pl || title_is_pl {
+                    if let Some(bid) = entry["navigationEndpoint"]["browseEndpoint"]["browseId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && !s.starts_with("VL"))
+                    {
+                        let params = entry["navigationEndpoint"]["browseEndpoint"]["params"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        return Some((bid.to_owned(), params));
+                    }
+                }
+            }
+            for val in map.values() {
+                if let Some(found) = find_playlists_guide_endpoint(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_playlists_guide_endpoint),
+        _ => None,
+    }
+}
+
+fn find_fe_playlist_endpoints(v: &Value) -> Vec<(String, Option<String>)> {
+    fn walk(v: &Value, out: &mut Vec<(String, Option<String>)>) {
+        match v {
+            Value::Object(map) => {
+                if let Some(ep) = map.get("browseEndpoint") {
+                    if let Some(bid) = ep["browseId"].as_str() {
+                        if bid.starts_with("FE") && bid.to_ascii_lowercase().contains("playlist") {
+                            let params = ep["params"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            if !out.iter().any(|(b, p)| b == bid && *p == params) {
+                                out.push((bid.to_owned(), params));
+                            }
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, out);
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    walk(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(v, &mut out);
+    out
+}
+
+fn collect_fe_browse_ids(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(bid) = map
+                .get("browseEndpoint")
+                .and_then(|e| e["browseId"].as_str())
+                .filter(|s| s.starts_with("FE"))
+            {
+                if !out.iter().any(|x| x == bid) {
+                    out.push(bid.to_owned());
+                }
+            }
+            for val in map.values() {
+                collect_fe_browse_ids(val, out);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_fe_browse_ids(item, out);
+            }
+        }
+        _ => {}
     }
 }
 
