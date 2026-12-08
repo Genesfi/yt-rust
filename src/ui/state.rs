@@ -1,0 +1,529 @@
+use std::collections::HashSet;
+use std::time::Instant;
+
+use crate::model::{
+    CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatViewOption, SponsorSegment,
+    TranscriptCue, VideoItem, WatchData,
+};
+use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    Home,
+    Shorts,
+    Subscriptions,
+    AllSubscriptions,
+    Trending,
+    Playlists,
+    Playlist,
+    Channel,
+    Search,
+    Watch,
+    History,
+    Saved,
+    Downloads,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RightTab {
+    UpNext,
+    Queue,
+    LiveChat,
+    Transcript,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum NotifFilter {
+    #[default]
+    All,
+    Live,
+    Videos,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum HistoryFilter {
+    #[default]
+    All,
+    Videos,
+    Shorts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubsFilter {
+    All,
+    Unwatched,
+    Live,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum NavEntry {
+    Home,
+    Shorts,
+    Subscriptions,
+    AllSubscriptions,
+    Trending,
+    Playlists,
+    Playlist { browse_id: String, title: String },
+    Channel { channel_id: String, name: String },
+    Search { query: String },
+    Watch { video_id: String },
+    History,
+    Saved,
+    Downloads,
+    Settings,
+}
+
+pub(super) const MAIN_WIN_MIN_SIZE: egui::Vec2 = egui::vec2(840.0, 540.0);
+pub(super) const WIN_PIP_DEFAULT_SIZE: egui::Vec2 = egui::vec2(448.0, 252.0);
+pub(super) const WIN_PIP_MIN_SIZE: egui::Vec2 = egui::vec2(224.0, 126.0);
+pub(super) const WIN_PIP_MAX_SIZE: egui::Vec2 = egui::vec2(960.0, 540.0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlayerMenu {
+    None,
+    Settings,
+    SettingsQuality,
+    SettingsSpeed,
+    SettingsAudioTrack,
+    SettingsEqualizer,
+    SettingsAspect,
+    SettingsTools,
+    Captions,
+    SleepTimer,
+}
+
+impl PlayerMenu {
+    pub fn is_settings_family(self) -> bool {
+        matches!(
+            self,
+            Self::Settings
+                | Self::SettingsQuality
+                | Self::SettingsSpeed
+                | Self::SettingsAudioTrack
+                | Self::SettingsEqualizer
+                | Self::SettingsAspect
+                | Self::SettingsTools
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SleepTimer {
+    Off,
+    EndOfVideo,
+    Until(Instant),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Account,
+    Playback,
+    Appearance,
+    Engine,
+    Connections,
+    Shortcuts,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 6] = [
+        Self::Account,
+        Self::Playback,
+        Self::Appearance,
+        Self::Engine,
+        Self::Connections,
+        Self::Shortcuts,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Account => "Account",
+            Self::Playback => "Playback",
+            Self::Appearance => "Appearance",
+            Self::Engine => "Downloads & Engine",
+            Self::Connections => "Connections",
+            Self::Shortcuts => "Keyboard shortcuts",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HudIcon {
+    Play,
+    Pause,
+    SeekBack,
+    SeekForward,
+    VolumeOn,
+    VolumeMuted,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveDownload {
+    pub video_id: String,
+    pub title: String,
+    pub audio_only: bool,
+    pub percent: f32,
+    pub speed: String,
+    pub total_size: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ShortsOutgoing {
+    pub thumbnail_url: String,
+    pub title: String,
+    pub channel: String,
+}
+
+pub(crate) struct PlayerSlot {
+    pub mpv: Option<MpvPlayer>,
+    pub watch: Option<WatchData>,
+    pub active_watch_id: Option<String>,
+    pub watch_loading: bool,
+    pub watch_loading_since: Option<Instant>,
+    pub playback: PlaybackState,
+    pub watch_started_at: Option<Instant>,
+    pub active_stream_urls: (String, Option<String>),
+    pub playing_hls_master: bool,
+    pub pending_hls_target_height: Option<u32>,
+    pub stream_recovery_attempts: u8,
+    pub stream_recovering: Option<String>,
+    pub stream_recovering_since: Option<Instant>,
+    pub buffering_since: Option<Instant>,
+    pub stall_since: Option<Instant>,
+    pub stall_last_pos: f64,
+    pub frame_stall_count: u64,
+    pub frame_stall_pos: f64,
+    pub frame_stall_since: Option<Instant>,
+    pub hwdec_fallback_tried: bool,
+    pub last_abr_switch_at: Option<Instant>,
+    pub stable_playback_since: Option<Instant>,
+    pub last_abr_progress_pos: f64,
+    pub abr_initial_format_idx: Option<usize>,
+    pub abr_target_height: Option<u32>,
+    pub abr_downgraded: bool,
+    pub abr_upgrade_attempts: u8,
+    pub abr_tried_formats: HashSet<usize>,
+    pub seeking_pos: Option<f64>,
+    pub muted: bool,
+    pub speed: f64,
+    pub selected_format_idx: Option<usize>,
+    pub selected_audio_idx: usize,
+    pub selected_caption_idx: Option<usize>,
+    pub selected_caption_tlang: Option<String>,
+    pub secondary_caption_idx: Option<usize>,
+    pub secondary_caption_tlang: Option<String>,
+    pub audio_only_mode: bool,
+    pub ab_loop_a: Option<f64>,
+    pub ab_loop_b: Option<f64>,
+    pub transcript: Vec<TranscriptCue>,
+    pub transcript_loading: bool,
+    pub transcript_error: Option<String>,
+    pub transcript_query: String,
+    pub transcript_auto_scroll: bool,
+    pub transcript_last_active_idx: Option<usize>,
+    pub transcript_caption_idx: usize,
+    pub used_ytdlp: bool,
+    pub stream_source: String,
+    pub sponsor_segments: Vec<SponsorSegment>,
+    pub last_skipped_end: f64,
+    pub pending_resume: Option<(String, f64, Option<f32>)>,
+    pub comments: Vec<CommentItem>,
+    pub comments_next_token: Option<String>,
+    pub comments_loading: bool,
+    pub comment_sort_options: Vec<(String, String)>,
+    pub selected_comment_sort: usize,
+    pub comment_create_params: Option<String>,
+    pub comment_draft: String,
+    pub comment_reply_target_id: Option<String>,
+    pub comment_reply_target_author: String,
+    pub comment_reply_draft: String,
+    pub show_chapters: bool,
+    pub show_description: bool,
+    pub watch_scrolled_into_pip: bool,
+    pub scroll_watch_to_top: bool,
+    pub player_menu: PlayerMenu,
+    pub live_chat: Vec<LiveChatMessage>,
+    pub live_chat_token: Option<String>,
+    pub live_chat_next_poll: Option<Instant>,
+    pub live_chat_send_params: Option<String>,
+    pub live_chat_draft: String,
+    pub live_chat_emotes: Vec<LiveChatEmote>,
+    pub live_chat_is_replay: bool,
+    pub live_chat_replay_initial_token: Option<String>,
+    pub live_chat_last_replay_pos: f64,
+    pub live_chat_emote_picker_open: bool,
+    pub live_chat_view_options: Vec<LiveChatViewOption>,
+    pub live_chat_view_menu_open: bool,
+    pub live_chat_emote_tab: u8,
+    pub live_chat_emote_search: String,
+    pub live_chat_viewer_is_member: Option<bool>,
+    pub live_chat_viewer_badge_url: Option<String>,
+    pub live_chat_restricted_msg: Option<String>,
+    pub right_tab: RightTab,
+    pub start_paused: bool,
+    pub related_base: Vec<VideoItem>,
+    pub related_base_continuation: Option<String>,
+    pub up_next_active_chip: usize,
+    pub up_next_loading: bool,
+}
+
+impl PlayerSlot {
+    pub fn new(speed: f64) -> Self {
+        Self {
+            mpv: None,
+            watch: None,
+            active_watch_id: None,
+            watch_loading: false,
+            watch_loading_since: None,
+            playback: PlaybackState::default(),
+            watch_started_at: None,
+            active_stream_urls: (String::new(), None),
+            playing_hls_master: false,
+            pending_hls_target_height: None,
+            stream_recovery_attempts: 0,
+            stream_recovering: None,
+            stream_recovering_since: None,
+            buffering_since: None,
+            stall_since: None,
+            stall_last_pos: 0.0,
+            frame_stall_count: 0,
+            frame_stall_pos: 0.0,
+            frame_stall_since: None,
+            hwdec_fallback_tried: false,
+            last_abr_switch_at: None,
+            stable_playback_since: None,
+            last_abr_progress_pos: 0.0,
+            abr_initial_format_idx: None,
+            abr_target_height: None,
+            abr_downgraded: false,
+            abr_upgrade_attempts: 0,
+            abr_tried_formats: HashSet::new(),
+            seeking_pos: None,
+            muted: false,
+            speed,
+            selected_format_idx: None,
+            selected_audio_idx: 0,
+            selected_caption_idx: None,
+            selected_caption_tlang: None,
+            secondary_caption_idx: None,
+            secondary_caption_tlang: None,
+            audio_only_mode: false,
+            ab_loop_a: None,
+            ab_loop_b: None,
+            transcript: Vec::new(),
+            transcript_loading: false,
+            transcript_error: None,
+            transcript_query: String::new(),
+            transcript_auto_scroll: true,
+            transcript_last_active_idx: None,
+            transcript_caption_idx: 0,
+            used_ytdlp: false,
+            stream_source: String::new(),
+            sponsor_segments: Vec::new(),
+            last_skipped_end: -1.0,
+            pending_resume: None,
+            comments: Vec::new(),
+            comments_next_token: None,
+            comments_loading: false,
+            comment_sort_options: Vec::new(),
+            selected_comment_sort: 0,
+            comment_create_params: None,
+            comment_draft: String::new(),
+            comment_reply_target_id: None,
+            comment_reply_target_author: String::new(),
+            comment_reply_draft: String::new(),
+            show_chapters: false,
+            show_description: false,
+            watch_scrolled_into_pip: false,
+            scroll_watch_to_top: false,
+            player_menu: PlayerMenu::None,
+            live_chat: Vec::new(),
+            live_chat_token: None,
+            live_chat_next_poll: None,
+            live_chat_send_params: None,
+            live_chat_draft: String::new(),
+            live_chat_emotes: Vec::new(),
+            live_chat_is_replay: false,
+            live_chat_replay_initial_token: None,
+            live_chat_last_replay_pos: 0.0,
+            live_chat_emote_picker_open: false,
+            live_chat_view_options: Vec::new(),
+            live_chat_view_menu_open: false,
+            live_chat_emote_tab: 0,
+            live_chat_emote_search: String::new(),
+            live_chat_viewer_is_member: None,
+            live_chat_viewer_badge_url: None,
+            live_chat_restricted_msg: None,
+            right_tab: RightTab::UpNext,
+            start_paused: false,
+            related_base: Vec::new(),
+            related_base_continuation: None,
+            up_next_active_chip: 0,
+            up_next_loading: false,
+        }
+    }
+
+    pub fn matches_video(&self, video_id: &str) -> bool {
+        self.active_watch_id.as_deref() == Some(video_id)
+            || self.watch.as_ref().is_some_and(|w| w.id == video_id)
+    }
+
+    pub fn clear_for_new_video(&mut self, video_id: &str) {
+        self.active_watch_id = Some(video_id.to_owned());
+        self.watch_scrolled_into_pip = false;
+        self.scroll_watch_to_top = true;
+        self.watch_loading = true;
+        self.watch_loading_since = Some(Instant::now());
+        self.used_ytdlp = false;
+        self.start_paused = false;
+        self.watch_started_at = None;
+        self.active_stream_urls = (String::new(), None);
+        self.playing_hls_master = false;
+        self.pending_hls_target_height = None;
+        self.stream_recovery_attempts = 0;
+        self.stream_recovering = None;
+        self.stream_recovering_since = None;
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.stall_last_pos = 0.0;
+        self.frame_stall_count = 0;
+        self.frame_stall_pos = 0.0;
+        self.frame_stall_since = None;
+        self.hwdec_fallback_tried = false;
+        self.last_abr_switch_at = None;
+        self.stable_playback_since = None;
+        self.last_abr_progress_pos = 0.0;
+        self.abr_initial_format_idx = None;
+        self.abr_target_height = None;
+        self.abr_downgraded = false;
+        self.abr_upgrade_attempts = 0;
+        self.abr_tried_formats.clear();
+        self.sponsor_segments.clear();
+        self.last_skipped_end = -1.0;
+        self.seeking_pos = None;
+        self.selected_audio_idx = 0;
+        self.selected_caption_idx = None;
+        self.selected_caption_tlang = None;
+        self.secondary_caption_idx = None;
+        self.secondary_caption_tlang = None;
+        self.ab_loop_a = None;
+        self.ab_loop_b = None;
+        self.transcript.clear();
+        self.transcript_loading = false;
+        self.transcript_error = None;
+        self.transcript_query.clear();
+        self.transcript_auto_scroll = true;
+        self.transcript_last_active_idx = None;
+        self.transcript_caption_idx = 0;
+        self.player_menu = PlayerMenu::None;
+        self.comments.clear();
+        self.comments_next_token = None;
+        self.comments_loading = false;
+        self.comment_sort_options.clear();
+        self.selected_comment_sort = 0;
+        self.comment_create_params = None;
+        self.comment_draft.clear();
+        self.comment_reply_target_id = None;
+        self.comment_reply_target_author.clear();
+        self.comment_reply_draft.clear();
+        self.show_chapters = false;
+        self.live_chat.clear();
+        self.live_chat_token = None;
+        self.live_chat_next_poll = None;
+        self.live_chat_send_params = None;
+        self.live_chat_draft.clear();
+        self.live_chat_emotes.clear();
+        self.live_chat_is_replay = false;
+        self.live_chat_replay_initial_token = None;
+        self.live_chat_last_replay_pos = 0.0;
+        self.live_chat_emote_picker_open = false;
+        self.live_chat_view_options.clear();
+        self.live_chat_view_menu_open = false;
+        self.live_chat_emote_tab = 0;
+        self.live_chat_emote_search.clear();
+        self.live_chat_viewer_is_member = None;
+        self.live_chat_viewer_badge_url = None;
+        self.live_chat_restricted_msg = None;
+        self.related_base.clear();
+        self.related_base_continuation = None;
+        self.up_next_active_chip = usize::MAX;
+        self.up_next_loading = false;
+    }
+
+    pub fn ensure_mpv(
+        &mut self,
+        data_dir: &std::path::Path,
+        gpa: &Option<GlProcAddrFn>,
+        ctx: &egui::Context,
+        volume: f64,
+        hwdec: HwdecMode,
+        sub_font_size: u32,
+        sub_bg_opacity: f32,
+    ) {
+        self.ensure_mpv_inner(
+            data_dir,
+            gpa,
+            ctx,
+            volume,
+            hwdec,
+            sub_font_size,
+            sub_bg_opacity,
+            false,
+        );
+    }
+
+    pub fn ensure_short_mpv(
+        &mut self,
+        data_dir: &std::path::Path,
+        gpa: &Option<GlProcAddrFn>,
+        ctx: &egui::Context,
+        volume: f64,
+        hwdec: HwdecMode,
+        sub_font_size: u32,
+        sub_bg_opacity: f32,
+    ) {
+        self.ensure_mpv_inner(
+            data_dir,
+            gpa,
+            ctx,
+            volume,
+            hwdec,
+            sub_font_size,
+            sub_bg_opacity,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_mpv_inner(
+        &mut self,
+        data_dir: &std::path::Path,
+        gpa: &Option<GlProcAddrFn>,
+        ctx: &egui::Context,
+        volume: f64,
+        hwdec: HwdecMode,
+        sub_font_size: u32,
+        sub_bg_opacity: f32,
+        is_short: bool,
+    ) {
+        if self.mpv.is_some() {
+            return;
+        }
+        if let Some(gpa) = gpa.clone() {
+            let created = if is_short {
+                MpvPlayer::new_short(data_dir, gpa, ctx.clone())
+            } else {
+                MpvPlayer::new(data_dir, gpa, ctx.clone())
+            };
+            if let Ok(player) = created {
+                player.set_volume(volume);
+                player.set_mute(self.muted);
+                player.set_hwdec(hwdec);
+                player.set_subtitle_style(sub_font_size, sub_bg_opacity);
+                self.mpv = Some(player);
+            }
+        }
+    }
+}

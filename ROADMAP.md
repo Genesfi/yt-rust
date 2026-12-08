@@ -89,23 +89,30 @@ Phases 1–11 are complete (`85/85` unit tests passing via `cargo test --locked`
 
 Each checklist item below is scoped so **1 PR = 1 self-contained change** (see [CONTRIBUTING.md](CONTRIBUTING.md)). Tags indicate the primary area and starter files to help contributors jump right in.
 
-### Phase 12 — Cross-Platform Support (Linux & macOS) *(Up Next — Contributor Track)*
-- [ ] **Linux Compilation & `ubuntu-latest` CI** `[Linux]` — Gate Windows-only modules behind `#[cfg(windows)]` / `#[cfg(target_os = "linux")]` and add an `ubuntu-latest` build + test job in `.github/workflows/ci.yml`.
+### Cross-Platform Track — Linux & macOS *(Parallel — Contributor-Led)*
+- [x] **Linux Compilation & `ubuntu-latest` CI** `[Linux]` — Gated Windows-only modules behind `#[cfg(windows)]` / `#[cfg(target_os = "linux")]` and added an `ubuntu-latest` build + test job in `.github/workflows/ci.yml` (PR #2).
 - [ ] **Linux System `libmpv` Discovery** `[Linux]` `[good first issue]` — Locate system `libmpv.so.2` / `libmpv.so` across standard Linux library paths in `src/mpv.rs`.
 - [ ] **Linux MPRIS & Secret Service Keyring** `[Linux]` — Enable Linux MPRIS media controls (`souvlaki` or `zbus`) in `src/os_media.rs` and verify Google session persistence via `keyring` (`sync-secret-service`).
 - [ ] **macOS Polish & Release Packaging** `[macOS]` — Add macOS Now Playing / media key support, verify Homebrew/bundled `libmpv` lookup, and package `.app` / `.dmg` release artifacts in `.github/workflows/ci.yml`.
 
+### Phase 12 — Core Stabilization, Modularization & Existing-Feature Polish *(Current Focus)*
+- [x] **UI Codebase Modularization** `[Refactor]` `[UI]` — Split monolithic UI files (`src/ui/pages.rs`, `src/ui/watch.rs`, `src/ui/mod.rs`) into focused submodules (`src/ui/pages/{mod,settings,playlists,channel,search,downloads}.rs`, `src/ui/watch/{mod,player,popovers,shorts,pip,panels}.rs`, `src/ui/{state,tabs,responses,shortcuts,playback}.rs`) for maintainability and easier contributor onboarding.
+- [ ] **SponsorBlock v2 — Reliability & Settings UX** `[Playback]` `[UI]` — Add API timeout retries & diagnostic logging, fix `SponsorSegment::fits()` duration-mismatch drops, support full categories (`sponsor`, `selfpromo`, `interaction`, `intro`, `outro`, `preview`, `filler`, `music_offtopic`, `poi_highlight`), auto-skip in background tabs, **Undo / Unskip** button in the skip toast, channel whitelist, and a redesigned Settings UI with seekbar-matched color badges and per-category modes (*Auto-skip*, *Manual skip pill*, *Seekbar only*, *Off*) (`src/sponsorblock.rs`, `src/ui/playback.rs`, `src/ui/pages/settings.rs`, `src/ui/watch/player.rs`).
+- [ ] **DeArrow & Return YouTube Dislike Refinement** `[UI]` `[Community]` — Separate toggles for DeArrow titles vs thumbnails, optional feed-card branding, quick "Show original title" toggle on Watch, and clearer failure/cache handling (`src/sponsorblock.rs`, `src/ui/pages/settings.rs`, `src/ui/watch/mod.rs`).
+- [ ] **Settings UI Consistency & Diagnostics Panel** `[UI]` — Replace remaining raw checkboxes/controls with consistent custom Settings widgets, add per-section reset actions, and add a **Health & Diagnostics** section (`libmpv`, `yt-dlp`, `QuickJS`, `WebView2 / PO Token`, `SponsorBlock API`, cache usage, and one-click log copy) (`src/ui/pages/settings.rs`, `src/diag.rs`).
+- [ ] **Backend & InnerTube Modularization** `[Refactor]` — Incrementally split `src/innertube.rs` and `src/backend.rs` into domain submodules once active cross-platform PRs settle.
+
 ### Phase 13 — Playback Resilience, Privacy & Channel Organization
-- [x] **Optional TV OAuth (Device-Code) Playback Link** `[Auth]` `[Playback]` — Add an optional companion "Link TV playback" device-code OAuth flow in Settings to attach a `Bearer` token to `TVHTML5` playback requests on strict bot-checked IPs while keeping Web cookies for Live Chat, Notifications, and Subscriptions (`src/auth.rs`, `src/innertube.rs`, `src/ui/pages.rs`).
-- [ ] **Subscription Folders / Channel Groups** `[UI]` — Organize subscribed channels into local custom folders (e.g. *Tech*, *Music*, *Gaming*, *Podcasts*) with dedicated filtered feeds.
-- [ ] **Content Filters, Blocklist & Incognito Mode** `[UI]` `[Privacy]` — Global **Hide Shorts** toggle, title keyword spoiler filters, local channel blocklist across Home/Search/Up Next, and a one-click topbar **Incognito** toggle that disables local history and YouTube watchtime pings.
-- [ ] **Backup & Import/Export Data** `[Data]` `[good first issue]` — Export and import Subscriptions (OPML / YouTube Takeout / FreeTube / NewPipe), Watch Later, History, and Settings as portable JSON.
+- [x] **Optional TV OAuth (Device-Code) Playback Link** `[Auth]` `[Playback]` — Added an optional companion "Link TV playback" device-code OAuth flow in Settings to attach a `Bearer` token to `TVHTML5` playback requests on strict bot-checked IPs while keeping Web cookies for Live Chat, Notifications, and Subscriptions (`src/auth.rs`, `src/innertube.rs`, `src/ui/pages/settings.rs`).
+- [ ] **Subscription Folders / Channel Groups** `[UI]` — Organize subscribed channels into local custom folders (e.g. *Tech*, *Music*, *Gaming*, *Podcasts*) with dedicated filtered feeds (`src/ui/pages/mod.rs`, `src/ui/sidebar.rs`).
+- [ ] **Content Filters, Blocklist & Incognito Mode** `[UI]` `[Privacy]` — Global **Hide Shorts** toggle, title keyword spoiler filters, local channel blocklist across Home/Search/Up Next, and a one-click topbar **Incognito** toggle that disables local history and YouTube watchtime pings (`src/ui/topbar.rs`, `src/ui/pages/settings.rs`).
+- [ ] **Backup & Import/Export Data** `[Data]` `[good first issue]` — Export and import Subscriptions (OPML / YouTube Takeout / FreeTube / NewPipe), Watch Later, History, and Settings as portable JSON (`src/ui/pages/settings.rs`, `src/model.rs`).
 
 ### Phase 14 — Power-User Tools, Localization & Distribution *(Long-Term)*
-- [ ] **Multi-Language UI (`i18n`) & Theme Presets** `[UI]` `[good first issue]` — JSON-based UI localization (starting with English & Bahasa Indonesia) plus OLED Pure Black, Light Mode, and custom accent color presets.
-- [ ] **Download Queue & Batch Playlist Downloads** `[Downloads]` — Multi-item `yt-dlp` download queue with pause/cancel/retry controls, full-playlist batch downloads, and `--embed-subs` / `--embed-thumbnail` toggles (`src/ytdlp.rs`, `src/ui/pages.rs`).
-- [ ] **Custom Multi-Band EQ Sliders, Volume Boost (200%) & Video Bookmarks** `[Playback]` `[UI]` — Interactive multi-band EQ sliders alongside presets, safe gain boost for quiet videos, and timestamped local video bookmarks/notes.
-- [ ] **In-App Update Checker & Native Installers** `[Release]` — GitHub Releases version checker inside Settings with one-click portable update, plus optional native installers (Inno Setup / AppImage / DMG) in CI.
+- [ ] **Multi-Language UI (`i18n`) & Theme Presets** `[UI]` `[good first issue]` — JSON-based UI localization (starting with English & Bahasa Indonesia) plus OLED Pure Black, Light Mode, and custom accent color presets (`src/theme.rs`, `src/ui/pages/settings.rs`).
+- [ ] **Download Queue & Batch Playlist Downloads** `[Downloads]` — Multi-item `yt-dlp` download queue with pause/cancel/retry controls, full-playlist batch downloads, and `--embed-subs` / `--embed-thumbnail` toggles (`src/ytdlp.rs`, `src/ui/pages/downloads.rs`).
+- [ ] **Custom Multi-Band EQ Sliders, Volume Boost (200%) & Video Bookmarks** `[Playback]` `[UI]` — Interactive multi-band EQ sliders alongside presets, safe gain boost for quiet videos, and timestamped local video bookmarks/notes (`src/mpv.rs`, `src/ui/watch/popovers.rs`).
+- [ ] **In-App Update Checker & Native Installers** `[Release]` — GitHub Releases version checker inside Settings with one-click portable update, plus optional native installers (Inno Setup / AppImage / DMG) in CI (`src/ui/pages/settings.rs`, `.github/workflows/ci.yml`).
 
 ---
 

@@ -1,0 +1,1014 @@
+use egui::{
+    Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, ScrollArea,
+    Sense, Stroke, Vec2, pos2,
+};
+
+use crate::backend::Request;
+use crate::model::{ChannelInfo, VideoItem};
+use crate::theme::{self, icon};
+use crate::ui::cards::{draw_avatar, draw_thumbnail, icon_circle_button};
+use crate::ui::YtApp;
+use super::settings::settings_pill_btn;
+
+impl YtApp {
+    pub(in crate::ui) fn draw_channel_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        #[derive(Clone, Copy)]
+        struct ChannelStickyState {
+            header_h: f32,
+            tab_bar_h: f32,
+            scroll_y: f32,
+            pending_scroll_y: Option<f32>,
+        }
+        impl Default for ChannelStickyState {
+            fn default() -> Self {
+                Self {
+                    header_h: 180.0,
+                    tab_bar_h: 46.0,
+                    scroll_y: 0.0,
+                    pending_scroll_y: None,
+                }
+            }
+        }
+
+        let info = self.channel_info.clone().unwrap_or_else(|| ChannelInfo {
+            id: self.channel_id.clone().unwrap_or_default(),
+            name: self.channel_name.clone(),
+            ..Default::default()
+        });
+        let cid_key = self.channel_id.as_deref().unwrap_or("").to_owned();
+        let sticky_id = egui::Id::unique(("channel_sticky_state", cid_key.as_str()));
+        let mut sticky = ctx
+            .data_mut(|d| d.get_temp::<ChannelStickyState>(sticky_id))
+            .unwrap_or_default();
+        const CHANNEL_TAB_BAR_H: f32 = 44.0;
+        sticky.tab_bar_h = CHANNEL_TAB_BAR_H;
+
+        let page_rect = ui.available_rect_before_wrap();
+        let items = self.channel_items.clone();
+        let loading = self.channel_loading;
+        let cont = self.channel_continuation.clone();
+        let tab_params = self.channel_tab_params.clone();
+        let search_active = self.channel_search_active.clone();
+        let heading = if search_active.is_empty() {
+            String::new()
+        } else {
+            format!("Results in channel for \"{search_active}\"")
+        };
+
+        let mut grid_action: Option<crate::ui::cards::GridAction> = None;
+        let mut clicked_channel_chip: Option<usize> = None;
+        let mut open_post_video: Option<VideoItem> = None;
+        let mut vote_poll: Option<(String, usize, Option<String>)> = None;
+        let mut like_post: Option<(String, String, bool)> = None;
+        let mut toggle_post_comments: Option<crate::model::CommunityPost> = None;
+        let mut measured_header_h = sticky.header_h;
+        let active_is_posts = search_active.is_empty()
+            && (!self.channel_posts.is_empty()
+                || info.tabs.iter().any(|t| {
+                    (t.title.eq_ignore_ascii_case("Posts")
+                        || t.title.eq_ignore_ascii_case("Community"))
+                        && match (&self.channel_tab_params, &t.params) {
+                            (Some(cur), Some(p)) => cur == p,
+                            (None, _) => t.selected,
+                            _ => false,
+                        }
+                }));
+        let active_is_shorts = search_active.is_empty()
+            && !active_is_posts
+            && (info.tabs.iter().any(|t| {
+                t.title.eq_ignore_ascii_case("Shorts")
+                    && match (&self.channel_tab_params, &t.params) {
+                        (Some(cur), Some(p)) => cur == p,
+                        (None, _) => t.selected,
+                        _ => false,
+                    }
+            }) || self.channel_tab_params.as_deref() == Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D")
+                || (!items.is_empty() && items.iter().all(|it| it.is_short())));
+
+        let auto_channel = crate::ui::cards::begin_middle_autoscroll(ctx, ("channel_page_scroll", cid_key.as_str()));
+        let mut sa = auto_channel.apply_to(
+            ScrollArea::vertical()
+                .id_salt(("channel_page_scroll", cid_key.as_str()))
+                .auto_shrink([false, false]),
+        );
+        if let Some(target_y) = sticky.pending_scroll_y.take() {
+            sa = sa.vertical_scroll_offset(target_y);
+        }
+        let scroll_out = sa.show(ui, |ui| {
+            let page_clip = ui.clip_rect().intersect(page_rect);
+            ui.set_clip_rect(page_clip);
+            ui.set_min_width(ui.available_width());
+            let content_top = ui.cursor().top();
+            let hdr_resp = ui.vertical(|ui| {
+                if let Some(banner) = &info.banner_url {
+                    let bw = (ui.available_width() - 8.0).max(200.0);
+                    let bh = (bw * 0.145).clamp(72.0, 140.0);
+                    let (brect, _) = ui.allocate_exact_size(Vec2::new(bw, bh), Sense::hover());
+                    theme::paint_image_rounded(ui, banner, brect, 12);
+                    ui.add_space(12.0);
+                }
+
+                ui.horizontal(|ui| {
+                    draw_avatar(ui, info.avatar_url.as_deref(), &info.name, 72.0);
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(&info.name)
+                                .font(theme::bold(22.0))
+                                .color(Color32::WHITE),
+                        );
+                        let sub_line = match (info.handle.is_empty(), info.subscribers_text.is_empty()) {
+                            (false, false) => format!("{} · {}", info.handle, info.subscribers_text),
+                            (false, true) => info.handle.clone(),
+                            (true, false) => info.subscribers_text.clone(),
+                            (true, true) => String::new(),
+                        };
+                        if !sub_line.is_empty() {
+                            ui.label(
+                                RichText::new(sub_line)
+                                    .font(theme::regular(13.0))
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        if let Some(cid) = self.channel_id.clone() {
+                            ui.horizontal(|ui| {
+                                crate::ui::cards::draw_subscribe_bell_button(
+                                    ui,
+                                    cid,
+                                    info.is_subscribed,
+                                    &info.notifications,
+                                    &self.backend.tx,
+                                );
+                                if self
+                                    .channel_items
+                                    .iter()
+                                    .any(|it| it.playlist_browse_id.is_none())
+                                {
+                                    let items_snap = self.channel_items.clone();
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(format!("{}  Play All", icon::PLAY))
+                                                    .font(theme::medium(12.5))
+                                                    .color(theme::TEXT),
+                                            )
+                                            .fill(theme::CHIP)
+                                            .corner_radius(18),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.play_all(&items_snap, false, None);
+                                    }
+                                    let (sh_rect, sh_resp) = ui.allocate_exact_size(
+                                        Vec2::new(88.0, 30.0),
+                                        Sense::click(),
+                                    );
+                                    if sh_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    ui.painter().rect_filled(
+                                        sh_rect,
+                                        15.0,
+                                        if sh_resp.hovered() {
+                                            theme::CHIP_HOVER
+                                        } else {
+                                            theme::CHIP
+                                        },
+                                    );
+                                    theme::draw_shuffle_icon(
+                                        ui.painter(),
+                                        pos2(sh_rect.left() + 17.0, sh_rect.center().y),
+                                        14.0,
+                                        theme::TEXT,
+                                    );
+                                    ui.painter().text(
+                                        pos2(sh_rect.left() + 30.0, sh_rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        "Shuffle",
+                                        theme::medium(12.5),
+                                        theme::TEXT,
+                                    );
+                                    if sh_resp.clicked() {
+                                        self.play_all(&items_snap, true, None);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+            });
+            measured_header_h = (hdr_resp.response.rect.bottom() - content_top).max(0.0);
+
+            // Reserve exact fixed flow height for the sticky tab + channel search bar rendered on top.
+            let tab_slot_top = ui.cursor().top();
+            ui.allocate_space(Vec2::new(ui.available_width(), CHANNEL_TAB_BAR_H));
+            ui.add_space(8.0);
+
+            // Hard-clip scrolled chips and video grid below the sticky tab bar using THIS frame's
+            // exact cursor Y (eliminates 1-frame scroll lag / tearing glitches on channel grids).
+            let live_tab_bottom_y = (page_rect.top() + CHANNEL_TAB_BAR_H)
+                .max(tab_slot_top + CHANNEL_TAB_BAR_H)
+                .min(page_rect.bottom());
+            let below_tab_rect = Rect::from_min_max(
+                pos2(page_rect.left(), live_tab_bottom_y),
+                page_rect.max,
+            );
+            ui.set_clip_rect(page_clip.intersect(below_tab_rect));
+
+            if search_active.is_empty() && !self.channel_chips.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (idx, chip) in self.channel_chips.iter().enumerate() {
+                        let (fill, text_col) = if chip.selected {
+                            (
+                                Color32::from_rgb(241, 241, 241),
+                                Color32::from_rgb(15, 15, 15),
+                            )
+                        } else {
+                            (theme::CHIP, theme::TEXT)
+                        };
+                        let resp = ui.add(
+                            egui::Button::new(
+                                RichText::new(&chip.title)
+                                    .font(theme::medium(13.0))
+                                    .color(text_col),
+                            )
+                            .fill(fill)
+                            .corner_radius(CornerRadius::same(8)),
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() && !chip.selected {
+                            clicked_channel_chip = Some(idx);
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+            }
+
+            if active_is_posts {
+                let posts = self.channel_posts.clone();
+                let load_more_posts = self.draw_channel_posts_feed(
+                    ui,
+                    &posts,
+                    loading,
+                    cont.is_some(),
+                    &mut open_post_video,
+                    &mut vote_poll,
+                    &mut like_post,
+                    &mut toggle_post_comments,
+                );
+                if load_more_posts {
+                    grid_action = Some(crate::ui::cards::GridAction::LoadMore);
+                }
+            } else if active_is_shorts {
+                grid_action = crate::ui::cards::draw_shorts_portrait_grid_body(
+                    ui,
+                    &heading,
+                    &items,
+                    loading,
+                    cont.is_some(),
+                );
+            } else {
+                grid_action = crate::ui::cards::draw_video_grid_body_with_shorts(
+                    ui,
+                    &heading,
+                    &items,
+                    loading,
+                    cont.is_some(),
+                    search_active.is_empty(),
+                    &cid_key,
+                );
+            }
+            ui.add_space(28.0);
+        });
+        auto_channel.finish(ctx, &scroll_out);
+
+        let cur_scroll_y = scroll_out.state.clamped_offset().y;
+        let tabs = if !info.tabs.is_empty() {
+            info.tabs
+        } else {
+            vec![
+                crate::model::ChannelTab {
+                    title: "Home".to_owned(),
+                    params: Some("EghmZWF0dXJlZPIGBAoCMgA%3D".to_owned()),
+                    selected: false,
+                },
+                crate::model::ChannelTab {
+                    title: "Videos".to_owned(),
+                    params: Some("EgZ2aWRlb3PyBgQKAjoA".to_owned()),
+                    selected: self.channel_tab_params.is_none(),
+                },
+                crate::model::ChannelTab {
+                    title: "Shorts".to_owned(),
+                    params: Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D".to_owned()),
+                    selected: false,
+                },
+                crate::model::ChannelTab {
+                    title: "Live".to_owned(),
+                    params: Some("EgdzdHJlYW1z8gYECgJ6AA%3D%3D".to_owned()),
+                    selected: false,
+                },
+                crate::model::ChannelTab {
+                    title: "Playlists".to_owned(),
+                    params: Some("EglwbGF5bGlzdHPyBgQKAkIA".to_owned()),
+                    selected: false,
+                },
+            ]
+        };
+        let active_tab_title = tabs
+            .iter()
+            .find(|t| match (&self.channel_tab_params, &t.params) {
+                (Some(cur), Some(p)) => cur == p,
+                (None, _) => t.selected,
+                _ => false,
+            })
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
+
+        // Sticky tabs + channel search bar: slides up with the header until pinned at page top.
+        let tab_top_y = page_rect.top() + (measured_header_h - cur_scroll_y).max(0.0);
+        let tab_content_right = (scroll_out.inner_rect.right() - 12.0).min(page_rect.right());
+        let tab_inner_rect = Rect::from_min_max(
+            pos2(page_rect.left(), tab_top_y),
+            pos2(tab_content_right.max(page_rect.left() + 200.0), tab_top_y + sticky.tab_bar_h + 24.0),
+        );
+        let full_left = page_rect.left() - 12.0;
+        let full_right = page_rect.right() + 6.0;
+
+        let sticky_bg = if cur_scroll_y <= 0.5 && theme::is_translucent() {
+            Color32::TRANSPARENT
+        } else if theme::is_translucent() {
+            Color32::from_rgba_unmultiplied(16, 16, 20, 232)
+        } else {
+            theme::BG
+        };
+        let bg_shape_idx = ui.painter().add(egui::Shape::Noop);
+        let pre_blocker_rect = Rect::from_min_max(
+            pos2(full_left, tab_top_y),
+            pos2(
+                full_right,
+                (tab_top_y + sticky.tab_bar_h).min(page_rect.bottom()),
+            ),
+        );
+        // Block pointer clicks/hovers from hitting scrolled video cards underneath the sticky bar.
+        ui.interact(
+            pre_blocker_rect,
+            ui.scope_id().with(("channel_sticky_blocker", cid_key.as_str())),
+            Sense::click(),
+        );
+
+        let mut clear_search_requested = false;
+        let mut sticky_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(tab_inner_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        {
+            let ui = &mut sticky_ui;
+            ui.set_clip_rect(ui.clip_rect().intersect(page_rect));
+            let bar_resp = ui.vertical(|ui| {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        for tab in &tabs {
+                            let is_active = self.channel_search_active.is_empty()
+                                && match (&self.channel_tab_params, &tab.params) {
+                                    (Some(cur), Some(p)) => cur == p,
+                                    (None, _) => tab.selected,
+                                    _ => false,
+                                };
+                            let resp = ui.add(
+                                egui::Button::new(
+                                    RichText::new(&tab.title)
+                                        .font(if is_active {
+                                            theme::semibold(14.0)
+                                        } else {
+                                            theme::medium(14.0)
+                                        })
+                                        .color(if is_active {
+                                            Color32::WHITE
+                                        } else {
+                                            theme::TEXT_DIM
+                                        }),
+                                )
+                                .fill(Color32::TRANSPARENT),
+                            );
+                            if is_active {
+                                let r = resp.rect;
+                                ui.painter().line_segment(
+                                    [
+                                        pos2(r.left() + 4.0, r.bottom()),
+                                        pos2(r.right() - 4.0, r.bottom()),
+                                    ],
+                                    Stroke::new(2.0, Color32::WHITE),
+                                );
+                            }
+                            if resp.clicked() && !is_active {
+                                if let Some(cid) = self.channel_id.clone() {
+                                    self.channel_search_active.clear();
+                                    self.channel_tab_params = tab.params.clone();
+                                    self.channel_chips.clear();
+                                    self.channel_items.clear();
+                                    self.channel_posts.clear();
+                                    self.expanded_post_id = None;
+                                    self.post_comments.clear();
+                                    self.post_comments_next_token = None;
+                                    self.channel_continuation = None;
+                                    self.channel_loading = true;
+                                    if cur_scroll_y > measured_header_h {
+                                        sticky.pending_scroll_y = Some(measured_header_h);
+                                    }
+                                    let _ = self.backend.tx.send(Request::LoadChannel {
+                                        channel_id: cid,
+                                        params: tab.params.clone(),
+                                        continuation: None,
+                                        append: false,
+                                    });
+                                }
+                            }
+                            ui.add_space(6.0);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !self.channel_search_active.is_empty()
+                                && icon_circle_button(ui, icon::X, 13.0, "Clear channel search")
+                            {
+                                clear_search_requested = true;
+                            }
+                            let search_clicked =
+                                icon_circle_button(ui, icon::SEARCH, 14.0, "Search channel");
+                            let te = ui.add_sized(
+                                Vec2::new(190.0_f32.min(ui.available_width().max(90.0)), 28.0),
+                                egui::TextEdit::singleline(&mut self.channel_search_input)
+                                    .hint_text("Search channel..."),
+                            );
+                            if search_clicked
+                                || (te.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            {
+                                let q = self.channel_search_input.trim().to_owned();
+                                if q.is_empty() {
+                                    if !self.channel_search_active.is_empty() {
+                                        clear_search_requested = true;
+                                    }
+                                } else if let Some(cid) = self.channel_id.clone() {
+                                    self.channel_search_active = q.clone();
+                                    self.channel_items.clear();
+                                    self.channel_continuation = None;
+                                    self.channel_loading = true;
+                                    if cur_scroll_y > measured_header_h {
+                                        sticky.pending_scroll_y = Some(measured_header_h);
+                                    }
+                                    let _ = self.backend.tx.send(Request::SearchChannel {
+                                        channel_id: cid,
+                                        query: q,
+                                        continuation: None,
+                                    });
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+            });
+            let _ = bar_resp;
+        }
+        let measured_tab_bar_h = CHANNEL_TAB_BAR_H;
+        if clear_search_requested {
+            self.channel_search_input.clear();
+            self.channel_search_active.clear();
+            if let Some(cid) = self.channel_id.clone() {
+                self.channel_chips.clear();
+                self.channel_items.clear();
+                self.channel_posts.clear();
+                self.channel_continuation = None;
+                self.channel_loading = true;
+                if cur_scroll_y > measured_header_h {
+                    sticky.pending_scroll_y = Some(measured_header_h);
+                }
+                let _ = self.backend.tx.send(Request::LoadChannel {
+                    channel_id: cid,
+                    params: self.channel_tab_params.clone(),
+                    continuation: None,
+                    append: false,
+                });
+            }
+        }
+        let bar_bottom_y = (tab_top_y + measured_tab_bar_h).min(page_rect.bottom());
+        if sticky_bg != Color32::TRANSPARENT {
+            let bg_top = if tab_top_y <= page_rect.top() + 0.5 {
+                (tab_top_y - 4.0).max(page_rect.top() - 4.0)
+            } else {
+                tab_top_y
+            };
+            let exact_bg_rect = Rect::from_min_max(
+                pos2(full_left, bg_top),
+                pos2(full_right, bar_bottom_y),
+            );
+            ui.painter().set(
+                bg_shape_idx,
+                egui::Shape::rect_filled(exact_bg_rect, 0.0, sticky_bg),
+            );
+        }
+        let sep_left = if cur_scroll_y > 0.5 { full_left } else { page_rect.left() };
+        let sep_right = if cur_scroll_y > 0.5 { full_right } else { page_rect.right() };
+        ui.painter().line_segment(
+            [pos2(sep_left, bar_bottom_y), pos2(sep_right, bar_bottom_y)],
+            Stroke::new(1.0, theme::BORDER),
+        );
+
+        sticky.header_h = measured_header_h;
+        sticky.tab_bar_h = measured_tab_bar_h;
+        sticky.scroll_y = cur_scroll_y;
+        ctx.data_mut(|d| d.insert_temp(sticky_id, sticky));
+
+        if let Some(chip_idx) = clicked_channel_chip {
+            if let (Some(cid), Some(chip)) = (
+                self.channel_id.clone(),
+                self.channel_chips.get(chip_idx).cloned(),
+            ) {
+                for (i, c) in self.channel_chips.iter_mut().enumerate() {
+                    c.selected = i == chip_idx;
+                }
+                self.channel_items.clear();
+                self.channel_continuation = None;
+                self.channel_loading = true;
+                let _ = self.backend.tx.send(Request::LoadChannel {
+                    channel_id: cid,
+                    params: chip.params,
+                    continuation: chip.continuation,
+                    append: false,
+                });
+            }
+        }
+
+        if cont.is_some() && !loading && grid_action.is_none() {
+            let remaining = scroll_out.content_size.y
+                - (scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height());
+            if remaining < 450.0 {
+                grid_action = Some(crate::ui::cards::GridAction::LoadMore);
+            }
+        }
+
+        let is_shorts_tab =
+            search_active.is_empty() && active_tab_title.eq_ignore_ascii_case("Shorts");
+        if let Some(vid) = open_post_video {
+            self.open_video(vid);
+            return;
+        }
+        if let Some((post_id, choice_idx, action_params)) = vote_poll {
+            if let Some(p) = self.channel_posts.iter_mut().find(|p| p.id == post_id) {
+                for (i, ch) in p.poll_choices.iter_mut().enumerate() {
+                    ch.selected = i == choice_idx;
+                }
+            }
+            let _ = self.backend.tx.send(Request::VoteCommunityPoll {
+                post_id,
+                choice_idx,
+                action_params,
+            });
+        }
+        if let Some((post_id, act, liked)) = like_post {
+            if let Some(p) = self.channel_posts.iter_mut().find(|p| p.id == post_id) {
+                p.is_liked = liked;
+            }
+            let _ = self.backend.tx.send(Request::LikeCommunityPost {
+                post_id,
+                action_params: act,
+                liked,
+            });
+        }
+        if let Some(post) = toggle_post_comments {
+            if self.expanded_post_id.as_deref() == Some(post.id.as_str()) {
+                self.expanded_post_id = None;
+                self.post_comments.clear();
+                self.post_comments_next_token = None;
+                self.post_comments_loading = false;
+                self.post_comment_create_params = None;
+                self.post_reply_target_id = None;
+            } else {
+                self.expanded_post_id = Some(post.id.clone());
+                self.post_comments.clear();
+                self.post_comments_next_token = None;
+                self.post_comments_loading = true;
+                self.post_comment_create_params = None;
+                self.post_comment_draft.clear();
+                self.post_reply_target_id = None;
+                let _ = self.backend.tx.send(Request::LoadPostComments {
+                    post_id: post.id,
+                    browse_id: post.comments_browse_id,
+                    params: post.comments_browse_params,
+                    continuation: post.comments_token,
+                    append: false,
+                });
+            }
+        }
+        if let Some(act) = grid_action {
+            if is_shorts_tab {
+                if let crate::ui::cards::GridAction::Open(ref it) = act {
+                    if it.playlist_browse_id.is_none() {
+                        self.open_short(it.clone(), items);
+                        return;
+                    }
+                }
+            }
+            self.handle_grid_action(ctx, act, |app| {
+                if let Some(cid) = app.channel_id.clone() {
+                    app.channel_loading = true;
+                    if search_active.is_empty() {
+                        let _ = app.backend.tx.send(Request::LoadChannel {
+                            channel_id: cid,
+                            params: tab_params,
+                            continuation: cont,
+                            append: true,
+                        });
+                    } else {
+                        let _ = app.backend.tx.send(Request::SearchChannel {
+                            channel_id: cid,
+                            query: search_active,
+                            continuation: cont,
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_channel_posts_feed(
+        &mut self,
+        ui: &mut egui::Ui,
+        posts: &[crate::model::CommunityPost],
+        loading: bool,
+        has_more: bool,
+        open_video: &mut Option<VideoItem>,
+        vote_poll: &mut Option<(String, usize, Option<String>)>,
+        like_post: &mut Option<(String, String, bool)>,
+        toggle_comments: &mut Option<crate::model::CommunityPost>,
+    ) -> bool {
+        let mut load_more = false;
+        if posts.is_empty() && !loading {
+            ui.label(
+                RichText::new("No community posts found on this channel.")
+                    .font(theme::regular(13.5))
+                    .color(theme::TEXT_DIM),
+            );
+            return false;
+        }
+
+        let avail_w = ui.available_width().max(260.0);
+        let col_w = avail_w.min(720.0);
+        let side_pad = ((avail_w - col_w) * 0.5).max(0.0);
+
+        ui.horizontal_top(|ui| {
+            ui.add_space(side_pad);
+            ui.vertical(|ui| {
+                ui.set_width(col_w);
+                for post in posts {
+                    let is_expanded = self.expanded_post_id.as_deref() == Some(post.id.as_str());
+                    Frame::new()
+                        .fill(theme::SURFACE)
+                        .stroke(Stroke::new(1.0, theme::card_stroke()))
+                        .corner_radius(12)
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            let inner_w = (col_w - 28.0).max(220.0);
+                            ui.set_width(inner_w);
+                            ui.horizontal(|ui| {
+                                draw_avatar(
+                                    ui,
+                                    post.author_avatar_url.as_deref(),
+                                    &post.author,
+                                    32.0,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(&post.author)
+                                        .font(theme::semibold(13.5))
+                                        .color(Color32::WHITE),
+                                );
+                                if !post.published_text.is_empty() {
+                                    ui.label(
+                                        RichText::new(&post.published_text)
+                                            .font(theme::regular(12.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                }
+                                if post.is_members_only {
+                                    crate::ui::cards::draw_members_badge(ui);
+                                }
+                            });
+
+                            if !post.content.is_empty() {
+                                ui.add_space(8.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&post.content)
+                                            .font(theme::regular(13.5))
+                                            .color(theme::TEXT),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+
+                            if !post.images.is_empty() {
+                                ui.add_space(10.0);
+                                if post.images.len() == 1 {
+                                    let img_w = inner_w.min(560.0);
+                                    let img_h = (img_w * 0.62).clamp(160.0, 340.0);
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(img_w, img_h),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().rect_filled(rect, 10.0, Color32::BLACK);
+                                    theme::paint_image_cover_rounded(
+                                        ui,
+                                        &post.images[0],
+                                        rect,
+                                        10,
+                                    );
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+                                        for url in post.images.iter().take(4) {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                Vec2::new(160.0, 160.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(rect, 10.0, Color32::BLACK);
+                                            theme::paint_image_cover_rounded(ui, url, rect, 10);
+                                        }
+                                    });
+                                }
+                            }
+
+                            if let Some(vid) = &post.attached_video {
+                                ui.add_space(10.0);
+                                let (vrect, vresp) = ui.allocate_exact_size(
+                                    Vec2::new(inner_w, 100.0),
+                                    Sense::click(),
+                                );
+                                if vresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                ui.painter().rect_filled(
+                                    vrect,
+                                    10.0,
+                                    if vresp.hovered() {
+                                        theme::CHIP_HOVER
+                                    } else {
+                                        theme::CHIP
+                                    },
+                                );
+                                let mut vchild = ui.new_child(
+                                    egui::UiBuilder::new().max_rect(vrect.shrink(6.0)),
+                                );
+                                vchild.horizontal(|ui| {
+                                    draw_thumbnail(
+                                        ui,
+                                        &vid.thumbnail_url,
+                                        &vid.duration_text,
+                                        Vec2::new(156.0, 88.0),
+                                        8.0,
+                                        vid.watched_percent,
+                                    );
+                                    ui.add_space(10.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width((inner_w - 190.0).max(120.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&vid.title)
+                                                    .font(theme::semibold(13.0))
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .wrap(),
+                                        );
+                                        if !vid.channel.is_empty() {
+                                            ui.label(
+                                                RichText::new(&vid.channel)
+                                                    .font(theme::regular(12.0))
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        }
+                                        let meta =
+                                            [vid.views_text.as_str(), vid.published_text.as_str()]
+                                                .into_iter()
+                                                .filter(|s| !s.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join(" · ");
+                                        if !meta.is_empty() {
+                                            ui.label(
+                                                RichText::new(meta)
+                                                    .font(theme::regular(11.5))
+                                                    .color(theme::TEXT_DIM),
+                                            );
+                                        }
+                                    });
+                                });
+                                if vresp.clicked() {
+                                    *open_video = Some(vid.clone());
+                                }
+                            }
+
+                            if !post.poll_choices.is_empty() {
+                                ui.add_space(10.0);
+                                let any_selected = post.poll_choices.iter().any(|c| c.selected);
+                                let poll_w = inner_w.min(540.0);
+                                for (ci, ch) in post.poll_choices.iter().enumerate() {
+                                    let (prect, presp) = ui.allocate_exact_size(
+                                        Vec2::new(poll_w, 34.0),
+                                        Sense::click(),
+                                    );
+                                    if presp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let bg = if ch.selected {
+                                        theme::YT_BLUE.gamma_multiply(0.18)
+                                    } else if presp.hovered() {
+                                        theme::CHIP_HOVER
+                                    } else {
+                                        theme::CHIP
+                                    };
+                                    let border = if ch.selected {
+                                        theme::YT_BLUE
+                                    } else {
+                                        theme::BORDER
+                                    };
+                                    ui.painter().rect(
+                                        prect,
+                                        8.0,
+                                        bg,
+                                        Stroke::new(1.0, border),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if any_selected || ch.vote_ratio.is_some() {
+                                        if let Some(ratio) = ch.vote_ratio {
+                                            let fill_w = (prect.width() * ratio).max(0.0);
+                                            let fill_rect = Rect::from_min_size(
+                                                prect.min,
+                                                Vec2::new(fill_w, prect.height()),
+                                            );
+                                            ui.painter().rect_filled(
+                                                fill_rect,
+                                                8.0,
+                                                theme::YT_BLUE.gamma_multiply(if ch.selected {
+                                                    0.34
+                                                } else {
+                                                    0.16
+                                                }),
+                                            );
+                                        }
+                                    }
+                                    let label = if ch.selected {
+                                        format!("{}  {}", icon::CHECK, ch.text)
+                                    } else {
+                                        ch.text.clone()
+                                    };
+                                    ui.painter().text(
+                                        pos2(prect.left() + 12.0, prect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        theme::medium(12.5),
+                                        Color32::WHITE,
+                                    );
+                                    if !ch.num_votes_text.is_empty() {
+                                        ui.painter().text(
+                                            pos2(prect.right() - 12.0, prect.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            &ch.num_votes_text,
+                                            theme::semibold(12.0),
+                                            if ch.selected {
+                                                theme::YT_BLUE
+                                            } else {
+                                                theme::TEXT_DIM
+                                            },
+                                        );
+                                    }
+                                    if presp.clicked() {
+                                        *vote_poll =
+                                            Some((post.id.clone(), ci, ch.vote_params.clone()));
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                                if !post.poll_total_votes.is_empty() {
+                                    ui.label(
+                                        RichText::new(&post.poll_total_votes)
+                                            .font(theme::regular(11.5))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                }
+                            }
+
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let can_like = self.signed_in
+                                    && if post.is_liked {
+                                        post.unlike_params.is_some()
+                                    } else {
+                                        post.like_params.is_some()
+                                    };
+                                let like_col = if post.is_liked {
+                                    theme::YT_BLUE
+                                } else {
+                                    theme::TEXT_DIM
+                                };
+                                let (lrect, lresp) = ui.allocate_exact_size(
+                                    Vec2::new(26.0, 26.0),
+                                    if can_like {
+                                        Sense::click()
+                                    } else {
+                                        Sense::hover()
+                                    },
+                                );
+                                if can_like && lresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                theme::draw_thumbs_up(
+                                    ui.painter(),
+                                    lrect.center(),
+                                    14.0,
+                                    like_col,
+                                    post.is_liked,
+                                );
+                                if can_like && lresp.on_hover_text("Like post").clicked() {
+                                    if let Some(act) = if post.is_liked {
+                                        post.unlike_params.clone()
+                                    } else {
+                                        post.like_params.clone()
+                                    } {
+                                        *like_post = Some((post.id.clone(), act, !post.is_liked));
+                                    }
+                                }
+                                if !post.likes_text.is_empty() {
+                                    ui.label(
+                                        RichText::new(&post.likes_text)
+                                            .font(theme::regular(12.5))
+                                            .color(like_col),
+                                    );
+                                }
+
+                                let c_lbl = if post.comments_text.is_empty() {
+                                    if is_expanded {
+                                        "Hide comments".to_owned()
+                                    } else {
+                                        "Comments".to_owned()
+                                    }
+                                } else {
+                                    format!("Comments ({})", post.comments_text)
+                                };
+                                let fill = if is_expanded {
+                                    theme::YT_BLUE.gamma_multiply(0.22)
+                                } else {
+                                    theme::CHIP
+                                };
+                                let text_col = if is_expanded {
+                                    theme::YT_BLUE
+                                } else {
+                                    theme::TEXT
+                                };
+                                let (crect, cresp) =
+                                    ui.allocate_exact_size(Vec2::new(136.0, 28.0), Sense::click());
+                                if cresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                ui.painter().rect_filled(crect, 14.0, fill);
+                                theme::draw_comment_icon(
+                                    ui.painter(),
+                                    pos2(crect.left() + 18.0, crect.center().y),
+                                    13.5,
+                                    text_col,
+                                );
+                                ui.painter().text(
+                                    pos2(crect.left() + 34.0, crect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &c_lbl,
+                                    theme::medium(12.0),
+                                    text_col,
+                                );
+                                if cresp.clicked() {
+                                    *toggle_comments = Some(post.clone());
+                                }
+                            });
+
+                            if is_expanded {
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                self.draw_post_comments_section(ui, &post.id);
+                            }
+                        });
+                    ui.add_space(12.0);
+                }
+
+                if loading {
+                    ui.spinner();
+                } else if has_more && settings_pill_btn(ui, "Load more posts", None).clicked() {
+                    load_more = true;
+                }
+            });
+        });
+        load_more
+    }
+}

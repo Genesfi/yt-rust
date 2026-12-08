@@ -1,0 +1,2991 @@
+use std::time::{Duration, Instant};
+
+use egui::{
+    Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText,
+    Sense, Stroke, Vec2, pos2, vec2,
+};
+
+use crate::audio_viz::NUM_BANDS;
+use crate::backend::Request;
+use crate::model::{SpectrumTheme, SponsorCategory};
+use crate::mpv::{AMB_GRID_H, AMB_GRID_W, LiveAmbientSnapshot};
+use crate::theme::{self, icon};
+use crate::ui::cards::{clamp_two_lines, draw_avatar, draw_members_badge};
+use crate::ui::{HudIcon, PlayerMenu, SleepTimer, YtApp, format_duration};
+
+use super::popovers::popover_pill_button;
+use super::shorts::draw_shorts_bottom_shimmer;
+
+impl YtApp {
+    pub(super) fn draw_video_surface(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        size: Vec2,
+        is_fullscreen: bool,
+        is_shorts: bool,
+    ) {
+        let _ = self.draw_video_surface_inner(ui, ctx, size, is_fullscreen, is_shorts);
+    }
+
+    pub(super) fn draw_video_surface_inner(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        size: Vec2,
+        is_fullscreen: bool,
+        is_shorts: bool,
+    ) -> Option<(String, String)> {
+        let mut open_channel: Option<(String, String)> = None;
+        let is_sliding_short = is_shorts && self.shorts_slide_anim.is_some();
+        let radius = if is_fullscreen || (!is_shorts && self.theater_mode) {
+            0.0
+        } else if is_shorts {
+            14.0
+        } else {
+            12.0
+        };
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let use_video_ambilight = self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
+            && self.ambient_glow
+            && !is_fullscreen
+            && !is_shorts
+            && !is_sliding_short
+            && !self.audio_only_mode
+            && self.watch.is_some();
+        if let Some(mpv) = &self.mpv {
+            mpv.set_ambient_capture(use_video_ambilight);
+        }
+        if !is_fullscreen && self.ambient_glow && self.watch.is_some() && !is_sliding_short {
+            let live_snap = if use_video_ambilight {
+                self.mpv.as_ref().and_then(|m| m.live_ambient_snapshot())
+            } else {
+                None
+            };
+            if let Some(snap) = &live_snap {
+                paint_video_ambilight_glow(
+                    ui.painter(),
+                    ctx,
+                    rect,
+                    snap,
+                    self.ambient_opacity,
+                    self.playback.paused,
+                );
+            } else {
+                paint_smooth_ambient_glow(
+                    ui.painter(),
+                    ctx,
+                    rect,
+                    self.ambient_palette,
+                    self.ambient_prev_palette,
+                    self.ambient_changed_at,
+                    self.ambient_opacity,
+                    self.playback.paused,
+                );
+            }
+        }
+        ui.painter().rect_filled(rect, radius, Color32::BLACK);
+
+        let mut audio_overlay_hit = false;
+        let waiting_msg = (!is_shorts)
+            .then(|| {
+                self.watch
+                    .as_ref()
+                    .and_then(|w| w.upcoming_waiting_message.clone())
+            })
+            .flatten();
+        if let Some(msg) = waiting_msg {
+            let active_vid = self
+                .active_watch_id
+                .as_deref()
+                .or_else(|| self.watch.as_ref().map(|w| w.id.as_str()))
+                .map(str::to_owned);
+            if let Some(vid) = active_vid
+                .as_deref()
+                .filter(|v| !v.is_empty() && !v.starts_with("local:"))
+            {
+                let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+                theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+            }
+            let manual_check = draw_waiting_room_overlay(ui, ctx, rect, radius, &msg);
+            let auto_check = !self.watch_loading
+                && self
+                    .watch_started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(20));
+            if manual_check || auto_check {
+                self.watch_started_at = Some(Instant::now());
+                if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:")) {
+                    let _ = self.backend.tx.send(Request::Watch {
+                        video_id: vid,
+                        quality: self.preferred_quality,
+                        sync_history: false,
+                    });
+                    if manual_check {
+                        self.toast("Checking if stream has started...");
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_secs(2));
+            }
+            return open_channel;
+        }
+        if let Some(mpv) = &self.mpv {
+            let has_fresh_frame = mpv.has_fresh_frame();
+            if is_shorts && (is_sliding_short || self.watch.is_none() || !has_fresh_frame) {
+                let thumb = self.shorts_queue.get(self.shorts_idx).map(|q| {
+                    if !q.thumbnail_url.is_empty() {
+                        q.thumbnail_url.clone()
+                    } else {
+                        format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", q.id)
+                    }
+                });
+                if let Some(thumb) = thumb {
+                    theme::paint_image_cover_rounded(ui, &thumb, rect, radius.round() as u8);
+                }
+            } else if !is_shorts
+                && !self.audio_only_mode
+                && (self.watch_loading || !has_fresh_frame)
+            {
+                let active_vid = self
+                    .active_watch_id
+                    .as_deref()
+                    .or_else(|| self.watch.as_ref().map(|w| w.id.as_str()));
+                if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:"))
+                {
+                    let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+                    theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+                }
+            }
+            if self.watch.is_some() && !self.watch_loading && !self.audio_only_mode {
+                // Always run the GL callback so mpv decodes & uploads frame #1 immediately
+                // (render_into_egui clears the FBO on every load and suppresses blitting until fresh_frame_ready).
+                ui.painter().add(mpv.paint_callback_rounded(rect, radius, radius));
+            }
+            if !is_shorts && self.audio_only_mode {
+                if let Some(w) = self.watch.clone() {
+                    if !w.id.starts_with("local:") {
+                        let thumb_url = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", w.id);
+                        theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+                    }
+                    ui.painter().rect_filled(
+                        rect,
+                        radius,
+                        Color32::from_rgba_unmultiplied(8, 10, 14, 184),
+                    );
+                    if self.audio_spectrum_enabled {
+                        let (bands, wave) = self.audio_spectrum.snapshot(self.playback.paused);
+                        if !self.playback.paused
+                            || bands.iter().any(|&b| b > 0.01)
+                            || wave.iter().any(|&v| v > 0.01)
+                        {
+                            ctx.request_repaint_after(Duration::from_millis(16));
+                        }
+                        paint_audio_spectrum(
+                            ui,
+                            ctx,
+                            rect,
+                            radius,
+                            &bands,
+                            &wave,
+                            self.audio_spectrum_theme,
+                            self.ambient_palette,
+                        );
+                    }
+                    // Compact floating top bar so center artwork + visualizer stay unobstructed
+                    let bar_rect = Rect::from_min_max(
+                        pos2(rect.left() + 12.0, rect.top() + 12.0),
+                        pos2((rect.right() - 12.0).max(rect.left() + 200.0), rect.top() + 44.0),
+                    );
+                    if ctx
+                        .input(|i| i.pointer.hover_pos())
+                        .is_some_and(|p| bar_rect.contains(p))
+                    {
+                        audio_overlay_hit = true;
+                    }
+                    let mut top_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(bar_rect)
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    top_ui.set_clip_rect(top_ui.clip_rect().intersect(rect));
+                    let codec_lbl = if self.playback.audio_codec.is_empty() {
+                        "Audio Only".to_owned()
+                    } else {
+                        format!("Audio · {}", self.playback.audio_codec)
+                    };
+                    let info_pill = Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(16, 18, 24, 195))
+                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                        .corner_radius(14)
+                        .inner_margin(Margin::symmetric(10, 5))
+                        .show(&mut top_ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                theme::draw_icon(ui, icon::HEADPHONES, 13.0, theme::YT_BLUE);
+                                ui.label(
+                                    RichText::new(codec_lbl)
+                                        .font(theme::semibold(11.5))
+                                        .color(Color32::WHITE),
+                                );
+                            });
+                        });
+                    if info_pill.response.hovered() {
+                        top_ui.ctx().set_cursor_icon(CursorIcon::Default);
+                    }
+
+                    top_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let restore_btn = ui.add_sized(
+                            vec2(92.0, 28.0),
+                            egui::Button::new(
+                                RichText::new("Video Mode")
+                                    .font(theme::semibold(11.0))
+                                    .color(Color32::from_rgb(15, 15, 15)),
+                            )
+                            .fill(Color32::from_rgb(241, 241, 241))
+                            .corner_radius(14),
+                        );
+                        if restore_btn.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if restore_btn.clicked() {
+                            self.toggle_audio_only_mode();
+                            audio_overlay_hit = true;
+                        }
+                        if self.audio_spectrum_enabled
+                            && popover_pill_button(
+                                ui,
+                                vec2(96.0, 28.0),
+                                self.audio_spectrum_theme.label(),
+                                false,
+                                false,
+                            )
+                        {
+                            self.audio_spectrum_theme = self.audio_spectrum_theme.next();
+                            self.toast(format!(
+                                "Spectrum theme: {}",
+                                self.audio_spectrum_theme.label()
+                            ));
+                            audio_overlay_hit = true;
+                        }
+                        let spec_lbl = if self.audio_spectrum_enabled {
+                            "Wave: On"
+                        } else {
+                            "Wave: Off"
+                        };
+                        if popover_pill_button(
+                            ui,
+                            vec2(76.0, 28.0),
+                            spec_lbl,
+                            self.audio_spectrum_enabled,
+                            false,
+                        ) {
+                            self.audio_spectrum_enabled = !self.audio_spectrum_enabled;
+                            audio_overlay_hit = true;
+                        }
+                    });
+                }
+            }
+        } else if !self.watch_loading
+            && self.stream_recovering.is_none()
+            && self.is_stream_error_active()
+        {
+            let err_msg = self.last_error.clone().unwrap_or_default();
+            if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
+                self.reload_active_stream();
+            }
+            return open_channel;
+        } else if (self.watch_loading || crate::mpv::find_libmpv(&self.backend.data_dir).is_some())
+            && self.mpv_error.is_none()
+        {
+            ctx.request_repaint();
+            if is_shorts {
+                if let Some(thumb) = self
+                    .shorts_queue
+                    .get(self.shorts_idx)
+                    .map(|q| q.thumbnail_url.clone())
+                    .filter(|u| !u.is_empty())
+                {
+                    theme::paint_image_cover_rounded(ui, &thumb, rect, radius.round() as u8);
+                }
+            }
+            let label = if self.watch_loading {
+                "Resolving stream..."
+            } else {
+                "Loading Shorts..."
+            };
+            let show_reload = !is_shorts
+                && self
+                    .watch_loading_since
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(6));
+            if draw_buffering_overlay_with_reload(ui, ctx, rect, radius, label, show_reload) {
+                self.reload_active_stream();
+            }
+            if is_shorts && radius > 0.5 {
+                ui.painter().rect_stroke(
+                    rect,
+                    radius,
+                    Stroke::new(1.0, Color32::from_white_alpha(22)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            return open_channel;
+        } else {
+            let mut msg_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink(24.0))
+                    .layout(Layout::top_down(Align::Center)),
+            );
+            msg_ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    theme::draw_icon(ui, icon::DOWNLOAD, 34.0, theme::YT_BLUE);
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("libmpv-2.dll is required for hardware video playback")
+                            .font(theme::semibold(16.0)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Place libmpv-2.dll beside yt-rust.exe or in {}",
+                            self.backend.data_dir.display()
+                        ))
+                        .font(theme::regular(12.5))
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(12.0);
+                    if self.downloading_mpv {
+                        ui.spinner();
+                        ui.label("Downloading & extracting libmpv-2.dll...");
+                    } else if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Download libmpv-2.dll automatically")
+                                    .font(theme::semibold(13.0))
+                                    .color(Color32::from_rgb(15, 15, 15)),
+                            )
+                            .fill(theme::YT_BLUE)
+                            .corner_radius(18),
+                        )
+                        .clicked()
+                    {
+                        self.downloading_mpv = true;
+                        let _ = self.backend.tx.send(Request::DownloadLibmpv);
+                    }
+                });
+            });
+            return open_channel;
+        }
+
+        // Track pointer movement to wake/auto-hide the YouTube-style overlay controls
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos());
+        let pointer_in_video = pointer_pos.is_some_and(|p| rect.contains(p));
+        if let Some(p) = pointer_pos {
+            if rect.contains(p) && self.last_pointer_pos != Some(p) {
+                self.last_pointer_pos = Some(p);
+                self.last_pointer_move = Instant::now();
+            }
+        }
+        let controls_zone = Rect::from_min_max(
+            pos2(rect.left(), (rect.bottom() - 84.0).max(rect.top())),
+            rect.max,
+        );
+        let pointer_in_controls = pointer_pos.is_some_and(|p| controls_zone.contains(p));
+
+        let idle_elapsed = self.last_pointer_move.elapsed();
+        let controls_should_show = self.playback.paused
+            || self.seeking_pos.is_some()
+            || self.player_menu != PlayerMenu::None
+            || pointer_in_controls
+            || self
+                .seekbar_delta_badge
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(900))
+            || (pointer_in_video && idle_elapsed < Duration::from_secs_f32(2.3));
+
+        if controls_should_show && !self.playback.paused && self.player_menu == PlayerMenu::None {
+            ctx.request_repaint_after(Duration::from_millis(350));
+        }
+
+        let overlay_alpha = ctx.animate_bool_with_time(
+            egui::Id::unique("watch_controls_overlay_alpha"),
+            controls_should_show,
+            0.18,
+        );
+
+        // Buffering / Stream Error overlays (never show buffering spinner once a terminal stream error is active)
+        let is_recovering = self.stream_recovering.is_some();
+        let has_stream_err =
+            self.is_stream_error_active() && !self.watch_loading && !is_recovering;
+        let is_initial_wait = self.watch.is_some()
+            && !self.audio_only_mode
+            && (self.playback.video_h == 0
+                || self.mpv.as_ref().is_some_and(|m| !m.has_fresh_frame()))
+            && !self.playback.paused
+            && !self.playback.idle;
+        let shorts_grace = is_shorts
+            && self
+                .shorts_opened_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(550))
+            && !self.playback.buffering;
+        let is_live_watch = !is_shorts && self.watch.as_ref().is_some_and(|w| w.is_live);
+        let live_buf_id = egui::Id::unique("live_edge_buffering_since");
+        let show_buffering_spinner = if !self.playback.buffering {
+            ctx.data_mut(|d| d.remove::<Instant>(live_buf_id));
+            false
+        } else if is_live_watch && self.playback.video_h > 0 && !self.watch_loading && !is_recovering
+        {
+            let since = ctx.data_mut(|d| {
+                let s = d
+                    .get_temp::<Instant>(live_buf_id)
+                    .unwrap_or_else(Instant::now);
+                d.insert_temp(live_buf_id, s);
+                s
+            });
+            if since.elapsed() >= Duration::from_millis(1800) {
+                true
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(120));
+                false
+            }
+        } else {
+            true
+        };
+        if has_stream_err && !is_sliding_short {
+            let err_msg = self.last_error.clone().unwrap_or_default();
+            if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
+                self.reload_active_stream();
+            }
+        } else if (self.watch_loading || is_recovering || show_buffering_spinner || is_initial_wait)
+            && !is_sliding_short
+        {
+            ctx.request_repaint();
+            if shorts_grace {
+                draw_shorts_bottom_shimmer(ui, ctx, rect);
+            } else {
+                let label = if self.watch_loading {
+                    "Resolving stream...".to_owned()
+                } else if is_recovering {
+                    "Reloading stream...".to_owned()
+                } else if self.playback.cache_duration > 0.05 {
+                    format!("Buffering · {:.1}s", self.playback.cache_duration)
+                } else {
+                    "Buffering...".to_owned()
+                };
+                let show_reload = !is_shorts
+                    && !self.watch_loading
+                    && !is_recovering
+                    && self
+                        .stall_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
+                if draw_buffering_overlay_with_reload(ui, ctx, rect, radius, &label, show_reload) {
+                    self.reload_active_stream();
+                }
+            }
+        }
+
+        // Center HUD feedback (Play/Pause/Seek pulse)
+        self.draw_hud_feedback(ui, ctx, rect);
+
+        // Hold-to-2x Speed badge at top-center (YouTube style)
+        if self.hold_boost_restore_speed.is_some() {
+            let pill = Rect::from_center_size(
+                pos2(rect.center().x, rect.top() + 30.0),
+                vec2(92.0, 28.0),
+            );
+            ui.painter()
+                .rect_filled(pill, 14.0, Color32::from_black_alpha(195));
+            ui.painter().rect_stroke(
+                pill,
+                14.0,
+                Stroke::new(1.0, Color32::from_white_alpha(38)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                "2x  >>",
+                theme::semibold(12.5),
+                Color32::WHITE,
+            );
+        }
+
+        // Stats for Nerds floating card (top-left)
+        if self.show_stats_for_nerds {
+            self.draw_stats_for_nerds(ui, rect);
+        }
+
+        // Fullscreen top title scrim
+        if is_fullscreen && overlay_alpha > 0.01 {
+            if let Some(w) = &self.watch {
+                let top_scrim = Rect::from_min_max(
+                    rect.min,
+                    pos2(rect.right(), (rect.top() + 86.0).min(rect.bottom())),
+                );
+                paint_vertical_gradient(
+                    ui.painter(),
+                    top_scrim,
+                    Color32::from_black_alpha((195.0 * overlay_alpha).round() as u8),
+                    Color32::TRANSPARENT,
+                );
+                ui.painter().text(
+                    pos2(rect.left() + 24.0, rect.top() + 26.0),
+                    Align2::LEFT_CENTER,
+                    &w.title,
+                    theme::semibold(16.0),
+                    Color32::from_white_alpha((245.0 * overlay_alpha).round() as u8),
+                );
+                ui.painter().text(
+                    pos2(rect.left() + 24.0, rect.top() + 48.0),
+                    Align2::LEFT_CENTER,
+                    &w.channel,
+                    theme::regular(12.5),
+                    Color32::from_white_alpha((185.0 * overlay_alpha).round() as u8),
+                );
+            }
+        }
+
+        // Overlaid bottom gradient + YouTube controls + Shorts bottom-left channel/title overlay
+        let mut clicked_overlay = audio_overlay_hit;
+        let mut toggled_menu = false;
+        if is_shorts {
+            let base_scrim_h = 148.0_f32.min(rect.height() * 0.45);
+            let base_scrim = Rect::from_min_max(
+                pos2(rect.left(), rect.bottom() - base_scrim_h),
+                rect.max,
+            );
+            paint_vertical_gradient_rounded(
+                ui.painter(),
+                base_scrim,
+                Color32::TRANSPARENT,
+                Color32::from_black_alpha(175),
+                radius,
+            );
+            if let Some(w) = self.watch.clone() {
+                let lift_y = overlay_alpha * 54.0;
+                let info_rect = Rect::from_min_max(
+                    pos2(rect.left() + 14.0, (rect.bottom() - 150.0 - lift_y).max(rect.top() + 12.0)),
+                    pos2(rect.right() - 14.0, (rect.bottom() - 12.0 - lift_y).max(rect.top() + 36.0)),
+                );
+                if pointer_pos.is_some_and(|p| info_rect.contains(p)) {
+                    clicked_overlay = true;
+                }
+                let mut iui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(info_rect)
+                        .layout(Layout::bottom_up(Align::LEFT)),
+                );
+                iui.set_clip_rect(iui.clip_rect().intersect(rect));
+                let title_display =
+                    clamp_two_lines(&iui, &w.title, theme::semibold(13.5), info_rect.width());
+                iui.add(
+                    egui::Label::new(
+                        RichText::new(title_display)
+                            .font(theme::semibold(13.5))
+                            .color(Color32::WHITE),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(&w.title);
+                if w.is_members_only {
+                    iui.add_space(4.0);
+                    draw_members_badge(&mut iui);
+                }
+                iui.add_space(6.0);
+                iui.allocate_ui_with_layout(
+                    Vec2::new(info_rect.width(), 34.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let av_resp = ui
+                            .horizontal(|ui| {
+                                draw_avatar(ui, w.channel_avatar_url.as_deref(), &w.channel, 30.0);
+                            })
+                            .response
+                            .interact(Sense::click());
+                        if av_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if av_resp.clicked() {
+                            if let Some(cid) = w.channel_id.clone() {
+                                open_channel = Some((cid, w.channel.clone()));
+                            }
+                            clicked_overlay = true;
+                        }
+                        let sub_reserve = if !w.is_subscribed {
+                            104.0
+                        } else if w.notifications.level == crate::model::NotificationLevel::Personalized {
+                            134.0
+                        } else {
+                            96.0
+                        };
+                        let name_max_w = (info_rect.width() - 30.0 - 16.0 - sub_reserve).max(70.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(name_max_w, 34.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let ch_btn = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new(&w.channel)
+                                                .font(theme::semibold(13.5))
+                                                .color(Color32::WHITE),
+                                        )
+                                        .truncate()
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_text(&w.channel);
+                                if ch_btn.hovered() && w.channel_id.is_some() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if ch_btn.clicked() {
+                                    if let Some(cid) = w.channel_id.clone() {
+                                        open_channel = Some((cid, w.channel.clone()));
+                                    }
+                                    clicked_overlay = true;
+                                }
+                            },
+                        );
+                        if let Some(cid) = w.channel_id.clone() {
+                            crate::ui::cards::draw_subscribe_bell_button(
+                                ui,
+                                cid,
+                                w.is_subscribed,
+                                &w.notifications,
+                                &self.backend.tx,
+                            );
+                        }
+                    },
+                );
+            } else if let Some(q) = self.shorts_queue.get(self.shorts_idx).cloned() {
+                let lift_y = overlay_alpha * 54.0;
+                let info_rect = Rect::from_min_max(
+                    pos2(rect.left() + 14.0, (rect.bottom() - 150.0 - lift_y).max(rect.top() + 12.0)),
+                    pos2(rect.right() - 14.0, (rect.bottom() - 12.0 - lift_y).max(rect.top() + 36.0)),
+                );
+                let mut iui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(info_rect)
+                        .layout(Layout::bottom_up(Align::LEFT)),
+                );
+                iui.set_clip_rect(iui.clip_rect().intersect(rect));
+                let title_display =
+                    clamp_two_lines(&iui, &q.title, theme::semibold(13.5), info_rect.width());
+                iui.add(
+                    egui::Label::new(
+                        RichText::new(title_display)
+                            .font(theme::semibold(13.5))
+                            .color(Color32::WHITE),
+                    )
+                    .wrap(),
+                );
+                if !q.channel.is_empty() {
+                    iui.add_space(6.0);
+                    iui.horizontal(|ui| {
+                        draw_avatar(ui, q.channel_avatar_url.as_deref(), &q.channel, 30.0);
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&q.channel)
+                                    .font(theme::semibold(13.5))
+                                    .color(Color32::WHITE),
+                            )
+                            .truncate(),
+                        );
+                    });
+                }
+            }
+        }
+        if overlay_alpha > 0.01 {
+            let scrim_h = 104.0_f32.min(rect.height() * 0.55);
+            let scrim_rect = Rect::from_min_max(
+                pos2(rect.left(), rect.bottom() - scrim_h),
+                rect.max,
+            );
+            paint_vertical_gradient_rounded(
+                ui.painter(),
+                scrim_rect,
+                Color32::TRANSPARENT,
+                Color32::from_black_alpha((220.0 * overlay_alpha).round() as u8),
+                radius,
+            );
+            let (interacted, toggled) =
+                self.draw_overlaid_controls(ui, ctx, rect, overlay_alpha, is_shorts);
+            clicked_overlay |= interacted;
+            toggled_menu = toggled;
+        }
+
+        if is_shorts && radius > 0.5 {
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.0, Color32::from_white_alpha(22)),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        // Floating Settings / CC popovers above the bottom-right controls
+        let popup_open = self.player_menu != PlayerMenu::None;
+        let popup_hit = self.draw_player_popovers(ctx, rect, toggled_menu);
+
+        // Video surface press-and-hold (2x speed), click (toggle pause) & double click (fullscreen)
+        let primary_down = ctx.input(|i| i.pointer.primary_down());
+        let surface_clear = !pointer_in_controls && !clicked_overlay && !popup_hit;
+        if surface_clear && !popup_open && resp.is_pointer_button_down_on() && primary_down {
+            let since = *self.hold_boost_mouse_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(260) {
+                if self.hold_boost_restore_speed.is_none()
+                    && !self.playback.paused
+                    && self.watch.as_ref().is_some_and(|w| !w.is_live)
+                {
+                    self.hold_boost_restore_speed = Some(self.speed);
+                    self.hold_boost_suppress_click = true;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_speed(2.0);
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+        } else if !primary_down && self.hold_boost_mouse_since.take().is_some() {
+            if self.hold_boost_space_since.is_none() {
+                if let Some(prev) = self.hold_boost_restore_speed.take() {
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_speed(prev);
+                    }
+                }
+            }
+        }
+
+        if surface_clear {
+            if !is_shorts && resp.double_clicked() {
+                self.hold_boost_suppress_click = false;
+                self.toggle_fullscreen(ctx);
+                self.last_pointer_move = Instant::now();
+            } else if resp.clicked() {
+                if self.hold_boost_suppress_click {
+                    self.hold_boost_suppress_click = false;
+                } else if popup_open {
+                    self.player_menu = PlayerMenu::None;
+                } else if let Some(mpv) = &self.mpv {
+                    mpv.toggle_pause();
+                    let next_paused = !self.playback.paused;
+                    self.trigger_hud(
+                        if next_paused {
+                            HudIcon::Pause
+                        } else {
+                            HudIcon::Play
+                        },
+                        if next_paused { "Paused" } else { "Playing" },
+                    );
+                }
+                self.last_pointer_move = Instant::now();
+            }
+        }
+        open_channel
+    }
+
+    pub(super) fn draw_overlaid_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        video_rect: Rect,
+        alpha: f32,
+        is_shorts: bool,
+    ) -> (bool, bool) {
+        let mut any_interacted = false;
+        let mut toggled_menu = false;
+        let dur = if self.playback.duration > 0.0 {
+            self.playback.duration
+        } else {
+            self.watch.as_ref().map_or(0.0, |w| w.duration_secs)
+        };
+        let mut pos = self.seeking_pos.unwrap_or(self.playback.time_pos);
+        let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+        let live_behind = (dur - pos).max(0.0);
+        // YouTube HLS live playback with `live_start_index=-4` naturally trails the manifest
+        // tip by ~12-20s depending on segment length; treat <= 24s as live edge so the red
+        // Live indicator doesn't flicker to grey `-0:14` / `-0:19` right after clicking Live.
+        let at_live_edge =
+            is_live && self.seeking_pos.is_none() && (dur <= 0.0 || live_behind <= 24.0);
+
+        let pad_x = 14.0;
+        let controls_h = 52.0;
+        let controls_rect = Rect::from_min_max(
+            pos2(
+                video_rect.left() + pad_x,
+                (video_rect.bottom() - controls_h - 4.0).max(video_rect.top()),
+            ),
+            pos2(video_rect.right() - pad_x, video_rect.bottom() - 4.0),
+        );
+
+        let mut cui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(controls_rect)
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        cui.spacing_mut().item_spacing.y = 0.0;
+        let cclip = cui.clip_rect().intersect(video_rect);
+        cui.set_clip_rect(cclip);
+
+        // 1. Slim interactive seekbar (animates thickness & knob on hover/drag)
+        let bar_w = controls_rect.width();
+        let (bar_rect, bar_resp) =
+            cui.allocate_exact_size(Vec2::new(bar_w, 12.0), Sense::click_and_drag());
+        let bar_hot = bar_resp.hovered() || bar_resp.dragged();
+        if bar_hot {
+            any_interacted = true;
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let bar_hot_t = ctx.animate_bool_with_time(
+            egui::Id::unique("seekbar_hot_anim"),
+            bar_hot,
+            0.12,
+        );
+        let h = 3.0 + 2.8 * bar_hot_t;
+        let track = Rect::from_center_size(bar_rect.center(), Vec2::new(bar_rect.width(), h));
+
+        // Most Replayed heatmap curve right above the seekbar (YouTube style)
+        if !is_live && dur > 5.0 {
+            if let Some(heatmap) = self
+                .watch
+                .as_ref()
+                .map(|w| w.heatmap.as_slice())
+                .filter(|hm| hm.len() >= 2)
+            {
+                let hm_painter = ui.painter().with_clip_rect(video_rect);
+                draw_seekbar_heatmap(&hm_painter, track, dur, heatmap, bar_hot_t, alpha);
+            }
+        }
+
+        cui.painter().rect_filled(
+            track,
+            h * 0.5,
+            Color32::from_white_alpha((55.0 * alpha).round() as u8),
+        );
+
+        if dur > 0.0 || is_live {
+            if !is_live && dur > 0.0 && self.playback.cache_duration > 0.0 {
+                let buf_pos = self.playback.time_pos.max(0.0);
+                let buf_frac =
+                    ((buf_pos + self.playback.cache_duration) / dur).clamp(0.0, 1.0) as f32;
+                let buf_rect = Rect::from_min_max(
+                    track.min,
+                    pos2(track.left() + track.width() * buf_frac, track.bottom()),
+                );
+                cui.painter().rect_filled(
+                    buf_rect,
+                    h * 0.5,
+                    Color32::from_white_alpha((145.0 * alpha).round() as u8),
+                );
+            }
+
+            if !is_live && dur > 0.0 {
+                for seg in &self.sponsor_segments {
+                    if !seg.fits(dur) {
+                        continue;
+                    }
+                    let x0 =
+                        track.left() + (seg.start / dur).clamp(0.0, 1.0) as f32 * track.width();
+                    let x1 = track.left() + (seg.end / dur).clamp(0.0, 1.0) as f32 * track.width();
+                    let seg_rect = Rect::from_min_max(
+                        pos2(x0, track.top()),
+                        pos2(x1.max(x0 + 2.0), track.bottom()),
+                    );
+                    let color = match seg.category {
+                        SponsorCategory::Sponsor => Color32::from_rgb(0, 212, 0),
+                        SponsorCategory::SelfPromo => Color32::from_rgb(255, 255, 0),
+                        SponsorCategory::Interaction => Color32::from_rgb(204, 0, 255),
+                        _ => Color32::from_rgb(0, 200, 230),
+                    }
+                    .gamma_multiply(alpha);
+                    cui.painter().rect_filled(seg_rect, 1.5, color);
+                }
+            }
+
+            let frac = if at_live_edge {
+                1.0
+            } else if dur > 0.0 {
+                (pos / dur).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            let fill = Rect::from_min_max(
+                track.min,
+                pos2(track.left() + track.width() * frac, track.bottom()),
+            );
+            cui.painter()
+                .rect_filled(fill, h * 0.5, theme::YT_RED.gamma_multiply(alpha));
+
+            // Subtle chapter dividers along the seekbar
+            if !is_live && dur > 0.0 {
+                if let Some(w) = &self.watch {
+                    for ch in &w.chapters {
+                        if ch.start_secs > 1.0 && ch.start_secs < dur {
+                            let cx = track.left() + (ch.start_secs / dur) as f32 * track.width();
+                            cui.painter().line_segment(
+                                [pos2(cx, track.top()), pos2(cx, track.bottom())],
+                                Stroke::new(2.0, Color32::from_black_alpha((200.0 * alpha) as u8)),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // A-B Loop span & markers along seekbar
+            if !is_live && dur > 0.0 && (self.ab_loop_a.is_some() || self.ab_loop_b.is_some()) {
+                let loop_col = Color32::from_rgb(76, 217, 175).gamma_multiply(alpha);
+                if let (Some(a), Some(b)) = (self.ab_loop_a, self.ab_loop_b) {
+                    let x0 = track.left() + (a / dur).clamp(0.0, 1.0) as f32 * track.width();
+                    let x1 = track.left() + (b / dur).clamp(0.0, 1.0) as f32 * track.width();
+                    if x1 > x0 {
+                        cui.painter().rect_filled(
+                            Rect::from_min_max(pos2(x0, track.top()), pos2(x1, track.bottom())),
+                            h * 0.5,
+                            loop_col,
+                        );
+                    }
+                }
+                for (lbl, t_opt) in [("A", self.ab_loop_a), ("B", self.ab_loop_b)] {
+                    if let Some(t) = t_opt {
+                        let mx = track.left() + (t / dur).clamp(0.0, 1.0) as f32 * track.width();
+                        cui.painter().line_segment(
+                            [pos2(mx, track.top() - 4.0), pos2(mx, track.bottom() + 3.0)],
+                            Stroke::new(2.0, loop_col),
+                        );
+                        cui.painter().text(
+                            pos2(mx, track.top() - 10.0),
+                            Align2::CENTER_CENTER,
+                            lbl,
+                            theme::bold(9.5),
+                            loop_col,
+                        );
+                    }
+                }
+            }
+
+            let knob_x = track.left() + track.width() * frac;
+            let mut drew_delta_knob = false;
+            if let Some((delta, at)) = self.seekbar_delta_badge {
+                let elapsed = at.elapsed().as_secs_f32();
+                const TOTAL_SECS: f32 = 0.85;
+                if elapsed >= TOTAL_SECS {
+                    self.seekbar_delta_badge = None;
+                } else {
+                    ctx.request_repaint();
+                    let pop_t = if elapsed < 0.09 {
+                        theme::ease_out_cubic((elapsed / 0.09).clamp(0.0, 1.0))
+                    } else if elapsed < 0.62 {
+                        1.0
+                    } else {
+                        1.0 - theme::ease_out_cubic(((elapsed - 0.62) / (TOTAL_SECS - 0.62)).clamp(0.0, 1.0))
+                    };
+                    if pop_t > 0.02 {
+                        drew_delta_knob = true;
+                        let label = if delta > 0 {
+                            format!("+{delta}")
+                        } else {
+                            format!("{delta}")
+                        };
+                        let knob_painter = ui.painter().with_clip_rect(video_rect);
+                        let text_alpha = (255.0 * pop_t * alpha).round() as u8;
+                        let galley = knob_painter.layout_no_wrap(
+                            label,
+                            theme::bold(12.5),
+                            Color32::from_white_alpha(text_alpha),
+                        );
+                        let bounds = if galley.mesh_bounds.is_positive() {
+                            galley.mesh_bounds
+                        } else {
+                            galley.rect
+                        };
+                        let base_r = 3.5 + 3.2 * bar_hot_t;
+                        let target_h = 28.0;
+                        let target_w = (bounds.width() + 14.0).max(target_h);
+                        let pill_h = base_r * 2.0 + (target_h - base_r * 2.0) * pop_t;
+                        let pill_w = base_r * 2.0 + (target_w - base_r * 2.0) * pop_t;
+                        let clamped_x = knob_x.clamp(
+                            track.left() + pill_w * 0.5,
+                            (track.right() - pill_w * 0.5).max(track.left() + pill_w * 0.5),
+                        );
+                        let center = pos2(clamped_x, track.center().y);
+                        let pill = Rect::from_center_size(center, vec2(pill_w, pill_h));
+                        knob_painter.rect_filled(
+                            pill.expand(1.5),
+                            pill_h * 0.5 + 1.5,
+                            Color32::from_black_alpha((90.0 * pop_t * alpha).round() as u8),
+                        );
+                        knob_painter.rect_filled(
+                            pill,
+                            pill_h * 0.5,
+                            theme::YT_RED.gamma_multiply(alpha),
+                        );
+                        if pop_t > 0.25 {
+                            knob_painter.galley(
+                                center - bounds.center().to_vec2(),
+                                galley,
+                                Color32::from_white_alpha(text_alpha),
+                            );
+                        }
+                    }
+                }
+            }
+            if !drew_delta_knob {
+                let knob_r = 3.5 + 3.2 * bar_hot_t;
+                cui.painter().circle_filled(
+                    pos2(knob_x, track.center().y),
+                    knob_r,
+                    theme::YT_RED.gamma_multiply(alpha),
+                );
+            }
+
+            if bar_hot && dur > 0.0 {
+                if let Some(ptr) = ctx.input(|i| i.pointer.hover_pos()) {
+                    let hf = ((ptr.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
+                    let h_secs = hf * dur;
+                    let tip = if is_live {
+                        let behind = (dur - h_secs).max(0.0);
+                        if behind <= 5.0 {
+                            "Live".to_owned()
+                        } else {
+                            format!("-{}", format_duration(behind))
+                        }
+                    } else {
+                        let ch_title = self.watch.as_ref().and_then(|w| {
+                            w.chapters
+                                .iter()
+                                .rfind(|c| c.start_secs <= h_secs)
+                                .map(|c| c.title.as_str())
+                        });
+                        match ch_title {
+                            Some(t) => format!("{} · {t}", format_duration(h_secs)),
+                            None => format_duration(h_secs),
+                        }
+                    };
+                    let galley = cui.painter().layout_no_wrap(
+                        tip,
+                        theme::medium(11.5),
+                        Color32::WHITE,
+                    );
+                    let pad = vec2(8.0, 4.0);
+                    let box_sz = galley.size() + pad * 2.0;
+                    let tip_x = ptr.x.clamp(
+                        track.left() + box_sz.x * 0.5,
+                        (track.right() - box_sz.x * 0.5).max(track.left() + box_sz.x * 0.5),
+                    );
+                    let tip_rect = Rect::from_min_size(
+                        pos2(tip_x - box_sz.x * 0.5, track.top() - box_sz.y - 10.0),
+                        box_sz,
+                    );
+                    cui.painter()
+                        .rect_filled(tip_rect, 6.0, Color32::from_black_alpha(225));
+                    cui.painter()
+                        .galley(tip_rect.min + pad, galley, Color32::WHITE);
+
+                    if let Some(sb) = self.watch.as_ref().and_then(|w| w.storyboard.as_ref()) {
+                        if let Some((sheet_url, uv)) = sb.frame_at(h_secs, dur) {
+                            let prev_w = 160.0;
+                            let prev_h = if sb.width > 0 && sb.height > 0 {
+                                (prev_w * (sb.height as f32 / sb.width as f32)).clamp(60.0, 140.0)
+                            } else {
+                                90.0
+                            };
+                            let prev_sz = vec2(prev_w, prev_h);
+                            let prev_x = ptr.x.clamp(
+                                track.left() + prev_sz.x * 0.5,
+                                (track.right() - prev_sz.x * 0.5)
+                                    .max(track.left() + prev_sz.x * 0.5),
+                            );
+                            let prev_rect = Rect::from_min_size(
+                                pos2(prev_x - prev_sz.x * 0.5, tip_rect.top() - prev_sz.y - 6.0),
+                                prev_sz,
+                            );
+                            cui.painter()
+                                .rect_filled(prev_rect.expand(2.0), 8.0, Color32::BLACK);
+                            egui::Image::new(sheet_url)
+                                .show_loading_spinner(false)
+                                .uv(Rect::from_min_max(pos2(uv[0], uv[1]), pos2(uv[2], uv[3])))
+                                .corner_radius(CornerRadius::same(6))
+                                .fit_to_exact_size(prev_sz)
+                                .paint_at(&cui, prev_rect);
+                            cui.painter().rect_stroke(
+                                prev_rect,
+                                6.0,
+                                Stroke::new(1.5, Color32::from_white_alpha(85)),
+                                egui::StrokeKind::Outside,
+                            );
+                        }
+                    }
+                }
+            }
+
+            if bar_resp.dragged() || bar_resp.clicked() {
+                if let Some(ptr) = bar_resp.interact_pointer_pos() {
+                    let f = ((ptr.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
+                    pos = f * dur;
+                    self.seeking_pos = Some(pos);
+                    self.last_pointer_move = Instant::now();
+                }
+            }
+            if bar_resp.drag_stopped() || bar_resp.clicked() {
+                if let Some(target) = self.seeking_pos.take() {
+                    let seek_to = if is_live && dur > 6.0 && target >= (dur - 6.0) {
+                        (dur - 6.0).max(0.0)
+                    } else if !is_live && dur > 2.0 && target >= (dur - 0.25) {
+                        (dur - 0.25).max(0.0)
+                    } else {
+                        target
+                    };
+                    if let Some(mpv) = &self.mpv {
+                        mpv.seek_abs(seek_to);
+                        if self.playback.eof {
+                            mpv.set_paused(false);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Clean YouTube control row
+        cui.add_space(2.0);
+        let row_w = cui.available_width();
+        let (row_rect, _) = cui.allocate_exact_size(Vec2::new(row_w, 36.0), Sense::hover());
+        let jump_ahead_target = if !is_shorts && !is_live && dur > 20.0 && row_w >= 540.0 {
+            let heatmap = self
+                .watch
+                .as_ref()
+                .map(|w| w.heatmap.as_slice())
+                .unwrap_or(&[]);
+            find_jump_ahead_target(pos, dur, heatmap, &self.sponsor_segments)
+        } else {
+            None
+        };
+        let right_w = if is_shorts && !self.fullscreen {
+            156.0_f32.min(row_w * 0.48)
+        } else if jump_ahead_target.is_some() {
+            420.0_f32.min(row_w * 0.68)
+        } else {
+            312.0_f32.min(row_w * 0.56)
+        };
+        let left_w = (row_w - right_w - 6.0).max(80.0);
+
+        let left_rect = Rect::from_min_max(row_rect.min, pos2(row_rect.left() + left_w, row_rect.max.y));
+        let right_rect =
+            Rect::from_min_max(pos2(row_rect.right() - right_w, row_rect.top()), row_rect.max);
+
+        let white = Color32::from_white_alpha((255.0 * alpha).round() as u8);
+        let dim = Color32::from_white_alpha((195.0 * alpha).round() as u8);
+
+        // Left controls: Play/Pause, Next, Volume (with smooth expanding slider), Timestamp, Chapter
+        let mut left_ui = cui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let lclip = left_ui.clip_rect().intersect(left_rect);
+        left_ui.set_clip_rect(lclip);
+        left_ui.horizontal_centered(|ui| {
+            let play_ico = if self.playback.paused {
+                icon::PLAY
+            } else {
+                icon::PAUSE
+            };
+            if overlay_icon_btn(ui, play_ico, 18.0, white, "Play/Pause (Space / K)") {
+                any_interacted = true;
+                if let Some(mpv) = &self.mpv {
+                    mpv.toggle_pause();
+                    let next_paused = !self.playback.paused;
+                    self.trigger_hud(
+                        if next_paused {
+                            HudIcon::Pause
+                        } else {
+                            HudIcon::Play
+                        },
+                        if next_paused { "Paused" } else { "Playing" },
+                    );
+                }
+            }
+
+            if !is_shorts {
+                let next_item = self
+                    .queue
+                    .first()
+                    .cloned()
+                    .or_else(|| self.watch.as_ref().and_then(|w| w.related.first().cloned()));
+                if let Some(next_vid) = next_item {
+                    let (nrect, nresp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                    let nhov = ui
+                        .ctx()
+                        .animate_bool_with_time(nresp.id, nresp.hovered(), 0.12);
+                    if nhov > 0.01 {
+                        ui.painter().circle_filled(
+                            nrect.center(),
+                            16.0,
+                            Color32::from_white_alpha((28.0 * nhov * alpha) as u8),
+                        );
+                    }
+                    if nresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    theme::draw_next_icon(ui.painter(), nrect.center(), 17.0, white);
+                    if nresp
+                        .on_hover_text(format!("Next: {}", next_vid.title))
+                        .clicked()
+                    {
+                        any_interacted = true;
+                        if !self.queue.is_empty() {
+                            let v = self.queue.remove(0);
+                            self.persist_queue();
+                            self.open_video(v);
+                        } else {
+                            self.open_video(next_vid);
+                        }
+                    }
+                }
+            }
+
+            // Volume icon + smooth hover-expanding slider (just like YouTube!)
+            let vol_ico = if self.muted || self.volume < 0.5 {
+                icon::VOLUME_X
+            } else if self.volume < 50.0 {
+                icon::VOLUME_1
+            } else {
+                icon::VOLUME_2
+            };
+            let vol_area_hovered = ui.rect_contains_pointer(Rect::from_min_size(
+                ui.cursor().min,
+                vec2(106.0, 34.0),
+            ));
+            let vol_expand_t = ui.ctx().animate_bool_with_time(
+                egui::Id::unique("player_vol_expand"),
+                vol_area_hovered,
+                0.16,
+            );
+            if overlay_icon_btn(ui, vol_ico, 17.0, white, "Mute (M)") {
+                any_interacted = true;
+                self.muted = !self.muted;
+                if let Some(mpv) = &self.mpv {
+                    mpv.set_mute(self.muted);
+                }
+            }
+            let slider_w = 58.0 * theme::ease_out_cubic(vol_expand_t);
+            if slider_w > 2.0 {
+                let (srect, sresp) =
+                    ui.allocate_exact_size(Vec2::new(slider_w, 24.0), Sense::click_and_drag());
+                let track_y = srect.center().y;
+                let tr = Rect::from_min_max(
+                    pos2(srect.left() + 4.0, track_y - 1.5),
+                    pos2(srect.right() - 4.0, track_y + 1.5),
+                );
+                ui.painter().rect_filled(
+                    tr,
+                    1.5,
+                    Color32::from_white_alpha((75.0 * alpha).round() as u8),
+                );
+                let vf = if self.muted {
+                    0.0
+                } else {
+                    (self.volume / 100.0).clamp(0.0, 1.0) as f32
+                };
+                let vx = tr.left() + tr.width() * vf;
+                ui.painter().rect_filled(
+                    Rect::from_min_max(tr.min, pos2(vx, tr.max.y)),
+                    1.5,
+                    white,
+                );
+                ui.painter().circle_filled(pos2(vx, track_y), 5.0, white);
+                if sresp.hovered() || sresp.dragged() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if sresp.dragged() || sresp.clicked() {
+                    any_interacted = true;
+                    if let Some(p) = sresp.interact_pointer_pos() {
+                        let new_vol =
+                            (((p.x - tr.left()) / tr.width().max(1.0)).clamp(0.0, 1.0) * 100.0)
+                                as f64;
+                        self.volume = new_vol;
+                        self.muted = false;
+                        if let Some(mpv) = &self.mpv {
+                            mpv.set_mute(false);
+                            mpv.set_volume(new_vol);
+                        }
+                    }
+                }
+            }
+
+            ui.add_space(4.0);
+            if is_live {
+                let dot_col = if at_live_edge {
+                    theme::YT_RED.gamma_multiply(alpha)
+                } else {
+                    dim
+                };
+                let live_label = if at_live_edge {
+                    "Live".to_owned()
+                } else {
+                    format!("Live  ·  -{}", format_duration(live_behind))
+                };
+                let text_galley = ui.painter().layout_no_wrap(
+                    live_label.clone(),
+                    theme::semibold(12.2),
+                    white,
+                );
+                let pill_w = 24.0 + text_galley.size().x;
+                let (lrect, lresp) =
+                    ui.allocate_exact_size(Vec2::new(pill_w, 24.0), Sense::click());
+                if lresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if lresp.hovered() || !at_live_edge {
+                    ui.painter().rect_filled(
+                        lrect,
+                        12.0,
+                        Color32::from_white_alpha((26.0 * alpha).round() as u8),
+                    );
+                }
+                ui.painter()
+                    .circle_filled(pos2(lrect.left() + 10.0, lrect.center().y), 3.6, dot_col);
+                ui.painter().text(
+                    pos2(lrect.left() + 18.0, lrect.center().y),
+                    Align2::LEFT_CENTER,
+                    live_label,
+                    theme::semibold(12.2),
+                    white,
+                );
+                if lresp
+                    .on_hover_text(if at_live_edge {
+                        "Watching live"
+                    } else {
+                        "Jump back to Live"
+                    })
+                    .clicked()
+                    && dur > 2.0
+                {
+                    any_interacted = true;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.seek_abs((dur - 6.0).max(0.0));
+                    }
+                }
+            } else {
+                ui.label(
+                    RichText::new(format!(
+                        "{} / {}",
+                        format_duration(pos),
+                        format_duration(dur)
+                    ))
+                    .font(theme::medium(12.2))
+                    .color(white),
+                );
+            }
+
+            if let Some(ch_title) = self.watch.as_ref().and_then(|w| {
+                w.chapters
+                    .iter()
+                    .rfind(|c| c.start_secs <= pos)
+                    .map(|c| c.title.clone())
+            }) {
+                let rem = ui.available_width();
+                if rem > 60.0 {
+                    let ch_resp = ui.add_sized(
+                        [rem, 22.0],
+                        egui::Label::new(
+                            RichText::new(format!("• {ch_title}  ›"))
+                                .font(theme::medium(12.0))
+                                .color(dim),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    );
+                    if ch_resp.clicked() {
+                        any_interacted = true;
+                        self.show_chapters = !self.show_chapters;
+                    }
+                }
+            }
+        });
+
+        // Right controls: Autoplay toggle, CC, Settings Gear, Theater, Fullscreen
+        let mut right_ui = cui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let rclip = right_ui.clip_rect().intersect(right_rect);
+        right_ui.set_clip_rect(rclip);
+        right_ui.spacing_mut().item_spacing.x = 3.0;
+        {
+            let ui = &mut right_ui;
+
+            // Fullscreen
+            let (fs_rect, fs_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            paint_hover_circle(ui, fs_rect, &fs_resp, alpha);
+            theme::draw_fullscreen_icon(ui.painter(), fs_rect.center(), 17.0, white, self.fullscreen);
+            if fs_resp
+                .on_hover_text(if self.fullscreen {
+                    "Exit full screen (F)"
+                } else {
+                    "Full screen (F)"
+                })
+                .clicked()
+            {
+                any_interacted = true;
+                self.toggle_fullscreen(ctx);
+            }
+
+            // Windows PiP (borderless always-on-top video-only window)
+            if !is_shorts {
+                let (pip_rect, pip_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                paint_hover_circle(ui, pip_rect, &pip_resp, alpha);
+                draw_win_pip_icon(ui.painter(), pip_rect.center(), 16.0, white);
+                if pip_resp
+                    .on_hover_text("Windows PiP (float video-only window)")
+                    .clicked()
+                {
+                    any_interacted = true;
+                    self.toggle_win_pip(ctx);
+                }
+            }
+
+            // Screenshot (sends to DropBoard when running, otherwise copies to Windows clipboard)
+            let (ss_rect, ss_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            paint_hover_circle(ui, ss_rect, &ss_resp, alpha);
+            theme::draw_camera_icon(
+                ui.painter(),
+                ss_rect.center(),
+                17.0,
+                white,
+                self.dropboard_online,
+            );
+            let ss_tip = if self.dropboard_online {
+                format!(
+                    "Screenshot -> DropBoard ({})",
+                    self.shortcuts.screenshot.display()
+                )
+            } else {
+                format!(
+                    "Screenshot to Clipboard ({})",
+                    self.shortcuts.screenshot.display()
+                )
+            };
+            if ss_resp.on_hover_text(ss_tip).clicked() {
+                any_interacted = true;
+                self.capture_video_screenshot();
+            }
+
+            // Theater mode (hidden in fullscreen and Shorts mode)
+            if !self.fullscreen && !is_shorts {
+                let (th_rect, th_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                paint_hover_circle(ui, th_rect, &th_resp, alpha);
+                theme::draw_theater_icon(
+                    ui.painter(),
+                    th_rect.center(),
+                    17.0,
+                    white,
+                    self.theater_mode,
+                );
+                if th_resp.on_hover_text("Theater mode (T)").clicked() {
+                    any_interacted = true;
+                    self.theater_mode = !self.theater_mode;
+                }
+            }
+
+            // Sleep timer quick toggle button
+            let sleep_active = self.sleep_timer != SleepTimer::Off;
+            let (sl_rect, sl_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            paint_hover_circle(ui, sl_rect, &sl_resp, alpha);
+            theme::draw_sleep_timer_icon(
+                ui.ctx(),
+                ui.painter(),
+                sl_rect.center(),
+                17.0,
+                if sleep_active || self.player_menu == PlayerMenu::SleepTimer {
+                    theme::YT_BLUE.gamma_multiply(alpha)
+                } else {
+                    white
+                },
+            );
+            if sleep_active {
+                let dot_r = Rect::from_min_size(
+                    pos2(sl_rect.right() - 10.0, sl_rect.top() + 6.0),
+                    vec2(6.0, 6.0),
+                );
+                ui.painter().circle_filled(
+                    dot_r.center(),
+                    3.0,
+                    theme::YT_BLUE.gamma_multiply(alpha),
+                );
+            }
+            let sleep_tip = match self.sleep_timer_remaining_label() {
+                Some(rem) => format!("Sleep timer: {rem}"),
+                None => "Sleep timer".to_owned(),
+            };
+            if sl_resp.on_hover_text(sleep_tip).clicked() {
+                any_interacted = true;
+                toggled_menu = true;
+                self.player_menu = if self.player_menu == PlayerMenu::SleepTimer {
+                    PlayerMenu::None
+                } else {
+                    PlayerMenu::SleepTimer
+                };
+            }
+
+            // Settings Gear button (YouTube-style submenu popover)
+            let (gear_rect, gear_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            paint_hover_circle(ui, gear_rect, &gear_resp, alpha);
+            theme::draw_icon_centered(
+                ui.painter(),
+                gear_rect.center(),
+                icon::SETTINGS,
+                17.0,
+                if self.player_menu.is_settings_family() {
+                    theme::YT_RED.gamma_multiply(alpha)
+                } else {
+                    white
+                },
+            );
+            // Tiny 4K / HD badge on gear when active quality >= 720p
+            let active_h = self
+                .selected_format_idx
+                .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
+                .map(|f| f.quality_class())
+                .unwrap_or_else(|| self.playback.video_h.max(0) as u32);
+            let qual_badge = if active_h >= 2160 {
+                Some("4K")
+            } else if active_h >= 720 {
+                Some("HD")
+            } else {
+                None
+            };
+            if let Some(badge_txt) = qual_badge {
+                let hd_rect = Rect::from_min_size(
+                    pos2(gear_rect.right() - 15.0, gear_rect.top() + 4.0),
+                    vec2(14.0, 9.0),
+                );
+                ui.painter().rect_filled(
+                    hd_rect,
+                    2.0,
+                    theme::YT_RED.gamma_multiply(alpha),
+                );
+                ui.painter().text(
+                    hd_rect.center(),
+                    Align2::CENTER_CENTER,
+                    badge_txt,
+                    theme::bold(6.5),
+                    white,
+                );
+            }
+            if gear_resp.on_hover_text("Settings").clicked() {
+                any_interacted = true;
+                toggled_menu = true;
+                self.player_menu = if self.player_menu.is_settings_family() {
+                    PlayerMenu::None
+                } else {
+                    PlayerMenu::Settings
+                };
+            }
+
+            // Captions (CC) button (hidden in compact Shorts bar unless active)
+            let has_cc = !is_shorts
+                && self
+                    .watch
+                    .as_ref()
+                    .is_some_and(|w| !w.captions.is_empty());
+            if has_cc {
+                let (cc_rect, cc_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                paint_hover_circle(ui, cc_rect, &cc_resp, alpha);
+                let box_r = Rect::from_center_size(cc_rect.center(), vec2(22.0, 16.0));
+                ui.painter().rect_stroke(
+                    box_r,
+                    3.0,
+                    Stroke::new(1.5, white),
+                    egui::StrokeKind::Middle,
+                );
+                ui.painter().text(
+                    box_r.center(),
+                    Align2::CENTER_CENTER,
+                    "CC",
+                    theme::bold(8.5),
+                    white,
+                );
+                if self.selected_caption_idx.is_some() || self.secondary_caption_idx.is_some() {
+                    ui.painter().line_segment(
+                        [
+                            pos2(box_r.left() + 2.0, box_r.bottom() + 2.5),
+                            pos2(box_r.right() - 2.0, box_r.bottom() + 2.5),
+                        ],
+                        Stroke::new(2.0, theme::YT_RED.gamma_multiply(alpha)),
+                    );
+                }
+                if cc_resp.on_hover_text("Subtitles/closed captions").clicked() {
+                    any_interacted = true;
+                    toggled_menu = true;
+                    self.player_menu = if self.player_menu == PlayerMenu::Captions {
+                        PlayerMenu::None
+                    } else {
+                        PlayerMenu::Captions
+                    };
+                }
+            }
+
+            if !is_shorts {
+                // YouTube-style Autoplay pill switch
+                let (ap_rect, ap_resp) =
+                    ui.allocate_exact_size(Vec2::new(34.0, 24.0), Sense::click());
+                let ap_t = ui.ctx().animate_bool_with_time(
+                    egui::Id::unique("player_autoplay_switch"),
+                    self.autoplay_next,
+                    0.15,
+                );
+                if ap_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let pill = Rect::from_center_size(ap_rect.center(), vec2(26.0, 12.0));
+                ui.painter().rect_filled(
+                    pill,
+                    6.0,
+                    Color32::from_white_alpha(((60.0 + 70.0 * ap_t) * alpha).round() as u8),
+                );
+                let knob_x = pill.left() + 6.0 + 14.0 * ap_t;
+                let knob_c = pos2(knob_x, pill.center().y);
+                ui.painter().circle_filled(knob_c, 7.0, white);
+                let glyph_col = Color32::from_black_alpha((220.0 * alpha).round() as u8);
+                if self.autoplay_next {
+                    let tri = vec![
+                        pos2(knob_c.x - 2.0, knob_c.y - 3.0),
+                        pos2(knob_c.x + 3.0, knob_c.y),
+                        pos2(knob_c.x - 2.0, knob_c.y + 3.0),
+                    ];
+                    ui.painter()
+                        .add(egui::Shape::convex_polygon(tri, glyph_col, Stroke::NONE));
+                } else {
+                    for dx in [-1.8f32, 1.2] {
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(pos2(knob_c.x + dx, knob_c.y - 2.8), vec2(1.4, 5.6)),
+                            0.4,
+                            glyph_col,
+                        );
+                    }
+                }
+                if ap_resp
+                    .on_hover_text(if self.autoplay_next {
+                        "Autoplay is on"
+                    } else {
+                        "Autoplay is off"
+                    })
+                    .clicked()
+                {
+                    any_interacted = true;
+                    self.autoplay_next = !self.autoplay_next;
+                }
+
+                // YouTube "Jump ahead" pill (skips ahead to next Most Replayed peak or past sponsor)
+                if let Some((jump_to, reason)) = jump_ahead_target {
+                    if ui.available_width() >= 108.0 {
+                        ui.add_space(4.0);
+                        let (ja_rect, ja_resp) =
+                            ui.allocate_exact_size(Vec2::new(104.0, 28.0), Sense::click());
+                        let ja_hover = ui.ctx().animate_bool_with_time(
+                            ja_resp.id,
+                            ja_resp.hovered(),
+                            0.12,
+                        );
+                        if ja_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let pill_bg = Color32::from_rgba_unmultiplied(
+                            30,
+                            30,
+                            34,
+                            ((195.0 + 40.0 * ja_hover) * alpha).round() as u8,
+                        );
+                        ui.painter().rect_filled(ja_rect, 14.0, pill_bg);
+                        ui.painter().rect_stroke(
+                            ja_rect,
+                            14.0,
+                            Stroke::new(
+                                1.0,
+                                Color32::from_white_alpha(((38.0 + 42.0 * ja_hover) * alpha).round() as u8),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        // Small double-arrow fast-forward glyph
+                        let gx = ja_rect.left() + 14.0;
+                        let gy = ja_rect.center().y;
+                        for dx in [-2.5_f32, 2.5_f32] {
+                            let tri = vec![
+                                pos2(gx + dx - 2.2, gy - 3.6),
+                                pos2(gx + dx + 2.6, gy),
+                                pos2(gx + dx - 2.2, gy + 3.6),
+                            ];
+                            ui.painter().add(egui::Shape::convex_polygon(tri, white, Stroke::NONE));
+                        }
+                        ui.painter().text(
+                            pos2(ja_rect.left() + 26.0, gy),
+                            Align2::LEFT_CENTER,
+                            "Jump ahead",
+                            theme::semibold(11.5),
+                            white,
+                        );
+                        let tip = format!("{reason} ({})", format_duration(jump_to));
+                        if ja_resp.on_hover_text(tip).clicked() {
+                            any_interacted = true;
+                            if let Some(m) = &self.mpv {
+                                m.seek_abs(jump_to);
+                                self.playback.time_pos = jump_to;
+                                self.trigger_hud(
+                                    HudIcon::SeekForward,
+                                    format!("Jumped to {}", format_duration(jump_to)),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        (any_interacted, toggled_menu)
+    }
+
+    pub(super) fn draw_stats_for_nerds(&mut self, ui: &mut egui::Ui, video_rect: Rect) {
+        let vid_id = self
+            .watch
+            .as_ref()
+            .map_or("-", |w| w.id.as_str());
+        let fmt_lbl = self
+            .selected_format_idx
+            .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
+            .map(|f| f.label())
+            .unwrap_or_else(|| "Auto".to_owned());
+        let res_str = if self.playback.video_w > 0 {
+            format!(
+                "{}x{} @ {:.1} fps ({fmt_lbl})",
+                self.playback.video_w, self.playback.video_h, self.playback.fps
+            )
+        } else {
+            fmt_lbl
+        };
+        let codecs_str = match (
+            self.playback.video_codec.is_empty(),
+            self.playback.audio_codec.is_empty(),
+        ) {
+            (false, false) => format!(
+                "{} / {}",
+                self.playback.video_codec, self.playback.audio_codec
+            ),
+            (false, true) => self.playback.video_codec.clone(),
+            _ => "resolving...".to_owned(),
+        };
+        let hwdec_str = if self.playback.hwdec.is_empty() {
+            format!("{} (inactive)", self.hwdec_mode.mpv_value())
+        } else {
+            self.playback.hwdec.clone()
+        };
+        let rows = [
+            ("Video ID", vid_id.to_owned()),
+            (
+                "Viewport",
+                format!(
+                    "{}x{}",
+                    video_rect.width().round() as i32,
+                    video_rect.height().round() as i32
+                ),
+            ),
+            ("Stream", res_str),
+            ("Codecs", codecs_str),
+            ("Hardware Dec", hwdec_str),
+            ("Buffer", format!("{:.1}s readahead", self.playback.cache_duration)),
+            ("Dropped", format!("{} frames", self.playback.dropped_frames)),
+            (
+                "Source",
+                {
+                    let base = if !self.stream_source.is_empty() {
+                        self.stream_source.as_str()
+                    } else if self.used_ytdlp {
+                        "yt-dlp fallback"
+                    } else {
+                        "InnerTube"
+                    };
+                    if self.active_stream_urls.0.starts_with("http://127.0.0.1") {
+                        format!("{base} + Range Proxy")
+                    } else {
+                        base.to_owned()
+                    }
+                },
+            ),
+        ];
+
+        let max_w = 340.0_f32.min((video_rect.width() - 28.0).max(180.0));
+        let max_h = (video_rect.height() - 28.0).max(80.0);
+        let avail_rect = Rect::from_min_size(
+            video_rect.min + vec2(14.0, 14.0),
+            vec2(max_w, max_h),
+        );
+        let mut close_stats = false;
+        let mut container = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(avail_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(16, 16, 20, 224))
+            .stroke(Stroke::new(1.0, Color32::from_white_alpha(34)))
+            .corner_radius(10.0)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(&mut container, |ui| {
+                ui.set_width((max_w - 24.0).max(140.0));
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Stats for Nerds")
+                            .font(theme::semibold(12.5))
+                            .color(Color32::WHITE),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button(icon::X.to_string()).clicked() {
+                            close_stats = true;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                let label_col_w = 90.0_f32.min((max_w - 24.0) * 0.42);
+                for (k, v) in rows {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add_sized(
+                            vec2(label_col_w, 16.0),
+                            egui::Label::new(
+                                RichText::new(format!("{k}:"))
+                                    .font(theme::semibold(11.0))
+                                    .color(theme::TEXT_DIM),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(v)
+                                    .font(theme::regular(11.0))
+                                    .color(Color32::WHITE),
+                            )
+                            .truncate(),
+                        );
+                    });
+                }
+            });
+        if close_stats {
+            self.show_stats_for_nerds = false;
+        }
+    }
+
+    pub(super) fn draw_hud_feedback(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
+        let Some((hud_ico, msg, at)) = &self.hud_feedback else {
+            return;
+        };
+        let elapsed = at.elapsed().as_secs_f32();
+        if elapsed > 0.60 {
+            self.hud_feedback = None;
+            return;
+        }
+        ctx.request_repaint();
+        let progress = (elapsed / 0.60).clamp(0.0, 1.0);
+        let alpha = (1.0 - progress).powf(1.25).clamp(0.0, 1.0);
+        let fg = Color32::from_white_alpha((245.0 * alpha).round() as u8);
+        let bg = Color32::from_black_alpha((155.0 * alpha).round() as u8);
+
+        // Clean YouTube-style circular icon-only pulse for Play / Pause (no text clutter)
+        if matches!(hud_ico, HudIcon::Play | HudIcon::Pause) || msg.is_empty() {
+            let radius = 26.0 + 10.0 * progress;
+            let c = rect.center();
+            ui.painter().circle_filled(c, radius, bg);
+            let scale = 1.0 + 0.16 * progress;
+            match hud_ico {
+                HudIcon::Play => {
+                    let tri = vec![
+                        pos2(c.x - 5.5 * scale, c.y - 9.0 * scale),
+                        pos2(c.x + 9.5 * scale, c.y),
+                        pos2(c.x - 5.5 * scale, c.y + 9.0 * scale),
+                    ];
+                    ui.painter()
+                        .add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
+                }
+                HudIcon::Pause => {
+                    let bar_w = 4.6 * scale;
+                    let bar_h = 16.5 * scale;
+                    let gap = 3.2 * scale;
+                    for dx in [-(bar_w + gap * 0.5), gap * 0.5] {
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                pos2(c.x + dx, c.y - bar_h * 0.5),
+                                vec2(bar_w, bar_h),
+                            ),
+                            1.4,
+                            fg,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let galley = ui
+            .painter()
+            .layout_no_wrap(msg.clone(), theme::semibold(13.5), fg);
+        let pill_w = (galley.size().x + 56.0).clamp(112.0, (rect.width() - 32.0).max(112.0));
+        let pill = Rect::from_center_size(rect.center(), vec2(pill_w, 42.0));
+        ui.painter().rect_filled(pill, 21.0, bg);
+        let ico_center = pos2(pill.left() + 24.0, pill.center().y);
+        match hud_ico {
+            HudIcon::SeekBack => {
+                for ox in [-5.0f32, 2.0] {
+                    let tri = vec![
+                        pos2(ico_center.x + ox + 4.0, ico_center.y - 5.0),
+                        pos2(ico_center.x + ox - 2.0, ico_center.y),
+                        pos2(ico_center.x + ox + 4.0, ico_center.y + 5.0),
+                    ];
+                    ui.painter()
+                        .add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
+                }
+            }
+            HudIcon::SeekForward => {
+                for ox in [-3.0f32, 4.0] {
+                    let tri = vec![
+                        pos2(ico_center.x + ox - 4.0, ico_center.y - 5.0),
+                        pos2(ico_center.x + ox + 2.0, ico_center.y),
+                        pos2(ico_center.x + ox - 4.0, ico_center.y + 5.0),
+                    ];
+                    ui.painter()
+                        .add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
+                }
+            }
+            HudIcon::VolumeOn => {
+                theme::draw_icon_centered(ui.painter(), ico_center, icon::VOLUME_2, 16.0, fg);
+            }
+            HudIcon::VolumeMuted => {
+                theme::draw_icon_centered(ui.painter(), ico_center, icon::VOLUME_X, 16.0, fg);
+            }
+            HudIcon::Play | HudIcon::Pause => {}
+        }
+        ui.painter().galley(
+            pos2(pill.left() + 42.0, pill.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+}
+
+pub(super) fn overlay_icon_btn(
+    ui: &mut egui::Ui,
+    ico: char,
+    size: f32,
+    color: Color32,
+    tooltip: &str,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    let alpha = color.a() as f32 / 255.0;
+    paint_hover_circle(ui, rect, &resp, alpha);
+    theme::draw_icon_centered(ui.painter(), rect.center(), ico, size, color);
+    resp.on_hover_text(tooltip).clicked()
+}
+
+pub(super) fn paint_hover_circle(ui: &egui::Ui, rect: Rect, resp: &egui::Response, alpha: f32) {
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if hover_t > 0.01 {
+        ui.painter().circle_filled(
+            rect.center(),
+            16.0,
+            Color32::from_white_alpha((30.0 * hover_t * alpha).round() as u8),
+        );
+    }
+}
+
+pub(super) fn paint_vertical_gradient_rounded(
+    painter: &egui::Painter,
+    rect: Rect,
+    top_col: Color32,
+    bottom_col: Color32,
+    bottom_radius: f32,
+) {
+    let r = bottom_radius.min(rect.width() * 0.5).min(rect.height());
+    if r <= 0.5 {
+        paint_vertical_gradient(painter, rect, top_col, bottom_col);
+        return;
+    }
+    let split_y = rect.bottom() - r;
+    let frac = ((split_y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+    let lerp_col = |t: f32| -> Color32 {
+        Color32::from_rgba_premultiplied(
+            ((top_col.r() as f32) + ((bottom_col.r() as f32) - (top_col.r() as f32)) * t).round()
+                as u8,
+            ((top_col.g() as f32) + ((bottom_col.g() as f32) - (top_col.g() as f32)) * t).round()
+                as u8,
+            ((top_col.b() as f32) + ((bottom_col.b() as f32) - (top_col.b() as f32)) * t).round()
+                as u8,
+            ((top_col.a() as f32) + ((bottom_col.a() as f32) - (top_col.a() as f32)) * t).round()
+                as u8,
+        )
+    };
+    let mid_col = lerp_col(frac);
+    let top_band = Rect::from_min_max(rect.min, pos2(rect.right(), split_y));
+    paint_vertical_gradient(painter, top_band, top_col, mid_col);
+
+    // Bottom rounded band using horizontal strips so alpha gradient & rounded corners both match cleanly
+    let strips = 8usize;
+    for s in 0..strips {
+        let t0 = s as f32 / strips as f32;
+        let t1 = (s + 1) as f32 / strips as f32;
+        let y0 = split_y + r * t0;
+        let y1 = split_y + r * t1;
+        let dy = ((y0 + y1) * 0.5) - split_y;
+        let x_span = (r * r - dy * dy).max(0.0).sqrt();
+        let inset = r - x_span;
+        let band = Rect::from_min_max(pos2(rect.left() + inset, y0), pos2(rect.right() - inset, y1));
+        let col0 = lerp_col(frac + (1.0 - frac) * t0);
+        let col1 = lerp_col(frac + (1.0 - frac) * t1);
+        paint_vertical_gradient(painter, band, col0, col1);
+    }
+}
+
+pub(super) fn paint_vertical_gradient(
+    painter: &egui::Painter,
+    rect: Rect,
+    top_col: Color32,
+    bottom_col: Color32,
+) {
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top_col);
+    mesh.colored_vertex(rect.right_top(), top_col);
+    mesh.colored_vertex(rect.right_bottom(), bottom_col);
+    mesh.colored_vertex(rect.left_bottom(), bottom_col);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+pub(super) fn draw_buffering_overlay_with_reload(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    rect: Rect,
+    radius: f32,
+    _label: &str,
+    show_reload: bool,
+) -> bool {
+    // Clean minimal YouTube-style loading ring (no dark pill box, no text clutter)
+    ui.painter()
+        .rect_filled(rect, radius, Color32::from_black_alpha(48));
+
+    let compact = rect.width() < 280.0 || rect.height() < 160.0;
+    let c = rect.center();
+    let t = ctx.input(|i| i.time) as f32;
+    ctx.request_repaint();
+
+    let r = if compact { 12.0 } else { 22.0 };
+    let stroke_w = if compact { 2.6 } else { 3.6 };
+    let spin_center = if show_reload {
+        pos2(c.x, c.y - if compact { 12.0 } else { 18.0 })
+    } else {
+        c
+    };
+    let start_angle = t * 4.8;
+    let sweep = std::f32::consts::PI * (1.28 + 0.34 * (t * 2.2).sin());
+
+    let steps = 28;
+    let pts: Vec<egui::Pos2> = (0..=steps)
+        .map(|k| {
+            let a = start_angle + sweep * (k as f32 / steps as f32);
+            pos2(spin_center.x + r * a.cos(), spin_center.y + r * a.sin())
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(pts, Stroke::new(stroke_w, Color32::WHITE)));
+
+    if show_reload {
+        let font = theme::semibold(if compact { 10.5 } else { 11.5 });
+        let galley = ui
+            .painter()
+            .layout_no_wrap("Reload".to_owned(), font, Color32::WHITE);
+        let ico_sz = if compact { 10.5 } else { 11.5 };
+        let gap = 6.0;
+        let content_w = ico_sz + gap + galley.size().x;
+        let btn_w = (content_w + if compact { 24.0 } else { 28.0 }).max(if compact { 78.0 } else { 90.0 });
+        let btn_h = if compact { 24.0 } else { 28.0 };
+        let btn_rect = Rect::from_center_size(
+            pos2(c.x, spin_center.y + r + btn_h * 0.5 + 14.0),
+            vec2(btn_w, btn_h),
+        );
+        let resp = ui.interact(
+            btn_rect,
+            egui::Id::unique("buffering_reload_btn"),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let bg = if resp.hovered() {
+            Color32::from_rgba_unmultiplied(36, 36, 40, 232)
+        } else {
+            Color32::from_rgba_unmultiplied(20, 20, 24, 204)
+        };
+        ui.painter().rect_filled(btn_rect, btn_h * 0.5, bg);
+        ui.painter().rect_stroke(
+            btn_rect,
+            btn_h * 0.5,
+            Stroke::new(1.0, Color32::from_white_alpha(48)),
+            egui::StrokeKind::Inside,
+        );
+        let start_x = btn_rect.center().x - content_w * 0.5;
+        theme::draw_refresh_icon(
+            ui.painter(),
+            pos2(start_x + ico_sz * 0.5, btn_rect.center().y),
+            ico_sz,
+            Color32::WHITE,
+        );
+        ui.painter().galley(
+            pos2(
+                start_x + ico_sz + gap,
+                btn_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            Color32::WHITE,
+        );
+        return resp.clicked();
+    }
+    false
+}
+
+pub(super) fn draw_waiting_room_overlay(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    rect: Rect,
+    radius: f32,
+    message: &str,
+) -> bool {
+    ui.painter()
+        .rect_filled(rect, radius, Color32::from_black_alpha(128));
+    let compact = rect.width() < 340.0 || rect.height() < 190.0;
+    let card_w = if compact {
+        (rect.width() - 24.0).clamp(160.0, 290.0)
+    } else {
+        (rect.width() - 48.0).clamp(280.0, 440.0)
+    };
+    let card_h = if compact { 86.0 } else { 132.0 };
+    let card_rect = Rect::from_center_size(rect.center(), vec2(card_w, card_h));
+    ui.painter()
+        .rect_filled(card_rect, 14.0, Color32::from_rgba_unmultiplied(18, 20, 26, 232));
+    ui.painter().rect_stroke(
+        card_rect,
+        14.0,
+        Stroke::new(1.0, Color32::from_white_alpha(32)),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut clicked_check = false;
+    let mut cui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(card_rect.shrink(if compact { 10.0 } else { 16.0 }))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 10.0 };
+    if !compact {
+        cui.horizontal(|ui| {
+            let lbl = format!("{}  Upcoming live stream", icon::RADIO);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(lbl.clone(), theme::semibold(14.0), Color32::WHITE);
+            let pad = ((ui.available_width() - galley.size().x) * 0.5).max(0.0);
+            if pad > 0.0 {
+                ui.add_space(pad);
+            }
+            ui.label(
+                RichText::new(lbl)
+                    .font(theme::semibold(14.0))
+                    .color(Color32::WHITE),
+            );
+        });
+    }
+    cui.add(
+        egui::Label::new(
+            RichText::new(message)
+                .font(theme::regular(if compact { 11.5 } else { 13.0 }))
+                .color(Color32::from_rgb(214, 222, 234)),
+        )
+        .truncate(),
+    );
+
+    let btn_label = if compact { "Refresh" } else { "Check now" };
+    let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
+    let btn_galley = cui
+        .painter()
+        .layout_no_wrap(btn_label.to_owned(), btn_font, Color32::WHITE);
+    let ico_sz = if compact { 11.5 } else { 13.0 };
+    let gap = 7.0;
+    let content_w = ico_sz + gap + btn_galley.size().x;
+    let btn_w = (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 92.0 } else { 122.0 });
+    let btn_h = if compact { 26.0 } else { 32.0 };
+    let (brect, bresp) = cui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+    if bresp.hovered() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if bresp.hovered() {
+        Color32::from_white_alpha(46)
+    } else {
+        Color32::from_white_alpha(28)
+    };
+    cui.painter().rect_filled(brect, btn_h * 0.5, fill);
+    let start_x = brect.center().x - content_w * 0.5;
+    theme::draw_refresh_icon(
+        cui.painter(),
+        pos2(start_x + ico_sz * 0.5, brect.center().y),
+        ico_sz,
+        Color32::WHITE,
+    );
+    cui.painter().galley(
+        pos2(
+            start_x + ico_sz + gap,
+            brect.center().y - btn_galley.size().y * 0.5,
+        ),
+        btn_galley,
+        Color32::WHITE,
+    );
+    if bresp.clicked() {
+        clicked_check = true;
+    }
+    clicked_check
+}
+
+pub(super) fn draw_stream_error_overlay(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    radius: f32,
+    message: &str,
+) -> bool {
+    ui.painter()
+        .rect_filled(rect, radius, Color32::from_black_alpha(165));
+    let compact = rect.width() < 320.0 || rect.height() < 180.0;
+    let card_w = if compact {
+        (rect.width() - 24.0).clamp(140.0, 260.0)
+    } else {
+        (rect.width() - 48.0).clamp(240.0, 390.0)
+    };
+    let card_h = if compact { 82.0 } else { 126.0 };
+    let card_rect = Rect::from_center_size(rect.center(), vec2(card_w, card_h));
+    ui.painter()
+        .rect_filled(card_rect, 12.0, Color32::from_rgba_unmultiplied(22, 18, 20, 236));
+    ui.painter().rect_stroke(
+        card_rect,
+        12.0,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 85, 85, 95)),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut clicked_reload = false;
+    let mut cui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(card_rect.shrink(if compact { 8.0 } else { 14.0 }))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 10.0 };
+    if !compact {
+        cui.label(
+            RichText::new("Playback interrupted")
+                .font(theme::semibold(14.0))
+                .color(Color32::WHITE),
+        );
+    }
+    cui.add(
+        egui::Label::new(
+            RichText::new(message)
+                .font(theme::regular(if compact { 11.0 } else { 12.0 }))
+                .color(Color32::from_rgb(240, 182, 182)),
+        )
+        .truncate(),
+    );
+
+    let btn_label = if compact { "Reload" } else { "Reload Stream" };
+    let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
+    let btn_galley = cui
+        .painter()
+        .layout_no_wrap(btn_label.to_owned(), btn_font, Color32::WHITE);
+    let ico_sz = if compact { 11.5 } else { 13.0 };
+    let gap = 7.0;
+    let content_w = ico_sz + gap + btn_galley.size().x;
+    let btn_w = (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 96.0 } else { 132.0 });
+    let btn_h = if compact { 26.0 } else { 32.0 };
+    let (brect, bresp) = cui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+    if bresp.hovered() {
+        cui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if bresp.hovered() {
+        Color32::from_rgb(225, 42, 48)
+    } else {
+        theme::YT_RED
+    };
+    cui.painter().rect_filled(brect, btn_h * 0.5, fill);
+    let start_x = brect.center().x - content_w * 0.5;
+    theme::draw_refresh_icon(
+        cui.painter(),
+        pos2(start_x + ico_sz * 0.5, brect.center().y),
+        ico_sz,
+        Color32::WHITE,
+    );
+    cui.painter().galley(
+        pos2(
+            start_x + ico_sz + gap,
+            brect.center().y - btn_galley.size().y * 0.5,
+        ),
+        btn_galley,
+        Color32::WHITE,
+    );
+    if bresp.clicked() {
+        clicked_reload = true;
+    }
+    clicked_reload
+}
+
+fn sample_heatmap_intensity(heatmap: &[(f64, f64, f32)], t_secs: f64) -> f32 {
+    if heatmap.is_empty() {
+        return 0.0;
+    }
+    // Smooth cosine interpolation between bucket centers (start_secs, end_secs, intensity)
+    let idx = heatmap.partition_point(|&(s, e, _)| (s + e) * 0.5 < t_secs);
+    if idx == 0 {
+        return heatmap[0].2;
+    }
+    if idx >= heatmap.len() {
+        return heatmap[heatmap.len() - 1].2;
+    }
+    let (s0, e0, v0) = heatmap[idx - 1];
+    let (s1, e1, v1) = heatmap[idx];
+    let c0 = (s0 + e0) * 0.5;
+    let c1 = (s1 + e1) * 0.5;
+    let span = (c1 - c0).max(0.001);
+    let frac = ((t_secs - c0) / span).clamp(0.0, 1.0) as f32;
+    let smooth = 0.5 - 0.5 * (frac * std::f32::consts::PI).cos();
+    v0 + (v1 - v0) * smooth
+}
+
+fn draw_seekbar_heatmap(
+    painter: &egui::Painter,
+    track: Rect,
+    dur: f64,
+    heatmap: &[(f64, f64, f32)],
+    hot_t: f32,
+    alpha: f32,
+) {
+    if dur <= 0.0 || heatmap.len() < 2 || track.width() < 24.0 || alpha <= 0.02 {
+        return;
+    }
+    let samples = ((track.width() / 5.0).round() as usize).clamp(48, 160);
+    let base_y = track.top() - 1.0;
+    let max_h = 22.0 * (0.42 + 0.58 * hot_t);
+    let top_col = Color32::from_white_alpha(((74.0 + 54.0 * hot_t) * alpha).round() as u8);
+    let bot_col = Color32::from_white_alpha(((18.0 + 18.0 * hot_t) * alpha).round() as u8);
+    let line_col = Color32::from_white_alpha(((110.0 + 75.0 * hot_t) * alpha).round() as u8);
+
+    let mut mesh = egui::epaint::Mesh::default();
+    let mut top_pts = Vec::with_capacity(samples + 1);
+    for i in 0..=samples {
+        let frac = i as f32 / samples as f32;
+        let x = track.left() + frac * track.width();
+        let t_secs = frac as f64 * dur;
+        let v = sample_heatmap_intensity(heatmap, t_secs).clamp(0.0, 1.0);
+        let y_top = base_y - v * max_h;
+        top_pts.push(pos2(x, y_top));
+
+        let base_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pos2(x, y_top), top_col);
+        mesh.colored_vertex(pos2(x, base_y), bot_col);
+        if i > 0 {
+            mesh.add_triangle(base_idx - 2, base_idx, base_idx - 1);
+            mesh.add_triangle(base_idx - 1, base_idx, base_idx + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.add(egui::Shape::line(top_pts, Stroke::new(1.15, line_col)));
+}
+
+pub(super) fn find_jump_ahead_target(
+    pos: f64,
+    dur: f64,
+    heatmap: &[(f64, f64, f32)],
+    segments: &[crate::model::SponsorSegment],
+) -> Option<(f64, &'static str)> {
+    if dur <= 15.0 {
+        return None;
+    }
+    // 1. Upcoming or active SponsorBlock segment
+    for seg in segments {
+        if seg.end <= dur && pos >= seg.start - 4.0 && pos < seg.end - 2.0 && seg.end > pos + 2.0 {
+            return Some((seg.end, "Skip segment"));
+        }
+    }
+    // 2. Next Most Replayed heatmap peak ahead of current position
+    if heatmap.len() < 4 {
+        return None;
+    }
+    let min_t = pos + 8.0;
+    let max_t = (pos + (dur * 0.45).clamp(45.0, 240.0)).min(dur - 2.0);
+    if min_t >= max_t {
+        return None;
+    }
+    // If viewer is already inside a peak, require dipping below 0.50 first
+    let cur_intensity = sample_heatmap_intensity(heatmap, pos);
+    let mut left_current_peak = cur_intensity < 0.55;
+    let mut i = 0;
+    while i < heatmap.len() {
+        let (start, end, intensity) = heatmap[i];
+        let center = (start + end) * 0.5;
+        if center <= pos {
+            i += 1;
+            continue;
+        }
+        if !left_current_peak {
+            if intensity < 0.50 {
+                left_current_peak = true;
+            }
+            i += 1;
+            continue;
+        }
+        if start > max_t {
+            break;
+        }
+        if start >= min_t && intensity >= 0.65 {
+            // Find the local maximum of this peak cluster
+            let mut best_t = start;
+            let mut best_v = intensity;
+            let mut j = i + 1;
+            while j < heatmap.len() && heatmap[j].2 >= 0.50 && heatmap[j].0 <= max_t + 15.0 {
+                if heatmap[j].2 > best_v {
+                    best_v = heatmap[j].2;
+                    best_t = heatmap[j].0;
+                }
+                j += 1;
+            }
+            return Some((best_t.min(dur - 1.0), "Jump to most replayed"));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn lerp_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let r = (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t).round() as u8;
+    let g = (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t).round() as u8;
+    let bl = (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t).round() as u8;
+    Color32::from_rgb(r, g, bl)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_smooth_ambient_glow(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    rect: Rect,
+    palette: [[u8; 3]; 4],
+    prev_palette: [[u8; 3]; 4],
+    changed_at: Option<Instant>,
+    opacity_setting: f32,
+    paused: bool,
+) {
+    let fade_t = changed_at
+        .map(|t| (t.elapsed().as_secs_f32() / 1.4).clamp(0.0, 1.0))
+        .unwrap_or(1.0);
+    let animated = !paused;
+    if animated || fade_t < 1.0 {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+    let time = if animated {
+        ctx.input(|i| i.time) as f32
+    } else {
+        0.0
+    };
+    let strength = (opacity_setting.clamp(0.05, 0.70) * 1.65).clamp(0.24, 1.0);
+    let base_alpha = 112.0 * strength;
+
+    let anchors = [
+        pos2(rect.left() + rect.width() * 0.24, rect.top() + rect.height() * 0.26),
+        pos2(rect.left() + rect.width() * 0.76, rect.top() + rect.height() * 0.24),
+        pos2(rect.left() + rect.width() * 0.26, rect.top() + rect.height() * 0.76),
+        pos2(rect.left() + rect.width() * 0.74, rect.top() + rect.height() * 0.74),
+    ];
+    let phases = [0.0_f32, 1.55, 3.1, 4.65];
+    let rx_base = (rect.width() * 0.48).clamp(180.0, 480.0);
+    let ry_base = (rect.height() * 0.62).clamp(150.0, 380.0);
+
+    let mut mesh = egui::Mesh::default();
+    const RINGS: [f32; 4] = [0.28, 0.54, 0.78, 1.0];
+    const SEGS: usize = 28;
+
+    for i in 0..4 {
+        let col = lerp_rgb(prev_palette[i], palette[i], fade_t);
+        let ph = phases[i];
+        let drift_x = (time * 0.42 + ph).sin() * rect.width() * 0.045;
+        let drift_y = (time * 0.31 + ph * 1.3).cos() * rect.height() * 0.045;
+        let pulse = 1.0 + 0.065 * (time * 0.55 + ph * 0.8).sin();
+        let alpha_pulse = 0.88 + 0.12 * (time * 0.62 + ph).cos();
+
+        let center = anchors[i] + vec2(drift_x, drift_y);
+        let rx = rx_base * pulse;
+        let ry = ry_base * (2.0 - pulse * 0.96);
+        let peak_a = (base_alpha * alpha_pulse).clamp(12.0, 128.0);
+
+        let base_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(
+            center,
+            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), peak_a.round() as u8),
+        );
+
+        for (ring_i, &t) in RINGS.iter().enumerate() {
+            // Cosine-squared falloff gives C^1 smoothness with zero visible ring edges
+            let w = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+            let a = if ring_i + 1 == RINGS.len() {
+                0
+            } else {
+                (peak_a * w * w).round() as u8
+            };
+            let ring_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
+            for s in 0..SEGS {
+                let ang = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
+                let pos = pos2(center.x + ang.cos() * rx * t, center.y + ang.sin() * ry * t);
+                mesh.colored_vertex(pos, ring_col);
+            }
+        }
+
+        for s in 0..SEGS {
+            let next = (s + 1) % SEGS;
+            mesh.add_triangle(base_idx, base_idx + 1 + s as u32, base_idx + 1 + next as u32);
+        }
+        for ring_i in 0..(RINGS.len() - 1) {
+            let r0 = base_idx + 1 + (ring_i * SEGS) as u32;
+            let r1 = r0 + SEGS as u32;
+            for s in 0..SEGS {
+                let next = (s + 1) % SEGS;
+                let a = r0 + s as u32;
+                let b = r0 + next as u32;
+                let c = r1 + s as u32;
+                let d = r1 + next as u32;
+                mesh.add_triangle(a, c, d);
+                mesh.add_triangle(a, d, b);
+            }
+        }
+    }
+
+    let scroll_clip = painter.clip_rect();
+    let glow_clip = Rect::from_min_max(
+        pos2(scroll_clip.left() - 140.0, scroll_clip.top() - 18.0),
+        pos2(scroll_clip.right() + 140.0, scroll_clip.bottom() + 140.0),
+    )
+    .intersect(ctx.content_rect());
+    painter
+        .with_clip_rect(glow_clip)
+        .add(egui::Shape::mesh(mesh));
+}
+
+fn sample_perimeter_ambilight(grid: &[[u8; 3]; AMB_GRID_W * AMB_GRID_H], angle: f32) -> Color32 {
+    // Project ray from unit square center at `angle` onto the nearest video border and sample 2-deep
+    let (s, c) = angle.sin_cos();
+    let scale = 1.0 / c.abs().max(s.abs()).max(1e-4);
+    let u = (0.5 + 0.45 * c * scale).clamp(0.0, 1.0);
+    let v = (0.5 + 0.45 * s * scale).clamp(0.0, 1.0);
+    let fx = u * (AMB_GRID_W - 1) as f32;
+    let fy = v * (AMB_GRID_H - 1) as f32;
+    let x0 = (fx.floor() as usize).min(AMB_GRID_W - 1);
+    let x1 = (x0 + 1).min(AMB_GRID_W - 1);
+    let y0 = (fy.floor() as usize).min(AMB_GRID_H - 1);
+    let y1 = (y0 + 1).min(AMB_GRID_H - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+
+    let c00 = grid[y0 * AMB_GRID_W + x0];
+    let c10 = grid[y0 * AMB_GRID_W + x1];
+    let c01 = grid[y1 * AMB_GRID_W + x0];
+    let c11 = grid[y1 * AMB_GRID_W + x1];
+    let mut out = [0u8; 3];
+    for ch in 0..3 {
+        let top = c00[ch] as f32 * (1.0 - tx) + c10[ch] as f32 * tx;
+        let bot = c01[ch] as f32 * (1.0 - tx) + c11[ch] as f32 * tx;
+        out[ch] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 255.0) as u8;
+    }
+    Color32::from_rgb(out[0], out[1], out[2])
+}
+
+/// Real-time YouTube-Ambilight perimeter bloom driven directly by live decoded video frames.
+pub(super) fn paint_video_ambilight_glow(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    rect: Rect,
+    snap: &LiveAmbientSnapshot,
+    opacity_setting: f32,
+    paused: bool,
+) {
+    if !paused {
+        ctx.request_repaint_after(Duration::from_millis(33));
+    }
+    let strength = (opacity_setting.clamp(0.05, 0.70) * 1.60).clamp(0.24, 0.92);
+    let peak_alpha = 112.0 * strength;
+    let spread_x = (rect.width() * 0.28).clamp(130.0, 250.0);
+    let spread_y = (rect.height() * 0.34).clamp(110.0, 220.0);
+    let hw = rect.width() * 0.5;
+    let hh = rect.height() * 0.5;
+    let center = rect.center();
+
+    const SEGS: usize = 48;
+    const RINGS: [f32; 5] = [0.0, 0.24, 0.52, 0.78, 1.0];
+    let mut mesh = egui::Mesh::default();
+
+    for (ri, &t) in RINGS.iter().enumerate() {
+        let w = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+        let ring_a = if ri + 1 == RINGS.len() {
+            0
+        } else {
+            (peak_alpha * w * w).round().clamp(0.0, 165.0) as u8
+        };
+        let rx = (hw - 4.0) + (spread_x + 4.0) * t;
+        let ry = (hh - 4.0) + (spread_y + 4.0) * t;
+        for s in 0..SEGS {
+            let ang = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
+            let (sa, ca) = ang.sin_cos();
+            // Superellipse n=4 blends cleanly around rounded player corners
+            let norm = (ca.abs().powi(4) + sa.abs().powi(4)).powf(-0.25);
+            let pos = pos2(center.x + ca * norm * rx, center.y + sa * norm * ry);
+            let edge = sample_perimeter_ambilight(&snap.grid, ang);
+            let col = Color32::from_rgba_unmultiplied(edge.r(), edge.g(), edge.b(), ring_a);
+            mesh.colored_vertex(pos, col);
+        }
+    }
+
+    for ri in 0..(RINGS.len() - 1) {
+        let r0 = (ri * SEGS) as u32;
+        let r1 = ((ri + 1) * SEGS) as u32;
+        for s in 0..SEGS {
+            let next = (s + 1) % SEGS;
+            let a = r0 + s as u32;
+            let b = r0 + next as u32;
+            let c = r1 + s as u32;
+            let d = r1 + next as u32;
+            mesh.add_triangle(a, c, d);
+            mesh.add_triangle(a, d, b);
+        }
+    }
+
+    let scroll_clip = painter.clip_rect();
+    let glow_clip = Rect::from_min_max(
+        pos2(scroll_clip.left() - 180.0, scroll_clip.top() - 28.0),
+        pos2(scroll_clip.right() + 180.0, scroll_clip.bottom() + 180.0),
+    )
+    .intersect(ctx.content_rect());
+    painter
+        .with_clip_rect(glow_clip)
+        .add(egui::Shape::mesh(mesh));
+}
+
+fn lerp_color32(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8,
+        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8,
+        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8,
+        (a.a() as f32 + (b.a() as f32 - a.a() as f32) * t).round() as u8,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_audio_spectrum(
+    ui: &egui::Ui,
+    ctx: &egui::Context,
+    rect: Rect,
+    radius: f32,
+    bands: &[f32; NUM_BANDS],
+    wave: &[f32; NUM_BANDS],
+    theme_mode: SpectrumTheme,
+    palette: [[u8; 3]; 4],
+) {
+    let p = ui.painter().with_clip_rect(rect.shrink(radius.min(4.0) * 0.25));
+    let time = ctx.input(|i| i.time) as f32;
+    let col_a = Color32::from_rgb(
+        palette[0][0].max(62),
+        palette[0][1].max(145),
+        palette[0][2].max(220),
+    );
+    let col_b = Color32::from_rgb(
+        palette[1][0].max(185),
+        palette[1][1].max(72),
+        palette[1][2].max(175),
+    );
+
+    match theme_mode {
+        SpectrumTheme::WaveBars => {
+            // Symmetrical sleek wave bars centered vertically across the canvas (ref: screenshot 4)
+            let pad_x = 32.0_f32;
+            let inner_w = (rect.width() - pad_x * 2.0).max(100.0);
+            let step_w = inner_w / NUM_BANDS as f32;
+            let bar_w = (step_w * 0.56).clamp(2.5, 6.0);
+            let half_max = rect.height() * 0.38;
+            let cy = rect.center().y + 6.0;
+
+            p.line_segment(
+                [pos2(rect.left() + pad_x, cy), pos2(rect.right() - pad_x, cy)],
+                Stroke::new(1.0, Color32::from_white_alpha(32)),
+            );
+            for i in 0..NUM_BANDS {
+                let b_mir = if i < NUM_BANDS / 2 {
+                    bands[NUM_BANDS / 2 - 1 - i]
+                } else {
+                    bands[i - NUM_BANDS / 2]
+                };
+                let amp = (0.55 * wave[i] + 0.45 * b_mir).clamp(0.0, 1.0);
+                let half_h = (amp * half_max).max(3.0);
+                let x = rect.left() + pad_x + i as f32 * step_w + (step_w - bar_w) * 0.5;
+                let bar_rect = Rect::from_min_max(pos2(x, cy - half_h), pos2(x + bar_w, cy + half_h));
+                p.rect_filled(
+                    bar_rect.expand2(vec2(1.5, 2.0)),
+                    bar_w,
+                    Color32::from_white_alpha(20),
+                );
+                p.rect_filled(
+                    bar_rect,
+                    bar_w * 0.5,
+                    Color32::from_rgba_unmultiplied(245, 248, 255, 232),
+                );
+            }
+        }
+        SpectrumTheme::SynthHorizon => {
+            // Luminous center glow + mirror horizon frequency spikes + water reflection (ref: screenshot 5)
+            let pad_x = 24.0_f32;
+            let inner_w = (rect.width() - pad_x * 2.0).max(100.0);
+            let horizon_y = rect.top() + rect.height() * 0.56;
+            let up_max = rect.height() * 0.38;
+            let down_max = rect.height() * 0.28;
+            let step_w = inner_w / NUM_BANDS as f32;
+            let bar_w = (step_w * 0.62).clamp(2.0, 5.0);
+
+            // Soft horizon center glow
+            let energy: f32 = bands.iter().take(16).sum::<f32>() / 16.0;
+            let halo_r = (rect.height() * (0.28 + energy * 0.14)).clamp(70.0, 210.0);
+            p.circle_filled(
+                pos2(rect.center().x, horizon_y),
+                halo_r,
+                col_b.gamma_multiply(0.14 + energy * 0.14),
+            );
+            p.line_segment(
+                [
+                    pos2(rect.left() + pad_x, horizon_y),
+                    pos2(rect.right() - pad_x, horizon_y),
+                ],
+                Stroke::new(1.2, Color32::from_rgba_unmultiplied(255, 220, 245, 110)),
+            );
+
+            for i in 0..NUM_BANDS {
+                // Mirror low frequencies smoothly on both sides / outer flanks + detail across center
+                let edge_dist = ((i as f32 / (NUM_BANDS - 1) as f32) - 0.5).abs() * 2.0;
+                let idx = ((edge_dist * (NUM_BANDS - 1) as f32).round() as usize).min(NUM_BANDS - 1);
+                let amp = (bands[idx] * 0.72 + wave[i] * 0.28).clamp(0.0, 1.0);
+                let uh = (amp * up_max).max(1.5);
+                let dh = (amp * down_max).max(1.0);
+                let x = rect.left() + pad_x + i as f32 * step_w + (step_w - bar_w) * 0.5;
+                let tint = lerp_color32(Color32::from_rgb(255, 242, 252), col_b, 0.22);
+
+                let top_rect =
+                    Rect::from_min_max(pos2(x, horizon_y - uh), pos2(x + bar_w, horizon_y));
+                p.rect_filled(top_rect.expand2(vec2(1.5, 2.5)), 2.0, col_b.gamma_multiply(0.24));
+                p.rect_filled(top_rect, 1.5, tint.gamma_multiply(0.94));
+
+                let ref_rect =
+                    Rect::from_min_max(pos2(x, horizon_y + 1.0), pos2(x + bar_w, horizon_y + dh));
+                p.rect_filled(ref_rect, 1.5, col_b.gamma_multiply(0.32));
+            }
+        }
+        SpectrumTheme::NeonBars => {
+            let pad_x = 24.0_f32;
+            let inner_w = (rect.width() - pad_x * 2.0).max(80.0);
+            let step_w = inner_w / NUM_BANDS as f32;
+            let bar_w = (step_w * 0.68).max(2.5);
+            let max_h = rect.height() * 0.56;
+            let base_y = rect.bottom() - 22.0;
+
+            let peak_id = ui.make_persistent_id("spec_neon_peaks");
+            let mut peaks = ui
+                .data(|d| d.get_temp::<[f32; NUM_BANDS]>(peak_id))
+                .unwrap_or([0.0; NUM_BANDS]);
+
+            for i in 0..NUM_BANDS {
+                let v = bands[i].clamp(0.0, 1.0);
+                peaks[i] = (peaks[i] - 0.012).max(v).clamp(0.0, 1.0);
+                let bh = (v * max_h).max(3.0);
+                let x = rect.left() + pad_x + i as f32 * step_w + (step_w - bar_w) * 0.5;
+                let frac = i as f32 / (NUM_BANDS - 1) as f32;
+                let c = lerp_color32(col_a, col_b, frac);
+
+                let bar_rect = Rect::from_min_max(pos2(x, base_y - bh), pos2(x + bar_w, base_y));
+                let glow_rect = bar_rect.expand2(vec2(2.0, 3.0));
+                p.rect_filled(glow_rect, 3.0, c.gamma_multiply(0.18));
+                p.rect_filled(bar_rect, (bar_w * 0.45).min(4.0), c.gamma_multiply(0.90));
+
+                let cap_y = base_y - peaks[i] * max_h - 3.0;
+                p.rect_filled(
+                    Rect::from_min_max(pos2(x, cap_y - 2.0), pos2(x + bar_w, cap_y + 1.0)),
+                    1.5,
+                    Color32::from_rgba_unmultiplied(245, 248, 255, 205),
+                );
+            }
+            ui.data_mut(|d| d.insert_temp(peak_id, peaks));
+        }
+        SpectrumTheme::RadialHalo => {
+            let center = rect.center() + vec2(0.0, 8.0);
+            let base_r = (rect.height().min(rect.width()) * 0.24).clamp(58.0, 130.0);
+            let max_len = (rect.height().min(rect.width()) * 0.22).clamp(48.0, 125.0);
+            let bass = (bands[0] + bands[1] + bands[2] + bands[3]) * 0.25;
+            p.circle_filled(
+                center,
+                base_r * (0.94 + bass * 0.10),
+                col_a.gamma_multiply(0.10 + bass * 0.12),
+            );
+            p.circle_stroke(
+                center,
+                base_r * (0.96 + bass * 0.08),
+                Stroke::new(2.0, col_a.gamma_multiply(0.55)),
+            );
+            let count = NUM_BANDS;
+            for i in 0..count {
+                let ang = (i as f32 / count as f32) * std::f32::consts::TAU + time * 0.20;
+                let (sa, ca) = ang.sin_cos();
+                let amp = bands[i].clamp(0.0, 1.0);
+                let r0 = base_r + 2.0;
+                let r1 = r0 + 2.0 + amp * max_len;
+                let frac = i as f32 / (NUM_BANDS - 1) as f32;
+                let c = lerp_color32(col_a, col_b, frac).gamma_multiply(0.92);
+                p.line_segment(
+                    [
+                        pos2(center.x + ca * r0, center.y + sa * r0),
+                        pos2(center.x + ca * r1, center.y + sa * r1),
+                    ],
+                    Stroke::new(3.0, c),
+                );
+            }
+        }
+        SpectrumTheme::AuroraRibbon => {
+            let layers = [
+                (col_a.gamma_multiply(0.36), 0.56, 0.0_f32),
+                (lerp_color32(col_a, col_b, 0.5).gamma_multiply(0.34), 0.44, 1.4),
+                (col_b.gamma_multiply(0.32), 0.34, 2.8),
+            ];
+            let base_y = rect.bottom() - 8.0;
+            for (fill_col, scale_h, phase) in layers {
+                let mut mesh = egui::Mesh::default();
+                let top_clear = Color32::from_rgba_unmultiplied(fill_col.r(), fill_col.g(), fill_col.b(), 165);
+                let bot_col = Color32::from_rgba_unmultiplied(fill_col.r(), fill_col.g(), fill_col.b(), 12);
+                let pts = 72usize;
+                for i in 0..=pts {
+                    let u = i as f32 / pts as f32;
+                    let bf = u * (NUM_BANDS - 1) as f32;
+                    let b0 = bf.floor() as usize;
+                    let b1 = (b0 + 1).min(NUM_BANDS - 1);
+                    let frac = bf - b0 as f32;
+                    let amp = (bands[b0] * 0.65 + wave[b0] * 0.35) * (1.0 - frac)
+                        + (bands[b1] * 0.65 + wave[b1] * 0.35) * frac;
+                    let wave_mod = 0.05 * (u * 8.0 + time * 1.4 + phase).sin();
+                    let h = ((amp + wave_mod).max(0.04) * rect.height() * scale_h).min(rect.height() * 0.74);
+                    let x = rect.left() + u * rect.width();
+                    mesh.colored_vertex(pos2(x, base_y - h), top_clear);
+                    mesh.colored_vertex(pos2(x, base_y), bot_col);
+                }
+                for i in 0..pts {
+                    let a = (i * 2) as u32;
+                    mesh.add_triangle(a, a + 1, a + 3);
+                    mesh.add_triangle(a, a + 3, a + 2);
+                }
+                p.add(egui::Shape::mesh(mesh));
+            }
+        }
+        SpectrumTheme::DotMatrix => {
+            let pad_x = 26.0_f32;
+            let inner_w = (rect.width() - pad_x * 2.0).max(80.0);
+            let cols = 40usize;
+            let rows = 18usize;
+            let step_x = inner_w / cols as f32;
+            let cell_w = (step_x * 0.66).max(3.0);
+            let max_h = rect.height() * 0.58;
+            let step_y = max_h / rows as f32;
+            let cell_h = (step_y * 0.66).max(2.5);
+            let base_y = rect.bottom() - 20.0;
+
+            for c_idx in 0..cols {
+                let band_idx = (c_idx * NUM_BANDS) / cols;
+                let lit_rows = (bands[band_idx].clamp(0.0, 1.0) * rows as f32).round() as usize;
+                let x = rect.left() + pad_x + c_idx as f32 * step_x + (step_x - cell_w) * 0.5;
+                for r_idx in 0..rows {
+                    let y1 = base_y - r_idx as f32 * step_y;
+                    let cell_rect = Rect::from_min_max(pos2(x, y1 - cell_h), pos2(x + cell_w, y1));
+                    if r_idx < lit_rows {
+                        let lvl = r_idx as f32 / (rows - 1) as f32;
+                        let col = if lvl > 0.78 {
+                            theme::YT_RED
+                        } else if lvl > 0.48 {
+                            col_b
+                        } else {
+                            theme::YT_BLUE
+                        };
+                        p.rect_filled(cell_rect, 2.0, col.gamma_multiply(0.92));
+                    } else {
+                        p.rect_filled(cell_rect, 2.0, Color32::from_white_alpha(12));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Diagonal outward arrows icon (`⤢`) for expanding from PiP back to the full Watch player.
+pub(super) fn draw_expand_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
+    let half = size * 0.42;
+    let arm = size * 0.28;
+    let gap = size * 0.12;
+    let stroke = Stroke::new(1.6, color);
+
+    // Top-right outward arrow
+    let tr = pos2(center.x + half, center.y - half);
+    painter.line_segment([pos2(center.x + gap, center.y - gap), tr], stroke);
+    painter.line_segment([tr, pos2(tr.x - arm, tr.y)], stroke);
+    painter.line_segment([tr, pos2(tr.x, tr.y + arm)], stroke);
+
+    // Bottom-left outward arrow
+    let bl = pos2(center.x - half, center.y + half);
+    painter.line_segment([pos2(center.x - gap, center.y + gap), bl], stroke);
+    painter.line_segment([bl, pos2(bl.x + arm, bl.y)], stroke);
+    painter.line_segment([bl, pos2(bl.x, bl.y - arm)], stroke);
+}
+
+/// Pop-out window frame with diagonal external arrow (`↗`) for borderless Windows PiP.
+pub(super) fn draw_win_pip_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
+    let half = size * 0.42;
+    let stroke = Stroke::new(1.5, color);
+    let x0 = center.x - half;
+    let y0 = center.y - half * 0.78;
+    let x1 = center.x + half * 0.78;
+    let y1 = center.y + half;
+    let r = 2.0_f32;
+
+    // Open-top-right rounded window frame (top-left -> left -> bottom -> right-mid)
+    let pts = vec![
+        pos2(center.x + half * 0.05, y0),
+        pos2(x0 + r, y0),
+        pos2(x0, y0 + r),
+        pos2(x0, y1 - r),
+        pos2(x0 + r, y1),
+        pos2(x1 - r, y1),
+        pos2(x1, y1 - r),
+        pos2(x1, center.y - half * 0.05),
+    ];
+    painter.add(egui::Shape::line(pts, stroke));
+
+    // Pop-out diagonal arrow pointing out to the top-right corner
+    let tip = pos2(center.x + half, center.y - half);
+    let stem = pos2(center.x - half * 0.05, center.y + half * 0.05);
+    let head = size * 0.28;
+    painter.line_segment([stem, tip], stroke);
+    painter.line_segment([tip, pos2(tip.x - head, tip.y)], stroke);
+    painter.line_segment([tip, pos2(tip.x, tip.y + head)], stroke);
+}

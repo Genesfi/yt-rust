@@ -1,0 +1,2220 @@
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+use egui::ViewportCommand;
+
+use crate::backend::Request;
+use crate::innertube;
+use crate::model::{
+    HwdecMode, PreferredQuality, SponsorCategory, UpNextFilterMode, VideoItem, WatchData,
+};
+use crate::mpv::{MpvPlayer, PlaybackState};
+use crate::ui::state::{
+    HudIcon, MAIN_WIN_MIN_SIZE, Page, PlayerMenu, PlayerSlot, RightTab, SleepTimer,
+    WIN_PIP_DEFAULT_SIZE, WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
+};
+use crate::ui::{YtApp, format_duration};
+
+impl YtApp {
+    pub(super) fn switch_quality(&mut self, idx: usize) {
+        self.switch_quality_inner(idx, true, true);
+    }
+
+    pub(super) fn switch_quality_inner(&mut self, idx: usize, notify_toast: bool, is_manual: bool) {
+        let Some(w) = &self.watch else { return };
+        let Some(fmt) = w.video_formats.get(idx) else { return };
+        let label = fmt.label();
+        let target_h = fmt.height;
+        let target_fps = fmt.fps;
+        let target_bps = fmt.bitrate;
+
+        if is_manual {
+            if self.quality_mode == crate::model::QualitySelectionMode::RememberLast {
+                self.preferred_quality = PreferredQuality::from_height(target_h);
+            }
+            self.audio_only_mode = false;
+            self.abr_initial_format_idx = Some(idx);
+            self.abr_target_height = Some(target_h);
+            self.abr_downgraded = false;
+            self.abr_upgrade_attempts = 0;
+            self.abr_tried_formats.clear();
+            self.buffering_since = None;
+            self.stall_since = None;
+            self.stable_playback_since = None;
+            self.last_error = None;
+        }
+        let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
+        let audio = if fmt.has_audio {
+            None
+        } else {
+            self.selected_audio_stream(w)
+        };
+        let is_live = w.is_live;
+        let hls_url = w.hls_url.clone();
+
+        self.ensure_active_mpv(false);
+
+        if self.playing_hls_master {
+            if let Some(mpv) = &self.mpv {
+                let tracks = mpv.video_tracks();
+                let picked = tracks
+                    .iter()
+                    .filter(|t| t.height == target_h)
+                    .min_by_key(|t| (t.fps.round() as i32 - target_fps as i32).abs());
+                if let Some(tr) = picked {
+                    self.backend.cancel_proxy_url(&video_url);
+                    if let Some(ref a) = audio {
+                        self.backend.cancel_proxy_url(a);
+                    }
+                    mpv.set_vid(Some(tr.id));
+                    self.pending_hls_target_height = None;
+                    self.selected_format_idx = Some(idx);
+                    if notify_toast {
+                        self.toast(format!("Quality: {label}"));
+                    }
+                    return;
+                }
+                if let Some(hls) = hls_url.as_deref() {
+                    self.backend.cancel_proxy_url(&video_url);
+                    if let Some(ref a) = audio {
+                        self.backend.cancel_proxy_url(a);
+                    }
+                    let pos = self.playback.time_pos.max(0.0);
+                    let proxied = self.backend.proxy_hls_url(hls, target_h, is_live);
+                    mpv.set_hls_bitrate((target_bps > 0).then_some(target_bps));
+                    mpv.load_stream(&proxied, None, (!is_live).then_some(pos));
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    self.apply_active_subtitles();
+                    self.active_stream_urls = (proxied, None);
+                    self.pending_hls_target_height = Some(target_h);
+                    self.selected_format_idx = Some(idx);
+                    if notify_toast {
+                        self.toast(format!("Quality: {label}"));
+                    }
+                    return;
+                }
+            }
+        }
+
+        let pos = self.playback.time_pos.max(0.0);
+        self.cancel_stream_pair(&self.active_stream_urls);
+        if let Some(mpv) = &self.mpv {
+            mpv.set_hls_bitrate(None);
+            mpv.load_stream(
+                &video_url,
+                audio.as_deref(),
+                (!is_live).then_some(pos),
+            );
+            mpv.set_speed(self.speed);
+            mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+            self.apply_active_subtitles();
+        }
+        self.playing_hls_master = false;
+        self.pending_hls_target_height = None;
+        self.active_stream_urls = (video_url, audio);
+        self.selected_format_idx = Some(idx);
+        if notify_toast {
+            self.toast(format!("Quality: {label}"));
+        }
+    }
+
+    pub(super) fn switch_quality_auto(&mut self) {
+        self.switch_quality_auto_inner(true, true);
+    }
+
+    pub(super) fn switch_quality_auto_inner(&mut self, notify_toast: bool, is_manual: bool) {
+        let Some(w) = &self.watch else { return };
+        let Some(hls) = w.hls_url.clone() else { return };
+        let is_live = w.is_live;
+        if is_manual {
+            self.audio_only_mode = false;
+            self.abr_initial_format_idx = None;
+            self.abr_target_height = None;
+            self.abr_downgraded = false;
+            self.abr_upgrade_attempts = 0;
+            self.abr_tried_formats.clear();
+            self.buffering_since = None;
+            self.stall_since = None;
+            self.stable_playback_since = None;
+            self.last_error = None;
+        }
+        self.ensure_active_mpv(false);
+        let proxied_hls = self
+            .backend
+            .proxy_hls_url(&hls, self.preferred_quality.max_height(), is_live);
+        if let Some(mpv) = &self.mpv {
+            mpv.set_hls_bitrate(None);
+            self.cancel_stream_pair(&self.active_stream_urls);
+            let pos = self.playback.time_pos.max(0.0);
+            mpv.load_stream(&proxied_hls, None, (!is_live).then_some(pos));
+            mpv.set_speed(self.speed);
+            mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+            self.apply_active_subtitles();
+            self.playing_hls_master = true;
+            self.active_stream_urls = (proxied_hls, None);
+        }
+        self.pending_hls_target_height = None;
+        self.selected_format_idx = None;
+        if notify_toast {
+            self.toast("Quality: Auto");
+        }
+    }
+
+    pub(super) fn selected_audio_stream(&self, w: &WatchData) -> Option<String> {
+        if let Some(tr) = w.audio_tracks.get(self.selected_audio_idx) {
+            return Some(self.backend.proxy_url(&tr.url, tr.content_length));
+        }
+        w.audio_url
+            .as_deref()
+            .map(|a| self.backend.proxy_url(a, w.audio_content_length))
+    }
+
+    pub(super) fn switch_audio_track(&mut self, idx: usize) {
+        let Some(w) = self.watch.clone() else { return };
+        let Some(tr) = w.audio_tracks.get(idx) else { return };
+        let label = tr.label.clone();
+        self.selected_audio_idx = idx;
+        let audio = self.backend.proxy_url(&tr.url, tr.content_length);
+        let pos = self.playback.time_pos.max(0.0);
+        if self.audio_only_mode {
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.ensure_active_mpv(true);
+            if let Some(mpv) = &self.mpv {
+                mpv.load_stream(&audio, None, (!w.is_live).then_some(pos));
+                mpv.set_video_enabled(false);
+                mpv.set_speed(self.speed);
+                mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                self.apply_active_subtitles();
+            }
+            self.active_stream_urls = (audio, None);
+        } else if let Some(fmt_idx) = self.selected_format_idx {
+            if let Some(fmt) = w.video_formats.get(fmt_idx) {
+                let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
+                self.cancel_stream_pair(&self.active_stream_urls);
+                self.ensure_active_mpv(false);
+                if let Some(mpv) = &self.mpv {
+                    mpv.load_stream(&video_url, Some(&audio), (!w.is_live).then_some(pos));
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    self.apply_active_subtitles();
+                }
+                self.active_stream_urls = (video_url, Some(audio));
+            }
+        }
+        self.toast(format!("Audio: {label}"));
+    }
+
+    pub(super) fn cycle_aspect_mode(&mut self) {
+        self.aspect_mode = self.aspect_mode.next();
+        if let Some(m) = &self.mpv {
+            m.set_aspect_mode(self.aspect_mode);
+        }
+        self.toast(format!("Aspect: {}", self.aspect_mode.label()));
+    }
+
+    pub(super) fn step_playback_speed(&mut self, faster: bool) {
+        let next = if faster {
+            ((self.speed * 4.0).round() + 1.0) / 4.0
+        } else {
+            ((self.speed * 4.0).round() - 1.0) / 4.0
+        }
+        .clamp(0.25, 2.0);
+        self.speed = next;
+        if let Some(m) = &self.mpv {
+            m.set_speed(next);
+        }
+        let lbl = if (next - 1.0).abs() < 0.01 {
+            "Normal (1x)".to_owned()
+        } else {
+            format!("{next:.2}x")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+                + "x"
+        };
+        let clean_lbl = if (next - 1.0).abs() < 0.01 {
+            "1x".to_owned()
+        } else {
+            format!("{next}x")
+        };
+        self.trigger_hud(
+            if faster {
+                HudIcon::SeekForward
+            } else {
+                HudIcon::SeekBack
+            },
+            clean_lbl,
+        );
+        let _ = lbl;
+    }
+
+    pub(super) fn step_chapter(&mut self, delta: i32) {
+        let Some(w) = &self.watch else {
+            return;
+        };
+        if w.chapters.is_empty() {
+            return;
+        }
+        let pos = self.playback.time_pos.max(0.0);
+        let cur_idx = w
+            .chapters
+            .iter()
+            .rposition(|c| c.start_secs <= pos + 0.5)
+            .unwrap_or(0);
+        let target_idx = if delta < 0 {
+            if pos - w.chapters[cur_idx].start_secs > 3.0 {
+                cur_idx
+            } else {
+                cur_idx.saturating_sub(1)
+            }
+        } else {
+            (cur_idx + 1).min(w.chapters.len() - 1)
+        };
+        let target = &w.chapters[target_idx];
+        let secs = target.start_secs;
+        let title = target.title.clone();
+        if let Some(m) = &self.mpv {
+            m.seek_abs(secs);
+        }
+        self.trigger_hud(
+            if delta < 0 {
+                HudIcon::SeekBack
+            } else {
+                HudIcon::SeekForward
+            },
+            format_duration(secs),
+        );
+        if !title.is_empty() {
+            self.toast(format!("Chapter: {title}"));
+        }
+    }
+
+    pub(super) fn configure_mpv_player(&self, mpv: &MpvPlayer) {
+        mpv.set_dual_subtitle_style(
+            self.sub_font_size,
+            self.sub_bg_opacity,
+            self.sub_color,
+            self.sec_sub_font_size,
+            self.sec_sub_bg_opacity,
+            self.sec_sub_color,
+        );
+        let loudness = self.watch.as_ref().and_then(|w| w.loudness_db);
+        mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, loudness);
+        mpv.set_aspect_mode(self.aspect_mode);
+        if self.audio_device != "auto" {
+            mpv.reload_audio_device(&self.audio_device);
+        }
+    }
+
+    pub(super) fn apply_audio_filters_all(&self) {
+        if let Some(mpv) = &self.mpv {
+            let l = self.watch.as_ref().and_then(|w| w.loudness_db);
+            mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
+        }
+        for bg in &self.bg_player_tabs {
+            if let Some(mpv) = &bg.mpv {
+                let l = bg.watch.as_ref().and_then(|w| w.loudness_db);
+                mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
+            }
+        }
+        if let Some(mpv) = &self.shorts_slot.mpv {
+            let l = self.shorts_slot.watch.as_ref().and_then(|w| w.loudness_db);
+            mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
+        }
+    }
+
+    pub(super) fn reload_audio_devices_all(&self) {
+        for mpv in self
+            .mpv
+            .as_ref()
+            .into_iter()
+            .chain(self.bg_player_tabs.iter().filter_map(|b| b.mpv.as_ref()))
+            .chain(self.shorts_slot.mpv.as_ref())
+            .chain(self.hover_preview_mpv.as_ref())
+        {
+            mpv.reload_audio_device(&self.audio_device);
+        }
+    }
+
+    pub(super) fn apply_subtitle_style_all(&self) {
+        for mpv in self
+            .mpv
+            .as_ref()
+            .into_iter()
+            .chain(self.bg_player_tabs.iter().filter_map(|b| b.mpv.as_ref()))
+            .chain(self.shorts_slot.mpv.as_ref())
+        {
+            mpv.set_dual_subtitle_style(
+                self.sub_font_size,
+                self.sub_bg_opacity,
+                self.sub_color,
+                self.sec_sub_font_size,
+                self.sec_sub_bg_opacity,
+                self.sec_sub_color,
+            );
+        }
+    }
+
+    pub(super) fn resolve_caption_url(
+        &self,
+        caption_idx: Option<usize>,
+        tlang: Option<&str>,
+    ) -> Option<String> {
+        let w = self.watch.as_ref()?;
+        let idx = caption_idx?;
+        let track = w.captions.get(idx)?;
+        Some(match tlang.filter(|s| !s.is_empty()) {
+            Some(lang) => innertube::translated_vtt_url(&track.vtt_url, lang),
+            None => track.vtt_url.clone(),
+        })
+    }
+
+    pub(super) fn apply_active_subtitles(&self) {
+        let primary = self.resolve_caption_url(
+            self.selected_caption_idx,
+            self.selected_caption_tlang.as_deref(),
+        );
+        let secondary = self.resolve_caption_url(
+            self.secondary_caption_idx,
+            self.secondary_caption_tlang.as_deref(),
+        );
+        if let Some(mpv) = &self.mpv {
+            mpv.set_dual_subtitles(primary.as_deref(), secondary.as_deref());
+        }
+    }
+
+    pub(super) fn toggle_audio_only_mode(&mut self) {
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        let was_paused = self.playback.paused;
+        let pos = self.playback.time_pos.max(0.0);
+        if w.id.starts_with("local:") {
+            let next = !self.audio_only_mode;
+            self.audio_only_mode = next;
+            let path = self.active_stream_urls.0.clone();
+            if self.ensure_active_mpv(next) {
+                if let Some(mpv) = &self.mpv {
+                    mpv.load_stream(&path, None, Some(pos));
+                    mpv.set_video_enabled(!next);
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    if was_paused {
+                        mpv.set_paused(true);
+                    }
+                }
+            }
+            self.toast(if next {
+                "Audio-Only mode: On (lightweight headless audio)"
+            } else {
+                "Audio-Only mode: Off"
+            });
+            return;
+        }
+        let next = !self.audio_only_mode;
+        self.audio_only_mode = next;
+        let start_at = (!w.is_live).then_some(pos);
+        if next {
+            // Cancel old video proxy sessions & retire OpenGL MpvPlayer -> switch to headless vo=null audio player.
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.active_stream_urls = (String::new(), None);
+            self.backend.cancel_idle_proxy_sessions();
+            let audio_opt = self.selected_audio_stream(&w);
+            self.ensure_active_mpv(true);
+            if let Some(audio) = audio_opt {
+                if let Some(mpv) = &self.mpv {
+                    mpv.set_live_stream_tuning(w.is_live);
+                    mpv.set_hls_bitrate(None);
+                    mpv.load_stream(&audio, None, start_at);
+                    mpv.set_video_enabled(false);
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    if was_paused {
+                        mpv.set_paused(true);
+                    }
+                }
+                self.playing_hls_master = false;
+                self.active_stream_urls = (audio, None);
+            } else if let Some(hls) = w.hls_url.clone() {
+                if let Some(mpv) = &self.mpv {
+                    mpv.set_live_stream_tuning(w.is_live);
+                    mpv.set_hls_bitrate(Some(160_000));
+                    mpv.load_stream(&hls, None, start_at);
+                    mpv.set_video_enabled(false);
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    if was_paused {
+                        mpv.set_paused(true);
+                    }
+                }
+                self.playing_hls_master = false;
+                self.active_stream_urls = (hls, None);
+            }
+            self.toast("Audio-Only mode: On (lightweight headless audio)");
+        } else {
+            self.cancel_stream_pair(&self.active_stream_urls);
+            self.active_stream_urls = (String::new(), None);
+            self.ensure_active_mpv(false);
+            if let Some(mpv) = &self.mpv {
+                mpv.set_live_stream_tuning(w.is_live);
+                mpv.set_video_enabled(true);
+            }
+            if let Some(idx) = self.selected_format_idx {
+                self.switch_quality_inner(idx, false, true);
+            } else if w.hls_url.is_some() {
+                self.switch_quality_auto_inner(false, true);
+            } else if !w.video_formats.is_empty() {
+                self.switch_quality_inner(0, false, true);
+            }
+            if was_paused {
+                if let Some(mpv) = &self.mpv {
+                    mpv.set_paused(true);
+                }
+            }
+            self.toast("Video mode restored");
+        }
+    }
+
+    pub(super) fn set_ab_loop_a(&mut self, pos: f64) {
+        let dur = self
+            .playback
+            .duration
+            .max(self.watch.as_ref().map_or(0.0, |w| w.duration_secs));
+        let a = if dur > 0.0 { pos.clamp(0.0, dur) } else { pos.max(0.0) };
+        self.ab_loop_a = Some(a);
+        if let Some(b) = self.ab_loop_b {
+            if b <= a + 0.1 {
+                self.ab_loop_b = None;
+            }
+        }
+        if let Some(mpv) = &self.mpv {
+            mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+        }
+        self.toast(format!("Loop A set at {}", format_duration(a)));
+    }
+
+    pub(super) fn set_ab_loop_b(&mut self, pos: f64) {
+        let dur = self
+            .playback
+            .duration
+            .max(self.watch.as_ref().map_or(0.0, |w| w.duration_secs));
+        let b = if dur > 0.0 { pos.clamp(0.0, dur) } else { pos.max(0.0) };
+        let Some(a) = self.ab_loop_a else {
+            self.set_ab_loop_a(b);
+            return;
+        };
+        if b <= a + 0.15 {
+            self.toast("Loop B must be after Loop A");
+            return;
+        }
+        self.ab_loop_b = Some(b);
+        if let Some(mpv) = &self.mpv {
+            mpv.set_ab_loop(Some(a), Some(b));
+        }
+        self.toast(format!(
+            "A-B loop: {} -> {}",
+            format_duration(a),
+            format_duration(b)
+        ));
+    }
+
+    pub(super) fn clear_ab_loop(&mut self) {
+        self.ab_loop_a = None;
+        self.ab_loop_b = None;
+        if let Some(mpv) = &self.mpv {
+            mpv.set_ab_loop(None, None);
+        }
+        self.toast("A-B loop cleared");
+    }
+
+    pub(super) fn cycle_ab_loop(&mut self) {
+        let pos = self.playback.time_pos.max(0.0);
+        match (self.ab_loop_a, self.ab_loop_b) {
+            (None, _) => self.set_ab_loop_a(pos),
+            (Some(_), None) => self.set_ab_loop_b(pos),
+            (Some(_), Some(_)) => self.clear_ab_loop(),
+        }
+    }
+
+    pub(super) fn request_transcript(&mut self, caption_idx: Option<usize>) {
+        let Some(w) = &self.watch else {
+            return;
+        };
+        if w.id.starts_with("local:") {
+            self.transcript.clear();
+            self.transcript_error = Some("Transcript is unavailable for local files".to_owned());
+            return;
+        }
+        let chosen_idx = caption_idx
+            .filter(|&i| i < w.captions.len())
+            .unwrap_or_else(|| {
+                self.selected_caption_idx
+                    .filter(|&i| i < w.captions.len())
+                    .unwrap_or(0)
+            });
+        self.transcript_caption_idx = chosen_idx;
+        let use_inner = caption_idx.is_none() && w.transcript_params.is_some();
+        let params = if use_inner {
+            w.transcript_params.clone()
+        } else {
+            None
+        };
+        let fallback_vtt = w.captions.get(chosen_idx).map(|c| c.vtt_url.clone());
+        if params.is_none() && fallback_vtt.is_none() {
+            self.transcript.clear();
+            self.transcript_error = Some("No transcript or captions found for this video".to_owned());
+            return;
+        }
+        self.transcript_loading = true;
+        self.transcript_error = None;
+        self.transcript_last_active_idx = None;
+        let _ = self.backend.tx.send(Request::LoadTranscript {
+            video_id: w.id.clone(),
+            transcript_params: params,
+            fallback_vtt_url: fallback_vtt,
+        });
+    }
+
+    pub(super) fn select_up_next_chip(
+        &mut self,
+        idx: usize,
+        mode: UpNextFilterMode,
+        chip_title: String,
+        continuation: Option<String>,
+    ) {
+        self.up_next_active_chip = idx;
+        self.up_next_mode = mode;
+        let Some(w) = &mut self.watch else {
+            return;
+        };
+        if mode == UpNextFilterMode::All && continuation.is_none() && !self.related_base.is_empty() {
+            w.related = self.related_base.clone();
+            w.related_continuation = self.related_base_continuation.clone();
+            self.up_next_loading = false;
+            return;
+        }
+        let req = Request::LoadRelatedChip {
+            video_id: w.id.clone(),
+            mode,
+            chip_title,
+            continuation,
+            channel_name: w.channel.clone(),
+            video_title: w.title.clone(),
+            base_related: self.related_base.clone(),
+            home_fallback: self.home_items.clone(),
+        };
+        self.up_next_loading = true;
+        let _ = self.backend.tx.send(req);
+    }
+
+    pub(super) fn set_always_on_top(&mut self, ctx: &egui::Context, on: bool) {
+        self.always_on_top = on;
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if on {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+        self.toast(if on {
+            "Keep on Top: On"
+        } else {
+            "Keep on Top: Off"
+        });
+    }
+
+    pub(super) fn toggle_win_pip(&mut self, ctx: &egui::Context) {
+        if self.win_pip_mode {
+            self.exit_win_pip(ctx);
+        } else {
+            self.enter_win_pip(ctx);
+        }
+    }
+
+    pub(super) fn effective_pip_bounds(&self, ctx: &egui::Context) -> (egui::Vec2, egui::Vec2) {
+        let monitor_sz = ctx.input(|i| i.viewport().monitor_size);
+        let max_sz = if let Some(ms) = monitor_sz {
+            egui::vec2(
+                WIN_PIP_MAX_SIZE
+                    .x
+                    .min((ms.x * 0.85).max(WIN_PIP_MIN_SIZE.x)),
+                WIN_PIP_MAX_SIZE
+                    .y
+                    .min((ms.y * 0.85).max(WIN_PIP_MIN_SIZE.y)),
+            )
+        } else {
+            WIN_PIP_MAX_SIZE
+        };
+        (WIN_PIP_MIN_SIZE, max_sz)
+    }
+
+    pub(super) fn enter_win_pip(&mut self, ctx: &egui::Context) {
+        if self.win_pip_mode {
+            return;
+        }
+        if self.watch.is_none() {
+            if let Some(target_tab) = self.first_bg_watch_tab_idx() {
+                self.switch_player_tab_to(target_tab);
+            } else {
+                self.toast("Play a video first to pop out Windows PiP");
+                return;
+            }
+        }
+        let (outer_rect, maximized, monitor_size) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.outer_rect, vp.maximized.unwrap_or(false), vp.monitor_size)
+        });
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let anchor_phys = self.win_shell.as_ref().and_then(|ws| ws.window_rect());
+        self.win_pip_saved_rect = outer_rect;
+        self.win_pip_saved_phys_pos = anchor_phys.map(|(l, t, _, _)| (l, t));
+        self.win_pip_saved_maximized = maximized;
+        self.win_pip_saved_aot = self.always_on_top;
+        self.win_pip_saved_page = self.page;
+
+        if self.fullscreen {
+            self.fullscreen = false;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        self.win_pip_mode = true;
+        self.always_on_top = true;
+        self.page = Page::Watch;
+        self.watch_scrolled_into_pip = false;
+        self.player_menu = PlayerMenu::None;
+        self.notifications_open = false;
+        self.win_pip_vol_dragging = false;
+
+        let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+        let mut pip_size = self
+            .win_pip_last_size
+            .map(|[w, h]| egui::vec2(w, h))
+            .unwrap_or(WIN_PIP_DEFAULT_SIZE);
+        pip_size.x = pip_size.x.clamp(min_sz.x, max_sz.x);
+        pip_size.y = pip_size.y.clamp(min_sz.y, max_sz.y);
+
+        let monitors = self
+            .win_shell
+            .as_ref()
+            .map(|ws| ws.monitor_work_areas())
+            .unwrap_or_default();
+        let target_pos = if !monitors.is_empty() {
+            let size_px = (
+                (pip_size.x * ppp).round().max(1.0) as i32,
+                (pip_size.y * ppp).round().max(1.0) as i32,
+            );
+            if let Some((px, py)) = crate::win_shell::resolve_safe_window_pos(
+                self.win_pip_last_pos,
+                size_px,
+                anchor_phys,
+                &monitors,
+            ) {
+                self.win_pip_last_pos = Some((px, py));
+                self.win_pip_pending_pos = Some((px, py));
+                self.win_pip_pending_frames = if maximized { 3 } else { 2 };
+                egui::pos2(px as f32 / ppp, py as f32 / ppp)
+            } else {
+                egui::pos2(80.0, 80.0)
+            }
+        } else if let Some((lx, ly)) = self.win_pip_last_pos {
+            let mut p = egui::pos2(lx as f32, ly as f32);
+            if let Some(ms) = monitor_size {
+                if p.x + pip_size.x * 0.5 < 0.0
+                    || p.x + pip_size.x * 0.5 > ms.x
+                    || p.y + pip_size.y * 0.5 < 0.0
+                    || p.y + pip_size.y * 0.5 > ms.y
+                {
+                    p.x = p.x.clamp(16.0, (ms.x - pip_size.x - 16.0).max(16.0));
+                    p.y = p.y.clamp(16.0, (ms.y - pip_size.y - 48.0).max(16.0));
+                }
+            }
+            p
+        } else if let Some(ms) = monitor_size {
+            egui::pos2(
+                (ms.x - pip_size.x - 24.0).max(16.0),
+                (ms.y - pip_size.y - 64.0).max(16.0),
+            )
+        } else if let Some(r) = outer_rect {
+            egui::pos2(
+                (r.right() - pip_size.x - 16.0).max(16.0),
+                (r.bottom() - pip_size.y - 16.0).max(16.0),
+            )
+        } else {
+            egui::pos2(80.0, 80.0)
+        };
+
+        self.win_pip_entered_at = Some(Instant::now());
+        self.win_pip_last_ppp = ppp;
+        self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(700));
+
+        if maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+        ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
+        ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(pip_size));
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(target_pos));
+    }
+
+    pub(super) fn snapshot_win_pip_geometry(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        let settled = self
+            .win_pip_entered_at
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(350));
+        if !settled || self.win_pip_pending_frames > 0 {
+            return;
+        }
+        let (inner_rect, outer_rect, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.inner_rect, vp.outer_rect, vp.minimized == Some(true))
+        });
+        if minimized {
+            return;
+        }
+        let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+        if let Some(ir) = inner_rect {
+            let sz = ir.size();
+            if sz.x >= min_sz.x - 12.0
+                && sz.y >= min_sz.y - 12.0
+                && sz.x <= max_sz.x + 12.0
+                && sz.y <= max_sz.y + 12.0
+            {
+                self.win_pip_last_size = Some([
+                    sz.x.clamp(WIN_PIP_MIN_SIZE.x, WIN_PIP_MAX_SIZE.x),
+                    sz.y.clamp(WIN_PIP_MIN_SIZE.y, WIN_PIP_MAX_SIZE.y),
+                ]);
+            }
+        }
+        if let Some(ws) = &self.win_shell {
+            if let Some(rect) = ws.window_rect() {
+                let monitors = ws.monitor_work_areas();
+                // Only record live position while it sits on a connected monitor.
+                if monitors.is_empty()
+                    || crate::win_shell::rescue_offscreen_window_pos(rect, &monitors).is_none()
+                {
+                    self.win_pip_last_pos = Some((rect.0, rect.1));
+                }
+            }
+        } else if let Some(or) = outer_rect {
+            self.win_pip_last_pos = Some((or.min.x.round() as i32, or.min.y.round() as i32));
+        }
+    }
+
+    pub(super) fn ensure_pip_on_visible_monitor(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        let Some(ws) = &self.win_shell else {
+            return;
+        };
+        let Some(rect) = ws.window_rect() else {
+            return;
+        };
+        let monitors = ws.monitor_work_areas();
+        if let Some((safe_x, safe_y)) =
+            crate::win_shell::rescue_offscreen_window_pos(rect, &monitors)
+        {
+            ws.set_window_pos(safe_x, safe_y);
+            self.win_pip_last_pos = Some((safe_x, safe_y));
+            let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
+            if let Some([w, h]) = self.win_pip_last_size {
+                let cw = w.clamp(min_sz.x, max_sz.x);
+                let ch = h.clamp(min_sz.y, max_sz.y);
+                if (cw - w).abs() > 1.0 || (ch - h).abs() > 1.0 {
+                    self.win_pip_last_size = Some([cw, ch]);
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(cw, ch)));
+                }
+            }
+            self.toast("Display changed — moved PiP to active screen");
+        }
+    }
+
+    pub(super) fn sync_win_pip_window(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        if self.win_pip_pending_frames > 0 {
+            self.win_pip_pending_frames -= 1;
+            ctx.request_repaint();
+            if self.win_pip_pending_frames == 0 {
+                if let Some((px, py)) = self.win_pip_pending_pos.take() {
+                    if let Some(ws) = &self.win_shell {
+                        ws.set_window_pos(px, py);
+                    }
+                    self.ensure_pip_on_visible_monitor(ctx);
+                }
+            }
+            return;
+        }
+
+        let ppp = ctx.pixels_per_point().max(0.5);
+        if (ppp - self.win_pip_last_ppp).abs() > 0.01 {
+            self.win_pip_last_ppp = ppp;
+            let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
+        }
+
+        let pointer_down = ctx.input(|i| i.pointer.primary_down());
+        if !pointer_down {
+            self.snapshot_win_pip_geometry(ctx);
+            let due = self
+                .win_pip_monitor_check_at
+                .is_none_or(|t| Instant::now() >= t);
+            if due {
+                self.ensure_pip_on_visible_monitor(ctx);
+                self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(1200));
+            }
+        }
+    }
+
+    pub(super) fn exit_win_pip(&mut self, ctx: &egui::Context) {
+        if !self.win_pip_mode {
+            return;
+        }
+        self.snapshot_win_pip_geometry(ctx);
+        self.win_pip_mode = false;
+        self.win_pip_pending_pos = None;
+        self.win_pip_pending_frames = 0;
+        self.win_pip_entered_at = None;
+        self.win_pip_monitor_check_at = None;
+        self.win_pip_vol_dragging = false;
+        self.always_on_top = self.win_pip_saved_aot;
+        self.player_menu = PlayerMenu::None;
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MAIN_WIN_MIN_SIZE));
+        ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY));
+        ctx.send_viewport_cmd(ViewportCommand::Decorations(true));
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        }));
+        let saved_phys_pos = self.win_pip_saved_phys_pos.take();
+        if let Some(r) = self.win_pip_saved_rect.take() {
+            let sz = egui::vec2(
+                r.width().max(MAIN_WIN_MIN_SIZE.x),
+                r.height().max(MAIN_WIN_MIN_SIZE.y),
+            );
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(sz));
+            let mut target_pos = r.min;
+            if let Some(ws) = &self.win_shell {
+                let monitors = ws.monitor_work_areas();
+                if let Some((px, py)) = saved_phys_pos {
+                    let ppp = ctx.pixels_per_point().max(0.5);
+                    let w_px = (sz.x * ppp).round() as i32;
+                    let h_px = (sz.y * ppp).round() as i32;
+                    if let Some((sx, sy)) = crate::win_shell::resolve_safe_window_pos(
+                        Some((px, py)),
+                        (w_px, h_px),
+                        None,
+                        &monitors,
+                    ) {
+                        target_pos = egui::pos2(sx as f32 / ppp, sy as f32 / ppp);
+                    }
+                }
+            }
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(target_pos));
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1280.0, 800.0)));
+        }
+        if self.win_pip_saved_maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+    }
+
+    pub(super) fn reload_active_stream(&mut self) {
+        self.last_error = None;
+        self.stream_recovery_attempts = 0;
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.stable_playback_since = None;
+        self.abr_tried_formats.clear();
+        self.abr_downgraded = false;
+
+        if let Some(w) = self.watch.clone() {
+            if w.id.starts_with("local:") {
+                let path = self.active_stream_urls.0.clone();
+                let pos = self.playback.time_pos.max(0.0);
+                if let Some(mpv) = &self.mpv {
+                    mpv.load_stream(&path, None, Some(pos));
+                    mpv.set_speed(self.speed);
+                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                    self.apply_active_subtitles();
+                }
+                self.watch_started_at = Some(Instant::now());
+                self.toast("Reloaded local media");
+                return;
+            }
+            let resume_secs = if w.is_live {
+                0.0
+            } else {
+                self.seeking_pos
+                    .unwrap_or(self.playback.time_pos)
+                    .max(self.resume_positions.get(&w.id).copied().unwrap_or(0.0))
+                    .max(0.0)
+            };
+            let preferred_height = self
+                .selected_format_idx
+                .and_then(|i| w.video_formats.get(i))
+                .map(|f| f.height);
+            let preferred_audio_id = w
+                .audio_tracks
+                .get(self.selected_audio_idx)
+                .map(|t| t.id.clone());
+
+            let prev_urls =
+                std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
+            self.cancel_stream_pair(&prev_urls);
+            // Retire and recreate libmpv on manual reload so any wedged demuxer/decoder state
+            // resets cleanly without requiring a full app restart.
+            let old_mpv = self.mpv.take();
+            self.retire_mpv(old_mpv);
+            self.stream_recovering = Some(w.id.clone());
+            self.stream_recovering_since = Some(Instant::now());
+            self.watch_started_at = None;
+            let _ = self.backend.tx.send(Request::RecoverStream {
+                video_id: w.id,
+                quality: self.preferred_quality,
+                preferred_height,
+                preferred_audio_id,
+                resume_secs,
+                bypass_anon: false,
+            });
+            self.toast("Reloading stream...");
+        } else if let Some(vid_id) = self.active_watch_id.clone() {
+            if !vid_id.starts_with("local:") {
+                self.open_video_id(&vid_id);
+                self.toast("Reloading video...");
+            }
+        }
+    }
+
+    pub(super) fn sleep_timer_remaining_label(&self) -> Option<String> {
+        match self.sleep_timer {
+            SleepTimer::Off => None,
+            SleepTimer::EndOfVideo => Some("End of video".to_owned()),
+            SleepTimer::Until(deadline) => {
+                let rem = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f64();
+                Some(format_duration(rem.max(1.0)))
+            }
+        }
+    }
+
+    pub(super) fn apply_sleep_fade_volume(&self, gain: f64) {
+        let vol = (self.volume * gain.clamp(0.0, 1.0)).clamp(0.0, 100.0);
+        if let Some(mpv) = &self.mpv {
+            mpv.set_volume(vol);
+        }
+        for bg in &self.bg_player_tabs {
+            if let Some(mpv) = &bg.mpv {
+                mpv.set_volume(vol);
+            }
+        }
+        if let Some(mpv) = &self.shorts_slot.mpv {
+            mpv.set_volume(vol);
+        }
+    }
+
+    pub(super) fn restore_sleep_volume(&mut self) {
+        if self.sleep_fade_active {
+            self.sleep_fade_active = false;
+            self.apply_sleep_fade_volume(1.0);
+        }
+    }
+
+    pub(super) fn pause_all_for_sleep(&mut self, msg: &str) {
+        if let Some(mpv) = &self.mpv {
+            mpv.set_paused(true);
+        }
+        for bg in &self.bg_player_tabs {
+            if let Some(mpv) = &bg.mpv {
+                mpv.set_paused(true);
+            }
+        }
+        if let Some(mpv) = &self.shorts_slot.mpv {
+            mpv.set_paused(true);
+        }
+        self.sleep_timer = SleepTimer::Off;
+        self.sleep_fade_active = false;
+        self.apply_sleep_fade_volume(1.0);
+        self.toast(msg);
+        self.trigger_hud(HudIcon::Pause, "Sleep timer");
+    }
+
+    pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.hidden_to_tray = true;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    }
+
+    pub(super) fn restore_from_tray(&mut self, ctx: &egui::Context) {
+        self.hidden_to_tray = false;
+        self.was_minimized = false;
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        if let Some(ws) = &self.win_shell {
+            ws.restore_main_window();
+        }
+    }
+
+    pub(super) fn start_mix(
+        &mut self,
+        mix_id: String,
+        seed_video: Option<VideoItem>,
+        title: String,
+    ) {
+        self.queue.clear();
+        self.active_mix_id = Some(mix_id.clone());
+        self.active_mix_title = title.clone();
+        self.active_mix_continuation = None;
+        self.active_mix_loading = true;
+        self.save_queue_open = false;
+        self.right_tab = RightTab::Queue;
+        let seed_id = seed_video.as_ref().map(|v| v.id.clone());
+        if let Some(seed) = seed_video {
+            self.open_video(seed);
+            self.right_tab = RightTab::Queue;
+        } else {
+            self.toast(format!("Loading {title}..."));
+        }
+        let _ = self.backend.tx.send(Request::LoadMixQueue {
+            playlist_id: mix_id,
+            video_id: seed_id,
+            continuation: None,
+            append: false,
+        });
+    }
+
+    pub(super) fn maybe_refill_mix_queue(&mut self) {
+        let Some(mix_id) = self.active_mix_id.clone() else {
+            return;
+        };
+        if self.active_mix_loading || self.queue.len() > 3 {
+            return;
+        }
+        let seed_vid = self
+            .queue
+            .last()
+            .map(|v| v.id.clone())
+            .or_else(|| self.watch.as_ref().map(|w| w.id.clone()));
+        let cont = self.active_mix_continuation.take();
+        if seed_vid.is_none() && cont.is_none() {
+            return;
+        }
+        self.active_mix_loading = true;
+        let _ = self.backend.tx.send(Request::LoadMixQueue {
+            playlist_id: mix_id,
+            video_id: seed_vid,
+            continuation: cont,
+            append: true,
+        });
+    }
+
+    pub(super) fn play_next_video(&mut self) {
+        if !self.queue.is_empty() {
+            let next = self.queue.remove(0);
+            self.persist_queue();
+            self.maybe_refill_mix_queue();
+            self.open_video(next);
+        } else if let Some(next) = self.watch.as_ref().and_then(|w| w.related.first()).cloned() {
+            self.open_video(next);
+        }
+    }
+
+    pub(super) fn play_previous_video(&mut self) {
+        if self.playback.time_pos > 5.0 || self.history.len() < 2 {
+            if let Some(m) = &self.mpv {
+                m.seek_abs(0.0);
+                self.trigger_hud(HudIcon::SeekBack, "Restart");
+            }
+        } else {
+            let prev = self.history[1].clone();
+            self.open_video(prev);
+        }
+    }
+
+    pub(super) fn toggle_play_pause(&mut self) {
+        if let Some(m) = &self.mpv {
+            m.toggle_pause();
+            self.trigger_hud(
+                if self.playback.paused {
+                    HudIcon::Play
+                } else {
+                    HudIcon::Pause
+                },
+                if self.playback.paused {
+                    "Playing"
+                } else {
+                    "Paused"
+                },
+            );
+        }
+    }
+
+    pub(super) fn trigger_stream_recovery(&mut self, toast_msg: &str, bypass_anon: bool) -> bool {
+        let Some(w) = &self.watch else {
+            return false;
+        };
+        if self.stream_recovery_attempts >= 2 {
+            return false;
+        }
+        self.stream_recovery_attempts += 1;
+        // On the 2nd automatic recovery attempt, retire and recreate libmpv cleanly
+        // so wedged demuxer/HTTP/hwdec states recover automatically without app restart.
+        if self.stream_recovery_attempts >= 2 {
+            let prev_urls =
+                std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
+            self.cancel_stream_pair(&prev_urls);
+            let old_mpv = self.mpv.take();
+            self.retire_mpv(old_mpv);
+        }
+        self.stream_recovering = Some(w.id.clone());
+        self.stream_recovering_since = Some(Instant::now());
+        self.watch_started_at = None;
+        self.resolving_ytdlp = false;
+        self.buffering_since = None;
+        self.stall_since = None;
+        let preferred_height = self
+            .selected_format_idx
+            .and_then(|i| w.video_formats.get(i))
+            .map(|f| f.height);
+        let preferred_audio_id = w
+            .audio_tracks
+            .get(self.selected_audio_idx)
+            .map(|t| t.id.clone());
+        let resume_secs = if w.is_live {
+            0.0
+        } else {
+            self.playback.time_pos.max(0.0)
+        };
+        let _ = self.backend.tx.send(Request::RecoverStream {
+            video_id: w.id.clone(),
+            quality: self.preferred_quality,
+            preferred_height,
+            preferred_audio_id,
+            resume_secs,
+            bypass_anon,
+        });
+        self.toast(toast_msg);
+        true
+    }
+
+    pub(super) fn fail_active_stream(&mut self, msg: &str) {
+        self.watch_started_at = None;
+        self.resolving_ytdlp = false;
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.stream_recovering = None;
+        self.stream_recovering_since = None;
+        self.cancel_stream_pair(&self.active_stream_urls);
+        if let Some(mpv) = &self.mpv {
+            mpv.stop();
+        }
+        self.playback = PlaybackState::default();
+        self.last_error = Some(msg.to_owned());
+    }
+
+    pub(super) fn poll_active_stream_health(&mut self, is_bg_tab: bool) {
+        // Hard timeout for hung initial watch load or stream recovery so spinners never loop forever.
+        let load_timeout = if self.resolving_ytdlp {
+            Duration::from_secs(48)
+        } else {
+            Duration::from_secs(30)
+        };
+        if self.watch_loading
+            && self
+                .watch_loading_since
+                .is_some_and(|t| t.elapsed() >= load_timeout)
+        {
+            self.watch_loading = false;
+            self.watch_loading_since = None;
+            self.fail_active_stream("Loading video timed out. Click Reload to try again.");
+            return;
+        }
+        if self.stream_recovering.is_some()
+            && self
+                .stream_recovering_since
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(24))
+        {
+            self.fail_active_stream("Reloading stream timed out. Click Reload to try again.");
+            return;
+        }
+
+        if self.watch.is_none() || self.mpv.is_none() {
+            return;
+        }
+        let was_eof = self.playback.eof;
+        if let Some(mpv) = &self.mpv {
+            self.playback = mpv.poll_state();
+            if self.playing_hls_master {
+                if let Some(target_h) = self.pending_hls_target_height {
+                    let tracks = mpv.video_tracks();
+                    if !tracks.is_empty() {
+                        let picked = tracks
+                            .iter()
+                            .filter(|t| t.height > 0 && t.height <= target_h)
+                            .max_by_key(|t| (t.height, t.fps.round() as i32))
+                            .or_else(|| {
+                                tracks
+                                    .iter()
+                                    .filter(|t| t.height > 0)
+                                    .min_by_key(|t| t.height)
+                            });
+                        if let Some(tr) = picked {
+                            mpv.set_vid(Some(tr.id));
+                        }
+                        self.pending_hls_target_height = None;
+                    }
+                }
+            }
+        }
+        let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+        let is_remote_watch = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| !w.id.starts_with("local:"));
+        let proxy_403 = self.backend.is_proxy_forbidden(&self.active_stream_urls.0)
+            || self
+                .active_stream_urls
+                .1
+                .as_deref()
+                .is_some_and(|u| self.backend.is_proxy_forbidden(u));
+        let proxy_failed = proxy_403
+            || self.backend.is_proxy_failed(&self.active_stream_urls.0)
+            || self
+                .active_stream_urls
+                .1
+                .as_deref()
+                .is_some_and(|u| self.backend.is_proxy_failed(u));
+        let video_disabled = self.audio_only_mode || is_bg_tab;
+        let start_stalled = (self.playback.idle
+            && !self.playback.eof
+            && self.playback.duration <= 0.0
+            && (video_disabled || self.playback.video_h == 0)
+            && self
+                .watch_started_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(10)))
+            || (!self.playback.paused
+                && !self.playback.eof
+                && self.playback.time_pos <= 0.1
+                && ((video_disabled && self.playback.duration <= 0.0)
+                    || (!video_disabled && self.playback.video_h == 0))
+                && self
+                    .watch_started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(15)));
+        let mid_eof_drop = !is_live
+            && self.playback.eof
+            && !was_eof
+            && self.playback.duration > 20.0
+            && self.playback.time_pos > 1.0
+            && self.playback.time_pos + 10.0 < self.playback.duration
+            && proxy_failed;
+        let live_eof_drop = is_live
+            && self.playback.eof
+            && !was_eof
+            && !self.playback.paused
+            && self.live_rejoin_attempts < 3;
+
+        if !self.watch_loading
+            && is_remote_watch
+            && self.stream_recovering.is_none()
+            && self.last_error.is_none()
+            && (proxy_failed || start_stalled || mid_eof_drop || live_eof_drop)
+        {
+            if live_eof_drop {
+                self.live_rejoin_attempts += 1;
+                self.stream_recovery_attempts = 0;
+                self.trigger_stream_recovery("Live stream interrupted — rejoining...", false);
+                return;
+            }
+            let bypass_anon = proxy_403
+                && !self.used_ytdlp
+                && !self.stream_source.contains("WEB")
+                && !self.stream_source.contains("TVHTML5");
+            if !self.trigger_stream_recovery("Stream interrupted — refreshing...", bypass_anon) {
+                log::warn!(
+                    "stream failed: proxy_403={proxy_403} proxy_failed={proxy_failed} start_stalled={start_stalled} mid_eof={mid_eof_drop} idle={} vh={} dur={:.1} pos={:.1} src={}",
+                    self.playback.idle,
+                    self.playback.video_h,
+                    self.playback.duration,
+                    self.playback.time_pos,
+                    self.stream_source
+                );
+                let msg = if proxy_403 {
+                    "Stream stopped (HTTP 403). Click Reload or switch quality."
+                } else if start_stalled {
+                    "Stream failed to start in time. Click Reload or switch quality."
+                } else {
+                    "Stream stopped (HTTP 403 or network error). Click Reload or switch quality."
+                };
+                self.fail_active_stream(msg);
+            }
+            return;
+        }
+
+        // Prevent infinite buffering: track continuous stalls for both VOD and Live streams.
+        if !self.watch_loading
+            && is_remote_watch
+            && self.stream_recovering.is_none()
+            && self.last_error.is_none()
+            && self.seeking_pos.is_none()
+            && !self.playback.paused
+            && !self.playback.eof
+            && !self.playback.idle
+        {
+            let stalled_now = self.playback.buffering
+                || (!self.audio_only_mode && self.playback.video_h == 0);
+            if stalled_now {
+                if (self.playback.time_pos - self.stall_last_pos).abs() > 0.25 {
+                    self.stall_last_pos = self.playback.time_pos;
+                    self.stall_since = Some(Instant::now());
+                } else {
+                    let stalled_for = self
+                        .stall_since
+                        .get_or_insert_with(Instant::now)
+                        .elapsed();
+                    let abr_exhausted = !is_live
+                        && self.watch.as_ref().is_some_and(|w| {
+                            pick_abr_fallback_action(
+                                &w.video_formats,
+                                self.selected_format_idx,
+                                &self.abr_tried_formats,
+                                w.hls_url.is_some(),
+                                self.playing_hls_master,
+                            )
+                            .is_none()
+                        });
+                    let hard_limit = if abr_exhausted {
+                        Duration::from_secs(9)
+                    } else {
+                        Duration::from_secs(14)
+                    };
+                    if stalled_for >= hard_limit {
+                        if !self.trigger_stream_recovery(
+                            "Buffering stalled — refreshing stream...",
+                            false,
+                        )
+                        {
+                            self.fail_active_stream(
+                                "Playback stalled while buffering. Click Reload or switch quality.",
+                            );
+                        }
+                        return;
+                    }
+                }
+            } else {
+                self.stall_since = None;
+                self.stall_last_pos = self.playback.time_pos;
+                // After steady playback resumes, restore auto-recovery budget for long videos.
+                if self.stream_recovery_attempts > 0
+                    && self
+                        .stable_playback_since
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(8))
+                {
+                    self.stream_recovery_attempts = 0;
+                }
+                if is_live
+                    && self.live_rejoin_attempts > 0
+                    && self
+                        .watch_started_at
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    self.live_rejoin_attempts = 0;
+                }
+            }
+        } else {
+            self.stall_since = None;
+        }
+
+        self.poll_adaptive_quality(is_remote_watch, is_live);
+        self.check_frozen_video_decoder(is_live);
+    }
+
+    /// Detects a stalled GPU/hardware video decoder where audio (`time_pos`) keeps advancing
+    /// while zero new video frames are presented, and automatically falls back to software decode.
+    pub(super) fn check_frozen_video_decoder(&mut self, is_live: bool) {
+        let Some(mpv) = &self.mpv else {
+            self.frame_stall_since = None;
+            return;
+        };
+        let near_end = self.playback.duration > 0.0
+            && self.playback.duration - self.playback.time_pos < 2.0;
+        if self.watch_loading
+            || self.stream_recovering.is_some()
+            || self.last_error.is_some()
+            || self.audio_only_mode
+            || self.video_track_hidden
+            || self.hidden_to_tray
+            || self.was_minimized
+            || self.seeking_pos.is_some()
+            || mpv.recently_seeked(Duration::from_secs(4))
+            || self.playback.paused
+            || self.playback.buffering
+            || self.playback.idle
+            || self.playback.eof
+            || self.playback.video_h <= 0
+            || is_live
+            || near_end
+        {
+            self.frame_stall_since = None;
+            return;
+        }
+
+        let presented = mpv.presented_frames();
+        if self.frame_stall_since.is_none()
+            || presented != self.frame_stall_count
+            || self.playback.time_pos < self.frame_stall_pos
+        {
+            self.frame_stall_count = presented;
+            self.frame_stall_pos = self.playback.time_pos;
+            self.frame_stall_since = Some(Instant::now());
+            return;
+        }
+
+        let advanced = self.playback.time_pos - self.frame_stall_pos;
+        let elapsed = self
+            .frame_stall_since
+            .map_or(Duration::ZERO, |t| t.elapsed());
+        // Ignore seek jumps where playback time leaped faster than real playback speed.
+        if advanced > elapsed.as_secs_f64() * (self.speed.max(1.0) * 1.8) + 1.5 {
+            self.frame_stall_count = presented;
+            self.frame_stall_pos = self.playback.time_pos;
+            self.frame_stall_since = Some(Instant::now());
+            return;
+        }
+        if !is_genuine_frame_stall(elapsed.as_secs_f64(), advanced, self.speed, false) {
+            return;
+        }
+
+        self.frame_stall_since = None;
+        if self.hwdec_fallback_tried {
+            self.fail_active_stream(
+                "Video decoder stopped producing frames. Click Reload to retry.",
+            );
+            return;
+        }
+
+        self.hwdec_fallback_tried = true;
+        let (v_url, a_url) = self.active_stream_urls.clone();
+        let pos = self.playback.time_pos.max(0.0);
+        if !v_url.is_empty() {
+            if let Some(m) = &self.mpv {
+                m.set_hwdec(HwdecMode::Software);
+                m.load_stream(&v_url, a_url.as_deref(), Some(pos));
+                m.set_speed(self.speed);
+                m.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+            }
+            self.apply_active_subtitles();
+            self.watch_started_at = Some(Instant::now());
+            self.toast("GPU video decoder froze — switched to software decode");
+        }
+    }
+
+    fn measured_network_bps(&self) -> u64 {
+        let proxy_bps = self
+            .backend
+            .estimated_bandwidth_bps()
+            .filter(|(_, age)| *age <= Duration::from_secs(20))
+            .map(|(bps, _)| bps)
+            .unwrap_or(0);
+        proxy_bps.max(self.playback.cache_speed_bps)
+    }
+
+    pub(super) fn poll_adaptive_quality(&mut self, is_remote_watch: bool, is_live: bool) {
+        const PROLONGED_BUFFER_WAIT: Duration = Duration::from_millis(5500);
+        const ABR_SWITCH_COOLDOWN: Duration = Duration::from_secs(6);
+        const UPGRADE_STABLE_WAIT: Duration = Duration::from_secs(10);
+        const UPGRADE_COOLDOWN: Duration = Duration::from_secs(12);
+
+        if self.watch_loading
+            || !is_remote_watch
+            || is_live
+            || self.stream_recovering.is_some()
+            || self.last_error.is_some()
+            || self.seeking_pos.is_some()
+            || self.playback.paused
+            || self.playback.idle
+            || self.playback.eof
+        {
+            self.buffering_since = None;
+            if self.playback.paused || self.seeking_pos.is_some() {
+                self.stable_playback_since = None;
+            }
+            return;
+        }
+
+        let is_stalled_buffering = self.playback.buffering
+            || (self.watch.is_some() && self.playback.video_h == 0);
+
+        if is_stalled_buffering {
+            self.stable_playback_since = None;
+            if (self.playback.time_pos - self.last_abr_progress_pos).abs() > 0.25 {
+                self.last_abr_progress_pos = self.playback.time_pos;
+                self.buffering_since = Some(Instant::now());
+                return;
+            }
+            let stalled_for = self
+                .buffering_since
+                .get_or_insert_with(Instant::now)
+                .elapsed();
+            let cooldown_ok = self
+                .last_abr_switch_at
+                .is_none_or(|t| t.elapsed() >= ABR_SWITCH_COOLDOWN);
+            if stalled_for >= PROLONGED_BUFFER_WAIT && cooldown_ok {
+                self.try_abr_fallback();
+            }
+            return;
+        }
+
+        self.buffering_since = None;
+        self.last_abr_progress_pos = self.playback.time_pos;
+        let stable_for = self
+            .stable_playback_since
+            .get_or_insert_with(Instant::now)
+            .elapsed();
+
+        if self.abr_downgraded
+            && self.abr_upgrade_attempts < 2
+            && stable_for >= UPGRADE_STABLE_WAIT
+            && self
+                .last_abr_switch_at
+                .is_none_or(|t| t.elapsed() >= UPGRADE_COOLDOWN)
+        {
+            self.try_abr_upgrade();
+        }
+    }
+
+    pub(super) fn try_abr_fallback(&mut self) {
+        if self.quality_mode == crate::model::QualitySelectionMode::Locked {
+            return;
+        }
+        let Some(w) = self.watch.as_ref() else {
+            return;
+        };
+        if let Some(cur_idx) = self.selected_format_idx {
+            self.abr_tried_formats.insert(cur_idx);
+            if self.abr_initial_format_idx.is_none() {
+                self.abr_initial_format_idx = Some(cur_idx);
+            }
+            if self.abr_target_height.is_none() {
+                if let Some(cur_fmt) = w.video_formats.get(cur_idx) {
+                    self.abr_target_height = Some(cur_fmt.height);
+                }
+            }
+        } else if self.abr_target_height.is_none() {
+            self.abr_target_height = Some(self.preferred_quality.max_height());
+        }
+
+        let action = pick_abr_fallback_action(
+            &w.video_formats,
+            self.selected_format_idx,
+            &self.abr_tried_formats,
+            w.hls_url.is_some(),
+            self.playing_hls_master,
+        );
+        let Some(action) = action else {
+            return;
+        };
+
+        self.buffering_since = None;
+        self.stable_playback_since = None;
+        self.last_abr_switch_at = Some(Instant::now());
+
+        match action {
+            AbrFallbackAction::SwitchFormat {
+                idx,
+                same_height_codec_swap,
+            } => {
+                let (label, next_h) = {
+                    let f = &w.video_formats[idx];
+                    (f.label(), f.height)
+                };
+                if !same_height_codec_swap
+                    || self.abr_target_height.is_some_and(|th| next_h < th)
+                {
+                    self.abr_downgraded = true;
+                }
+                self.switch_quality_inner(idx, false, false);
+                let msg = if same_height_codec_swap {
+                    format!("Buffering >5s — switched to {label}")
+                } else {
+                    format!("Buffering >5s — Auto lowered to {label}")
+                };
+                self.toast(msg);
+            }
+            AbrFallbackAction::SwitchHlsAuto => {
+                self.abr_downgraded = true;
+                self.switch_quality_auto_inner(false, false);
+                self.toast("Buffering >5s — switched to Auto");
+            }
+        }
+    }
+
+    pub(super) fn try_abr_upgrade(&mut self) {
+        let Some(target_h) = self.abr_target_height else {
+            return;
+        };
+        let Some(w) = self.watch.as_ref() else {
+            return;
+        };
+        let cur_h = self
+            .selected_format_idx
+            .and_then(|i| w.video_formats.get(i))
+            .map(|f| f.height)
+            .unwrap_or(0);
+        if self.selected_format_idx.is_some() && cur_h >= target_h {
+            self.abr_downgraded = false;
+            return;
+        }
+
+        let allow_retried = self
+            .last_abr_switch_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(24));
+        let next_idx = pick_abr_recovery_idx(
+            &w.video_formats,
+            target_h,
+            self.abr_initial_format_idx,
+            &self.abr_tried_formats,
+            allow_retried,
+        )
+        .or_else(|| {
+            pick_abr_recovery_idx(
+                &w.video_formats,
+                target_h,
+                self.abr_initial_format_idx,
+                &self.abr_tried_formats,
+                true,
+            )
+            .filter(|_| self.measured_network_bps() >= default_bitrate_for_height(target_h) * 4)
+        });
+        let Some(idx) = next_idx else {
+            return;
+        };
+        let target_fmt = &w.video_formats[idx];
+        if target_fmt.height <= cur_h && self.selected_format_idx.is_some() {
+            return;
+        }
+
+        let measured_bps = self.measured_network_bps();
+        if !should_upgrade_to_target(target_fmt, measured_bps, self.playback.cache_duration) {
+            return;
+        }
+
+        let label = target_fmt.label();
+        self.abr_upgrade_attempts += 1;
+        self.abr_downgraded = false;
+        self.abr_tried_formats.clear();
+        self.buffering_since = None;
+        self.stable_playback_since = None;
+        self.last_abr_switch_at = Some(Instant::now());
+        self.switch_quality_inner(idx, false, false);
+        if measured_bps >= 1_000_000 {
+            let mbps = measured_bps as f64 / 1_000_000.0;
+            self.toast(format!("Fast network ({mbps:.0} Mbps) — restored {label}"));
+        } else {
+            self.toast(format!("Network recovered — restored {label}"));
+        }
+    }
+
+    pub(super) fn update_resume_from_active(&mut self) {
+        if self.watch_loading || self.playback.duration <= 15.0 || self.playback.time_pos <= 2.0 {
+            return;
+        }
+        let Some(w) = self.watch.as_ref().map(|w| w.id.clone()) else {
+            return;
+        };
+        let pos = self.playback.time_pos;
+        let pct = (pos / self.playback.duration).clamp(0.01, 1.0) as f32;
+        let finished = pos >= self.playback.duration * 0.94;
+        if finished {
+            self.resume_positions.remove(&w);
+        } else {
+            self.resume_positions.insert(w.clone(), pos);
+        }
+        let update_list = |list: &mut [VideoItem]| {
+            for it in list.iter_mut().filter(|x| x.id == w) {
+                it.resume_secs = if finished { None } else { Some(pos) };
+                it.watched_percent = Some(if finished { 1.0 } else { pct });
+            }
+        };
+        update_list(&mut self.history);
+        update_list(&mut self.remote_history);
+        update_list(&mut self.home_items);
+        update_list(&mut self.subs_items);
+        update_list(&mut self.playlist_items);
+        update_list(&mut self.channel_items);
+        update_list(&mut self.search_items);
+        update_list(&mut self.saved);
+    }
+
+    pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
+        match self.sleep_timer {
+            SleepTimer::Until(deadline) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    self.pause_all_for_sleep("Sleep timer ended — playback paused");
+                } else {
+                    let rem = deadline.saturating_duration_since(now).as_secs_f64();
+                    if self.sleep_fade_enabled && rem <= 10.0 {
+                        self.sleep_fade_active = true;
+                        self.apply_sleep_fade_volume(sleep_fade_gain(rem, 10.0));
+                        ctx.request_repaint_after(Duration::from_millis(80));
+                    } else {
+                        self.restore_sleep_volume();
+                        ctx.request_repaint_after(Duration::from_millis(500));
+                    }
+                }
+            }
+            SleepTimer::EndOfVideo => {
+                let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+                let dur = self.playback.duration;
+                let pos = self.playback.time_pos;
+                if self.sleep_fade_enabled
+                    && !is_live
+                    && !self.playback.paused
+                    && dur > 15.0
+                    && pos > 1.0
+                    && (dur - pos) > 0.0
+                    && (dur - pos) <= 8.0
+                {
+                    self.sleep_fade_active = true;
+                    self.apply_sleep_fade_volume(sleep_fade_gain(dur - pos, 8.0));
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                } else {
+                    self.restore_sleep_volume();
+                }
+            }
+            SleepTimer::Off => {
+                self.restore_sleep_volume();
+            }
+        }
+        if self.page != Page::Shorts || self.shorts_grid_view {
+            if self.shorts_slot.watch.is_some() && !self.shorts_slot.playback.paused {
+                if let Some(mpv) = &self.shorts_slot.mpv {
+                    mpv.set_paused(true);
+                }
+            }
+            if self.page != Page::Shorts && self.shorts_slot.mpv.is_some() {
+                if let Some(mpv) = &self.shorts_slot.mpv {
+                    mpv.set_video_enabled(false);
+                }
+                let left_at = *self.shorts_left_at.get_or_insert_with(Instant::now);
+                if left_at.elapsed() >= Duration::from_secs(1) {
+                    self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
+                    self.shorts_slot.active_stream_urls = (String::new(), None);
+                    self.backend.cancel_idle_proxy_sessions();
+                    let old_mpv = self.shorts_slot.mpv.take();
+                    self.retire_mpv(old_mpv);
+                    self.shorts_slot.watch = None;
+                    self.shorts_slot.active_watch_id = None;
+                    self.shorts_slot.watch_loading = false;
+                    self.shorts_slot.playback = PlaybackState::default();
+                    self.shorts_left_at = None;
+                }
+            }
+        } else {
+            self.shorts_left_at = None;
+        }
+        if self.shorts_slot.watch.is_some() && self.shorts_slot.mpv.is_some() {
+            let mut slot = Box::new(PlayerSlot::new(1.0));
+            std::mem::swap(&mut self.shorts_slot, &mut slot);
+            self.swap_active_with(&mut slot);
+            self.poll_active_stream_health(false);
+            let playing_short =
+                self.page == Page::Shorts && !self.shorts_grid_view && !self.playback.paused;
+            self.swap_active_with(&mut slot);
+            std::mem::swap(&mut self.shorts_slot, &mut slot);
+            if playing_short {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+
+        let bg_count = self.bg_player_tabs.len();
+        let mut any_bg_playing = false;
+        for idx in 0..bg_count {
+            let mut bg = self.bg_player_tabs.remove(idx);
+            if bg.watch.is_some() && bg.mpv.is_some() {
+                self.swap_active_with(&mut bg);
+                self.poll_active_stream_health(true);
+                self.update_resume_from_active();
+                if !self.playback.paused {
+                    any_bg_playing = true;
+                }
+                self.swap_active_with(&mut bg);
+            }
+            self.bg_player_tabs.insert(idx, bg);
+        }
+        if any_bg_playing {
+            ctx.request_repaint_after(Duration::from_millis(400));
+        }
+
+        if self.watch.is_none() || self.mpv.is_none() {
+            if let Some(om) = &mut self.os_media {
+                om.sync_playback(false, true, 0.0);
+            }
+            return;
+        }
+        let was_eof = self.playback.eof;
+        self.poll_active_stream_health(false);
+        if !self.watch_loading {
+            self.backend
+                .cursor
+                .update(self.playback.time_pos, self.playback.paused);
+            self.update_resume_from_active();
+            if self.last_watch_saved_at.elapsed() >= Duration::from_secs(4) {
+                self.flush_last_watched_now();
+            }
+        }
+
+        if !self.playback.paused && self.page == Page::Watch {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if self.page == Page::Watch || (self.page == Page::Shorts && !self.shorts_grid_view) {
+            self.maybe_check_dropboard(false);
+        }
+
+        if self.page == Page::Watch && self.right_tab == RightTab::LiveChat {
+            if let Some(w) = &self.watch {
+                if self.live_chat_is_replay {
+                    let pos = self.playback.time_pos.max(0.0);
+                    let jumped = (pos - self.live_chat_last_replay_pos).abs() > 10.0;
+                    if jumped {
+                        if let Some(init_tok) = self.live_chat_replay_initial_token.clone() {
+                            self.live_chat.clear();
+                            self.live_chat_token = Some(init_tok.clone());
+                            self.live_chat_last_replay_pos = pos;
+                            self.live_chat_next_poll =
+                                Some(Instant::now() + Duration::from_secs(3));
+                            let _ = self.backend.tx.send(Request::LoadLiveChat {
+                                video_id: w.id.clone(),
+                                continuation: init_tok,
+                                replay_offset_ms: Some((pos * 1000.0) as u64),
+                            });
+                        }
+                    } else if !self.playback.paused {
+                        if let (Some(tok), Some(due)) =
+                            (&self.live_chat_token, self.live_chat_next_poll)
+                        {
+                            if Instant::now() >= due {
+                                self.live_chat_last_replay_pos = pos;
+                                self.live_chat_next_poll =
+                                    Some(Instant::now() + Duration::from_secs(3));
+                                let _ = self.backend.tx.send(Request::LoadLiveChat {
+                                    video_id: w.id.clone(),
+                                    continuation: tok.clone(),
+                                    replay_offset_ms: Some((pos * 1000.0) as u64),
+                                });
+                            } else {
+                                ctx.request_repaint_after(Duration::from_secs(1));
+                            }
+                        }
+                    }
+                } else if let (Some(tok), Some(due)) =
+                    (&self.live_chat_token, self.live_chat_next_poll)
+                {
+                    if Instant::now() >= due {
+                        self.live_chat_next_poll =
+                            Some(Instant::now() + Duration::from_millis(1800));
+                        let _ = self.backend.tx.send(Request::LoadLiveChat {
+                            video_id: w.id.clone(),
+                            continuation: tok.clone(),
+                            replay_offset_ms: None,
+                        });
+                    } else {
+                        ctx.request_repaint_after(Duration::from_millis(350));
+                    }
+                }
+            }
+        }
+
+        if self.sponsorblock_enabled && !self.playback.paused {
+            let pos = self.playback.time_pos;
+            let dur = self.playback.duration;
+            if let Some(seg) = self.sponsor_segments.iter().find(|s| {
+                self.sponsorblock_categories.contains(&s.category)
+                    && s.fits(dur)
+                    && pos >= s.start
+                    && pos < s.end - 0.5
+            }) {
+                if (seg.end - self.last_skipped_end).abs() > 0.5 {
+                    self.last_skipped_end = seg.end;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.seek_abs(seg.end);
+                    }
+                    let label = match seg.category {
+                        SponsorCategory::Sponsor => "sponsor",
+                        SponsorCategory::SelfPromo => "self-promo",
+                        SponsorCategory::Interaction => "reminder",
+                        SponsorCategory::Intro => "intro",
+                        SponsorCategory::Outro => "outro",
+                        SponsorCategory::Other => "segment",
+                    };
+                    self.toast(format!("Skipped {label}"));
+                }
+            }
+        }
+
+        let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+        if cfg!(windows)
+            && !self.watch_loading
+            && !self.playback.paused
+            && !self.playback.idle
+            && self.playback.current_ao == "null"
+            && self.audio_reload_pending_at.is_none()
+        {
+            self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(250));
+        }
+        let sleep_eof_triggered = if !is_live
+            && self.sleep_timer == SleepTimer::EndOfVideo
+            && self.playback.eof
+            && !was_eof
+            && self.playback.duration > 1.0
+            && self
+                .watch_started_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            self.pause_all_for_sleep("Sleep timer: paused at end of video");
+            true
+        } else {
+            false
+        };
+        if !sleep_eof_triggered
+            && !is_live
+            && self.autoplay_next
+            && self.playback.eof
+            && !was_eof
+            && self.playback.duration > 1.0
+            && self
+                .watch_started_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            let next_opt = if !self.queue.is_empty() {
+                let next = self.queue.remove(0);
+                self.persist_queue();
+                Some(next)
+            } else {
+                self.watch.as_ref().and_then(|w| w.related.first()).cloned()
+            };
+            if let Some(next) = next_opt {
+                let stay_in_pip = self.page != Page::Watch || self.watch_scrolled_into_pip;
+                let saved_page = self.page;
+                let saved_pip = self.watch_scrolled_into_pip;
+                self.open_video(next);
+                if stay_in_pip {
+                    self.page = saved_page;
+                    self.watch_scrolled_into_pip = saved_pip;
+                    self.scroll_watch_to_top = false;
+                }
+            }
+        }
+
+        if let Some(om) = &mut self.os_media {
+            if let Some(w) = &self.watch {
+                let cover = (!w.id.starts_with("local:"))
+                    .then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", w.id));
+                let dur = if w.duration_secs > 0.0 {
+                    w.duration_secs
+                } else {
+                    self.playback.duration
+                };
+                om.set_track(&w.id, &w.title, &w.channel, cover.as_deref(), dur);
+                om.sync_duration_if_unset(self.playback.duration);
+                om.sync_playback(true, self.playback.paused, self.playback.time_pos);
+            } else {
+                om.sync_playback(false, true, 0.0);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AbrFallbackAction {
+    SwitchFormat {
+        idx: usize,
+        same_height_codec_swap: bool,
+    },
+    SwitchHlsAuto,
+}
+
+fn default_bitrate_for_height(height: u32) -> u64 {
+    match height {
+        2160.. => 18_000_000,
+        1440.. => 9_000_000,
+        1080.. => 4_500_000,
+        720.. => 2_500_000,
+        480.. => 1_200_000,
+        _ => 700_000,
+    }
+}
+
+pub(super) fn pick_abr_fallback_action(
+    formats: &[crate::model::VideoFormat],
+    current_idx: Option<usize>,
+    tried: &HashSet<usize>,
+    has_hls: bool,
+    playing_hls_master: bool,
+) -> Option<AbrFallbackAction> {
+    if let Some(cur_idx) = current_idx {
+        if let Some(cur) = formats.get(cur_idx) {
+            let cur_codec = cur.codec_family();
+            if let Some((alt_idx, _)) = formats
+                .iter()
+                .enumerate()
+                .filter(|(i, f)| {
+                    *i != cur_idx
+                        && !tried.contains(i)
+                        && f.height == cur.height
+                        && f.codec_family() != cur_codec
+                        && f.has_audio == cur.has_audio
+                })
+                .min_by_key(|(_, f)| {
+                    let fps_diff = (f.fps as i32 - cur.fps as i32).abs();
+                    let codec_prio = match f.codec_family() {
+                        "VP9" => 0,
+                        "H.264" => 1,
+                        "AV1" => 2,
+                        _ => 3,
+                    };
+                    (fps_diff, codec_prio)
+                })
+            {
+                return Some(AbrFallbackAction::SwitchFormat {
+                    idx: alt_idx,
+                    same_height_codec_swap: true,
+                });
+            }
+
+            if let Some((low_idx, _)) = formats
+                .iter()
+                .enumerate()
+                .filter(|(i, f)| *i != cur_idx && !tried.contains(i) && f.height < cur.height)
+                .max_by_key(|(_, f)| {
+                    let codec_prio = match f.codec_family() {
+                        "H.264" => 3,
+                        "VP9" => 2,
+                        "AV1" => 1,
+                        _ => 0,
+                    };
+                    (f.height, !f.has_audio, codec_prio, f.fps)
+                })
+            {
+                return Some(AbrFallbackAction::SwitchFormat {
+                    idx: low_idx,
+                    same_height_codec_swap: false,
+                });
+            }
+        }
+    } else if has_hls && playing_hls_master {
+        if let Some((low_idx, _)) = formats
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !tried.contains(i) && f.height <= 480)
+            .max_by_key(|(_, f)| (f.height, !f.has_audio))
+            .or_else(|| {
+                formats
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, f)| !tried.contains(i) && f.height <= 720)
+                    .max_by_key(|(_, f)| (f.height, !f.has_audio))
+            })
+        {
+            return Some(AbrFallbackAction::SwitchFormat {
+                idx: low_idx,
+                same_height_codec_swap: false,
+            });
+        }
+    }
+
+    if has_hls && !playing_hls_master {
+        return Some(AbrFallbackAction::SwitchHlsAuto);
+    }
+    None
+}
+
+pub(super) fn pick_abr_recovery_idx(
+    formats: &[crate::model::VideoFormat],
+    target_height: u32,
+    initial_idx: Option<usize>,
+    tried: &HashSet<usize>,
+    allow_retried: bool,
+) -> Option<usize> {
+    if let Some(init_i) = initial_idx {
+        if formats.get(init_i).is_some_and(|f| f.height == target_height)
+            && (allow_retried || !tried.contains(&init_i))
+        {
+            return Some(init_i);
+        }
+    }
+    formats
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| f.height <= target_height && (allow_retried || !tried.contains(i)))
+        .max_by_key(|(_, f)| (f.height, !f.has_audio, f.fps))
+        .map(|(i, _)| i)
+}
+
+pub(super) fn should_upgrade_to_target(
+    target_fmt: &crate::model::VideoFormat,
+    measured_bps: u64,
+    cache_duration: f64,
+) -> bool {
+    let req_bps = target_fmt
+        .bitrate
+        .max(default_bitrate_for_height(target_fmt.height));
+    if measured_bps > 0 {
+        measured_bps >= req_bps.saturating_mul(2) && cache_duration >= 5.0
+    } else {
+        cache_duration >= 18.0
+    }
+}
+
+pub(super) fn is_genuine_frame_stall(
+    elapsed_secs: f64,
+    advanced_secs: f64,
+    speed: f64,
+    recently_seeked: bool,
+) -> bool {
+    if recently_seeked || elapsed_secs < 5.0 || advanced_secs < 3.0 {
+        return false;
+    }
+    // Real stall advances near real-time playback speed; larger leaps are seek jumps.
+    advanced_secs <= elapsed_secs * (speed.max(1.0) * 1.8) + 1.5
+}
+
+pub(super) fn clamped_live_seek_target(pos: f64, dur: f64, delta: f64) -> Option<f64> {
+    const LIVE_EDGE_MARGIN_SECS: f64 = 6.0;
+    let safe_edge = (dur - LIVE_EDGE_MARGIN_SECS).max(0.0);
+    if pos >= safe_edge - 0.5 {
+        return None;
+    }
+    Some((pos + delta).min(safe_edge))
+}
+
+pub(super) fn accumulate_seekbar_delta(
+    prev: Option<(i32, Instant)>,
+    delta_secs: i32,
+    now: Instant,
+) -> i32 {
+    if let Some((prev_delta, at)) = prev {
+        if now.saturating_duration_since(at) < Duration::from_millis(850)
+            && prev_delta.signum() == delta_secs.signum()
+        {
+            return (prev_delta + delta_secs).clamp(-999, 999);
+        }
+    }
+    delta_secs
+}
+
+
+pub(super) fn sleep_fade_gain(rem_secs: f64, window_secs: f64) -> f64 {
+    if window_secs <= 0.0 {
+        return 1.0;
+    }
+    let t = (rem_secs / window_secs).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
