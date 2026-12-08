@@ -1452,6 +1452,7 @@ mod watch_timestamp_tests {
                 url: Some("https://yt3.ggpht.com/face.png".to_owned()),
                 category: crate::model::LiveChatEmoteCategory::YouTube,
                 is_locked: false,
+                search_terms: Vec::new(),
             },
             crate::model::LiveChatEmote {
                 emoji_id: "UC_1/heart".to_owned(),
@@ -1459,6 +1460,7 @@ mod watch_timestamp_tests {
                 url: Some("https://yt3.ggpht.com/heart.png".to_owned()),
                 category: crate::model::LiveChatEmoteCategory::YouTube,
                 is_locked: false,
+                search_terms: Vec::new(),
             },
         ];
         let mut draft = "halo :face-fuchsia-tongue-out::eyes-pink-heart-shape:!".to_owned();

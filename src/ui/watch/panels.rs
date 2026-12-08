@@ -12,6 +12,7 @@ use crate::ui::cards::{
     GridAction, clamp_two_lines, draw_avatar, draw_thumbnail,
     draw_video_context_menu, icon_circle_button, join_meta,
 };
+use crate::ui::emoji::{EmojiPick, draw_emoji_picker_panel};
 use crate::ui::{HudIcon, RightTab, YtApp, format_duration};
 
 impl YtApp {
@@ -90,6 +91,16 @@ impl YtApp {
         }
     }
 
+    fn merged_comment_emotes(&self) -> Vec<crate::model::LiveChatEmote> {
+        let mut out = self.comment_emotes.clone();
+        for em in &self.yt_global_emotes {
+            if !out.iter().any(|x| x.emoji_id == em.emoji_id) {
+                out.push(em.clone());
+            }
+        }
+        out
+    }
+
     pub(super) fn draw_comment_composer(&mut self, ui: &mut egui::Ui, w: &crate::model::WatchData) {
         if !self.signed_in {
             return;
@@ -97,43 +108,104 @@ impl YtApp {
         let Some(params) = self.comment_create_params.clone() else {
             return;
         };
-        ui.horizontal(|ui| {
-            let input_w = (ui.available_width() - 96.0).max(90.0);
-            let te = ui.add_sized(
-                Vec2::new(input_w, 32.0),
-                egui::TextEdit::singleline(&mut self.comment_draft).hint_text("Add a comment..."),
-            );
-            let submit = ui
-                .add_sized(
-                    Vec2::new(82.0, 32.0),
+        let picker_emotes = self.merged_comment_emotes();
+        let picker_id = ui.make_persistent_id(("watch_comment_emoji", &w.id));
+        let (mut picker_open, mut picker_tab, mut picker_search) = ui
+            .ctx()
+            .data(|d| d.get_temp::<(bool, u8, String)>(picker_id))
+            .unwrap_or((false, 0, String::new()));
+
+        let enter_pressed_no_shift = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        let mut submit = false;
+        ui.horizontal_top(|ui| {
+            let input_w = (ui.available_width() - 130.0).max(90.0);
+            Frame::new()
+                .fill(Color32::from_rgb(20, 20, 24))
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(8, 5))
+                .show(ui, |ui| {
+                    ui.set_width((input_w - 16.0).max(74.0));
+                    let te_out = draw_inline_emote_text_edit(
+                        ui,
+                        &mut self.comment_draft,
+                        &picker_emotes,
+                        (input_w - 16.0).max(74.0),
+                        "Add a comment...",
+                    );
+                    if te_out.response.changed() {
+                        collapse_typed_emotes_to_pua(&mut self.comment_draft, &picker_emotes);
+                    }
+                    if te_out.response.has_focus() && enter_pressed_no_shift {
+                        submit = true;
+                    }
+                });
+            if draw_emoji_toggle_button(ui, picker_open, "Add emoji") {
+                picker_open = !picker_open;
+            }
+            let can_post = !self.comment_draft.trim().is_empty();
+            if ui
+                .add_enabled(
+                    can_post,
                     egui::Button::new(
                         RichText::new("Comment")
                             .font(theme::semibold(12.5))
-                            .color(Color32::from_rgb(15, 15, 15)),
+                            .color(if can_post {
+                                Color32::from_rgb(15, 15, 15)
+                            } else {
+                                theme::TEXT_DIM
+                            }),
                     )
-                    .fill(theme::YT_BLUE)
-                    .corner_radius(16),
+                    .fill(if can_post {
+                        theme::YT_BLUE
+                    } else {
+                        theme::CHIP
+                    })
+                    .corner_radius(16)
+                    .min_size(Vec2::new(82.0, 32.0)),
                 )
                 .clicked()
-                || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            if submit {
-                let body = self.comment_draft.trim().to_owned();
-                if !body.is_empty() {
-                    let reload_tok = self
-                        .comment_sort_options
-                        .get(self.selected_comment_sort)
-                        .map(|(_, t)| t.clone())
-                        .or_else(|| w.comments_token.clone());
-                    let _ = self.backend.tx.send(Request::PostComment {
-                        video_id: w.id.clone(),
-                        text: body,
-                        params,
-                        reload_continuation: reload_tok,
-                    });
-                    self.comment_draft.clear();
-                }
+            {
+                submit = true;
             }
         });
+
+        if picker_open {
+            ui.add_space(6.0);
+            if let Some(pick) = draw_emoji_picker_panel(
+                ui,
+                "watch_comment_emoji_picker",
+                &picker_emotes,
+                &mut picker_tab,
+                &mut picker_search,
+                172.0,
+            ) {
+                apply_emoji_pick(&mut self.comment_draft, pick, true);
+            }
+        }
+
+        if submit {
+            let expanded = expand_pua_draft_for_send(&self.comment_draft, &picker_emotes);
+            let body = expanded.trim().to_owned();
+            if !body.is_empty() {
+                let reload_tok = self
+                    .comment_sort_options
+                    .get(self.selected_comment_sort)
+                    .map(|(_, t)| t.clone())
+                    .or_else(|| w.comments_token.clone());
+                let _ = self.backend.tx.send(Request::PostComment {
+                    video_id: w.id.clone(),
+                    text: body,
+                    params,
+                    reload_continuation: reload_tok,
+                });
+                self.comment_draft.clear();
+                picker_open = false;
+            }
+        }
+
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(picker_id, (picker_open, picker_tab, picker_search)));
         ui.add_space(6.0);
     }
 
@@ -145,6 +217,7 @@ impl YtApp {
         };
         let max_seek = (!w.is_live && dur_limit > 0.0).then_some(dur_limit);
         let backend_tx = self.backend.tx.clone();
+        let comment_emotes = self.merged_comment_emotes();
         let text_action = draw_comments_thread_ui(
             ui,
             &w.id,
@@ -158,6 +231,7 @@ impl YtApp {
             &mut self.comment_reply_target_id,
             &mut self.comment_reply_target_author,
             &mut self.comment_reply_draft,
+            &comment_emotes,
             &backend_tx,
             max_seek,
             "Comments are unavailable for this video.",
@@ -176,6 +250,7 @@ impl YtApp {
     ) {
         let backend_tx = self.backend.tx.clone();
         let create_params = self.post_comment_create_params.clone();
+        let comment_emotes = self.yt_global_emotes.clone();
         if let Some(action) = draw_comments_thread_ui(
             ui,
             post_id,
@@ -189,6 +264,7 @@ impl YtApp {
             &mut self.post_reply_target_id,
             &mut self.post_reply_target_author,
             &mut self.post_reply_draft,
+            &comment_emotes,
             &backend_tx,
             None,
             "No comments yet.",
@@ -828,14 +904,21 @@ impl YtApp {
                 0.0
             };
             let picker_reserve = if can_send && self.live_chat_emote_picker_open {
-                224.0
+                238.0
             } else {
                 0.0
             };
-            let header_reserve = 38.0;
-            let input_reserve = header_reserve + composer_h + picker_reserve + 18.0;
+            let below_feed_reserve = composer_h + picker_reserve + 16.0;
             let mut switch_view_idx: Option<usize> = None;
+            let mut live_poll_vote: Option<(usize, String, serde_json::Value)> = None;
+            let mut live_poll_toast: Option<&'static str> = None;
+            let mut toggle_poll_collapse = false;
 
+            let frame_target_h = if own_scroll {
+                ui.available_height().max(260.0)
+            } else {
+                520.0
+            };
             Frame::new()
                 .fill(theme::SURFACE)
                 .stroke(Stroke::new(1.0, theme::BORDER))
@@ -843,6 +926,7 @@ impl YtApp {
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    let inner_top = ui.cursor().top();
                     // 1. Live Chat Header: Top Chat / Live Chat selector + Viewer Membership Badge
                     let active_view_title = self
                         .live_chat_view_options
@@ -1023,12 +1107,261 @@ impl YtApp {
                     );
                     ui.add_space(6.0);
 
+                    // 1b. Pinned Live Chat Poll Card (if active)
+                    if let Some(ref poll) = self.live_chat_poll {
+                        let any_selected = poll.choices.iter().any(|c| c.selected);
+                        Frame::new()
+                            .fill(Color32::from_rgb(30, 30, 36))
+                            .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
+                            .corner_radius(12)
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                // Poll Header: creator avatar + metadata + collapse toggle
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    if let Some(ref av) = poll.author_avatar_url {
+                                        draw_avatar(ui, Some(av.as_str()), "Poll", 20.0);
+                                    } else {
+                                        theme::draw_icon(ui, icon::SPARKLES, 13.0, theme::YT_BLUE);
+                                    }
+                                    let hdr_txt = if !poll.metadata_text.is_empty() {
+                                        poll.metadata_text.as_str()
+                                    } else if poll.closed {
+                                        "Live poll · Ended"
+                                    } else {
+                                        "Live poll"
+                                    };
+                                    ui.label(
+                                        RichText::new(hdr_txt)
+                                            .font(theme::medium(11.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let (crect, cresp) = ui.allocate_exact_size(
+                                                vec2(22.0, 22.0),
+                                                Sense::click(),
+                                            );
+                                            if cresp.hovered() {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                ui.painter().circle_filled(
+                                                    crect.center(),
+                                                    11.0,
+                                                    Color32::from_white_alpha(20),
+                                                );
+                                            }
+                                            theme::draw_icon_centered(
+                                                ui.painter(),
+                                                crect.center(),
+                                                if self.live_chat_poll_collapsed {
+                                                    icon::CHEVRON_DOWN
+                                                } else {
+                                                    icon::CHEVRON_UP
+                                                },
+                                                13.0,
+                                                theme::TEXT_DIM,
+                                            );
+                                            if cresp
+                                                .on_hover_text(if self.live_chat_poll_collapsed {
+                                                    "Expand live poll"
+                                                } else {
+                                                    "Minimize live poll"
+                                                })
+                                                .clicked()
+                                            {
+                                                toggle_poll_collapse = true;
+                                            }
+                                        },
+                                    );
+                                });
+
+                                if !self.live_chat_poll_collapsed {
+                                    if !poll.question.is_empty() {
+                                        ui.add_space(5.0);
+                                        ui.label(
+                                            RichText::new(&poll.question)
+                                                .font(theme::semibold(13.0))
+                                                .color(Color32::WHITE),
+                                        );
+                                    }
+                                    ui.add_space(7.0);
+                                    for (idx, choice) in poll.choices.iter().enumerate() {
+                                        let can_vote = !poll.closed && !self.live_chat_is_replay;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(ui.available_width(), 32.0),
+                                            if can_vote { Sense::click() } else { Sense::hover() },
+                                        );
+                                        if can_vote && resp.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        let base_fill = if choice.selected {
+                                            theme::YT_BLUE.gamma_multiply(0.18)
+                                        } else if can_vote && resp.hovered() {
+                                            Color32::from_rgb(52, 52, 60)
+                                        } else {
+                                            Color32::from_rgb(42, 42, 48)
+                                        };
+                                        let border_col = if choice.selected {
+                                            theme::YT_BLUE.gamma_multiply(0.75)
+                                        } else {
+                                            Color32::from_white_alpha(26)
+                                        };
+                                        ui.painter().rect_filled(rect, 16.0, base_fill);
+
+                                        let show_results = any_selected || poll.closed;
+                                        if show_results {
+                                            if let Some(ratio) = choice.vote_ratio {
+                                                let fill_w = (rect.width() * ratio).max(0.0);
+                                                if fill_w > 1.0 {
+                                                    let bar_rect = Rect::from_min_size(
+                                                        rect.min,
+                                                        vec2(fill_w, rect.height()),
+                                                    );
+                                                    let bar_col = if choice.selected {
+                                                        theme::YT_BLUE.gamma_multiply(0.32)
+                                                    } else {
+                                                        Color32::from_white_alpha(22)
+                                                    };
+                                                    ui.painter()
+                                                        .with_clip_rect(rect)
+                                                        .rect_filled(bar_rect, 16.0, bar_col);
+                                                }
+                                            }
+                                        }
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            16.0,
+                                            Stroke::new(1.0, border_col),
+                                            egui::StrokeKind::Inside,
+                                        );
+
+                                        // Right indicator: percentage (when voted/closed) + radio circle
+                                        let radio_center = pos2(rect.right() - 16.0, rect.center().y);
+                                        let pct_reserve =
+                                            if show_results && !choice.vote_percentage.is_empty() {
+                                                ui.painter().text(
+                                                    pos2(radio_center.x - 14.0, rect.center().y),
+                                                    Align2::RIGHT_CENTER,
+                                                    &choice.vote_percentage,
+                                                    theme::semibold(11.5),
+                                                    if choice.selected {
+                                                        Color32::WHITE
+                                                    } else {
+                                                        theme::TEXT_DIM
+                                                    },
+                                                );
+                                                56.0
+                                            } else {
+                                                30.0
+                                            };
+
+                                        if choice.selected {
+                                            ui.painter().circle_filled(
+                                                radio_center,
+                                                7.5,
+                                                theme::YT_BLUE,
+                                            );
+                                            theme::draw_icon_centered(
+                                                ui.painter(),
+                                                radio_center,
+                                                icon::CHECK,
+                                                10.0,
+                                                Color32::from_rgb(15, 15, 15),
+                                            );
+                                        } else {
+                                            ui.painter().circle_stroke(
+                                                radio_center,
+                                                7.5,
+                                                Stroke::new(1.3, Color32::from_white_alpha(110)),
+                                            );
+                                        }
+
+                                        let text_max_w = (rect.width() - pct_reserve - 16.0).max(40.0);
+                                        let galley = ui.fonts_mut(|f| {
+                                            let mut job = egui::text::LayoutJob::single_section(
+                                                choice.text.clone(),
+                                                egui::TextFormat {
+                                                    font_id: if choice.selected {
+                                                        theme::semibold(12.0)
+                                                    } else {
+                                                        theme::medium(12.0)
+                                                    },
+                                                    color: Color32::WHITE,
+                                                    ..Default::default()
+                                                },
+                                            );
+                                            job.wrap.max_width = text_max_w;
+                                            job.wrap.max_rows = 1;
+                                            job.wrap.break_anywhere = true;
+                                            f.layout_job(job)
+                                        });
+                                        let text_pos = pos2(
+                                            rect.left() + 12.0,
+                                            rect.center().y - galley.size().y * 0.5,
+                                        );
+                                        ui.painter()
+                                            .with_clip_rect(rect)
+                                            .galley(text_pos, galley, Color32::WHITE);
+
+                                        if can_vote && resp.clicked() {
+                                            if !self.signed_in {
+                                                live_poll_toast =
+                                                    Some("Sign in to vote in live polls");
+                                            } else if choice.selected {
+                                                // Already selected; avoid duplicate vote POSTs
+                                            } else if let Some(ref vp) = choice.vote_payload {
+                                                let ep = choice
+                                                    .vote_endpoint
+                                                    .clone()
+                                                    .unwrap_or_else(|| {
+                                                        "live_chat/live_chat_action".to_owned()
+                                                    });
+                                                live_poll_vote = Some((idx, ep, vp.clone()));
+                                            } else {
+                                                live_poll_toast =
+                                                    Some("Voting is not available on this poll option");
+                                            }
+                                        }
+                                        if idx + 1 < poll.choices.len() {
+                                            ui.add_space(5.0);
+                                        }
+                                    }
+                                }
+                            });
+                        ui.add_space(6.0);
+                    }
+
                     // 2. Chat Messages Feed
-                    ScrollArea::vertical()
+                    // Measure exact height already consumed by the header + poll card above so the
+                    // outer Live Chat frame stays completely steady when collapsing/expanding polls.
+                    let feed_min_h = if self.live_chat_poll.is_some()
+                        && self.live_chat_emote_picker_open
+                    {
+                        72.0
+                    } else {
+                        120.0
+                    };
+                    let used_above = (ui.cursor().top() - inner_top).max(0.0);
+                    let inner_total_h = (frame_target_h - 18.0).max(220.0);
+                    let feed_h = (inner_total_h - used_above - below_feed_reserve).max(feed_min_h);
+                    let metrics_id = ui.make_persistent_id(("live_chat_feed_metrics", &w.id));
+                    let prev_metrics = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(metrics_id));
+                    let mut sa = ScrollArea::vertical()
                         .id_salt("live_chat_scroll")
                         .stick_to_bottom(true)
-                        .max_height((ui.available_height() - input_reserve).max(160.0))
-                        .show(ui, |ui| {
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(feed_h)
+                        .max_height(feed_h);
+                    if let Some((prev_h, prev_off, prev_content_h)) = prev_metrics {
+                        if (feed_h - prev_h).abs() > 0.5 {
+                            let max_off = (prev_content_h - feed_h).max(0.0);
+                            let adj_off = (prev_off + (prev_h - feed_h)).clamp(0.0, max_off);
+                            sa = sa.vertical_scroll_offset(adj_off);
+                        }
+                    }
+                    let chat_scroll_out = sa.show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             if self.live_chat.is_empty() {
                                 let wait_msg = if self.live_chat_is_replay {
@@ -1157,226 +1490,32 @@ impl YtApp {
                                 ui.add_space(5.0);
                             }
                         });
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            metrics_id,
+                            (
+                                feed_h,
+                                chat_scroll_out.state.clamped_offset().y,
+                                chat_scroll_out.content_size.y,
+                            ),
+                        );
+                    });
 
                     // 3. Categorized Emoji Picker + Multiline Auto-Growing Composer (or Restricted Banner)
                     if !self.live_chat_is_replay && self.signed_in {
                         if let Some(params) = self.live_chat_send_params.clone() {
-                            if self.live_chat_emote_picker_open && !self.live_chat_emotes.is_empty()
-                            {
-                                use crate::model::LiveChatEmoteCategory;
+                            if self.live_chat_emote_picker_open {
                                 ui.add_space(6.0);
-                                let has_ch = self
-                                    .live_chat_emotes
-                                    .iter()
-                                    .any(|e| e.category == LiveChatEmoteCategory::Channel);
-                                let has_yt = self
-                                    .live_chat_emotes
-                                    .iter()
-                                    .any(|e| e.category == LiveChatEmoteCategory::YouTube);
-                                let has_std = self
-                                    .live_chat_emotes
-                                    .iter()
-                                    .any(|e| e.category == LiveChatEmoteCategory::Standard);
-                                Frame::new()
-                                    .fill(Color32::from_rgb(22, 22, 26))
-                                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
-                                    .corner_radius(10)
-                                    .inner_margin(Margin::same(8))
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        // Category tabs + quick search
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            let tabs: &[(u8, &str, bool)] = &[
-                                                (0, "All", true),
-                                                (1, "Channel", has_ch),
-                                                (2, "YouTube", has_yt),
-                                                (3, "Emoji", has_std),
-                                            ];
-                                            for &(id, lbl, show) in tabs {
-                                                if !show {
-                                                    continue;
-                                                }
-                                                let active = self.live_chat_emote_tab == id;
-                                                let b = egui::Button::new(
-                                                    RichText::new(lbl)
-                                                        .font(theme::medium(10.5))
-                                                        .color(if active {
-                                                            Color32::from_rgb(15, 15, 15)
-                                                        } else {
-                                                            theme::TEXT_DIM
-                                                        }),
-                                                )
-                                                .fill(if active {
-                                                    Color32::from_rgb(241, 241, 241)
-                                                } else {
-                                                    theme::CHIP
-                                                })
-                                                .corner_radius(10);
-                                                if ui
-                                                    .add(b)
-                                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    self.live_chat_emote_tab = id;
-                                                }
-                                            }
-                                            ui.with_layout(
-                                                Layout::right_to_left(Align::Center),
-                                                |ui| {
-                                                    let sw = ui.available_width().clamp(64.0, 120.0);
-                                                    ui.add_sized(
-                                                        vec2(sw, 22.0),
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.live_chat_emote_search,
-                                                        )
-                                                        .font(theme::regular(11.0))
-                                                        .hint_text("Search..."),
-                                                    );
-                                                },
-                                            );
-                                        });
-                                        ui.add_space(6.0);
-                                        let q_low =
-                                            self.live_chat_emote_search.trim().to_ascii_lowercase();
-                                        let filtered: Vec<(usize, &crate::model::LiveChatEmote)> =
-                                            self.live_chat_emotes
-                                                .iter()
-                                                .enumerate()
-                                                .filter(|(_, em)| {
-                                                    let tab_ok = match self.live_chat_emote_tab {
-                                                        1 => {
-                                                            em.category
-                                                                == LiveChatEmoteCategory::Channel
-                                                        }
-                                                        2 => {
-                                                            em.category
-                                                                == LiveChatEmoteCategory::YouTube
-                                                        }
-                                                        3 => {
-                                                            em.category
-                                                                == LiveChatEmoteCategory::Standard
-                                                        }
-                                                        _ => true,
-                                                    };
-                                                    let q_ok = q_low.is_empty()
-                                                        || em
-                                                            .shortcut
-                                                            .to_ascii_lowercase()
-                                                            .contains(&q_low)
-                                                        || em
-                                                            .emoji_id
-                                                            .to_ascii_lowercase()
-                                                            .contains(&q_low);
-                                                    tab_ok && q_ok
-                                                })
-                                                .collect();
-
-                                        let mut picked_emote: Option<(usize, String, bool)> = None;
-                                        ScrollArea::vertical()
-                                            .id_salt("live_chat_emote_picker")
-                                            .max_height(164.0)
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                if filtered.is_empty() {
-                                                    ui.label(
-                                                        RichText::new("No matching emojis")
-                                                            .font(theme::regular(11.5))
-                                                            .color(theme::TEXT_DIM),
-                                                    );
-                                                } else {
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.spacing_mut().item_spacing =
-                                                            vec2(4.0, 4.0);
-                                                        for (orig_idx, em) in
-                                                            filtered.into_iter().take(240)
-                                                        {
-                                                            let (erect, eresp) =
-                                                                ui.allocate_exact_size(
-                                                                    vec2(28.0, 28.0),
-                                                                    if em.is_locked {
-                                                                        Sense::hover()
-                                                                    } else {
-                                                                        Sense::click()
-                                                                    },
-                                                                );
-                                                            if !em.is_locked && eresp.hovered() {
-                                                                ui.ctx().set_cursor_icon(
-                                                                    CursorIcon::PointingHand,
-                                                                );
-                                                                ui.painter().rect_filled(
-                                                                    erect,
-                                                                    6.0,
-                                                                    theme::CHIP_HOVER,
-                                                                );
-                                                            }
-                                                            if let Some(u) = &em.url {
-                                                                let mut img = egui::Image::new(u)
-                                                                    .show_loading_spinner(false)
-                                                                    .fit_to_exact_size(vec2(
-                                                                        23.0, 23.0,
-                                                                    ));
-                                                                if em.is_locked {
-                                                                    img = img.tint(
-                                                                        Color32::from_white_alpha(
-                                                                            95,
-                                                                        ),
-                                                                    );
-                                                                }
-                                                                img.paint_at(ui, erect.shrink(2.5));
-                                                            } else {
-                                                                ui.painter().text(
-                                                                    erect.center(),
-                                                                    Align2::CENTER_CENTER,
-                                                                    &em.shortcut,
-                                                                    theme::regular(10.5),
-                                                                    if em.is_locked {
-                                                                        theme::TEXT_FAINT
-                                                                    } else {
-                                                                        theme::TEXT
-                                                                    },
-                                                                );
-                                                            }
-                                                            let tip = if em.is_locked {
-                                                                format!(
-                                                                    "{} (Channel Members only)",
-                                                                    em.shortcut
-                                                                )
-                                                            } else {
-                                                                em.shortcut.clone()
-                                                            };
-                                                            if eresp.on_hover_text(tip).clicked()
-                                                                && !em.is_locked
-                                                            {
-                                                                picked_emote = Some((
-                                                                    orig_idx,
-                                                                    em.shortcut.clone(),
-                                                                    em.url.is_some(),
-                                                                ));
-                                                            }
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                        if let Some((orig_idx, shortcut, has_url)) = picked_emote {
-                                            if has_url {
-                                                if let Some(pua) = encode_emote_pua(orig_idx) {
-                                                    self.live_chat_draft.push(pua);
-                                                } else {
-                                                    self.live_chat_draft.push_str(&shortcut);
-                                                }
-                                            } else {
-                                                if !self.live_chat_draft.is_empty()
-                                                    && !self.live_chat_draft.ends_with(' ')
-                                                    && !self.live_chat_draft.ends_with('\n')
-                                                {
-                                                    self.live_chat_draft.push(' ');
-                                                }
-                                                self.live_chat_draft.push_str(&shortcut);
-                                                self.live_chat_draft.push(' ');
-                                            }
-                                        }
-                                    });
+                                if let Some(pick) = draw_emoji_picker_panel(
+                                    ui,
+                                    "live_chat_emote_picker",
+                                    &self.live_chat_emotes,
+                                    &mut self.live_chat_emote_tab,
+                                    &mut self.live_chat_emote_search,
+                                    164.0,
+                                ) {
+                                    apply_emoji_pick(&mut self.live_chat_draft, pick, true);
+                                }
                             }
 
                             ui.add_space(6.0);
@@ -1418,111 +1557,13 @@ impl YtApp {
                                             .id_salt("live_chat_composer_scroll")
                                             .max_height(74.0)
                                             .show(ui, |ui| {
-                                                let emotes_ref = &self.live_chat_emotes;
-                                                let mut layouter = |ui: &egui::Ui,
-                                                                    buf: &dyn egui::TextBuffer,
-                                                                    wrap_width: f32| {
-                                                    let text = buf.as_str();
-                                                    let mut job = egui::text::LayoutJob::default();
-                                                    job.wrap.max_width = wrap_width;
-                                                    let normal_fmt = egui::TextFormat {
-                                                        font_id: theme::regular(12.5),
-                                                        color: theme::TEXT,
-                                                        valign: Align::Center,
-                                                        ..Default::default()
-                                                    };
-                                                    let emote_fmt = egui::TextFormat {
-                                                        font_id: theme::regular(14.5),
-                                                        extra_letter_spacing: 9.0,
-                                                        color: Color32::TRANSPARENT,
-                                                        valign: Align::Center,
-                                                        ..Default::default()
-                                                    };
-                                                    let mut run_start = 0usize;
-                                                    for (byte_idx, ch) in text.char_indices() {
-                                                        let is_img_emote = decode_emote_pua(ch)
-                                                            .and_then(|idx| emotes_ref.get(idx))
-                                                            .is_some_and(|em| em.url.is_some());
-                                                        if is_img_emote {
-                                                            if byte_idx > run_start {
-                                                                job.append(
-                                                                    &text[run_start..byte_idx],
-                                                                    0.0,
-                                                                    normal_fmt.clone(),
-                                                                );
-                                                            }
-                                                            let next = byte_idx + ch.len_utf8();
-                                                            job.append(
-                                                                &text[byte_idx..next],
-                                                                0.0,
-                                                                emote_fmt.clone(),
-                                                            );
-                                                            run_start = next;
-                                                        }
-                                                    }
-                                                    if run_start < text.len() {
-                                                        job.append(
-                                                            &text[run_start..],
-                                                            0.0,
-                                                            normal_fmt,
-                                                        );
-                                                    }
-                                                    ui.fonts_mut(|f| f.layout_job(job))
-                                                };
-                                                let te_out = egui::TextEdit::multiline(
+                                                let te_out = draw_inline_emote_text_edit(
+                                                    ui,
                                                     &mut self.live_chat_draft,
-                                                )
-                                                .desired_width(box_w)
-                                                .desired_rows(1)
-                                                .frame(Frame::NONE)
-                                                .font(theme::regular(12.5))
-                                                .layouter(&mut layouter)
-                                                .hint_text("Say something...")
-                                                .show(ui);
-
-                                                // Overlay crisp emoji images directly inside the chat box at each PUA slot!
-                                                for (char_idx, ch) in
-                                                    self.live_chat_draft.chars().enumerate()
-                                                {
-                                                    if let Some(url) = decode_emote_pua(ch)
-                                                        .and_then(|idx| {
-                                                            self.live_chat_emotes.get(idx)
-                                                        })
-                                                        .and_then(|em| em.url.as_deref())
-                                                    {
-                                                        let r0 = te_out.galley.pos_from_cursor(
-                                                            egui::text::CCursor::new(char_idx),
-                                                        );
-                                                        let r1 = te_out.galley.pos_from_cursor(
-                                                            egui::text::CCursor::new(char_idx + 1),
-                                                        );
-                                                        let same_line =
-                                                            (r1.top() - r0.top()).abs() < 2.0
-                                                                && r1.left() > r0.left() + 4.0;
-                                                        let cell_w = if same_line {
-                                                            r1.left() - r0.left()
-                                                        } else {
-                                                            19.0
-                                                        };
-                                                        let icon_sz =
-                                                            18.0_f32.min(cell_w.max(15.0));
-                                                        let cx = te_out.galley_pos.x
-                                                            + r0.left()
-                                                            + cell_w * 0.5;
-                                                        let cy =
-                                                            te_out.galley_pos.y + r0.center().y;
-                                                        let icon_rect = Rect::from_center_size(
-                                                            pos2(cx, cy),
-                                                            vec2(icon_sz, icon_sz),
-                                                        );
-                                                        egui::Image::new(url)
-                                                            .show_loading_spinner(false)
-                                                            .fit_to_exact_size(vec2(
-                                                                icon_sz, icon_sz,
-                                                            ))
-                                                            .paint_at(ui, icon_rect);
-                                                    }
-                                                }
+                                                    &self.live_chat_emotes,
+                                                    box_w,
+                                                    "Say something...",
+                                                );
 
                                                 if te_out.response.changed() {
                                                     collapse_typed_emotes_to_pua(
@@ -1558,40 +1599,21 @@ impl YtApp {
                                     ui.add_space(4.0);
                                     let mut clicked_send = false;
                                     ui.horizontal(|ui| {
-                                        let has_emotes = !self.live_chat_emotes.is_empty();
-                                        if has_emotes {
-                                            let (srect, sresp) = ui.allocate_exact_size(
-                                                vec2(26.0, 26.0),
-                                                Sense::click(),
-                                            );
-                                            if sresp.hovered() {
-                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            if self.live_chat_emote_picker_open || sresp.hovered() {
-                                                ui.painter().circle_filled(
-                                                    srect.center(),
-                                                    13.0,
-                                                    theme::CHIP_HOVER,
-                                                );
-                                            }
-                                            theme::draw_smile_icon(
-                                                ui.painter(),
-                                                srect.center(),
-                                                15.5,
-                                                if self.live_chat_emote_picker_open {
-                                                    theme::YT_BLUE
-                                                } else {
-                                                    theme::TEXT_DIM
-                                                },
-                                            );
-                                            let tip = format!(
+                                        let tip = if self.live_chat_emotes.is_empty() {
+                                            "Emojis".to_owned()
+                                        } else {
+                                            format!(
                                                 "Emojis & Channel Emotes ({})",
                                                 self.live_chat_emotes.len()
-                                            );
-                                            if sresp.on_hover_text(tip).clicked() {
-                                                self.live_chat_emote_picker_open =
-                                                    !self.live_chat_emote_picker_open;
-                                            }
+                                            )
+                                        };
+                                        if draw_emoji_toggle_button(
+                                            ui,
+                                            self.live_chat_emote_picker_open,
+                                            &tip,
+                                        ) {
+                                            self.live_chat_emote_picker_open =
+                                                !self.live_chat_emote_picker_open;
                                         }
                                         ui.label(
                                             RichText::new("Enter to send")
@@ -1812,6 +1834,32 @@ impl YtApp {
                     }
                 });
 
+            let chat_vid = w.id.clone();
+            if toggle_poll_collapse {
+                self.live_chat_poll_collapsed = !self.live_chat_poll_collapsed;
+                ctx.request_repaint();
+            }
+            if let Some(msg) = live_poll_toast {
+                self.toast(msg);
+            }
+            if let Some((choice_idx, endpoint, payload)) = live_poll_vote {
+                let mut poll_snap = None;
+                if let Some(ref mut poll) = self.live_chat_poll {
+                    for (i, c) in poll.choices.iter_mut().enumerate() {
+                        c.selected = i == choice_idx;
+                    }
+                    poll_snap = Some(poll.clone());
+                }
+                if let Some(p) = poll_snap {
+                    self.record_live_poll_vote(&chat_vid, &p);
+                }
+                let _ = self.backend.tx.send(Request::VoteLiveChatPoll {
+                    video_id: chat_vid.clone(),
+                    endpoint,
+                    payload,
+                });
+            }
+
             if let Some(idx) = switch_view_idx {
                 self.live_chat_view_menu_open = false;
                 if let Some(opt) = self.live_chat_view_options.get(idx).cloned() {
@@ -1823,7 +1871,7 @@ impl YtApp {
                     self.live_chat_next_poll =
                         Some(Instant::now() + Duration::from_millis(1800));
                     let _ = self.backend.tx.send(Request::LoadLiveChat {
-                        video_id: w.id.clone(),
+                        video_id: chat_vid,
                         continuation: opt.continuation,
                         replay_offset_ms: None,
                     });
@@ -2513,6 +2561,147 @@ pub(super) fn expand_pua_draft_for_send(draft: &str, emotes: &[crate::model::Liv
     out
 }
 
+fn draw_emoji_toggle_button(ui: &mut egui::Ui, open: bool, tooltip: &str) -> bool {
+    let (srect, sresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    if sresp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if open || sresp.hovered() {
+        ui.painter()
+            .circle_filled(srect.center(), 13.5, theme::CHIP_HOVER);
+    }
+    theme::draw_smile_icon(
+        ui.painter(),
+        srect.center(),
+        15.5,
+        if open {
+            theme::YT_BLUE
+        } else {
+            theme::TEXT_DIM
+        },
+    );
+    sresp.on_hover_text(tooltip).clicked()
+}
+
+fn apply_emoji_pick(draft: &mut String, pick: EmojiPick, use_pua: bool) {
+    match pick {
+        EmojiPick::Custom {
+            orig_idx,
+            shortcut,
+            has_url,
+        } => {
+            if use_pua && has_url {
+                if let Some(pua) = encode_emote_pua(orig_idx) {
+                    draft.push(pua);
+                } else {
+                    draft.push_str(&shortcut);
+                }
+            } else {
+                if !draft.is_empty() && !draft.ends_with(' ') && !draft.ends_with('\n') {
+                    draft.push(' ');
+                }
+                draft.push_str(&shortcut);
+                draft.push(' ');
+            }
+        }
+        EmojiPick::Unicode(ch) => {
+            draft.push_str(ch);
+        }
+    }
+}
+
+/// Multiline text composer with uniform-width inline custom emote slots (no last-glyph shrinking).
+fn draw_inline_emote_text_edit(
+    ui: &mut egui::Ui,
+    draft: &mut String,
+    emotes: &[crate::model::LiveChatEmote],
+    box_w: f32,
+    hint: &str,
+) -> egui::text_edit::TextEditOutput {
+    let base_w = ui
+        .fonts_mut(|f| f.glyph_width(&theme::regular(14.5), '\u{F0000}'))
+        .max(5.0);
+    let emote_font_size = (14.5 * (20.0 / base_w)).clamp(16.0, 38.0);
+    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+        let text = buf.as_str();
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = wrap_width;
+        let normal_fmt = egui::TextFormat {
+            font_id: theme::regular(12.5),
+            color: theme::TEXT,
+            valign: Align::Center,
+            line_height: Some(21.0),
+            ..Default::default()
+        };
+        let emote_fmt = egui::TextFormat {
+            font_id: theme::regular(emote_font_size),
+            extra_letter_spacing: 0.0,
+            color: Color32::TRANSPARENT,
+            valign: Align::Center,
+            line_height: Some(21.0),
+            ..Default::default()
+        };
+        let mut run_start = 0usize;
+        for (byte_idx, ch) in text.char_indices() {
+            let is_img_emote = decode_emote_pua(ch)
+                .and_then(|idx| emotes.get(idx))
+                .is_some_and(|em| em.url.is_some());
+            if is_img_emote {
+                if byte_idx > run_start {
+                    job.append(&text[run_start..byte_idx], 0.0, normal_fmt.clone());
+                }
+                let next = byte_idx + ch.len_utf8();
+                job.append(&text[byte_idx..next], 0.0, emote_fmt.clone());
+                run_start = next;
+            }
+        }
+        if run_start < text.len() {
+            job.append(&text[run_start..], 0.0, normal_fmt);
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+
+    let te_out = egui::TextEdit::multiline(draft)
+        .desired_width(box_w)
+        .desired_rows(1)
+        .frame(Frame::NONE)
+        .font(theme::regular(12.5))
+        .layouter(&mut layouter)
+        .hint_text(hint)
+        .show(ui);
+
+    // Overlay crisp, uniformly sized 18x18 emoji images directly over each PUA slot.
+    let icon_sz = 18.0_f32;
+    for (char_idx, ch) in draft.chars().enumerate() {
+        if let Some(url) = decode_emote_pua(ch)
+            .and_then(|idx| emotes.get(idx))
+            .and_then(|em| em.url.as_deref())
+        {
+            let r0 = te_out
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(char_idx));
+            let r1 = te_out
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(char_idx + 1));
+            let same_line = (r1.top() - r0.top()).abs() < 2.0 && r1.left() > r0.left() + 4.0;
+            let cell_w = if same_line {
+                (r1.left() - r0.left()).max(20.0)
+            } else {
+                20.0
+            };
+            let cx = te_out.galley_pos.x + r0.left() + cell_w * 0.5;
+            let cy = te_out.galley_pos.y + r0.center().y;
+            let icon_rect = Rect::from_center_size(pos2(cx, cy), vec2(icon_sz, icon_sz));
+            egui::Image::new(url)
+                .show_loading_spinner(false)
+                .fit_to_exact_size(vec2(icon_sz, icon_sz))
+                .paint_at(ui, icon_rect);
+        }
+    }
+
+    te_out
+}
+
 fn draw_live_chat_inline_badge(ui: &mut egui::Ui, m: &crate::model::LiveChatMessage) {
     if let Some(ref bu) = m.badge_url {
         let img = egui::Image::new(bu)
@@ -3056,6 +3245,7 @@ fn draw_comments_thread_ui(
     reply_target_id: &mut Option<String>,
     reply_target_author: &mut String,
     reply_draft: &mut String,
+    comment_emotes: &[crate::model::LiveChatEmote],
     backend_tx: &crossbeam_channel::Sender<Request>,
     max_seek: Option<f64>,
     empty_msg: &str,
@@ -3067,37 +3257,95 @@ fn draw_comments_thread_ui(
 
     if signed_in {
         if let Some(params) = create_params {
-            ui.horizontal(|ui| {
-                let input_w = (ui.available_width() - 92.0).max(120.0);
-                let te = ui.add_sized(
-                    Vec2::new(input_w, 30.0),
-                    egui::TextEdit::singleline(comment_draft).hint_text("Add a comment..."),
-                );
-                let submit = ui
-                    .add_sized(
-                        Vec2::new(82.0, 30.0),
+            let picker_id = ui.make_persistent_id(("thread_comment_emoji", owner_id));
+            let (mut picker_open, mut picker_tab, mut picker_search) = ui
+                .ctx()
+                .data(|d| d.get_temp::<(bool, u8, String)>(picker_id))
+                .unwrap_or((false, 0, String::new()));
+            let enter_pressed_no_shift =
+                ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+            let mut submit = false;
+            ui.horizontal_top(|ui| {
+                let input_w = (ui.available_width() - 126.0).max(110.0);
+                Frame::new()
+                    .fill(Color32::from_rgb(20, 20, 24))
+                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                    .corner_radius(10)
+                    .inner_margin(Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.set_width((input_w - 16.0).max(74.0));
+                        let te_out = draw_inline_emote_text_edit(
+                            ui,
+                            comment_draft,
+                            comment_emotes,
+                            (input_w - 16.0).max(74.0),
+                            "Add a comment...",
+                        );
+                        if te_out.response.changed() {
+                            collapse_typed_emotes_to_pua(comment_draft, comment_emotes);
+                        }
+                        if te_out.response.has_focus() && enter_pressed_no_shift {
+                            submit = true;
+                        }
+                    });
+                if draw_emoji_toggle_button(ui, picker_open, "Add emoji") {
+                    picker_open = !picker_open;
+                }
+                let can_post = !comment_draft.trim().is_empty();
+                if ui
+                    .add_enabled(
+                        can_post,
                         egui::Button::new(
                             RichText::new("Comment")
                                 .font(theme::semibold(12.5))
-                                .color(Color32::from_rgb(15, 15, 15)),
+                                .color(if can_post {
+                                    Color32::from_rgb(15, 15, 15)
+                                } else {
+                                    theme::TEXT_DIM
+                                }),
                         )
-                        .fill(theme::YT_BLUE)
-                        .corner_radius(15),
+                        .fill(if can_post {
+                            theme::YT_BLUE
+                        } else {
+                            theme::CHIP
+                        })
+                        .corner_radius(15)
+                        .min_size(Vec2::new(82.0, 30.0)),
                     )
                     .clicked()
-                    || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                if submit {
-                    let body = comment_draft.trim().to_owned();
-                    if !body.is_empty() {
-                        let _ = backend_tx.send(Request::PostComment {
-                            video_id: owner_id.to_owned(),
-                            text: body,
-                            params: params.to_owned(),
-                            reload_continuation: reload_tok,
-                        });
-                        comment_draft.clear();
-                    }
+                {
+                    submit = true;
                 }
+            });
+            if picker_open {
+                ui.add_space(6.0);
+                if let Some(pick) = draw_emoji_picker_panel(
+                    ui,
+                    "thread_comment_emoji_picker",
+                    comment_emotes,
+                    &mut picker_tab,
+                    &mut picker_search,
+                    160.0,
+                ) {
+                    apply_emoji_pick(comment_draft, pick, true);
+                }
+            }
+            if submit {
+                let expanded = expand_pua_draft_for_send(comment_draft, comment_emotes);
+                let body = expanded.trim().to_owned();
+                if !body.is_empty() {
+                    let _ = backend_tx.send(Request::PostComment {
+                        video_id: owner_id.to_owned(),
+                        text: body,
+                        params: params.to_owned(),
+                        reload_continuation: reload_tok,
+                    });
+                    comment_draft.clear();
+                    picker_open = false;
+                }
+            }
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(picker_id, (picker_open, picker_tab, picker_search))
             });
             ui.add_space(6.0);
         }
@@ -3142,15 +3390,42 @@ fn draw_comments_thread_ui(
                           replies_tok: Option<String>,
                           submit_reply: &mut Option<(String, String, String, Option<String>)>,
                           cancel_reply: &mut bool| {
+        let picker_id = ui.make_persistent_id(("reply_emoji_picker", parent_cid));
+        let (mut picker_open, mut picker_tab, mut picker_search) = ui
+            .ctx()
+            .data(|d| d.get_temp::<(bool, u8, String)>(picker_id))
+            .unwrap_or((false, 0, String::new()));
+        let enter_pressed_no_shift =
+            ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        let mut send_clicked = false;
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let rw = (ui.available_width() - 140.0).max(130.0);
-            let te = ui.add_sized(
-                Vec2::new(rw, 28.0),
-                egui::TextEdit::singleline(draft)
-                    .hint_text(format!("Replying to {target_author}...")),
-            );
-            let send_clicked = ui
+        ui.horizontal_top(|ui| {
+            let rw = (ui.available_width() - 174.0).max(110.0);
+            Frame::new()
+                .fill(Color32::from_rgb(20, 20, 24))
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width((rw - 16.0).max(74.0));
+                    let te_out = draw_inline_emote_text_edit(
+                        ui,
+                        draft,
+                        comment_emotes,
+                        (rw - 16.0).max(74.0),
+                        &format!("Replying to {target_author}..."),
+                    );
+                    if te_out.response.changed() {
+                        collapse_typed_emotes_to_pua(draft, comment_emotes);
+                    }
+                    if te_out.response.has_focus() && enter_pressed_no_shift {
+                        send_clicked = true;
+                    }
+                });
+            if draw_emoji_toggle_button(ui, picker_open, "Add emoji") {
+                picker_open = !picker_open;
+            }
+            if ui
                 .add_sized(
                     Vec2::new(60.0, 28.0),
                     egui::Button::new(
@@ -3162,12 +3437,8 @@ fn draw_comments_thread_ui(
                     .corner_radius(14),
                 )
                 .clicked()
-                || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            if send_clicked {
-                let rtxt = draft.trim().to_owned();
-                if !rtxt.is_empty() {
-                    *submit_reply = Some((parent_cid.to_owned(), rtxt, rp, replies_tok));
-                }
+            {
+                send_clicked = true;
             }
             if ui
                 .add_sized(
@@ -3183,8 +3454,32 @@ fn draw_comments_thread_ui(
                 .clicked()
             {
                 *cancel_reply = true;
+                picker_open = false;
             }
         });
+        if picker_open {
+            ui.add_space(4.0);
+            if let Some(pick) = draw_emoji_picker_panel(
+                ui,
+                "reply_comment_emoji_picker",
+                comment_emotes,
+                &mut picker_tab,
+                &mut picker_search,
+                148.0,
+            ) {
+                apply_emoji_pick(draft, pick, true);
+            }
+        }
+        if send_clicked {
+            let expanded = expand_pua_draft_for_send(draft, comment_emotes);
+            let rtxt = expanded.trim().to_owned();
+            if !rtxt.is_empty() {
+                *submit_reply = Some((parent_cid.to_owned(), rtxt, rp, replies_tok));
+                picker_open = false;
+            }
+        }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(picker_id, (picker_open, picker_tab, picker_search)));
     };
 
     for c in comments.iter() {

@@ -721,8 +721,16 @@ impl YtApp {
                     next_token,
                     sort_options,
                     create_params,
+                    custom_emojis,
                     append,
                 } => {
+                    for em in &custom_emojis {
+                        if em.category == crate::model::LiveChatEmoteCategory::YouTube
+                            && !self.yt_global_emotes.iter().any(|x| x.emoji_id == em.emoji_id)
+                        {
+                            self.yt_global_emotes.push(em.clone());
+                        }
+                    }
                     if self.expanded_post_id.as_deref() == Some(video_id.as_str()) {
                         self.post_comments_loading = false;
                         if create_params.is_some() {
@@ -742,6 +750,22 @@ impl YtApp {
                             }
                             if create_params.is_some() {
                                 app.comment_create_params = create_params;
+                            }
+                            for em in custom_emojis {
+                                if let Some(existing) = app
+                                    .comment_emotes
+                                    .iter_mut()
+                                    .find(|x| x.emoji_id == em.emoji_id)
+                                {
+                                    if existing.url.is_none() && em.url.is_some() {
+                                        existing.url = em.url;
+                                    }
+                                    if existing.is_locked && !em.is_locked {
+                                        existing.is_locked = false;
+                                    }
+                                } else {
+                                    app.comment_emotes.push(em);
+                                }
                             }
                             if append {
                                 app.comments.extend(comments);
@@ -889,7 +913,15 @@ impl YtApp {
                     viewer_badge_url,
                     poll_interval_ms,
                     is_replay,
+                    poll_action,
                 } => {
+                    for em in &emotes {
+                        if em.category == crate::model::LiveChatEmoteCategory::YouTube
+                            && !self.yt_global_emotes.iter().any(|x| x.emoji_id == em.emoji_id)
+                        {
+                            self.yt_global_emotes.push(em.clone());
+                        }
+                    }
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         if send_params.is_some() {
                             app.live_chat_send_params = send_params;
@@ -926,9 +958,31 @@ impl YtApp {
                                 if existing.is_locked && !em.is_locked {
                                     existing.is_locked = false;
                                 }
+                                if existing.search_terms.is_empty() && !em.search_terms.is_empty() {
+                                    existing.search_terms = em.search_terms;
+                                }
                             } else {
                                 app.live_chat_emotes.push(em);
                             }
+                        }
+                        let saved_votes = app.live_poll_votes.clone();
+                        let mut poll_to_record: Option<crate::model::LiveChatPoll> = None;
+                        if let Some(action) = poll_action {
+                            apply_live_chat_poll_action(
+                                &video_id,
+                                &mut app.live_chat_poll,
+                                &mut app.live_chat_poll_collapsed,
+                                &saved_votes,
+                                action,
+                            );
+                            if let Some(ref p) = app.live_chat_poll {
+                                if p.choices.iter().any(|c| c.selected) {
+                                    poll_to_record = Some(p.clone());
+                                }
+                            }
+                        }
+                        if let Some(p) = poll_to_record {
+                            app.record_live_poll_vote(&video_id, &p);
                         }
                         for m in messages {
                             if !app.live_chat.iter().any(|x| x.id == m.id) {
@@ -963,6 +1017,27 @@ impl YtApp {
                         app.live_chat_next_poll =
                             Some(Instant::now() + Duration::from_millis(900));
                     });
+                }
+                Response::LiveChatPollUpdated { video_id, action } => {
+                    let saved_votes = self.live_poll_votes.clone();
+                    let mut poll_to_record: Option<crate::model::LiveChatPoll> = None;
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        apply_live_chat_poll_action(
+                            &video_id,
+                            &mut app.live_chat_poll,
+                            &mut app.live_chat_poll_collapsed,
+                            &saved_votes,
+                            action,
+                        );
+                        if let Some(ref p) = app.live_chat_poll {
+                            if p.choices.iter().any(|c| c.selected) {
+                                poll_to_record = Some(p.clone());
+                            }
+                        }
+                    });
+                    if let Some(p) = poll_to_record {
+                        self.record_live_poll_vote(&video_id, &p);
+                    }
                 }
                 Response::HistoryRemoved => {
                     self.toast("Removed from Watch History");
@@ -1704,6 +1779,111 @@ impl YtApp {
                     }
                     self.last_error = Some(msg);
                 }
+            }
+        }
+    }
+}
+
+fn apply_live_chat_poll_action(
+    video_id: &str,
+    slot_poll: &mut Option<crate::model::LiveChatPoll>,
+    collapsed: &mut bool,
+    saved_votes: &[crate::model::SavedLivePollVote],
+    action: crate::model::LiveChatPollAction,
+) {
+    use crate::model::LiveChatPollAction;
+    let restore_saved_vote = |poll: &mut crate::model::LiveChatPoll| {
+        let server_selected = poll.choices.iter().any(|c| c.selected);
+        if server_selected {
+            return;
+        }
+        let key = crate::model::live_poll_vote_key(video_id, poll);
+        let alt_key = format!("{video_id}::{}", poll.question);
+        if let Some(saved) = saved_votes
+            .iter()
+            .find(|v| v.key == key || (!poll.question.is_empty() && v.key == alt_key))
+        {
+            if let Some(ch) = poll.choices.get_mut(saved.choice_idx) {
+                ch.selected = true;
+            }
+            for (i, c) in poll.choices.iter_mut().enumerate() {
+                if c.vote_ratio.is_none() {
+                    if let Some(&r) = saved.ratios.get(i) {
+                        c.vote_ratio = r;
+                    }
+                }
+                if c.vote_percentage.is_empty() {
+                    if let Some(pct) = saved.percentages.get(i) {
+                        c.vote_percentage = pct.clone();
+                    }
+                }
+            }
+        }
+    };
+    let merge_into_prev = |poll: &mut crate::model::LiveChatPoll, prev: &crate::model::LiveChatPoll| {
+        if poll.panel_id.is_none() {
+            poll.panel_id = prev.panel_id.clone();
+        }
+        if poll.poll_id.is_empty() {
+            poll.poll_id = prev.poll_id.clone();
+        }
+        if poll.question.is_empty() {
+            poll.question = prev.question.clone();
+        }
+        if poll.author_avatar_url.is_none() {
+            poll.author_avatar_url = prev.author_avatar_url.clone();
+        }
+        let server_selected = poll.choices.iter().any(|c| c.selected);
+        for (c, old) in poll.choices.iter_mut().zip(prev.choices.iter()) {
+            if !server_selected && old.selected {
+                c.selected = true;
+            }
+            if c.vote_ratio.is_none() && old.vote_ratio.is_some() {
+                c.vote_ratio = old.vote_ratio;
+            }
+            if c.vote_percentage.is_empty() && !old.vote_percentage.is_empty() {
+                c.vote_percentage = old.vote_percentage.clone();
+            }
+            if c.vote_payload.is_none() {
+                c.vote_payload = old.vote_payload.clone();
+                c.vote_endpoint = old.vote_endpoint.clone();
+            }
+        }
+    };
+
+    match action {
+        LiveChatPollAction::Show(mut poll) => {
+            if let Some(prev) = slot_poll.as_ref() {
+                let same_poll = (!poll.poll_id.is_empty() && prev.poll_id == poll.poll_id)
+                    || (poll.panel_id.is_some() && prev.panel_id == poll.panel_id)
+                    || (!poll.question.is_empty() && prev.question == poll.question);
+                if same_poll {
+                    merge_into_prev(&mut poll, prev);
+                } else {
+                    *collapsed = false;
+                }
+            } else {
+                *collapsed = false;
+            }
+            restore_saved_vote(&mut poll);
+            *slot_poll = Some(poll);
+        }
+        LiveChatPollAction::Update(mut poll) => {
+            if let Some(prev) = slot_poll.as_ref() {
+                merge_into_prev(&mut poll, prev);
+            }
+            restore_saved_vote(&mut poll);
+            *slot_poll = Some(poll);
+        }
+        LiveChatPollAction::Close { panel_id } => {
+            let should_close = match (slot_poll.as_ref(), panel_id.as_deref()) {
+                (Some(cur), Some(pid)) => cur.panel_id.as_deref().is_none_or(|p| p == pid),
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if should_close {
+                *slot_poll = None;
+                *collapsed = false;
             }
         }
     }

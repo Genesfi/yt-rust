@@ -121,6 +121,7 @@ impl YtApp {
             &mut slot.comment_reply_target_author,
         );
         std::mem::swap(&mut self.comment_reply_draft, &mut slot.comment_reply_draft);
+        std::mem::swap(&mut self.comment_emotes, &mut slot.comment_emotes);
         std::mem::swap(&mut self.show_chapters, &mut slot.show_chapters);
         std::mem::swap(&mut self.show_description, &mut slot.show_description);
         std::mem::swap(
@@ -172,6 +173,11 @@ impl YtApp {
         std::mem::swap(
             &mut self.live_chat_restricted_msg,
             &mut slot.live_chat_restricted_msg,
+        );
+        std::mem::swap(&mut self.live_chat_poll, &mut slot.live_chat_poll);
+        std::mem::swap(
+            &mut self.live_chat_poll_collapsed,
+            &mut slot.live_chat_poll_collapsed,
         );
         std::mem::swap(&mut self.right_tab, &mut slot.right_tab);
         std::mem::swap(&mut self.start_paused, &mut slot.start_paused);
@@ -1279,6 +1285,7 @@ impl YtApp {
         self.comment_reply_target_id = None;
         self.comment_reply_target_author.clear();
         self.comment_reply_draft.clear();
+        self.comment_emotes.clear();
         self.show_chapters = false;
         self.live_chat.clear();
         self.live_chat_token = None;
@@ -1297,6 +1304,8 @@ impl YtApp {
         self.live_chat_viewer_is_member = None;
         self.live_chat_viewer_badge_url = None;
         self.live_chat_restricted_msg = None;
+        self.live_chat_poll = None;
+        self.live_chat_poll_collapsed = false;
         self.related_base.clear();
         self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;
@@ -1424,6 +1433,7 @@ impl YtApp {
         self.comment_reply_target_id = None;
         self.comment_reply_target_author.clear();
         self.comment_reply_draft.clear();
+        self.comment_emotes.clear();
         self.show_chapters = false;
         self.live_chat.clear();
         self.live_chat_token = None;
@@ -1442,6 +1452,8 @@ impl YtApp {
         self.live_chat_viewer_is_member = None;
         self.live_chat_viewer_badge_url = None;
         self.live_chat_restricted_msg = None;
+        self.live_chat_poll = None;
+        self.live_chat_poll_collapsed = false;
         self.related_base.clear();
         self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;

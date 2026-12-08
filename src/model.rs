@@ -762,6 +762,53 @@ pub struct LiveChatEmote {
     pub url: Option<String>,
     pub category: LiveChatEmoteCategory,
     pub is_locked: bool,
+    pub search_terms: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveChatPollChoice {
+    pub text: String,
+    pub selected: bool,
+    pub vote_ratio: Option<f32>,
+    pub vote_percentage: String,
+    pub vote_endpoint: Option<String>,
+    pub vote_payload: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveChatPoll {
+    pub poll_id: String,
+    pub panel_id: Option<String>,
+    pub question: String,
+    pub author_avatar_url: Option<String>,
+    pub metadata_text: String,
+    pub choices: Vec<LiveChatPollChoice>,
+    pub closed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum LiveChatPollAction {
+    Show(LiveChatPoll),
+    Update(LiveChatPoll),
+    Close { panel_id: Option<String> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedLivePollVote {
+    pub key: String,
+    pub choice_idx: usize,
+    #[serde(default)]
+    pub percentages: Vec<String>,
+    #[serde(default)]
+    pub ratios: Vec<Option<f32>>,
+}
+
+pub fn live_poll_vote_key(video_id: &str, poll: &LiveChatPoll) -> String {
+    if !poll.poll_id.is_empty() {
+        format!("{video_id}::{}", poll.poll_id)
+    } else {
+        format!("{video_id}::{}", poll.question)
+    }
 }
 
 #[derive(Clone, Debug)]

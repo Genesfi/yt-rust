@@ -68,22 +68,11 @@ impl YtApp {
     }
 
     fn draw_settings_nav(&mut self, ui: &mut egui::Ui, vertical: bool) {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Settings")
-                    .font(theme::bold(if vertical { 22.0 } else { 24.0 }))
-                    .color(Color32::WHITE),
-            );
-            if !vertical {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(self.settings_tab.label())
-                            .font(theme::medium(12.0))
-                            .color(theme::TEXT_DIM),
-                    );
-                });
-            }
-        });
+        ui.label(
+            RichText::new("Settings")
+                .font(theme::bold(if vertical { 22.0 } else { 24.0 }))
+                .color(Color32::WHITE),
+        );
         ui.add_space(10.0);
 
         // Search input pill
@@ -289,56 +278,233 @@ impl YtApp {
                 }
             }
         } else {
-            ScrollArea::horizontal()
-                .id_salt("settings_nav_chips_scroll")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for tab in SettingsTab::ALL {
-                            let selected =
-                                (!filtering || self.settings_search_in_group) && self.settings_tab == tab;
-                            let fill = if selected {
-                                theme::YT_BLUE.gamma_multiply(0.22)
-                            } else if theme::is_translucent() {
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-                            } else {
-                                theme::CHIP
-                            };
-                            let lbl = format!("{}  {}", settings_tab_icon(tab), tab.label());
-                            let btn = egui::Button::new(
-                                RichText::new(lbl)
-                                    .font(if selected {
-                                        theme::semibold(12.0)
-                                    } else {
-                                        theme::medium(12.0)
-                                    })
-                                    .color(if selected {
-                                        Color32::WHITE
-                                    } else {
-                                        theme::TEXT_DIM
-                                    }),
+            #[derive(Clone, Copy, Default)]
+            struct SettingsNavScrollState {
+                scroll_x: f32,
+                target_x: f32,
+                dragging: bool,
+                drag_dist: f32,
+                max_scroll: f32,
+            }
+
+            let pan_id = ui.make_persistent_id("settings_nav_chips_pan");
+            let mut state = ui
+                .ctx()
+                .data(|d| d.get_temp::<SettingsNavScrollState>(pan_id))
+                .unwrap_or_default();
+
+            let diff = state.target_x - state.scroll_x;
+            if diff.abs() > 0.5 && !state.dragging {
+                let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+                let alpha = 1.0 - (-16.0 * dt).exp();
+                state.scroll_x += diff * alpha;
+                ui.ctx().request_repaint();
+            } else if !state.dragging {
+                state.scroll_x = state.target_x;
+            }
+
+            let drag_blocked = state.drag_dist >= 5.0;
+            let overflows = state.max_scroll > 1.0;
+            let can_left = state.scroll_x > 1.0;
+            let can_right = state.scroll_x < state.max_scroll - 1.0;
+
+            let draw_nav_arrow = |ui: &mut egui::Ui, ico: char, enabled: bool, tip: &str| -> bool {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 34.0), Sense::click());
+                let hover_t = if enabled {
+                    ui.ctx()
+                        .animate_bool_with_time(resp.id, resp.hovered(), 0.12)
+                } else {
+                    0.0
+                };
+                if enabled && resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if hover_t > 0.01 {
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        13.0,
+                        Color32::from_white_alpha((24.0 * hover_t) as u8),
+                    );
+                }
+                let col = if enabled {
+                    if resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        theme::TEXT_DIM
+                    }
+                } else {
+                    theme::TEXT_FAINT.gamma_multiply(0.55)
+                };
+                theme::draw_icon_centered(ui.painter(), rect.center(), ico, 14.0, col);
+                if enabled {
+                    resp.on_hover_text(tip).clicked()
+                } else {
+                    false
+                }
+            };
+
+            let mut step_left = false;
+            let mut step_right = false;
+
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 34.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if overflows {
+                        step_left = draw_nav_arrow(ui, icon::CHEVRON_LEFT, can_left, "Scroll left");
+                    }
+                    let right_reserve = if overflows { 30.0 } else { 0.0 };
+                    let avail_bar_w = (ui.available_width() - right_reserve).max(120.0);
+                    let bar_out = ui.allocate_ui_with_layout(
+                        Vec2::new(avail_bar_w, 34.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let bar_clip = ui.clip_rect().intersect(ui.max_rect());
+                            ui.set_clip_rect(bar_clip);
+                            ScrollArea::horizontal()
+                                .id_salt("settings_nav_chips_scroll")
+                                .horizontal_scroll_offset(state.scroll_x)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for tab in SettingsTab::ALL {
+                                        let selected = (!filtering
+                                            || self.settings_search_in_group)
+                                            && self.settings_tab == tab;
+                                        let fill = if selected {
+                                            theme::YT_BLUE.gamma_multiply(0.22)
+                                        } else if theme::is_translucent() {
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+                                        } else {
+                                            theme::CHIP
+                                        };
+                                        let lbl = format!(
+                                            "{}  {}",
+                                            settings_tab_icon(tab),
+                                            tab.label()
+                                        );
+                                        let btn = egui::Button::new(
+                                            RichText::new(lbl)
+                                                .font(if selected {
+                                                    theme::semibold(12.0)
+                                                } else {
+                                                    theme::medium(12.0)
+                                                })
+                                                .color(if selected {
+                                                    Color32::WHITE
+                                                } else {
+                                                    theme::TEXT_DIM
+                                                }),
+                                        )
+                                        .fill(fill)
+                                        .stroke(Stroke::new(
+                                            1.0,
+                                            if selected {
+                                                theme::YT_BLUE.gamma_multiply(0.65)
+                                            } else {
+                                                theme::card_stroke()
+                                            },
+                                        ))
+                                        .corner_radius(15)
+                                        .min_size(Vec2::new(0.0, 30.0));
+                                        let resp = ui.add(btn);
+                                        if resp.hovered() && !drag_blocked {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        if resp.clicked() && !drag_blocked {
+                                            self.settings_tab = tab;
+                                            if filtering && !self.settings_search_in_group {
+                                                self.settings_query.clear();
+                                            }
+                                        }
+                                    }
+                                })
+                        },
+                    );
+                    if overflows {
+                        step_right = draw_nav_arrow(
+                            ui,
+                            icon::CHEVRON_RIGHT,
+                            can_right,
+                            "Scroll right (or drag)",
+                        );
+                    }
+
+                    let scroll_out = bar_out.inner;
+                    let bar_rect = bar_out.response.rect;
+                    let max_scroll =
+                        (scroll_out.content_size.x - scroll_out.inner_rect.width()).max(0.0);
+                    if (max_scroll > 1.0) != overflows {
+                        ui.ctx().request_repaint();
+                    }
+                    state.max_scroll = max_scroll;
+                    state.scroll_x = state.scroll_x.clamp(0.0, max_scroll);
+                    state.target_x = state.target_x.clamp(0.0, max_scroll);
+
+                    if step_left {
+                        state.target_x = (state.target_x - 180.0).clamp(0.0, max_scroll);
+                        ui.ctx().request_repaint();
+                    }
+                    if step_right {
+                        state.target_x = (state.target_x + 180.0).clamp(0.0, max_scroll);
+                        ui.ctx().request_repaint();
+                    }
+
+                    let hovered_bar = ui.rect_contains_pointer(bar_rect);
+                    let (primary_down, primary_pressed, secondary_down, delta_x, wheel_x, wheel_y) =
+                        ui.ctx().input(|i| {
+                            (
+                                i.pointer.primary_down(),
+                                i.pointer.primary_pressed(),
+                                i.pointer.secondary_down(),
+                                i.pointer.delta().x,
+                                i.smooth_scroll_delta.x,
+                                i.smooth_scroll_delta.y,
                             )
-                            .fill(fill)
-                            .stroke(Stroke::new(
-                                1.0,
-                                if selected {
-                                    theme::YT_BLUE.gamma_multiply(0.65)
-                                } else {
-                                    theme::card_stroke()
-                                },
-                            ))
-                            .corner_radius(16)
-                            .min_size(Vec2::new(0.0, 30.0));
-                            if ui.add(btn).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                self.settings_tab = tab;
-                                if filtering && !self.settings_search_in_group {
-                                    self.settings_query.clear();
-                                }
-                            }
+                        });
+                    if hovered_bar && primary_pressed {
+                        state.dragging = true;
+                        state.drag_dist = 0.0;
+                    }
+                    if state.dragging && primary_down {
+                        state.drag_dist += delta_x.abs();
+                        let cur = (state.scroll_x - delta_x).clamp(0.0, max_scroll);
+                        state.scroll_x = cur;
+                        state.target_x = cur;
+                        if state.drag_dist >= 5.0 {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                         }
-                    });
-                });
+                        if delta_x.abs() > 0.1 {
+                            ui.ctx().request_repaint();
+                        }
+                    } else if !primary_down {
+                        state.dragging = false;
+                        state.drag_dist = 0.0;
+                    }
+                    if hovered_bar {
+                        if secondary_down && delta_x.abs() > 0.1 {
+                            let cur = (state.scroll_x - delta_x).clamp(0.0, max_scroll);
+                            state.scroll_x = cur;
+                            state.target_x = cur;
+                            ui.ctx().request_repaint();
+                        }
+                        let wheel = if wheel_x.abs() > 0.1 {
+                            wheel_x
+                        } else {
+                            wheel_y
+                        };
+                        if wheel.abs() > 0.1 {
+                            state.target_x = (state.target_x - wheel * 1.4).clamp(0.0, max_scroll);
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                },
+            );
+
+            ui.ctx().data_mut(|d| d.insert_temp(pan_id, state));
         }
     }
 
@@ -2108,7 +2274,7 @@ impl YtApp {
                         settings_divider(ui);
                     }
                     let listening = self.rebinding_shortcut == Some(slot);
-                    settings_row(ui, slot.label(), None, |ui| {
+                    settings_row_compact(ui, slot.label(), None, |ui| {
                         let label = if listening {
                             "Press key...".to_owned()
                         } else {
@@ -2262,7 +2428,7 @@ impl YtApp {
                     if idx > 0 {
                         settings_divider(ui);
                     }
-                    settings_row(ui, &item.name, Some(&item.detail), |ui| {
+                    settings_row_compact(ui, &item.name, Some(&item.detail), |ui| {
                         settings_status_badge(ui, &item.status, item.level);
                     });
                 }
@@ -2512,8 +2678,11 @@ fn settings_group_frame_ex(
         .corner_radius(14)
         .inner_margin(Margin::symmetric(18, 16))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            let card_inner_w = ui.available_width();
+            ui.set_width(card_inner_w);
+            let action_reserve = if header_action.is_some() { 122.0 } else { 0.0 };
+            let text_w = (card_inner_w - 46.0 - action_reserve).max(110.0);
+            ui.horizontal_top(|ui| {
                 let (badge_rect, _) =
                     ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
                 ui.painter().rect_filled(
@@ -2529,23 +2698,33 @@ fn settings_group_frame_ex(
                     theme::YT_BLUE,
                 );
                 ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(
-                        RichText::new(title)
-                            .font(theme::semibold(15.5))
-                            .color(Color32::WHITE),
-                    );
-                    if let Some(sub) = subtitle {
-                        ui.label(
-                            RichText::new(sub)
-                                .font(theme::regular(12.0))
-                                .color(theme::TEXT_DIM),
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title)
+                                    .font(theme::semibold(15.5))
+                                    .color(Color32::WHITE),
+                            )
+                            .wrap(),
                         );
-                    }
-                });
+                        if let Some(sub) = subtitle {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(sub)
+                                        .font(theme::regular(12.0))
+                                        .color(theme::TEXT_DIM),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    },
+                );
                 if let Some(act_lbl) = header_action {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         if ui
                             .add(
                                 egui::Button::new(
@@ -2589,22 +2768,48 @@ fn settings_row(
     desc: Option<&str>,
     control: impl FnOnce(&mut egui::Ui),
 ) {
+    settings_row_ex(ui, title, desc, 420.0, 205.0, control);
+}
+
+fn settings_row_compact(
+    ui: &mut egui::Ui,
+    title: &str,
+    desc: Option<&str>,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    settings_row_ex(ui, title, desc, 280.0, 148.0, control);
+}
+
+fn settings_row_ex(
+    ui: &mut egui::Ui,
+    title: &str,
+    desc: Option<&str>,
+    stack_below_w: f32,
+    control_reserve: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) {
     let total_w = ui.available_width();
-    if total_w < 500.0 {
-        // Fluid vertical stack on narrow windows so controls never clip or overlap
+    if total_w < stack_below_w {
+        // Fluid vertical stack only when the card is genuinely too narrow for inline layout
         ui.vertical(|ui| {
             ui.set_width(total_w);
-            ui.label(
-                RichText::new(title)
-                    .font(theme::medium(13.5))
-                    .color(Color32::WHITE),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .font(theme::medium(13.5))
+                        .color(Color32::WHITE),
+                )
+                .wrap(),
             );
             if let Some(d) = desc {
                 ui.add_space(2.0);
-                ui.label(
-                    RichText::new(d)
-                        .font(theme::regular(12.0))
-                        .color(theme::TEXT_DIM),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(d)
+                            .font(theme::regular(12.0))
+                            .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
                 );
             }
             ui.add_space(8.0);
@@ -2616,23 +2821,29 @@ fn settings_row(
         return;
     }
 
-    let label_w = (total_w * 0.56).clamp(180.0, (total_w - 230.0).max(180.0));
+    let label_w = (total_w - control_reserve).max(120.0);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(label_w, 0.0),
             Layout::top_down(Align::LEFT),
             |ui| {
-                ui.label(
-                    RichText::new(title)
-                        .font(theme::medium(13.5))
-                        .color(Color32::WHITE),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(theme::medium(13.5))
+                            .color(Color32::WHITE),
+                    )
+                    .wrap(),
                 );
                 if let Some(d) = desc {
                     ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(d)
-                            .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(d)
+                                .font(theme::regular(12.0))
+                                .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
                     );
                 }
             },

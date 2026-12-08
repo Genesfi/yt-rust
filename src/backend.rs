@@ -10,11 +10,11 @@ use crate::auth::{self, Session, TvAuth, TvPollResult};
 use crate::innertube::{self, FeedPage, WebConfig};
 use crate::model::{
     AudioTrack, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost, FeedChip,
-    LiveChatEmote, LiveChatMessage, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
-    PlaylistOption, PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality,
-    SearchChannelResult, SearchFilter, ShortsFeedMode, SidebarChannel, SponsorSegment,
-    SubscribedChannel, SubscriptionSortOption, TranscriptCue, UpNextFilterMode, VideoFormat,
-    VideoItem, WatchData,
+    LiveChatEmote, LiveChatMessage, LiveChatPollAction, LiveChatViewOption, NotificationLevel,
+    NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary, PoTokenMode,
+    PreferredQuality, SearchChannelResult, SearchFilter, ShortsFeedMode, SidebarChannel,
+    SponsorSegment, SubscribedChannel, SubscriptionSortOption, TranscriptCue, UpNextFilterMode,
+    VideoFormat, VideoItem, WatchData,
 };
 use crate::potoken::PoTokenClient;
 use crate::proxy::StreamProxy;
@@ -167,6 +167,11 @@ pub enum Request {
         params: String,
         message: String,
         emotes: Vec<LiveChatEmote>,
+    },
+    VoteLiveChatPoll {
+        video_id: String,
+        endpoint: String,
+        payload: serde_json::Value,
     },
     PerformCommentAction {
         video_id: String,
@@ -474,6 +479,7 @@ pub enum Response {
         next_token: Option<String>,
         sort_options: Vec<(String, String)>,
         create_params: Option<String>,
+        custom_emojis: Vec<LiveChatEmote>,
         append: bool,
     },
     CommentRepliesLoaded {
@@ -502,10 +508,15 @@ pub enum Response {
         viewer_badge_url: Option<String>,
         poll_interval_ms: u64,
         is_replay: bool,
+        poll_action: Option<LiveChatPollAction>,
     },
     LiveChatSent {
         video_id: String,
         messages: Vec<LiveChatMessage>,
+    },
+    LiveChatPollUpdated {
+        video_id: String,
+        action: LiveChatPollAction,
     },
     CommentActionUpdated {
         video_id: String,
@@ -1832,6 +1843,7 @@ impl Backend {
                                                 next_token: page.next_token,
                                                 sort_options: page.sort_options,
                                                 create_params: page.create_params,
+                                                custom_emojis: page.custom_emojis,
                                                 append,
                                             });
                                         }
@@ -1920,6 +1932,7 @@ impl Backend {
                                                         next_token: page.next_token,
                                                         sort_options: page.sort_options,
                                                         create_params: page.create_params,
+                                                        custom_emojis: page.custom_emojis,
                                                         append: false,
                                                     });
                                                 }
@@ -2024,6 +2037,7 @@ impl Backend {
                                             viewer_badge_url: page.viewer_badge_url,
                                             poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
+                                            poll_action: page.poll_action,
                                         });
                                         wake();
                                     }
@@ -2053,9 +2067,49 @@ impl Backend {
                                             viewer_badge_url: page.viewer_badge_url,
                                             poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
+                                            poll_action: page.poll_action,
                                         });
                                         wake();
                                     }
+                                });
+                            }
+                            Request::VoteLiveChatPoll {
+                                video_id,
+                                endpoint,
+                                payload,
+                            } => {
+                                let Some(s) = session.clone() else {
+                                    let _ = resp_tx.send(Response::Error(
+                                        "Sign in to vote in live polls".into(),
+                                    ));
+                                    wake();
+                                    continue;
+                                };
+                                let cfg_clone = cfg.clone();
+                                tokio::spawn(async move {
+                                    match innertube::vote_live_chat_poll(
+                                        &http,
+                                        &endpoint,
+                                        payload,
+                                        &cfg_clone,
+                                        &s,
+                                    )
+                                    .await
+                                    {
+                                        Ok(Some(action)) => {
+                                            let _ = resp_tx.send(Response::LiveChatPollUpdated {
+                                                video_id,
+                                                action,
+                                            });
+                                        }
+                                        Ok(None) => {}
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::Error(format!(
+                                                "Live poll vote failed: {e:#}"
+                                            )));
+                                        }
+                                    }
+                                    wake();
                                 });
                             }
                             Request::SendLiveChat {
@@ -4481,6 +4535,7 @@ impl Backend {
                                                 next_token: page.next_token,
                                                 sort_options: page.sort_options,
                                                 create_params: page.create_params,
+                                                custom_emojis: page.custom_emojis,
                                                 append,
                                             });
                                         }

@@ -1,4 +1,5 @@
 mod cards;
+mod emoji;
 mod pages;
 mod playback;
 mod responses;
@@ -23,12 +24,12 @@ use crate::innertube;
 use crate::model::{
     AmbientMode, AspectMode, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost,
     EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
-    LiveChatMessage, LiveChatViewOption, NotificationMenuItem, PlaylistOption, PlaylistPrivacy,
-    PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode, PreferredQuality,
-    SearchChannelResult, SearchFilter, ShortsFeedMode, ShortcutConfig, ShortcutSlot,
-    SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory, SponsorSegment,
-    SubscribedChannel, SubscriptionSortOption, SubscriptionsSort, SubtitleColorPreset,
-    TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
+    LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistOption,
+    PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
+    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortsFeedMode,
+    ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
+    SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
+    SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
 };
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, MpvPlayer, PlaybackState};
 use crate::os_media::OsMedia;
@@ -260,6 +261,8 @@ pub struct YtApp {
     pub(super) comment_reply_target_id: Option<String>,
     pub(super) comment_reply_target_author: String,
     pub(super) comment_reply_draft: String,
+    pub(super) comment_emotes: Vec<LiveChatEmote>,
+    pub(super) yt_global_emotes: Vec<LiveChatEmote>,
     pub(super) show_chapters: bool,
 
     pub(super) live_chat: Vec<LiveChatMessage>,
@@ -279,6 +282,9 @@ pub struct YtApp {
     pub(super) live_chat_viewer_is_member: Option<bool>,
     pub(super) live_chat_viewer_badge_url: Option<String>,
     pub(super) live_chat_restricted_msg: Option<String>,
+    pub(super) live_chat_poll: Option<LiveChatPoll>,
+    pub(super) live_chat_poll_collapsed: bool,
+    pub(super) live_poll_votes: Vec<SavedLivePollVote>,
     pub(super) watch_right_panel_w: Option<f32>,
     pub(super) right_tab: RightTab,
     pub(super) related_base: Vec<VideoItem>,
@@ -858,6 +864,7 @@ impl YtApp {
         }
 
         let mut queue = load_queue_file(&backend.data_dir);
+        let live_poll_votes = load_live_poll_votes_file(&backend.data_dir);
         let last_watched = load_last_watched_file(&backend.data_dir);
         if let Some(ref lw) = last_watched {
             if lw.position_secs > 2.0 {
@@ -1071,6 +1078,8 @@ impl YtApp {
             comment_reply_target_id: None,
             comment_reply_target_author: String::new(),
             comment_reply_draft: String::new(),
+            comment_emotes: Vec::new(),
+            yt_global_emotes: Vec::new(),
             show_chapters: false,
             live_chat: Vec::new(),
             live_chat_token: None,
@@ -1089,6 +1098,9 @@ impl YtApp {
             live_chat_viewer_is_member: None,
             live_chat_viewer_badge_url: None,
             live_chat_restricted_msg: None,
+            live_chat_poll: None,
+            live_chat_poll_collapsed: false,
+            live_poll_votes,
             watch_right_panel_w: None,
             shorts_queue: Vec::new(),
             shorts_idx: 0,
@@ -1674,6 +1686,44 @@ impl YtApp {
 
     pub(super) fn persist_queue(&self) {
         save_queue_file(&self.backend.data_dir, &self.queue);
+    }
+
+    pub(super) fn persist_live_poll_votes(&self) {
+        save_live_poll_votes_file(&self.backend.data_dir, &self.live_poll_votes);
+    }
+
+    pub(super) fn record_live_poll_vote(&mut self, video_id: &str, poll: &LiveChatPoll) {
+        let Some(choice_idx) = poll.choices.iter().position(|c| c.selected) else {
+            return;
+        };
+        let key = crate::model::live_poll_vote_key(video_id, poll);
+        let percentages: Vec<String> = poll
+            .choices
+            .iter()
+            .map(|c| c.vote_percentage.clone())
+            .collect();
+        let ratios: Vec<Option<f32>> = poll.choices.iter().map(|c| c.vote_ratio).collect();
+        if let Some(existing) = self.live_poll_votes.iter_mut().find(|v| v.key == key) {
+            existing.choice_idx = choice_idx;
+            if percentages.iter().any(|p| !p.is_empty()) {
+                existing.percentages = percentages;
+            }
+            if ratios.iter().any(|r| r.is_some()) {
+                existing.ratios = ratios;
+            }
+        } else {
+            self.live_poll_votes.push(SavedLivePollVote {
+                key,
+                choice_idx,
+                percentages,
+                ratios,
+            });
+            if self.live_poll_votes.len() > 40 {
+                let drop_n = self.live_poll_votes.len() - 40;
+                self.live_poll_votes.drain(..drop_n);
+            }
+        }
+        self.persist_live_poll_votes();
     }
 
     pub(super) fn clear_last_watched(&mut self) {
@@ -3770,6 +3820,34 @@ fn save_queue_file(data_dir: &std::path::Path, queue: &[VideoItem]) {
     }
     if let Ok(json) = serde_json::to_string(queue) {
         let tmp = data_dir.join("queue.json.tmp");
+        if std::fs::write(&tmp, &json).is_ok() {
+            if std::fs::rename(&tmp, &dest).is_err() {
+                let _ = std::fs::write(&dest, &json);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+fn live_poll_votes_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("live_poll_votes.json")
+}
+
+fn load_live_poll_votes_file(data_dir: &std::path::Path) -> Vec<SavedLivePollVote> {
+    let Ok(raw) = std::fs::read_to_string(live_poll_votes_path(data_dir)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<SavedLivePollVote>>(&raw).unwrap_or_default()
+}
+
+fn save_live_poll_votes_file(data_dir: &std::path::Path, votes: &[SavedLivePollVote]) {
+    let dest = live_poll_votes_path(data_dir);
+    if votes.is_empty() {
+        let _ = std::fs::remove_file(&dest);
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(votes) {
+        let tmp = data_dir.join("live_poll_votes.json.tmp");
         if std::fs::write(&tmp, &json).is_ok() {
             if std::fs::rename(&tmp, &dest).is_err() {
                 let _ = std::fs::write(&dest, &json);

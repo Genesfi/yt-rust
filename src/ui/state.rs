@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::model::{
-    CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatViewOption, SponsorCategory,
-    SponsorSegment, TranscriptCue, VideoItem, WatchData,
+    CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
+    SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
 
@@ -253,6 +253,7 @@ pub(crate) struct PlayerSlot {
     pub comment_reply_target_id: Option<String>,
     pub comment_reply_target_author: String,
     pub comment_reply_draft: String,
+    pub comment_emotes: Vec<LiveChatEmote>,
     pub show_chapters: bool,
     pub show_description: bool,
     pub watch_scrolled_into_pip: bool,
@@ -275,6 +276,8 @@ pub(crate) struct PlayerSlot {
     pub live_chat_viewer_is_member: Option<bool>,
     pub live_chat_viewer_badge_url: Option<String>,
     pub live_chat_restricted_msg: Option<String>,
+    pub live_chat_poll: Option<LiveChatPoll>,
+    pub live_chat_poll_collapsed: bool,
     pub right_tab: RightTab,
     pub start_paused: bool,
     pub related_base: Vec<VideoItem>,
@@ -350,6 +353,7 @@ impl PlayerSlot {
             comment_reply_target_id: None,
             comment_reply_target_author: String::new(),
             comment_reply_draft: String::new(),
+            comment_emotes: Vec::new(),
             show_chapters: false,
             show_description: false,
             watch_scrolled_into_pip: false,
@@ -372,6 +376,8 @@ impl PlayerSlot {
             live_chat_viewer_is_member: None,
             live_chat_viewer_badge_url: None,
             live_chat_restricted_msg: None,
+            live_chat_poll: None,
+            live_chat_poll_collapsed: false,
             right_tab: RightTab::UpNext,
             start_paused: false,
             related_base: Vec::new(),
@@ -446,6 +452,7 @@ impl PlayerSlot {
         self.comment_reply_target_id = None;
         self.comment_reply_target_author.clear();
         self.comment_reply_draft.clear();
+        self.comment_emotes.clear();
         self.show_chapters = false;
         self.live_chat.clear();
         self.live_chat_token = None;
@@ -464,6 +471,8 @@ impl PlayerSlot {
         self.live_chat_viewer_is_member = None;
         self.live_chat_viewer_badge_url = None;
         self.live_chat_restricted_msg = None;
+        self.live_chat_poll = None;
+        self.live_chat_poll_collapsed = false;
         self.related_base.clear();
         self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;

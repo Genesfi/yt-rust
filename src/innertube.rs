@@ -7,12 +7,14 @@ use crate::auth::Session;
 use crate::model::{
     AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
     CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote,
-    LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatRun, LiveChatViewOption,
-    NotificationLevel, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
-    SearchChannelResult, SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy,
-    SearchTypeFilter, SidebarChannel, StoryboardSpec, TranscriptCue, VideoFormat, VideoItem,
-    WatchData,
+    LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatPoll, LiveChatPollAction,
+    LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
+    PlaylistOption, PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter,
+    SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel,
+    StoryboardSpec, TranscriptCue, VideoFormat, VideoItem, WatchData,
 };
+
+const YT_GLOBAL_EMOJI_CHANNEL_ID: &str = "UCkszU2WH9gy1mb0dV-11UJg";
 
 const ORIGIN: &str = "https://www.youtube.com";
 pub const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
@@ -2952,6 +2954,7 @@ pub async fn fetch_post_comments(
         create_params: inline
             .create_params
             .or_else(|| find_nested_str(&v, "createCommentParams").map(str::to_owned)),
+        custom_emojis: inline.custom_emojis,
     })
 }
 
@@ -3103,6 +3106,7 @@ pub struct CommentPage {
     pub next_token: Option<String>,
     pub sort_options: Vec<(String, String)>,
     pub create_params: Option<String>,
+    pub custom_emojis: Vec<LiveChatEmote>,
 }
 
 fn find_nested_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -3352,6 +3356,7 @@ fn parse_comments_page(v: &Value) -> CommentPage {
     let mut next_token = None;
     let mut sort_options = Vec::new();
     let mut create_params = None;
+    let mut custom_emojis: Vec<LiveChatEmote> = Vec::new();
 
     if let Some(eps) = v["onResponseReceivedEndpoints"].as_array() {
         for ep in eps {
@@ -3383,6 +3388,40 @@ fn parse_comments_page(v: &Value) -> CommentPage {
                         create_params = find_nested_str(header, "createCommentParams")
                             .map(str::to_owned);
                     }
+                    if custom_emojis.is_empty() {
+                        let mut ch_ids = HashSet::new();
+                        let mut yt_ids = HashSet::new();
+                        let mut locked_ids = HashSet::new();
+                        let mut _upsell = false;
+                        let mut _unlocked_ch = false;
+                        collect_picker_category_hints(
+                            header,
+                            &mut ch_ids,
+                            &mut yt_ids,
+                            &mut locked_ids,
+                            &mut _upsell,
+                            &mut _unlocked_ch,
+                        );
+                        if let Some(arr) = header["customEmojis"].as_array() {
+                            for em in arr {
+                                if let Some(parsed) =
+                                    parse_emoji_object(em, &ch_ids, &yt_ids, &locked_ids)
+                                {
+                                    if !custom_emojis.iter().any(|e| e.emoji_id == parsed.emoji_id)
+                                    {
+                                        custom_emojis.push(parsed);
+                                    }
+                                }
+                            }
+                        }
+                        collect_picker_emotes(
+                            header,
+                            &ch_ids,
+                            &yt_ids,
+                            &locked_ids,
+                            &mut custom_emojis,
+                        );
+                    }
                     continue;
                 }
                 if let Some(tok) = entry["continuationItemRenderer"]["continuationEndpoint"]
@@ -3404,6 +3443,7 @@ fn parse_comments_page(v: &Value) -> CommentPage {
         next_token,
         sort_options,
         create_params,
+        custom_emojis,
     }
 }
 
@@ -4667,6 +4707,7 @@ pub struct LiveChatPage {
     pub viewer_badge_url: Option<String>,
     pub poll_interval_ms: u64,
     pub is_replay: bool,
+    pub poll_action: Option<LiveChatPollAction>,
 }
 
 pub fn extract_live_chat_token_from_next(next: &Value) -> Option<String> {
@@ -4749,17 +4790,28 @@ fn parse_live_chat_runs(
                 if em["isCustomEmoji"].as_bool().unwrap_or(false) && !alt.is_empty() {
                     if let Some(eid) = em["emojiId"].as_str() {
                         if !emotes_out.iter().any(|e| e.emoji_id == eid) {
-                            let category = if eid.starts_with("UC") {
+                            let category = if eid.starts_with(YT_GLOBAL_EMOJI_CHANNEL_ID) {
+                                LiveChatEmoteCategory::YouTube
+                            } else if eid.starts_with("UC") {
                                 LiveChatEmoteCategory::Channel
                             } else {
                                 LiveChatEmoteCategory::YouTube
                             };
+                            let mut search_terms = Vec::new();
+                            if let Some(arr) = em["searchTerms"].as_array() {
+                                for s in arr.iter().filter_map(|x| x.as_str()) {
+                                    if !s.is_empty() && !search_terms.iter().any(|x| x == s) {
+                                        search_terms.push(s.to_owned());
+                                    }
+                                }
+                            }
                             emotes_out.push(LiveChatEmote {
                                 shortcut: alt.clone(),
                                 emoji_id: eid.to_owned(),
                                 url: url.clone(),
                                 category,
                                 is_locked: false,
+                                search_terms,
                             });
                         }
                     }
@@ -4848,6 +4900,7 @@ fn parse_live_chat_badges(r: &Value) -> LiveChatAuthorBadges {
 fn collect_picker_category_hints(
     v: &Value,
     channel_ids: &mut HashSet<String>,
+    youtube_ids: &mut HashSet<String>,
     locked_ids: &mut HashSet<String>,
     has_upsell: &mut bool,
     has_unlocked_picker_channel_cat: &mut bool,
@@ -4871,21 +4924,31 @@ fn collect_picker_category_hints(
                 .filter(|x| x.is_object())
             {
                 let cat_id = cat["categoryId"].as_str().unwrap_or("");
+                let cat_type = cat["categoryType"].as_str().unwrap_or("");
                 let title_low = text(&cat["title"])
                     .unwrap_or_default()
                     .to_ascii_lowercase();
                 let is_locked = cat["isLocked"].as_bool().unwrap_or(false)
                     || cat.get("lockedBadge").is_some();
-                let is_channel = cat_id.starts_with("UC")
-                    || title_low.contains("member")
-                    || title_low.contains("channel")
-                    || title_low.contains("anggota");
+                let is_yt_global = cat_id.starts_with(YT_GLOBAL_EMOJI_CHANNEL_ID)
+                    || cat_type == "CATEGORY_TYPE_GLOBAL"
+                    || cat_type == "CATEGORY_TYPE_UNICODE"
+                    || title_low == "youtube"
+                    || title_low.starts_with("youtube ");
+                let is_channel = !is_yt_global
+                    && (cat_type == "CATEGORY_TYPE_CUSTOM"
+                        || cat_id.starts_with("UC")
+                        || title_low.contains("member")
+                        || title_low.contains("channel")
+                        || title_low.contains("anggota"));
                 if is_channel && !is_locked {
                     *has_unlocked_picker_channel_cat = true;
                 }
                 if let Some(ids) = cat["emojiIds"].as_array() {
                     for id in ids.iter().filter_map(|x| x.as_str()) {
-                        if is_channel {
+                        if is_yt_global || id.starts_with(YT_GLOBAL_EMOJI_CHANNEL_ID) {
+                            youtube_ids.insert(id.to_owned());
+                        } else if is_channel {
                             channel_ids.insert(id.to_owned());
                         }
                         if is_locked {
@@ -4898,6 +4961,7 @@ fn collect_picker_category_hints(
                 collect_picker_category_hints(
                     val,
                     channel_ids,
+                    youtube_ids,
                     locked_ids,
                     has_upsell,
                     has_unlocked_picker_channel_cat,
@@ -4909,6 +4973,7 @@ fn collect_picker_category_hints(
                 collect_picker_category_hints(
                     val,
                     channel_ids,
+                    youtube_ids,
                     locked_ids,
                     has_upsell,
                     has_unlocked_picker_channel_cat,
@@ -4922,6 +4987,7 @@ fn collect_picker_category_hints(
 fn parse_emoji_object(
     em: &Value,
     channel_ids: &HashSet<String>,
+    youtube_ids: &HashSet<String>,
     locked_ids: &HashSet<String>,
 ) -> Option<LiveChatEmote> {
     let eid = em["emojiId"].as_str().filter(|s| !s.is_empty())?;
@@ -4954,8 +5020,21 @@ fn parse_emoji_object(
             }
         })
         .unwrap_or_else(|| eid.to_owned());
+    let mut search_terms = Vec::new();
+    for key in ["shortcuts", "searchTerms"] {
+        if let Some(arr) = em[key].as_array() {
+            for s in arr.iter().filter_map(|x| x.as_str()) {
+                if !s.is_empty() && !search_terms.iter().any(|x| x == s) {
+                    search_terms.push(s.to_owned());
+                }
+            }
+        }
+    }
     let is_locked = em["isLocked"].as_bool().unwrap_or(false) || locked_ids.contains(eid);
-    let category = if channel_ids.contains(eid) || (is_custom && eid.starts_with("UC")) {
+    let is_yt_global = eid.starts_with(YT_GLOBAL_EMOJI_CHANNEL_ID) || youtube_ids.contains(eid);
+    let category = if is_yt_global {
+        LiveChatEmoteCategory::YouTube
+    } else if channel_ids.contains(eid) || (is_custom && eid.starts_with("UC")) {
         LiveChatEmoteCategory::Channel
     } else if is_custom {
         LiveChatEmoteCategory::YouTube
@@ -4968,38 +5047,40 @@ fn parse_emoji_object(
         url,
         category,
         is_locked,
+        search_terms,
     })
 }
 
 fn collect_picker_emotes(
     v: &Value,
     channel_ids: &HashSet<String>,
+    youtube_ids: &HashSet<String>,
     locked_ids: &HashSet<String>,
     out: &mut Vec<LiveChatEmote>,
 ) {
     match v {
         Value::Object(map) => {
             if let Some(em) = map.get("emoji").filter(|e| e.is_object()) {
-                if let Some(parsed) = parse_emoji_object(em, channel_ids, locked_ids) {
+                if let Some(parsed) = parse_emoji_object(em, channel_ids, youtube_ids, locked_ids) {
                     if !out.iter().any(|e| e.emoji_id == parsed.emoji_id) {
                         out.push(parsed);
                     }
                 }
             }
             if map.contains_key("emojiId") && map.contains_key("image") {
-                if let Some(parsed) = parse_emoji_object(v, channel_ids, locked_ids) {
+                if let Some(parsed) = parse_emoji_object(v, channel_ids, youtube_ids, locked_ids) {
                     if !out.iter().any(|e| e.emoji_id == parsed.emoji_id) {
                         out.push(parsed);
                     }
                 }
             }
             for val in map.values() {
-                collect_picker_emotes(val, channel_ids, locked_ids, out);
+                collect_picker_emotes(val, channel_ids, youtube_ids, locked_ids, out);
             }
         }
         Value::Array(arr) => {
             for val in arr {
-                collect_picker_emotes(val, channel_ids, locked_ids, out);
+                collect_picker_emotes(val, channel_ids, youtube_ids, locked_ids, out);
             }
         }
         _ => {}
@@ -5370,12 +5451,14 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     let view_options = parse_live_chat_view_options(lc);
 
     let mut channel_ids = HashSet::new();
+    let mut youtube_ids = HashSet::new();
     let mut locked_ids = HashSet::new();
     let mut has_upsell = false;
     let mut has_unlocked_picker_channel_cat = false;
     collect_picker_category_hints(
         &lc["actionPanel"],
         &mut channel_ids,
+        &mut youtube_ids,
         &mut locked_ids,
         &mut has_upsell,
         &mut has_unlocked_picker_channel_cat,
@@ -5385,7 +5468,9 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     // 1. Top-level `emojis` array on `liveChatContinuation` holds the FULL YouTube + Channel + Standard emoji catalog
     if let Some(arr) = lc["emojis"].as_array() {
         for em in arr {
-            if let Some(parsed) = parse_emoji_object(em, &channel_ids, &locked_ids) {
+            if let Some(parsed) =
+                parse_emoji_object(em, &channel_ids, &youtube_ids, &locked_ids)
+            {
                 if !emotes.iter().any(|e| e.emoji_id == parsed.emoji_id) {
                     emotes.push(parsed);
                 }
@@ -5393,7 +5478,13 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         }
     }
     // 2. Also scan actionPanel for any inline custom emotes
-    collect_picker_emotes(&lc["actionPanel"], &channel_ids, &locked_ids, &mut emotes);
+    collect_picker_emotes(
+        &lc["actionPanel"],
+        &channel_ids,
+        &youtube_ids,
+        &locked_ids,
+        &mut emotes,
+    );
 
     // Detect whether the signed-in viewer is a channel member strictly from the viewer's own
     // input renderer badges or an explicitly unlocked channel emote category in their own picker
@@ -5421,8 +5512,12 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     let viewer_badge_url = input_badges.badge_url;
 
     let mut msgs = Vec::new();
+    let mut poll_action: Option<LiveChatPollAction> = None;
     if let Some(actions) = lc["actions"].as_array() {
         for act in actions {
+            if let Some(pa) = extract_live_chat_poll_action(act) {
+                poll_action = Some(pa);
+            }
             if let Some(replay) = act.get("replayChatItemAction").filter(|x| x.is_object()) {
                 is_replay = true;
                 let offset_ms = replay["videoOffsetTimeMsec"]
@@ -5431,6 +5526,9 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
                     .or_else(|| replay["videoOffsetTimeMsec"].as_u64());
                 if let Some(inner_acts) = replay["actions"].as_array() {
                     for inner in inner_acts {
+                        if let Some(pa) = extract_live_chat_poll_action(inner) {
+                            poll_action = Some(pa);
+                        }
                         push_chat_item(
                             &inner["addChatItemAction"]["item"],
                             offset_ms,
@@ -5460,7 +5558,403 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         viewer_badge_url,
         poll_interval_ms,
         is_replay,
+        poll_action,
     }
+}
+
+fn parse_live_chat_poll_renderer(pr: &Value, panel_id: Option<String>) -> Option<LiveChatPoll> {
+    if !pr.is_object() {
+        return None;
+    }
+    let header = &pr["header"]["pollHeaderRenderer"];
+    let question = text(&header["pollQuestion"])
+        .or_else(|| text(&header["pollTextMessage"]))
+        .or_else(|| text(&pr["question"]))
+        .unwrap_or_default();
+    let metadata_text = text(&header["metadataText"])
+        .or_else(|| text(&header["metadata"]))
+        .or_else(|| text(&pr["totalVotes"]))
+        .unwrap_or_default();
+    let author_avatar_url = header["thumbnail"]["thumbnails"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|t| t["url"].as_str())
+        .map(normalize_url);
+    let poll_id = pr["liveChatPollId"]
+        .as_str()
+        .or_else(|| pr["pollId"].as_str())
+        .or_else(|| pr["clientPollId"].as_str())
+        .or_else(|| pr["id"].as_str())
+        .or(panel_id.as_deref())
+        .unwrap_or("")
+        .to_owned();
+
+    let mut choices = Vec::new();
+    if let Some(arr) = pr["choices"].as_array() {
+        for raw in arr {
+            let c = raw
+                .get("pollChoiceRenderer")
+                .filter(|x| x.is_object())
+                .unwrap_or(raw);
+            let label = text(&c["text"]).unwrap_or_default();
+            if label.is_empty() {
+                continue;
+            }
+            let selected = c["selected"].as_bool().unwrap_or(false);
+            let pct_sel_key = if selected {
+                "votePercentageIfSelected"
+            } else {
+                "votePercentageIfNotSelected"
+            };
+            let ratio_sel_key = if selected {
+                "voteRatioIfSelected"
+            } else {
+                "voteRatioIfNotSelected"
+            };
+            let vote_percentage = text(&c["votePercentage"])
+                .or_else(|| text(&c[pct_sel_key]))
+                .or_else(|| text(&c["votePercentageIfSelected"]))
+                .unwrap_or_default();
+            let vote_ratio = c["voteRatio"]
+                .as_f64()
+                .or_else(|| c[ratio_sel_key].as_f64())
+                .or_else(|| c["voteRatioIfSelected"].as_f64())
+                .map(|r| (r as f32).clamp(0.0, 1.0))
+                .or_else(|| {
+                    c["voteRatio"]
+                        .as_str()
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .map(|r| r.clamp(0.0, 1.0))
+                })
+                .or_else(|| {
+                    let trimmed = vote_percentage.trim().trim_end_matches('%').trim();
+                    trimmed
+                        .parse::<f32>()
+                        .ok()
+                        .map(|p| (p / 100.0).clamp(0.0, 1.0))
+                });
+            let vote_percentage = if vote_percentage.is_empty() {
+                vote_ratio
+                    .map(|r| format!("{}%", (r * 100.0).round() as u32))
+                    .unwrap_or_default()
+            } else {
+                vote_percentage
+            };
+
+            let (vote_endpoint, vote_payload) = match extract_live_poll_vote_command(c) {
+                Some((ep, payload)) => (Some(ep), Some(payload)),
+                None => {
+                    if let Some(obj) = c.as_object() {
+                        let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+                        log::debug!(
+                            "Live poll choice '{}' missing vote endpoint; keys={:?}",
+                            label,
+                            keys
+                        );
+                    }
+                    (None, None)
+                }
+            };
+
+            choices.push(LiveChatPollChoice {
+                text: label,
+                selected,
+                vote_ratio,
+                vote_percentage,
+                vote_endpoint,
+                vote_payload,
+            });
+        }
+    }
+    if choices.is_empty() && question.is_empty() {
+        return None;
+    }
+    let closed = pr["liveChatPollType"]
+        .as_str()
+        .is_some_and(|t| t.contains("CLOSED"))
+        || header["liveChatPollType"]
+            .as_str()
+            .is_some_and(|t| t.contains("CLOSED"));
+    Some(LiveChatPoll {
+        poll_id,
+        panel_id,
+        question,
+        author_avatar_url,
+        metadata_text,
+        choices,
+        closed,
+    })
+}
+
+fn extract_live_chat_poll_action(act: &Value) -> Option<LiveChatPollAction> {
+    if let Some(show) = act
+        .get("showLiveChatActionPanelAction")
+        .filter(|x| x.is_object())
+    {
+        let panel = &show["panelToShow"]["liveChatActionPanelRenderer"];
+        let panel_id = panel["id"].as_str().map(str::to_owned);
+        if let Some(poll) = parse_live_chat_poll_renderer(&panel["contents"]["pollRenderer"], panel_id)
+        {
+            return Some(LiveChatPollAction::Show(poll));
+        }
+    }
+    if let Some(upd) = act
+        .get("updateLiveChatPollAction")
+        .filter(|x| x.is_object())
+    {
+        if let Some(poll) = parse_live_chat_poll_renderer(&upd["pollToUpdate"]["pollRenderer"], None)
+        {
+            return Some(LiveChatPollAction::Update(poll));
+        }
+    }
+    if let Some(rep) = act
+        .get("replaceLiveChatRendererAction")
+        .filter(|x| x.is_object())
+    {
+        let panel = &rep["replacement"]["liveChatActionPanelRenderer"];
+        let panel_id = panel["id"].as_str().map(str::to_owned);
+        if let Some(poll) = parse_live_chat_poll_renderer(&panel["contents"]["pollRenderer"], panel_id)
+        {
+            return Some(LiveChatPollAction::Update(poll));
+        }
+    }
+    if let Some(close) = act
+        .get("closeLiveChatActionPanelAction")
+        .filter(|x| x.is_object())
+    {
+        let panel_id = close["targetPanelId"].as_str().map(str::to_owned);
+        return Some(LiveChatPollAction::Close { panel_id });
+    }
+    None
+}
+
+fn find_nested_poll_renderer(v: &Value) -> Option<&Value> {
+    match v {
+        Value::Object(map) => {
+            if let Some(pr) = map.get("pollRenderer").filter(|x| x.is_object()) {
+                return Some(pr);
+            }
+            for val in map.values() {
+                if let Some(found) = find_nested_poll_renderer(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_nested_poll_renderer),
+        _ => None,
+    }
+}
+
+fn extract_live_poll_vote_command(v: &Value) -> Option<(String, Value)> {
+    let map = v.as_object()?;
+
+    // 1. Direct InnerTube POST command with commandMetadata.webCommandMetadata.apiUrl
+    if let Some(api_raw) = map
+        .get("commandMetadata")
+        .and_then(|m| m["webCommandMetadata"]["apiUrl"].as_str())
+    {
+        let ep = api_raw
+            .strip_prefix("/youtubei/v1/")
+            .or_else(|| api_raw.strip_prefix("youtubei/v1/"))
+            .unwrap_or(api_raw.trim_start_matches('/'))
+            .trim();
+        let is_signin_or_nav = ep.is_empty()
+            || ep.starts_with("browse")
+            || ep.starts_with("account")
+            || map.contains_key("signinEndpoint")
+            || map.contains_key("signInEndpoint");
+        if !is_signin_or_nav {
+            for (k, val) in map {
+                if matches!(
+                    k.as_str(),
+                    "commandMetadata"
+                        | "clickTrackingParams"
+                        | "loggingUrls"
+                        | "signinEndpoint"
+                        | "signInEndpoint"
+                ) {
+                    continue;
+                }
+                if let Some(obj) = val.as_object() {
+                    if !obj.is_empty() {
+                        return Some((ep.to_owned(), val.clone()));
+                    }
+                }
+            }
+            if let Some(p) = map.get("params").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                return Some((ep.to_owned(), json!({ "params": p })));
+            }
+        }
+    }
+
+    // 2. Fallback when commandMetadata is omitted: match known vote/action endpoint objects
+    for (k, default_ep) in [
+        ("sendLiveChatVoteEndpoint", "live_chat/live_chat_vote"),
+        ("liveChatVoteEndpoint", "live_chat/live_chat_vote"),
+        ("liveChatPollVoteEndpoint", "live_chat/live_chat_vote"),
+        ("liveChatActionEndpoint", "live_chat/live_chat_action"),
+        ("performLiveChatActionEndpoint", "live_chat/live_chat_action"),
+    ] {
+        if let Some(obj) = map.get(k).and_then(|x| x.as_object()) {
+            if !obj.is_empty() {
+                return Some((default_ep.to_owned(), Value::Object(obj.clone())));
+            }
+        }
+    }
+
+    // 3. Recurse into command wrappers & nested endpoint fields (skipping sign-in & display text)
+    for k in [
+        "voteEndpoint",
+        "serviceEndpoint",
+        "command",
+        "onClick",
+        "commandExecutorCommand",
+    ] {
+        if let Some(child) = map.get(k) {
+            if let Some(found) = extract_live_poll_vote_command(child) {
+                return Some(found);
+            }
+        }
+    }
+    if let Some(cmds) = map.get("commands").and_then(|x| x.as_array()) {
+        for cmd in cmds {
+            if let Some(found) = extract_live_poll_vote_command(cmd) {
+                return Some(found);
+            }
+        }
+    }
+    for (k, val) in map {
+        if matches!(
+            k.as_str(),
+            "text"
+                | "signinEndpoint"
+                | "signInEndpoint"
+                | "commandMetadata"
+                | "clickTrackingParams"
+                | "votePercentage"
+                | "voteRatio"
+                | "voteEndpoint"
+                | "serviceEndpoint"
+                | "command"
+                | "onClick"
+                | "commandExecutorCommand"
+                | "commands"
+        ) {
+            continue;
+        }
+        if val.is_object() {
+            if let Some(found) = extract_live_poll_vote_command(val) {
+                return Some(found);
+            }
+        } else if let Some(arr) = val.as_array() {
+            for item in arr {
+                if let Some(found) = extract_live_poll_vote_command(item) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn vote_live_chat_poll(
+    http: &reqwest::Client,
+    endpoint: &str,
+    payload: Value,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<Option<LiveChatPollAction>> {
+    let ep = if endpoint.trim().is_empty() {
+        "live_chat/live_chat_action"
+    } else {
+        endpoint.trim()
+    };
+    log::info!("Sending live poll vote to {ep}");
+    let v = post_web(http, ep, payload, cfg, Some(session)).await?;
+    let mut best_poll: Option<LiveChatPollAction> = None;
+    let mut saw_close: Option<LiveChatPollAction> = None;
+    for arr_opt in [
+        v["actions"].as_array(),
+        v["onResponseReceivedActions"].as_array(),
+        v["continuationContents"]["liveChatContinuation"]["actions"].as_array(),
+    ] {
+        if let Some(arr) = arr_opt {
+            for act in arr {
+                if let Some(pa) = extract_live_chat_poll_action(act) {
+                    match pa {
+                        LiveChatPollAction::Close { .. } => saw_close = Some(pa),
+                        other => best_poll = Some(other),
+                    }
+                }
+            }
+        }
+    }
+    if best_poll.is_none() {
+        if let Some(pr) = find_nested_poll_renderer(&v) {
+            if let Some(poll) = parse_live_chat_poll_renderer(pr, None) {
+                best_poll = Some(LiveChatPollAction::Update(poll));
+            }
+        }
+    }
+    // Prefer poll Show/Update over Close in a vote response; only emit Close if no poll update exists.
+    let out = best_poll.or(saw_close);
+    let act_keys: Vec<Vec<&str>> = v["actions"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    x.as_object().map(|m| {
+                        m.keys()
+                            .map(String::as_str)
+                            .filter(|k| *k != "clickTrackingParams")
+                            .collect()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut_keys: Vec<Vec<&str>> = v["frameworkUpdates"]["entityBatchUpdate"]["mutations"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    m["payload"].as_object().map(|p| {
+                        p.keys().map(String::as_str).collect()
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let poll_summary = match &out {
+        Some(LiveChatPollAction::Show(p)) => format!(
+            "Show(id='{}', meta='{}', choices={:?})",
+            p.poll_id,
+            p.metadata_text,
+            p.choices
+                .iter()
+                .map(|c| (c.selected, c.vote_ratio, c.vote_percentage.as_str()))
+                .collect::<Vec<_>>()
+        ),
+        Some(LiveChatPollAction::Update(p)) => format!(
+            "Update(id='{}', meta='{}', choices={:?})",
+            p.poll_id,
+            p.metadata_text,
+            p.choices
+                .iter()
+                .map(|c| (c.selected, c.vote_ratio, c.vote_percentage.as_str()))
+                .collect::<Vec<_>>()
+        ),
+        Some(LiveChatPollAction::Close { panel_id }) => format!("Close({panel_id:?})"),
+        None => "None".to_owned(),
+    };
+    log::info!(
+        "Live poll vote response: actions={:?} mutations={:?} out={}",
+        act_keys,
+        mut_keys,
+        poll_summary
+    );
+    Ok(out)
 }
 
 pub fn build_live_chat_segments(message: &str, emotes: &[LiveChatEmote]) -> Vec<Value> {
@@ -11053,6 +11547,230 @@ mod tests {
         assert_eq!(segs.len(), 4);
         assert_eq!(segs[1]["emojiId"], "UC123456/emote1");
         assert_eq!(segs[3]["text"], "😂");
+    }
+
+    #[test]
+    fn separates_yt_global_pack_from_channel_emotes_and_parses_comment_emojis() {
+        let v = json!({
+            "continuationContents": {
+                "liveChatContinuation": {
+                    "actionPanel": {
+                        "liveChatMessageInputRenderer": {
+                            "pickers": [{
+                                "emojiPickerRenderer": {
+                                    "categories": [
+                                        {
+                                            "emojiPickerCategoryRenderer": {
+                                                "categoryId": "UC999888",
+                                                "categoryType": "CATEGORY_TYPE_CUSTOM",
+                                                "title": { "simpleText": "Channel Members" },
+                                                "emojiIds": ["UC999888/ch1"],
+                                                "isLocked": false
+                                            }
+                                        },
+                                        {
+                                            "emojiPickerCategoryRenderer": {
+                                                "categoryId": "UCkszU2WH9gy1mb0dV-11UJg",
+                                                "categoryType": "CATEGORY_TYPE_GLOBAL",
+                                                "title": { "simpleText": "YouTube" },
+                                                "emojiIds": ["UCkszU2WH9gy1mb0dV-11UJg/YtGlobal1"]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }]
+                        }
+                    },
+                    "emojis": [
+                        {
+                            "emojiId": "UC999888/ch1",
+                            "shortcuts": [":chWave:"],
+                            "searchTerms": ["wave", "hello"],
+                            "isCustomEmoji": true,
+                            "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/ch1.png" }] }
+                        },
+                        {
+                            "emojiId": "UCkszU2WH9gy1mb0dV-11UJg/YtGlobal1",
+                            "shortcuts": [":face-blue-smiling:"],
+                            "searchTerms": ["face-blue-smiling", "happy"],
+                            "isCustomEmoji": true,
+                            "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/ytg1.png" }] }
+                        }
+                    ],
+                    "actions": []
+                }
+            }
+        });
+        let page = parse_live_chat_response(&v);
+        assert_eq!(page.emotes.len(), 2);
+        assert_eq!(page.emotes[0].category, LiveChatEmoteCategory::Channel);
+        assert_eq!(page.emotes[1].category, LiveChatEmoteCategory::YouTube);
+        assert!(page.emotes[1].search_terms.iter().any(|t| t == "happy"));
+
+        let comments_v = json!({
+            "onResponseReceivedEndpoints": [{
+                "reloadContinuationItemsCommand": {
+                    "continuationItems": [{
+                        "commentsHeaderRenderer": {
+                            "customEmojis": [
+                                {
+                                    "emojiId": "UCkszU2WH9gy1mb0dV-11UJg/YtComment1",
+                                    "shortcuts": [":hand-pink-waving:"],
+                                    "isCustomEmoji": true,
+                                    "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/c1.png" }] }
+                                },
+                                {
+                                    "emojiId": "UC999888/ch1",
+                                    "shortcuts": [":chWave:"],
+                                    "isCustomEmoji": true,
+                                    "image": { "thumbnails": [{ "url": "https://yt3.ggpht.com/ch1.png" }] }
+                                }
+                            ]
+                        }
+                    }]
+                }
+            }]
+        });
+        let cpage = parse_comments_page(&comments_v);
+        assert_eq!(cpage.custom_emojis.len(), 2);
+        assert_eq!(cpage.custom_emojis[0].category, LiveChatEmoteCategory::YouTube);
+        assert_eq!(cpage.custom_emojis[1].category, LiveChatEmoteCategory::Channel);
+    }
+
+    #[test]
+    fn parses_live_chat_poll_show_update_and_close_actions() {
+        let show_v = json!({
+            "continuationContents": {
+                "liveChatContinuation": {
+                    "actions": [{
+                        "showLiveChatActionPanelAction": {
+                            "panelToShow": {
+                                "liveChatActionPanelRenderer": {
+                                    "id": "poll_panel_1",
+                                    "contents": {
+                                        "pollRenderer": {
+                                            "liveChatPollId": "POLL_42",
+                                            "header": {
+                                                "pollHeaderRenderer": {
+                                                    "pollQuestion": { "runs": [{ "text": "udah level berapa pohon kalian?" }] },
+                                                    "metadataText": { "runs": [{ "text": "@pokopow · 5 jam lalu · 462 suara" }] },
+                                                    "thumbnail": { "thumbnails": [{ "url": "https://yt3.ggpht.com/av.png" }] }
+                                                }
+                                            },
+                                            "choices": [
+                                                {
+                                                    "text": { "runs": [{ "text": "baru mulai" }] },
+                                                    "selected": false,
+                                                    "voteEndpoint": {
+                                                        "commandMetadata": { "webCommandMetadata": { "apiUrl": "/youtubei/v1/live_chat/live_chat_action" } },
+                                                        "liveChatActionEndpoint": { "params": "VOTE_P0" }
+                                                    }
+                                                },
+                                                {
+                                                    "text": { "runs": [{ "text": "5-12" }] },
+                                                    "selected": false,
+                                                    "voteEndpoint": {
+                                                        "sendLiveChatVoteEndpoint": { "params": "VOTE_P1" }
+                                                    }
+                                                }
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let page = parse_live_chat_response(&show_v);
+        match page.poll_action {
+            Some(LiveChatPollAction::Show(p)) => {
+                assert_eq!(p.poll_id, "POLL_42");
+                assert_eq!(p.panel_id.as_deref(), Some("poll_panel_1"));
+                assert_eq!(p.question, "udah level berapa pohon kalian?");
+                assert_eq!(p.metadata_text, "@pokopow · 5 jam lalu · 462 suara");
+                assert_eq!(p.choices.len(), 2);
+                assert_eq!(p.choices[0].vote_endpoint.as_deref(), Some("live_chat/live_chat_action"));
+                assert_eq!(
+                    p.choices[0]
+                        .vote_payload
+                        .as_ref()
+                        .and_then(|v| v["params"].as_str()),
+                    Some("VOTE_P0")
+                );
+                assert_eq!(p.choices[1].vote_endpoint.as_deref(), Some("live_chat/live_chat_vote"));
+                assert_eq!(
+                    p.choices[1]
+                        .vote_payload
+                        .as_ref()
+                        .and_then(|v| v["params"].as_str()),
+                    Some("VOTE_P1")
+                );
+            }
+            other => panic!("expected Show poll action, got {other:?}"),
+        }
+
+        let upd_v = json!({
+            "continuationContents": {
+                "liveChatContinuation": {
+                    "actions": [{
+                        "updateLiveChatPollAction": {
+                            "pollToUpdate": {
+                                "pollRenderer": {
+                                    "liveChatPollId": "POLL_42",
+                                    "header": {
+                                        "pollHeaderRenderer": {
+                                            "metadataText": { "simpleText": "@pokopow · 463 suara" }
+                                        }
+                                    },
+                                    "choices": [
+                                        {
+                                            "text": { "simpleText": "baru mulai" },
+                                            "selected": true,
+                                            "voteRatio": 0.65,
+                                            "votePercentage": { "simpleText": "65%" }
+                                        },
+                                        {
+                                            "text": { "simpleText": "5-12" },
+                                            "selected": false,
+                                            "voteRatio": 0.35,
+                                            "votePercentage": { "simpleText": "35%" }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let upd_page = parse_live_chat_response(&upd_v);
+        match upd_page.poll_action {
+            Some(LiveChatPollAction::Update(p)) => {
+                assert!(p.choices[0].selected);
+                assert_eq!(p.choices[0].vote_ratio, Some(0.65));
+                assert_eq!(p.choices[0].vote_percentage, "65%");
+            }
+            other => panic!("expected Update poll action, got {other:?}"),
+        }
+
+        let close_v = json!({
+            "continuationContents": {
+                "liveChatContinuation": {
+                    "actions": [{
+                        "closeLiveChatActionPanelAction": {
+                            "targetPanelId": "poll_panel_1"
+                        }
+                    }]
+                }
+            }
+        });
+        let close_page = parse_live_chat_response(&close_v);
+        assert!(matches!(
+            close_page.poll_action,
+            Some(LiveChatPollAction::Close { panel_id: Some(ref id) }) if id == "poll_panel_1"
+        ));
     }
 
     #[test]
