@@ -840,6 +840,65 @@ fn draw_feed_grid_body_inner(
     }
 }
 
+#[derive(Clone, Default)]
+struct MiddleAutoScroll {
+    anchor: Option<egui::Pos2>,
+    pressed_at: Option<std::time::Instant>,
+    active: bool,
+    scroll_y: f32,
+    max_scroll_y: f32,
+    viewport_rect: Option<Rect>,
+}
+
+fn middle_autoscroll_suppress_id() -> egui::Id {
+    egui::Id::unique("middle_autoscroll_suppress_click")
+}
+
+pub(super) fn compute_autoscroll_step(dy: f32, dt: f32) -> f32 {
+    const DEADZONE: f32 = 10.0;
+    let abs_dy = dy.abs();
+    if abs_dy <= DEADZONE {
+        return 0.0;
+    }
+    let excess = abs_dy - DEADZONE;
+    let speed_px_per_sec = excess * 7.5 + (excess * excess) * 0.055;
+    dy.signum() * speed_px_per_sec * dt.clamp(0.001, 0.05)
+}
+
+fn draw_autoscroll_indicator(ctx: &egui::Context, anchor: egui::Pos2, dy: f32) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("middle_autoscroll_indicator"),
+    ));
+    let r = 15.0;
+    painter.circle_filled(anchor, r, Color32::from_rgba_unmultiplied(24, 24, 28, 225));
+    painter.circle_stroke(anchor, r, Stroke::new(1.2, Color32::from_white_alpha(150)));
+    painter.circle_filled(anchor, 2.3, Color32::from_white_alpha(230));
+
+    let up_col = if dy < -10.0 {
+        Color32::WHITE
+    } else {
+        Color32::from_white_alpha(140)
+    };
+    let dn_col = if dy > 10.0 {
+        Color32::WHITE
+    } else {
+        Color32::from_white_alpha(140)
+    };
+    let up_tri = vec![
+        pos2(anchor.x, anchor.y - 10.5),
+        pos2(anchor.x - 4.0, anchor.y - 5.5),
+        pos2(anchor.x + 4.0, anchor.y - 5.5),
+    ];
+    let dn_tri = vec![
+        pos2(anchor.x, anchor.y + 10.5),
+        pos2(anchor.x - 4.0, anchor.y + 5.5),
+        pos2(anchor.x + 4.0, anchor.y + 5.5),
+    ];
+    painter.add(egui::Shape::convex_polygon(up_tri, up_col, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(dn_tri, dn_col, Stroke::NONE));
+}
+
 fn draw_feed_grid_inner(
     ui: &mut egui::Ui,
     heading: &str,
@@ -875,10 +934,78 @@ fn draw_feed_grid_inner(
         return None;
     }
 
-    let scroll_out = ScrollArea::vertical()
+    let auto_id = egui::Id::unique(("feed_mid_autoscroll", heading));
+    let mut auto = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<MiddleAutoScroll>(auto_id))
+        .unwrap_or_default();
+
+    let (mid_pressed, mid_down, mid_released, ptr_pos, dt) = ui.ctx().input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Middle),
+            i.pointer.button_down(egui::PointerButton::Middle),
+            i.pointer.button_released(egui::PointerButton::Middle),
+            i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()),
+            i.stable_dt,
+        )
+    });
+
+    if mid_pressed {
+        if let Some(p) = ptr_pos {
+            let in_vp = auto.viewport_rect.is_none_or(|r| r.contains(p));
+            if in_vp {
+                auto.anchor = Some(p);
+                auto.pressed_at = Some(std::time::Instant::now());
+                auto.active = false;
+            }
+        }
+    }
+
+    let mut suppress_mid_click = false;
+    let mut active_dy = 0.0f32;
+    if mid_down {
+        if let (Some(anc), Some(p)) = (auto.anchor, ptr_pos) {
+            let dist = (p - anc).length();
+            let held = auto
+                .pressed_at
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(150));
+            if !auto.active && (dist >= 6.0 || held) {
+                auto.active = true;
+            }
+            if auto.active {
+                suppress_mid_click = true;
+                active_dy = p.y - anc.y;
+                let step = compute_autoscroll_step(active_dy, dt);
+                if step.abs() > 0.001 {
+                    auto.scroll_y = (auto.scroll_y + step).clamp(0.0, auto.max_scroll_y);
+                }
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                ui.ctx().request_repaint();
+            } else {
+                // Keep repainting briefly so the 150ms hold threshold activates even without moving
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(32));
+            }
+        }
+    } else {
+        if mid_released && auto.active {
+            suppress_mid_click = true;
+        }
+        auto.anchor = None;
+        auto.pressed_at = None;
+        auto.active = false;
+    }
+
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(middle_autoscroll_suppress_id(), suppress_mid_click));
+
+    let mut sa = ScrollArea::vertical()
         .id_salt(heading)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .auto_shrink([false, false]);
+    if auto.active {
+        sa = sa.vertical_scroll_offset(auto.scroll_y);
+    }
+    let scroll_out = sa.show(ui, |ui| {
         draw_feed_grid_body_inner(
             ui,
             heading,
@@ -893,6 +1020,15 @@ fn draw_feed_grid_inner(
             &mut action,
         );
     });
+
+    auto.viewport_rect = Some(scroll_out.inner_rect);
+    auto.max_scroll_y = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+    if !auto.active {
+        auto.scroll_y = scroll_out.state.clamped_offset().y;
+    } else if let Some(anc) = auto.anchor {
+        draw_autoscroll_indicator(ui.ctx(), anc, active_dy);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(auto_id, auto));
 
     if has_more && !loading && action.is_none() {
         let remaining = scroll_out.content_size.y
@@ -1775,7 +1911,12 @@ fn draw_video_card_row(
                 card_resp
             };
 
+            let suppress_mid = ui
+                .ctx()
+                .data_mut(|d| d.get_temp::<bool>(middle_autoscroll_suppress_id()))
+                .unwrap_or(false);
             if card_hover_resp.middle_clicked()
+                && !suppress_mid
                 && !child_clicked_override
                 && action.is_none()
                 && !item.is_short()

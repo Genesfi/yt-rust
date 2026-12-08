@@ -1228,6 +1228,9 @@ impl YtApp {
             || self.seeking_pos.is_some()
             || self.player_menu != PlayerMenu::None
             || pointer_in_controls
+            || self
+                .seekbar_delta_badge
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_millis(900))
             || (pointer_in_video && idle_elapsed < Duration::from_secs_f32(2.3));
 
         if controls_should_show && !self.playback.paused && self.player_menu == PlayerMenu::None {
@@ -1765,12 +1768,79 @@ impl YtApp {
             }
 
             let knob_x = track.left() + track.width() * frac;
-            let knob_r = 3.5 + 3.2 * bar_hot_t;
-            cui.painter().circle_filled(
-                pos2(knob_x, track.center().y),
-                knob_r,
-                theme::YT_RED.gamma_multiply(alpha),
-            );
+            let mut drew_delta_knob = false;
+            if let Some((delta, at)) = self.seekbar_delta_badge {
+                let elapsed = at.elapsed().as_secs_f32();
+                const TOTAL_SECS: f32 = 0.85;
+                if elapsed >= TOTAL_SECS {
+                    self.seekbar_delta_badge = None;
+                } else {
+                    ctx.request_repaint();
+                    let pop_t = if elapsed < 0.09 {
+                        theme::ease_out_cubic((elapsed / 0.09).clamp(0.0, 1.0))
+                    } else if elapsed < 0.62 {
+                        1.0
+                    } else {
+                        1.0 - theme::ease_out_cubic(((elapsed - 0.62) / (TOTAL_SECS - 0.62)).clamp(0.0, 1.0))
+                    };
+                    if pop_t > 0.02 {
+                        drew_delta_knob = true;
+                        let label = if delta > 0 {
+                            format!("+{delta}")
+                        } else {
+                            format!("{delta}")
+                        };
+                        let knob_painter = ui.painter().with_clip_rect(video_rect);
+                        let text_alpha = (255.0 * pop_t * alpha).round() as u8;
+                        let galley = knob_painter.layout_no_wrap(
+                            label,
+                            theme::bold(12.5),
+                            Color32::from_white_alpha(text_alpha),
+                        );
+                        let bounds = if galley.mesh_bounds.is_positive() {
+                            galley.mesh_bounds
+                        } else {
+                            galley.rect
+                        };
+                        let base_r = 3.5 + 3.2 * bar_hot_t;
+                        let target_h = 28.0;
+                        let target_w = (bounds.width() + 14.0).max(target_h);
+                        let pill_h = base_r * 2.0 + (target_h - base_r * 2.0) * pop_t;
+                        let pill_w = base_r * 2.0 + (target_w - base_r * 2.0) * pop_t;
+                        let clamped_x = knob_x.clamp(
+                            track.left() + pill_w * 0.5,
+                            (track.right() - pill_w * 0.5).max(track.left() + pill_w * 0.5),
+                        );
+                        let center = pos2(clamped_x, track.center().y);
+                        let pill = Rect::from_center_size(center, vec2(pill_w, pill_h));
+                        knob_painter.rect_filled(
+                            pill.expand(1.5),
+                            pill_h * 0.5 + 1.5,
+                            Color32::from_black_alpha((90.0 * pop_t * alpha).round() as u8),
+                        );
+                        knob_painter.rect_filled(
+                            pill,
+                            pill_h * 0.5,
+                            theme::YT_RED.gamma_multiply(alpha),
+                        );
+                        if pop_t > 0.25 {
+                            knob_painter.galley(
+                                center - bounds.center().to_vec2(),
+                                galley,
+                                Color32::from_white_alpha(text_alpha),
+                            );
+                        }
+                    }
+                }
+            }
+            if !drew_delta_knob {
+                let knob_r = 3.5 + 3.2 * bar_hot_t;
+                cui.painter().circle_filled(
+                    pos2(knob_x, track.center().y),
+                    knob_r,
+                    theme::YT_RED.gamma_multiply(alpha),
+                );
+            }
 
             if bar_hot && dur > 0.0 {
                 if let Some(ptr) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -2945,7 +3015,6 @@ impl YtApp {
                                         {
                                             if let Some(m) = &self.mpv {
                                                 m.frame_step();
-                                                self.trigger_hud(HudIcon::SeekForward, "+1 frame");
                                             }
                                             interacted = true;
                                         }
@@ -2953,7 +3022,6 @@ impl YtApp {
                                         {
                                             if let Some(m) = &self.mpv {
                                                 m.frame_back_step();
-                                                self.trigger_hud(HudIcon::SeekBack, "-1 frame");
                                             }
                                             interacted = true;
                                         }

@@ -941,6 +941,7 @@ pub struct YtApp {
     pub(super) player_menu: PlayerMenu,
     pub(super) show_stats_for_nerds: bool,
     pub(super) hud_feedback: Option<(HudIcon, String, Instant)>,
+    pub(super) seekbar_delta_badge: Option<(i32, Instant)>,
     pub(super) pip_pos: Option<egui::Pos2>,
     pub(super) pip_snap_target: Option<egui::Pos2>,
     pub(super) pip_pre_queue_pos: Option<egui::Pos2>,
@@ -1662,6 +1663,7 @@ impl YtApp {
             player_menu: PlayerMenu::None,
             show_stats_for_nerds: false,
             hud_feedback: None,
+            seekbar_delta_badge: None,
             pip_pos: None,
             pip_snap_target: None,
             pip_pre_queue_pos: None,
@@ -1733,6 +1735,21 @@ impl YtApp {
 
     pub(super) fn trigger_hud(&mut self, ico: HudIcon, msg: impl Into<String>) {
         self.hud_feedback = Some((ico, msg.into(), Instant::now()));
+    }
+
+    pub(super) fn trigger_seekbar_delta(&mut self, delta_secs: i32) {
+        if delta_secs == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let next = accumulate_seekbar_delta(self.seekbar_delta_badge, delta_secs, now);
+        self.seekbar_delta_badge = Some((next, now));
+        if matches!(
+            self.hud_feedback,
+            Some((HudIcon::SeekBack | HudIcon::SeekForward, _, _))
+        ) {
+            self.hud_feedback = None;
+        }
     }
 
     pub(super) fn resume_last_watched(&mut self, ctx: &egui::Context) {
@@ -5959,6 +5976,7 @@ impl YtApp {
             return;
         }
         let mut hud_msg: Option<(HudIcon, &'static str)> = None;
+        let mut seek_badge_delta: i32 = 0;
         let mut wake_controls = false;
         let mut take_screenshot = false;
         let mut step_short_delta: isize = 0;
@@ -6025,14 +6043,14 @@ impl YtApp {
                 if self.shortcuts.seek_back.matches(i) {
                     if let Some(m) = &self.shorts_slot.mpv {
                         m.seek_rel(-5.0);
-                        hud_msg = Some((HudIcon::SeekBack, "-5s"));
+                        seek_badge_delta -= 5;
                         wake_controls = true;
                     }
                 }
                 if self.shortcuts.seek_forward.matches(i) {
                     if let Some(m) = &self.shorts_slot.mpv {
                         m.seek_rel(5.0);
-                        hud_msg = Some((HudIcon::SeekForward, "+5s"));
+                        seek_badge_delta += 5;
                         wake_controls = true;
                     }
                 }
@@ -6137,28 +6155,28 @@ impl YtApp {
             if self.shortcuts.seek_back.matches(i) {
                 if let Some(m) = &self.mpv {
                     m.seek_rel(-5.0);
-                    hud_msg = Some((HudIcon::SeekBack, "-5s"));
+                    seek_badge_delta -= 5;
                     wake_controls = true;
                 }
             }
             if self.shortcuts.seek_forward.matches(i) {
                 if let Some(m) = &self.mpv {
                     m.seek_rel(5.0);
-                    hud_msg = Some((HudIcon::SeekForward, "+5s"));
+                    seek_badge_delta += 5;
                     wake_controls = true;
                 }
             }
             if self.shortcuts.seek_back_big.matches(i) {
                 if let Some(m) = &self.mpv {
                     m.seek_rel(-10.0);
-                    hud_msg = Some((HudIcon::SeekBack, "-10s"));
+                    seek_badge_delta -= 10;
                     wake_controls = true;
                 }
             }
             if self.shortcuts.seek_forward_big.matches(i) {
                 if let Some(m) = &self.mpv {
                     m.seek_rel(10.0);
-                    hud_msg = Some((HudIcon::SeekForward, "+10s"));
+                    seek_badge_delta += 10;
                     wake_controls = true;
                 }
             }
@@ -6198,15 +6216,11 @@ impl YtApp {
             if self.shortcuts.frame_back.matches(i) {
                 if let Some(m) = &self.mpv {
                     m.frame_back_step();
-                    hud_msg = Some((HudIcon::SeekBack, "-1 frame"));
-                    wake_controls = true;
                 }
             }
             if self.shortcuts.frame_forward.matches(i) {
                 if let Some(m) = &self.mpv {
                     m.frame_step();
-                    hud_msg = Some((HudIcon::SeekForward, "+1 frame"));
-                    wake_controls = true;
                 }
             }
             if self.shortcuts.ab_loop.matches(i) {
@@ -6260,6 +6274,9 @@ impl YtApp {
         }
         if self.hold_boost_space_since.is_some() && self.hold_boost_restore_speed.is_none() {
             ctx.request_repaint_after(Duration::from_millis(60));
+        }
+        if seek_badge_delta != 0 {
+            self.trigger_seekbar_delta(seek_badge_delta);
         }
         if let Some((ico, msg)) = hud_msg {
             self.trigger_hud(ico, msg);
@@ -9769,6 +9786,42 @@ mod ui_tests {
         assert_eq!(bg, vec!['B', 'C', 'D']);
         assert_eq!(bg_index_for_visual_tab(active, 0, bg.len()), None);
     }
+
+    #[test]
+    fn accumulates_seekbar_delta_and_computes_autoscroll_step() {
+        let now = Instant::now();
+        assert_eq!(super::accumulate_seekbar_delta(None, 5, now), 5);
+        assert_eq!(super::accumulate_seekbar_delta(Some((5, now)), 5, now), 10);
+        assert_eq!(super::accumulate_seekbar_delta(Some((10, now)), -5, now), -5);
+        let expired = now - Duration::from_secs(2);
+        assert_eq!(
+            super::accumulate_seekbar_delta(Some((10, expired)), 5, now),
+            5
+        );
+
+        assert_eq!(super::cards::compute_autoscroll_step(0.0, 0.016), 0.0);
+        assert_eq!(super::cards::compute_autoscroll_step(8.0, 0.016), 0.0);
+        let slow = super::cards::compute_autoscroll_step(30.0, 0.016);
+        let fast = super::cards::compute_autoscroll_step(150.0, 0.016);
+        assert!(slow > 0.0);
+        assert!(fast > slow * 5.0);
+        assert!(super::cards::compute_autoscroll_step(-60.0, 0.016) < 0.0);
+    }
+}
+
+pub(super) fn accumulate_seekbar_delta(
+    prev: Option<(i32, Instant)>,
+    delta_secs: i32,
+    now: Instant,
+) -> i32 {
+    if let Some((prev_delta, at)) = prev {
+        if now.saturating_duration_since(at) < Duration::from_millis(850)
+            && prev_delta.signum() == delta_secs.signum()
+        {
+            return (prev_delta + delta_secs).clamp(-999, 999);
+        }
+    }
+    delta_secs
 }
 
 pub(super) fn bg_index_for_visual_tab(
