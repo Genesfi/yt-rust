@@ -820,6 +820,7 @@ impl YtApp {
                 ui.spinner();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
                 if ui
                     .add(
                         egui::Button::new(
@@ -931,11 +932,15 @@ impl YtApp {
         let mut open_channel: Option<(String, String)> = None;
         let mut load_more = false;
 
-        let scroll_out = ScrollArea::vertical()
-            .id_salt("all_subscriptions_scroll")
-            .auto_shrink([false, false])
+        let auto_subs = super::cards::begin_middle_autoscroll(ui.ctx(), "all_subscriptions_scroll");
+        let scroll_out = auto_subs
+            .apply_to(
+                ScrollArea::vertical()
+                    .id_salt("all_subscriptions_scroll")
+                    .auto_shrink([false, false]),
+            )
             .show(ui, |ui| {
-                let row_w = (ui.available_width() - 10.0).clamp(320.0, 960.0);
+                let row_w = (ui.available_width() - 12.0).max(320.0);
                 for ch in &channels {
                     let is_live = live_ids.contains(&ch.id);
                     let has_bio = !ch.description_snippet.trim().is_empty();
@@ -1101,6 +1106,7 @@ impl YtApp {
                     }
                 }
             });
+        auto_subs.finish(ui.ctx(), &scroll_out);
 
         if cont.is_some() && !loading && !load_more {
             let remaining = scroll_out.content_size.y
@@ -1186,10 +1192,24 @@ impl YtApp {
                             _ => false,
                         }
                 }));
+        let active_is_shorts = search_active.is_empty()
+            && !active_is_posts
+            && (info.tabs.iter().any(|t| {
+                t.title.eq_ignore_ascii_case("Shorts")
+                    && match (&self.channel_tab_params, &t.params) {
+                        (Some(cur), Some(p)) => cur == p,
+                        (None, _) => t.selected,
+                        _ => false,
+                    }
+            }) || self.channel_tab_params.as_deref() == Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D")
+                || (!items.is_empty() && items.iter().all(|it| it.is_short())));
 
-        let mut sa = ScrollArea::vertical()
-            .id_salt(("channel_page_scroll", cid_key.as_str()))
-            .auto_shrink([false, false]);
+        let auto_channel = super::cards::begin_middle_autoscroll(ctx, ("channel_page_scroll", cid_key.as_str()));
+        let mut sa = auto_channel.apply_to(
+            ScrollArea::vertical()
+                .id_salt(("channel_page_scroll", cid_key.as_str()))
+                .auto_shrink([false, false]),
+        );
         if let Some(target_y) = sticky.pending_scroll_y.take() {
             sa = sa.vertical_scroll_offset(target_y);
         }
@@ -1363,17 +1383,28 @@ impl YtApp {
                 if load_more_posts {
                     grid_action = Some(super::cards::GridAction::LoadMore);
                 }
-            } else {
-                grid_action = super::cards::draw_video_grid_body(
+            } else if active_is_shorts {
+                grid_action = super::cards::draw_shorts_portrait_grid_body(
                     ui,
                     &heading,
                     &items,
                     loading,
                     cont.is_some(),
                 );
+            } else {
+                grid_action = super::cards::draw_video_grid_body_with_shorts(
+                    ui,
+                    &heading,
+                    &items,
+                    loading,
+                    cont.is_some(),
+                    search_active.is_empty(),
+                    &cid_key,
+                );
             }
             ui.add_space(28.0);
         });
+        auto_channel.finish(ctx, &scroll_out);
 
         let cur_scroll_y = scroll_out.state.clamped_offset().y;
         let tabs = if !info.tabs.is_empty() {
@@ -5182,19 +5213,20 @@ impl YtApp {
             }
 
             // Secondary rounded action buttons: Edit, Share, Download, ⋮ More/Delete
-            inner_ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            inner_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = Vec2::new(9.0, 4.0);
                 if editable {
                     let active = app.playlist_meta_edit_open;
                     if ui
                         .add(
                             egui::Button::new(
                                 RichText::new(format!(
-                                    "{}  {}",
+                                    "{} {}",
                                     icon::SETTINGS,
                                     if active { "Close" } else { "Edit" }
                                 ))
-                                .font(theme::medium(12.2))
+                                .font(theme::medium(12.0))
                                 .color(if active { theme::YT_BLUE } else { Color32::WHITE }),
                             )
                             .fill(if active {
@@ -5203,7 +5235,7 @@ impl YtApp {
                                 Color32::from_white_alpha(22)
                             })
                             .corner_radius(16)
-                            .min_size(Vec2::new(66.0, 32.0)),
+                            .min_size(Vec2::new(0.0, 32.0)),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
                         .on_hover_text("Edit title, description & visibility")
@@ -5222,13 +5254,13 @@ impl YtApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!("{}  Share", icon::LINK))
-                                .font(theme::medium(12.2))
+                            RichText::new(format!("{} Share", icon::LINK))
+                                .font(theme::medium(12.0))
                                 .color(Color32::WHITE),
                         )
                         .fill(Color32::from_white_alpha(22))
                         .corner_radius(16)
-                        .min_size(Vec2::new(72.0, 32.0)),
+                        .min_size(Vec2::new(0.0, 32.0)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text("Copy playlist link")
@@ -5241,13 +5273,13 @@ impl YtApp {
                     let dl_resp = ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Download", icon::DOWNLOAD))
-                                    .font(theme::medium(12.2))
+                                RichText::new(format!("{} Download", icon::DOWNLOAD))
+                                    .font(theme::medium(12.0))
                                     .color(Color32::WHITE),
                             )
                             .fill(Color32::from_white_alpha(22))
                             .corner_radius(16)
-                            .min_size(Vec2::new(86.0, 32.0)),
+                            .min_size(Vec2::new(0.0, 32.0)),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand);
                     egui::Popup::menu(&dl_resp).show(|ui| {
@@ -5485,12 +5517,6 @@ impl YtApp {
 
                 if loading {
                     ui.spinner();
-                } else if can_reorder && items.len() > 1 {
-                    ui.label(
-                        RichText::new("Drag = to reorder")
-                            .font(theme::regular(11.5))
-                            .color(theme::TEXT_FAINT),
-                    );
                 }
             });
             ui.add_space(10.0);
@@ -5516,9 +5542,15 @@ impl YtApp {
             }
 
             let mut row_rects: Vec<(usize, Rect)> = Vec::new();
-            let scroll_out = ScrollArea::vertical()
-                .id_salt(("playlist_detail_tracks", &browse_id))
-                .auto_shrink([false, false])
+            let mut dragged_card_info: Option<(Rect, VideoItem)> = None;
+            let auto_pl =
+                super::cards::begin_middle_autoscroll(ctx, ("playlist_detail_tracks", &browse_id));
+            let scroll_out = auto_pl
+                .apply_to(
+                    ScrollArea::vertical()
+                        .id_salt(("playlist_detail_tracks", &browse_id))
+                        .auto_shrink([false, false]),
+                )
                 .show(ui, |ui| {
                     let row_w = (ui.available_width() - 10.0).max(260.0);
                     let total_items = items.len();
@@ -5532,18 +5564,22 @@ impl YtApp {
                         let (row_rect, row_resp) =
                             ui.allocate_exact_size(Vec2::new(row_w, 86.0), Sense::click());
                         row_rects.push((*orig_idx, row_rect));
+                        if is_dragged {
+                            dragged_card_info = Some((row_rect, it.clone()));
+                        }
 
-                        let hovered = row_resp.hovered() || ui.rect_contains_pointer(row_rect);
+                        let hovered = !app.playlist_drag_active
+                            && (row_resp.hovered() || ui.rect_contains_pointer(row_rect));
                         if is_dragged {
                             ui.painter().rect_filled(
                                 row_rect,
                                 10.0,
-                                theme::YT_BLUE.gamma_multiply(0.16),
+                                Color32::from_white_alpha(8),
                             );
                             ui.painter().rect_stroke(
                                 row_rect,
                                 10.0,
-                                Stroke::new(1.0, theme::YT_BLUE),
+                                Stroke::new(1.0, Color32::from_white_alpha(30)),
                                 egui::StrokeKind::Inside,
                             );
                         } else if hovered {
@@ -5570,6 +5606,9 @@ impl YtApp {
 
                         let inner = row_rect.shrink2(Vec2::new(8.0, 6.0));
                         let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                        if is_dragged {
+                            rui.set_opacity(0.24);
+                        }
                         let rclip = rui.clip_rect().intersect(inner);
                         rui.set_clip_rect(rclip);
                         let mut child_override = false;
@@ -5882,7 +5921,9 @@ impl YtApp {
                         if hovered && !child_override && !app.playlist_drag_active {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
+                        let suppress_mid = super::cards::middle_autoscroll_suppressed(ctx);
                         if row_resp.middle_clicked()
+                            && !suppress_mid
                             && !child_override
                             && row_action.is_none()
                             && !it.is_short()
@@ -5910,6 +5951,7 @@ impl YtApp {
                         }
                     }
                 });
+            auto_pl.finish(ctx, &scroll_out);
 
             if cont.is_some() && !loading && row_action.is_none() {
                 let remaining = scroll_out.content_size.y
@@ -5922,11 +5964,141 @@ impl YtApp {
             if app.playlist_drag_active {
                 if let Some(p) = ptr_pos {
                     ctx.set_cursor_icon(CursorIcon::Grabbing);
+                    ctx.request_repaint();
                     if let Some((target_idx, _)) = row_rects
                         .iter()
                         .find(|(_, r)| p.y >= r.top() - 4.0 && p.y <= r.bottom() + 4.0)
                     {
                         app.playlist_drag_hover_idx = Some(*target_idx);
+                    } else if let Some((first_idx, first_r)) = row_rects.first() {
+                        if p.y < first_r.top() {
+                            app.playlist_drag_hover_idx = Some(*first_idx);
+                        } else if let Some((last_idx, last_r)) = row_rects.last() {
+                            if p.y > last_r.bottom() {
+                                app.playlist_drag_hover_idx = Some(*last_idx);
+                            }
+                        }
+                    }
+
+                    // Elevated floating lifted card following pointer Y
+                    let drag_item = dragged_card_info
+                        .as_ref()
+                        .map(|(_, it)| it)
+                        .or_else(|| app.playlist_drag_idx.and_then(|i| items.get(i)));
+                    if let Some(it) = drag_item {
+                        let base_rect = dragged_card_info
+                            .as_ref()
+                            .map(|(r, _)| *r)
+                            .unwrap_or_else(|| {
+                                Rect::from_min_size(
+                                    scroll_out.inner_rect.min,
+                                    Vec2::new((scroll_out.inner_rect.width() - 10.0).max(260.0), 86.0),
+                                )
+                            });
+                        let card_w = base_rect.width();
+                        let card_h = 86.0;
+                        let min_y = (scroll_out.inner_rect.top() - 12.0).max(ctx.content_rect().top());
+                        let max_y = (scroll_out.inner_rect.bottom() - card_h + 12.0)
+                            .max(min_y);
+                        let ghost_y = (p.y - card_h * 0.5).clamp(min_y, max_y);
+                        let ghost_x = base_rect.left() - 3.0;
+                        egui::Area::new(egui::Id::unique(("playlist_drag_lifted_card", &browse_id)))
+                            .order(egui::Order::Foreground)
+                            .interactable(false)
+                            .fixed_pos(pos2(ghost_x, ghost_y))
+                            .show(ctx, |ui| {
+                                Frame::new()
+                                    .fill(Color32::from_rgba_unmultiplied(36, 39, 48, 246))
+                                    .stroke(Stroke::new(1.5, theme::YT_BLUE))
+                                    .corner_radius(11)
+                                    .shadow(egui::epaint::Shadow {
+                                        offset: [0, 12],
+                                        blur: 26,
+                                        spread: 2,
+                                        color: Color32::from_black_alpha(185),
+                                    })
+                                    .inner_margin(Margin::symmetric(8, 6))
+                                    .show(ui, |ui| {
+                                        let inner_w = (card_w - 16.0).max(220.0);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(inner_w, card_h - 12.0),
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                let (hrect, _) = ui.allocate_exact_size(
+                                                    Vec2::new(26.0, 64.0),
+                                                    Sense::hover(),
+                                                );
+                                                let cx = hrect.center().x;
+                                                let cy = hrect.center().y;
+                                                ui.painter().line_segment(
+                                                    [pos2(cx - 6.0, cy - 3.0), pos2(cx + 6.0, cy - 3.0)],
+                                                    Stroke::new(1.8, Color32::WHITE),
+                                                );
+                                                ui.painter().line_segment(
+                                                    [pos2(cx - 6.0, cy + 3.0), pos2(cx + 6.0, cy + 3.0)],
+                                                    Stroke::new(1.8, Color32::WHITE),
+                                                );
+                                                ui.add_space(4.0);
+                                                draw_thumbnail(
+                                                    ui,
+                                                    &it.thumbnail_url,
+                                                    &it.duration_text,
+                                                    Vec2::new(132.0, 74.0),
+                                                    8.0,
+                                                    it.watched_percent,
+                                                );
+                                                ui.add_space(12.0);
+                                                let text_w =
+                                                    (inner_w - 26.0 - 4.0 - 132.0 - 12.0 - 12.0)
+                                                        .max(110.0);
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(text_w, 72.0),
+                                                    Layout::top_down(Align::LEFT),
+                                                    |ui| {
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        let title_clamped =
+                                                            super::cards::clamp_two_lines(
+                                                                ui,
+                                                                &it.title,
+                                                                theme::semibold(13.5),
+                                                                text_w - 4.0,
+                                                            );
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(title_clamped)
+                                                                    .font(theme::semibold(13.5))
+                                                                    .color(Color32::WHITE),
+                                                            )
+                                                            .wrap(),
+                                                        );
+                                                        let mut sub_parts = Vec::new();
+                                                        if !it.channel.is_empty() {
+                                                            sub_parts.push(it.channel.as_str());
+                                                        }
+                                                        if !it.views_text.is_empty() {
+                                                            sub_parts.push(it.views_text.as_str());
+                                                        }
+                                                        if !it.published_text.is_empty() {
+                                                            sub_parts.push(it.published_text.as_str());
+                                                        }
+                                                        if !sub_parts.is_empty() {
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(
+                                                                        sub_parts.join(" · "),
+                                                                    )
+                                                                    .font(theme::regular(12.0))
+                                                                    .color(theme::TEXT_DIM),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    });
+                            });
                     }
                 }
             }

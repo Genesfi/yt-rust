@@ -290,6 +290,7 @@ pub(super) struct PlayerSlot {
     pub right_tab: RightTab,
     pub start_paused: bool,
     pub related_base: Vec<VideoItem>,
+    pub related_base_continuation: Option<String>,
     pub up_next_active_chip: usize,
     pub up_next_loading: bool,
 }
@@ -384,6 +385,7 @@ impl PlayerSlot {
             right_tab: RightTab::UpNext,
             start_paused: false,
             related_base: Vec::new(),
+            related_base_continuation: None,
             up_next_active_chip: 0,
             up_next_loading: false,
         }
@@ -471,6 +473,7 @@ impl PlayerSlot {
         self.live_chat_viewer_badge_url = None;
         self.live_chat_restricted_msg = None;
         self.related_base.clear();
+        self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
     }
@@ -779,6 +782,7 @@ pub struct YtApp {
     pub(super) watch_right_panel_w: Option<f32>,
     pub(super) right_tab: RightTab,
     pub(super) related_base: Vec<VideoItem>,
+    pub(super) related_base_continuation: Option<String>,
     pub(super) up_next_mode: UpNextFilterMode,
     pub(super) up_next_active_chip: usize,
     pub(super) up_next_loading: bool,
@@ -1522,6 +1526,7 @@ impl YtApp {
             avatar_requested: HashSet::new(),
             right_tab: RightTab::UpNext,
             related_base: Vec::new(),
+            related_base_continuation: None,
             up_next_mode,
             up_next_active_chip: 0,
             up_next_loading: false,
@@ -1835,7 +1840,9 @@ impl YtApp {
                         live_chat_token: None,
                         related: Vec::new(),
                         related_chips: Vec::new(),
+                        related_continuation: None,
                         is_live: false,
+                        upcoming_waiting_message: None,
                         is_members_only: false,
                         resume_secs: (bg_lw.position_secs > 2.0).then_some(bg_lw.position_secs),
                         loudness_db: None,
@@ -2288,6 +2295,10 @@ impl YtApp {
         std::mem::swap(&mut self.right_tab, &mut slot.right_tab);
         std::mem::swap(&mut self.start_paused, &mut slot.start_paused);
         std::mem::swap(&mut self.related_base, &mut slot.related_base);
+        std::mem::swap(
+            &mut self.related_base_continuation,
+            &mut slot.related_base_continuation,
+        );
         std::mem::swap(&mut self.up_next_active_chip, &mut slot.up_next_active_chip);
         std::mem::swap(&mut self.up_next_loading, &mut slot.up_next_loading);
     }
@@ -3123,44 +3134,73 @@ impl YtApp {
         self.hold_boost_space_since = None;
         self.hold_boost_mouse_since = None;
         self.live_rejoin_attempts = 0;
+        let is_waiting_room = data.upcoming_waiting_message.is_some() || initial_video_url.is_empty();
+        let same_waiting_video = is_waiting_room
+            && self
+                .watch
+                .as_ref()
+                .is_some_and(|cur| cur.id == data.id && cur.upcoming_waiting_message.is_some());
+        if same_waiting_video {
+            if let Some(cur) = &mut self.watch {
+                cur.upcoming_waiting_message = data.upcoming_waiting_message;
+                if !data.title.is_empty() && !data.title.starts_with("Upcoming Live (") {
+                    cur.title = data.title;
+                }
+            }
+            self.last_error = None;
+            self.watch_started_at = Some(Instant::now());
+            return;
+        }
         if let Some(mpv) = &self.mpv {
-            self.configure_mpv_player(mpv);
-            mpv.set_audio_filters_with_loudness(
-                self.loudnorm_enabled,
-                self.eq_preset,
-                data.loudness_db,
-            );
-            mpv.set_live_stream_tuning(data.is_live);
-            mpv.set_ab_loop(None, None);
-            mpv.set_cache_pause_wait(if is_shorts {
-                0.3
-            } else if data.is_live {
-                0.35
-            } else if keep_audio {
-                0.6
+            if is_waiting_room {
+                mpv.stop();
+                self.playback = PlaybackState::default();
             } else {
-                1.5
-            });
-            mpv.set_hls_bitrate(target_fmt.map(|f| f.bitrate));
-            let mpv_start = if data.is_live {
-                None
-            } else {
-                Some(start_at.unwrap_or(0.0))
-            };
-            mpv.load_stream(
-                &initial_video_url,
-                initial_audio_url.as_deref(),
-                mpv_start,
-            );
-            mpv.set_video_enabled(!keep_audio);
-            mpv.set_speed(self.speed);
-            mpv.set_loop_file(is_shorts);
-            if self.start_paused || (is_shorts && (self.page != Page::Shorts || self.shorts_grid_view)) {
-                mpv.set_paused(true);
+                self.configure_mpv_player(mpv);
+                mpv.set_audio_filters_with_loudness(
+                    self.loudnorm_enabled,
+                    self.eq_preset,
+                    data.loudness_db,
+                );
+                mpv.set_live_stream_tuning(data.is_live);
+                mpv.set_ab_loop(None, None);
+                mpv.set_cache_pause_wait(if is_shorts {
+                    0.3
+                } else if data.is_live {
+                    0.35
+                } else if keep_audio {
+                    0.6
+                } else {
+                    1.5
+                });
+                mpv.set_hls_bitrate(target_fmt.map(|f| f.bitrate));
+                let mpv_start = if data.is_live {
+                    None
+                } else {
+                    Some(start_at.unwrap_or(0.0))
+                };
+                mpv.load_stream(
+                    &initial_video_url,
+                    initial_audio_url.as_deref(),
+                    mpv_start,
+                );
+                mpv.set_video_enabled(!keep_audio);
+                mpv.set_speed(self.speed);
+                mpv.set_loop_file(is_shorts);
+                if self.start_paused || (is_shorts && (self.page != Page::Shorts || self.shorts_grid_view)) {
+                    mpv.set_paused(true);
+                }
             }
             self.start_paused = false;
         }
-        self.active_stream_urls = (initial_video_url, initial_audio_url);
+        self.active_stream_urls = if is_waiting_room {
+            (String::new(), None)
+        } else {
+            (initial_video_url, initial_audio_url)
+        };
+        if is_waiting_room {
+            self.last_error = None;
+        }
         self.watch_started_at = Some(Instant::now());
         if !suppress_resume_toast {
             if let Some(s) = start_at {
@@ -3221,6 +3261,7 @@ impl YtApp {
             }
         }
         self.related_base = data.related.clone();
+        self.related_base_continuation = data.related_continuation.clone();
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
         let auto_chip_req = if !is_shorts && !data.is_live && self.up_next_mode != UpNextFilterMode::All
@@ -3352,6 +3393,7 @@ impl YtApp {
         self.live_chat_viewer_badge_url = None;
         self.live_chat_restricted_msg = None;
         self.related_base.clear();
+        self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
         if !(self.right_tab == RightTab::Queue && !self.queue.is_empty()) {
@@ -3389,7 +3431,9 @@ impl YtApp {
             live_chat_token: None,
             related: Vec::new(),
             related_chips: Vec::new(),
+            related_continuation: None,
             is_live: false,
+            upcoming_waiting_message: None,
             is_members_only: false,
             resume_secs: None,
             loudness_db: None,
@@ -3422,6 +3466,7 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.stop();
         }
+        self.playback = PlaybackState::default();
         self.playing_hls_master = false;
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;
@@ -3491,6 +3536,7 @@ impl YtApp {
         self.live_chat_viewer_badge_url = None;
         self.live_chat_restricted_msg = None;
         self.related_base.clear();
+        self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
         if !(self.right_tab == RightTab::Queue && !self.queue.is_empty()) {
@@ -5869,18 +5915,43 @@ impl YtApp {
                     mode,
                     chip_title,
                     mut items,
+                    next_continuation,
                 } => {
-                    let home_avatars = &mut items;
-                    let _ = home_avatars;
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.up_next_loading = false;
                         app.ingest_and_request_avatars(&mut items);
                         if let Some(w) = &mut app.watch {
                             if !items.is_empty() || mode == UpNextFilterMode::All {
                                 w.related = items;
+                                w.related_continuation = next_continuation;
                             }
                             for c in &mut w.related_chips {
                                 c.selected = c.title.eq_ignore_ascii_case(&chip_title);
+                            }
+                        }
+                    });
+                }
+                Response::MoreRelatedLoaded {
+                    video_id,
+                    mut items,
+                    next_continuation,
+                } => {
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        app.up_next_loading = false;
+                        app.ingest_and_request_avatars(&mut items);
+                        if let Some(w) = &mut app.watch {
+                            let mut seen: std::collections::HashSet<String> =
+                                w.related.iter().map(|it| it.id.clone()).collect();
+                            seen.insert(w.id.clone());
+                            for it in items {
+                                if seen.insert(it.id.clone()) {
+                                    w.related.push(it);
+                                }
+                            }
+                            w.related_continuation = next_continuation;
+                            if app.up_next_mode == UpNextFilterMode::All {
+                                app.related_base = w.related.clone();
+                                app.related_base_continuation = w.related_continuation.clone();
                             }
                         }
                     });
@@ -6152,33 +6223,35 @@ impl YtApp {
                 step_speed_delta = 1;
                 wake_controls = true;
             }
-            if self.shortcuts.seek_back.matches(i) {
+            let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+            let live_dur = self.playback.duration;
+            let live_pos = self.playback.time_pos;
+            let mut do_seek_rel = |delta: f64, badge: i32| {
                 if let Some(m) = &self.mpv {
-                    m.seek_rel(-5.0);
-                    seek_badge_delta -= 5;
-                    wake_controls = true;
+                    if is_live && delta > 0.0 && live_dur > 6.0 {
+                        if let Some(target) = clamped_live_seek_target(live_pos, live_dur, delta) {
+                            m.seek_abs(target);
+                            seek_badge_delta += badge;
+                        }
+                        wake_controls = true;
+                    } else {
+                        m.seek_rel(delta);
+                        seek_badge_delta += badge;
+                        wake_controls = true;
+                    }
                 }
+            };
+            if self.shortcuts.seek_back.matches(i) {
+                do_seek_rel(-5.0, -5);
             }
             if self.shortcuts.seek_forward.matches(i) {
-                if let Some(m) = &self.mpv {
-                    m.seek_rel(5.0);
-                    seek_badge_delta += 5;
-                    wake_controls = true;
-                }
+                do_seek_rel(5.0, 5);
             }
             if self.shortcuts.seek_back_big.matches(i) {
-                if let Some(m) = &self.mpv {
-                    m.seek_rel(-10.0);
-                    seek_badge_delta -= 10;
-                    wake_controls = true;
-                }
+                do_seek_rel(-10.0, -10);
             }
             if self.shortcuts.seek_forward_big.matches(i) {
-                if let Some(m) = &self.mpv {
-                    m.seek_rel(10.0);
-                    seek_badge_delta += 10;
-                    wake_controls = true;
-                }
+                do_seek_rel(10.0, 10);
             }
             if self.shortcuts.mute.matches(i) {
                 self.muted = !self.muted;
@@ -6749,6 +6822,7 @@ impl YtApp {
         };
         if mode == UpNextFilterMode::All && continuation.is_none() && !self.related_base.is_empty() {
             w.related = self.related_base.clone();
+            w.related_continuation = self.related_base_continuation.clone();
             self.up_next_loading = false;
             return;
         }
@@ -7542,6 +7616,7 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.stop();
         }
+        self.playback = PlaybackState::default();
         self.last_error = Some(msg.to_owned());
     }
 
@@ -9806,7 +9881,22 @@ mod ui_tests {
         assert!(slow > 0.0);
         assert!(fast > slow * 5.0);
         assert!(super::cards::compute_autoscroll_step(-60.0, 0.016) < 0.0);
+
+        // Live-edge forward seek clamping (keeps 6s safety cushion behind live tip)
+        assert_eq!(super::clamped_live_seek_target(100.0, 120.0, 5.0), Some(105.0));
+        assert_eq!(super::clamped_live_seek_target(111.0, 120.0, 5.0), Some(114.0));
+        assert_eq!(super::clamped_live_seek_target(114.0, 120.0, 5.0), None);
+        assert_eq!(super::clamped_live_seek_target(118.0, 120.0, 10.0), None);
     }
+}
+
+pub(super) fn clamped_live_seek_target(pos: f64, dur: f64, delta: f64) -> Option<f64> {
+    const LIVE_EDGE_MARGIN_SECS: f64 = 6.0;
+    let safe_edge = (dur - LIVE_EDGE_MARGIN_SECS).max(0.0);
+    if pos >= safe_edge - 0.5 {
+        return None;
+    }
+    Some((pos + delta).min(safe_edge))
 }
 
 pub(super) fn accumulate_seekbar_delta(

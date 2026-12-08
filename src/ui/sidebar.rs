@@ -539,17 +539,10 @@ impl YtApp {
                 });
                 let _ = scroll_scope;
 
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    if expand_t > 0.35 {
-                        let a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
-                        if let Some(mpv) = &self.mpv {
-                            ui.label(
-                                RichText::new("● libmpv GPU ready")
-                                    .font(theme::medium(11.5))
-                                    .color(Color32::from_rgb(110, 215, 135).gamma_multiply(a)),
-                            )
-                            .on_hover_text(mpv.dll_path.display().to_string());
-                        } else {
+                if self.mpv.is_none() {
+                    ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                        if expand_t > 0.35 {
+                            let a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
                             let r = ui.add(
                                 egui::Button::new(
                                     RichText::new("● Install libmpv")
@@ -563,8 +556,8 @@ impl YtApp {
                                 let _ = self.backend.tx.send(Request::DownloadLibmpv);
                             }
                         }
-                    }
-                });
+                    });
+                }
             });
 
         // Subtle draggable resize handle along the right edge of the expanded sidebar

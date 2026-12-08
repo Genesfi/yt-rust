@@ -50,11 +50,15 @@ impl YtApp {
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let mut sa = ScrollArea::vertical()
-                            .id_salt("watch_left_scroll")
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            );
+                        let auto_left =
+                            super::cards::begin_middle_autoscroll(ctx, "watch_left_scroll");
+                        let mut sa = auto_left.apply_to(
+                            ScrollArea::vertical()
+                                .id_salt("watch_left_scroll")
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                ),
+                        );
                         if self.scroll_watch_to_top {
                             sa = sa.vertical_scroll_offset(0.0);
                             self.scroll_watch_to_top = false;
@@ -68,7 +72,7 @@ impl YtApp {
                                 (content_w * 9.0 / 16.0).min(ctx.content_rect().height() * 0.74);
                             last_video_h = video_h;
                             if self.watch_scrolled_into_pip && self.watch.is_some() {
-                                if draw_pip_dock_placeholder(ui, Vec2::new(content_w, video_h)) {
+                                if draw_pip_dock_placeholder(ui, Vec2::new(content_w, video_h), 12.0) {
                                     self.watch_scrolled_into_pip = false;
                                     self.scroll_watch_to_top = true;
                                 }
@@ -84,6 +88,7 @@ impl YtApp {
                             ui.add_space(12.0);
                             self.draw_watch_metadata(ui);
                         });
+                        auto_left.finish(ctx, &scroll_out);
                         let sy = scroll_out.state.clamped_offset().y;
                         let max_scroll =
                             (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
@@ -133,12 +138,17 @@ impl YtApp {
                     Layout::top_down(Align::LEFT),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        self.draw_related_panel(ui, ctx);
+                        self.draw_related_panel(ui, ctx, true);
                     },
                 );
             });
         } else {
-            let mut sa = ScrollArea::vertical().id_salt("watch_theater_scroll");
+            let auto_theater = super::cards::begin_middle_autoscroll(ctx, "watch_theater_scroll");
+            let mut sa = auto_theater.apply_to(
+                ScrollArea::vertical()
+                    .id_salt("watch_theater_scroll")
+                    .auto_shrink([false, false]),
+            );
             if self.scroll_watch_to_top {
                 sa = sa.vertical_scroll_offset(0.0);
                 self.scroll_watch_to_top = false;
@@ -155,7 +165,8 @@ impl YtApp {
                 };
                 last_video_h = video_h;
                 if self.watch_scrolled_into_pip && self.watch.is_some() {
-                    if draw_pip_dock_placeholder(ui, Vec2::new(content_w, video_h)) {
+                    let dock_radius = if self.theater_mode { 0.0 } else { 12.0 };
+                    if draw_pip_dock_placeholder(ui, Vec2::new(content_w, video_h), dock_radius) {
                         self.watch_scrolled_into_pip = false;
                         self.scroll_watch_to_top = true;
                     }
@@ -163,10 +174,48 @@ impl YtApp {
                     self.draw_video_surface(ui, ctx, Vec2::new(content_w, video_h), false, false);
                 }
                 ui.add_space(12.0);
-                self.draw_watch_metadata(ui);
-                ui.add_space(16.0);
-                self.draw_related_panel(ui, ctx);
+                if self.theater_mode && content_w >= 860.0 {
+                    let gap = 18.0_f32;
+                    let default_right_w = (content_w * 0.30).clamp(320.0, 410.0);
+                    let max_right_w = (content_w - 460.0 - gap).clamp(300.0, 520.0);
+                    let right_w = self
+                        .watch_right_panel_w
+                        .unwrap_or(default_right_w)
+                        .clamp(300.0, max_right_w);
+                    let left_w = (content_w - right_w - gap).max(460.0);
+                    let right_h = if self.right_tab == RightTab::UpNext {
+                        0.0
+                    } else {
+                        (ctx.content_rect().height() - 120.0).clamp(480.0, 860.0)
+                    };
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_min_width(left_w);
+                                ui.set_max_width(left_w);
+                                self.draw_watch_metadata(ui);
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(right_w, right_h),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.set_min_width(right_w);
+                                ui.set_max_width(right_w);
+                                self.draw_related_panel(ui, ctx, false);
+                            },
+                        );
+                    });
+                } else {
+                    self.draw_watch_metadata(ui);
+                    ui.add_space(16.0);
+                    self.draw_related_panel(ui, ctx, false);
+                }
             });
+            auto_theater.finish(ctx, &scroll_out);
             let sy = scroll_out.state.clamped_offset().y;
             let max_scroll =
                 (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
@@ -976,6 +1025,48 @@ impl YtApp {
         ui.painter().rect_filled(rect, radius, Color32::BLACK);
 
         let mut audio_overlay_hit = false;
+        let waiting_msg = (!is_shorts)
+            .then(|| {
+                self.watch
+                    .as_ref()
+                    .and_then(|w| w.upcoming_waiting_message.clone())
+            })
+            .flatten();
+        if let Some(msg) = waiting_msg {
+            let active_vid = self
+                .active_watch_id
+                .as_deref()
+                .or_else(|| self.watch.as_ref().map(|w| w.id.as_str()))
+                .map(str::to_owned);
+            if let Some(vid) = active_vid
+                .as_deref()
+                .filter(|v| !v.is_empty() && !v.starts_with("local:"))
+            {
+                let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+                theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+            }
+            let manual_check = draw_waiting_room_overlay(ui, ctx, rect, radius, &msg);
+            let auto_check = !self.watch_loading
+                && self
+                    .watch_started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(20));
+            if manual_check || auto_check {
+                self.watch_started_at = Some(Instant::now());
+                if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:")) {
+                    let _ = self.backend.tx.send(Request::Watch {
+                        video_id: vid,
+                        quality: self.preferred_quality,
+                        sync_history: false,
+                    });
+                    if manual_check {
+                        self.toast("Checking if stream has started...");
+                    }
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_secs(2));
+            }
+            return open_channel;
+        }
         if let Some(mpv) = &self.mpv {
             let has_fresh_frame = mpv.has_fresh_frame();
             if is_shorts && (is_sliding_short || self.watch.is_none() || !has_fresh_frame) {
@@ -989,10 +1080,23 @@ impl YtApp {
                 if let Some(thumb) = thumb {
                     theme::paint_image_cover_rounded(ui, &thumb, rect, radius.round() as u8);
                 }
+            } else if !is_shorts
+                && !self.audio_only_mode
+                && (self.watch_loading || !has_fresh_frame)
+            {
+                let active_vid = self
+                    .active_watch_id
+                    .as_deref()
+                    .or_else(|| self.watch.as_ref().map(|w| w.id.as_str()));
+                if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:"))
+                {
+                    let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+                    theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+                }
             }
-            if self.watch.is_some() && !self.audio_only_mode {
+            if self.watch.is_some() && !self.watch_loading && !self.audio_only_mode {
                 // Always run the GL callback so mpv decodes & uploads frame #1 immediately
-                // (render_into_egui suppresses blitting the stale FBO until fresh_frame_ready is true).
+                // (render_into_egui clears the FBO on every load and suppresses blitting until fresh_frame_ready).
                 ui.painter().add(mpv.paint_callback_rounded(rect, radius, radius));
             }
             if !is_shorts && self.audio_only_mode {
@@ -1165,44 +1269,47 @@ impl YtApp {
             }
             return open_channel;
         } else {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(24.0)), |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.vertical_centered(|ui| {
-                        theme::draw_icon(ui, icon::DOWNLOAD, 34.0, theme::YT_BLUE);
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("libmpv-2.dll is required for hardware video playback")
-                                .font(theme::semibold(16.0)),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "Place libmpv-2.dll beside yt-rust.exe or in {}",
-                                self.backend.data_dir.display()
-                            ))
-                            .font(theme::regular(12.5))
-                            .color(theme::TEXT_DIM),
-                        );
-                        ui.add_space(12.0);
-                        if self.downloading_mpv {
-                            ui.spinner();
-                            ui.label("Downloading & extracting libmpv-2.dll...");
-                        } else if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Download libmpv-2.dll automatically")
-                                        .font(theme::semibold(13.0))
-                                        .color(Color32::from_rgb(15, 15, 15)),
-                                )
-                                .fill(theme::YT_BLUE)
-                                .corner_radius(18),
+            let mut msg_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink(24.0))
+                    .layout(Layout::top_down(Align::Center)),
+            );
+            msg_ui.centered_and_justified(|ui| {
+                ui.vertical_centered(|ui| {
+                    theme::draw_icon(ui, icon::DOWNLOAD, 34.0, theme::YT_BLUE);
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("libmpv-2.dll is required for hardware video playback")
+                            .font(theme::semibold(16.0)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Place libmpv-2.dll beside yt-rust.exe or in {}",
+                            self.backend.data_dir.display()
+                        ))
+                        .font(theme::regular(12.5))
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.add_space(12.0);
+                    if self.downloading_mpv {
+                        ui.spinner();
+                        ui.label("Downloading & extracting libmpv-2.dll...");
+                    } else if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Download libmpv-2.dll automatically")
+                                    .font(theme::semibold(13.0))
+                                    .color(Color32::from_rgb(15, 15, 15)),
                             )
-                            .clicked()
-                        {
-                            self.downloading_mpv = true;
-                            let _ = self.backend.tx.send(Request::DownloadLibmpv);
-                        }
-                    });
+                            .fill(theme::YT_BLUE)
+                            .corner_radius(18),
+                        )
+                        .clicked()
+                    {
+                        self.downloading_mpv = true;
+                        let _ = self.backend.tx.send(Request::DownloadLibmpv);
+                    }
                 });
             });
             return open_channel;
@@ -1257,12 +1364,35 @@ impl YtApp {
                 .shorts_opened_at
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(550))
             && !self.playback.buffering;
+        let is_live_watch = !is_shorts && self.watch.as_ref().is_some_and(|w| w.is_live);
+        let live_buf_id = egui::Id::unique("live_edge_buffering_since");
+        let show_buffering_spinner = if !self.playback.buffering {
+            ctx.data_mut(|d| d.remove::<Instant>(live_buf_id));
+            false
+        } else if is_live_watch && self.playback.video_h > 0 && !self.watch_loading && !is_recovering
+        {
+            let since = ctx.data_mut(|d| {
+                let s = d
+                    .get_temp::<Instant>(live_buf_id)
+                    .unwrap_or_else(Instant::now);
+                d.insert_temp(live_buf_id, s);
+                s
+            });
+            if since.elapsed() >= Duration::from_millis(1800) {
+                true
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(120));
+                false
+            }
+        } else {
+            true
+        };
         if has_stream_err && !is_sliding_short {
             let err_msg = self.last_error.clone().unwrap_or_default();
             if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
                 self.reload_active_stream();
             }
-        } else if (self.watch_loading || is_recovering || self.playback.buffering || is_initial_wait)
+        } else if (self.watch_loading || is_recovering || show_buffering_spinner || is_initial_wait)
             && !is_sliding_short
         {
             ctx.request_repaint();
@@ -1932,8 +2062,8 @@ impl YtApp {
             }
             if bar_resp.drag_stopped() || bar_resp.clicked() {
                 if let Some(target) = self.seeking_pos.take() {
-                    let seek_to = if is_live && dur > 4.0 && target >= (dur - 4.0) {
-                        (dur - 2.0).max(0.0)
+                    let seek_to = if is_live && dur > 6.0 && target >= (dur - 6.0) {
+                        (dur - 6.0).max(0.0)
                     } else if !is_live && dur > 2.0 && target >= (dur - 0.25) {
                         (dur - 0.25).max(0.0)
                     } else {
@@ -2166,7 +2296,7 @@ impl YtApp {
                 {
                     any_interacted = true;
                     if let Some(mpv) = &self.mpv {
-                        mpv.seek_abs((dur - 2.0).max(0.0));
+                        mpv.seek_abs((dur - 6.0).max(0.0));
                     }
                 }
             } else {
@@ -3964,13 +4094,69 @@ impl YtApp {
         ui.add_space(10.0);
 
         let meta_w = ui.available_width();
-        if meta_w >= 740.0 {
+        let like_label = if w.likes_text.is_empty() {
+            if w.is_liked { "Liked" } else { "Like" }
+        } else {
+            w.likes_text.as_str()
+        };
+        let like_text_w = ui
+            .painter()
+            .layout_no_wrap(like_label.to_owned(), theme::medium(12.5), theme::TEXT)
+            .size()
+            .x;
+        let like_w = (34.0 + like_text_w + 12.0).max(68.0);
+        let dislike_w = w
+            .dislikes_text
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|t| {
+                let dw = ui
+                    .painter()
+                    .layout_no_wrap(t.to_owned(), theme::medium(12.5), theme::TEXT)
+                    .size()
+                    .x;
+                (34.0 + dw + 12.0).max(58.0)
+            })
+            .unwrap_or(42.0);
+        // Like/Dislike + Share(78) + Download(104) + Save(76) + More(34) + 4*6px gaps
+        let actions_needed_w = like_w + dislike_w + 78.0 + 104.0 + 76.0 + 34.0 + 24.0 + 8.0;
+        let ch_title_w = ui
+            .painter()
+            .layout_no_wrap(w.channel.clone(), theme::semibold(15.0), Color32::WHITE)
+            .size()
+            .x;
+        let ch_sub_w = if w.subscribers_text.is_empty() {
+            0.0
+        } else {
+            ui.painter()
+                .layout_no_wrap(
+                    w.subscribers_text.clone(),
+                    theme::regular(12.0),
+                    theme::TEXT_DIM,
+                )
+                .size()
+                .x
+        };
+        let name_natural_w = ch_title_w.max(ch_sub_w);
+        let sub_pill_w = if w.channel_id.is_some() {
+            if w.is_subscribed { 130.0 } else { 104.0 }
+        } else {
+            0.0
+        };
+        let sub_gap = if w.channel_id.is_some() { 14.0 } else { 0.0 };
+        let channel_min_w = 40.0 + 10.0 + name_natural_w.min(115.0).max(56.0) + sub_gap + sub_pill_w;
+        let channel_natural_w = 40.0 + 10.0 + name_natural_w.min(240.0).max(56.0) + sub_gap + sub_pill_w;
+
+        if meta_w >= channel_min_w + actions_needed_w + 14.0 {
+            let channel_w = (meta_w - actions_needed_w - 10.0)
+                .clamp(channel_min_w, channel_natural_w.max(channel_min_w));
             ui.allocate_ui_with_layout(
                 Vec2::new(meta_w, 42.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     ui.allocate_ui_with_layout(
-                        Vec2::new((meta_w * 0.43).clamp(230.0, 380.0), 42.0),
+                        Vec2::new(channel_w, 42.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             self.draw_channel_row(ui, &w);
@@ -4375,43 +4561,103 @@ impl YtApp {
 
     fn draw_channel_row(&mut self, ui: &mut egui::Ui, w: &WatchData) {
         ui.horizontal_centered(|ui| {
-            draw_avatar(ui, w.channel_avatar_url.as_deref(), &w.channel, 40.0);
-            ui.add_space(10.0);
-            let name_max_w = (ui.available_width() - 125.0).clamp(110.0, 240.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(name_max_w);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let ch_resp = ui.add(
-                    egui::Label::new(
-                        RichText::new(&w.channel)
-                            .font(theme::semibold(15.0))
-                            .color(Color32::WHITE),
-                    )
-                    .truncate()
-                    .sense(Sense::click()),
-                );
-                if ch_resp.hovered() && w.channel_id.is_some() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (av_rect, av_resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+            super::cards::paint_avatar_at(
+                ui,
+                av_rect,
+                w.channel_avatar_url.as_deref(),
+                &w.channel,
+            );
+            if av_resp.hovered() && w.channel_id.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if av_resp.clicked() {
+                if let Some(cid) = w.channel_id.clone() {
+                    self.open_channel(cid, w.channel.clone());
                 }
-                if ch_resp.clicked() {
-                    if let Some(cid) = w.channel_id.clone() {
-                        self.open_channel(cid, w.channel.clone());
+            }
+
+            ui.add_space(10.0);
+
+            let sub_reserve = if w.channel_id.is_some() {
+                if w.is_subscribed { 142.0 } else { 114.0 }
+            } else {
+                0.0
+            };
+            let name_max_w = (ui.available_width() - sub_reserve).clamp(64.0, 240.0);
+            let raw_title_galley = ui.painter().layout_no_wrap(
+                w.channel.clone(),
+                theme::semibold(15.0),
+                Color32::WHITE,
+            );
+            let sub_galley = (!w.subscribers_text.is_empty()).then(|| {
+                ui.painter().layout_no_wrap(
+                    w.subscribers_text.clone(),
+                    theme::regular(12.0),
+                    theme::TEXT_DIM,
+                )
+            });
+            let natural_w = raw_title_galley
+                .size()
+                .x
+                .max(sub_galley.as_ref().map_or(0.0, |g| g.size().x));
+            let name_w = natural_w.min(name_max_w).max(40.0);
+            let title_truncated = raw_title_galley.size().x > name_w + 0.5;
+            let title_galley = if title_truncated {
+                let mut s = w.channel.clone();
+                while s.chars().count() > 2 {
+                    s.pop();
+                    let cand = format!("{}…", s.trim_end());
+                    let g = ui.painter().layout_no_wrap(
+                        cand,
+                        theme::semibold(15.0),
+                        Color32::WHITE,
+                    );
+                    if g.size().x <= name_w {
+                        s = g.text().to_owned();
+                        break;
                     }
                 }
-                if !w.subscribers_text.is_empty() {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&w.subscribers_text)
-                                .font(theme::regular(12.0))
-                                .color(theme::TEXT_DIM),
-                        )
-                        .truncate(),
-                    );
+                ui.painter()
+                    .layout_no_wrap(s, theme::semibold(15.0), Color32::WHITE)
+            } else {
+                raw_title_galley
+            };
+
+            let (name_rect, mut name_resp) =
+                ui.allocate_exact_size(Vec2::new(name_w, 40.0), Sense::click());
+            if title_truncated {
+                name_resp = name_resp.on_hover_text(&w.channel);
+            }
+            if name_resp.hovered() && w.channel_id.is_some() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if name_resp.clicked() {
+                if let Some(cid) = w.channel_id.clone() {
+                    self.open_channel(cid, w.channel.clone());
                 }
-            });
+            }
+            let title_h = title_galley.size().y;
+            let sub_h = sub_galley.as_ref().map_or(0.0, |g| g.size().y);
+            let total_h = if sub_galley.is_some() {
+                title_h + 1.0 + sub_h
+            } else {
+                title_h
+            };
+            let y0 = name_rect.center().y - total_h * 0.5;
+            let text_painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(name_rect));
+            text_painter.galley(pos2(name_rect.left(), y0), title_galley, Color32::WHITE);
+            if let Some(sg) = sub_galley {
+                text_painter.galley(
+                    pos2(name_rect.left(), y0 + title_h + 1.0),
+                    sg,
+                    theme::TEXT_DIM,
+                );
+            }
 
             if let Some(cid) = w.channel_id.clone() {
-                ui.add_space(8.0);
+                ui.add_space(14.0);
                 super::cards::draw_subscribe_bell_button(
                     ui,
                     cid,
@@ -4430,6 +4676,8 @@ impl YtApp {
             Layout::left_to_right(Align::Center)
         };
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 42.0), layout, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().button_padding = Vec2::new(11.0, 5.0);
             let watch_url = format!("https://www.youtube.com/watch?v={}", w.id);
             let is_saved = self.saved.iter().any(|x| x.id == w.id);
 
@@ -4542,7 +4790,7 @@ impl YtApp {
             };
 
             let draw_share_pill = |ui: &mut egui::Ui, app: &mut Self| {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(82.0, 34.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(78.0, 34.0), Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -4557,12 +4805,12 @@ impl YtApp {
                 );
                 theme::draw_share_icon(
                     ui.painter(),
-                    pos2(rect.left() + 20.0, rect.center().y),
+                    pos2(rect.left() + 18.0, rect.center().y),
                     15.0,
                     theme::TEXT,
                 );
                 ui.painter().text(
-                    pos2(rect.left() + 34.0, rect.center().y),
+                    pos2(rect.left() + 31.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     "Share",
                     theme::medium(12.5),
@@ -4589,7 +4837,7 @@ impl YtApp {
                     theme::medium(12.5),
                     theme::TEXT,
                 );
-                let like_w = (36.0 + text_galley.size().x + 12.0).max(74.0);
+                let like_w = (34.0 + text_galley.size().x + 12.0).max(68.0);
                 let dislike_label = w.dislikes_text.as_deref().filter(|s| !s.is_empty());
                 let dislike_galley = dislike_label.map(|t| {
                     ui.painter()
@@ -4672,13 +4920,13 @@ impl YtApp {
                 let like_col = if w.is_liked { theme::YT_BLUE } else { theme::TEXT };
                 theme::draw_thumbs_up(
                     ui.painter(),
-                    pos2(like_rect.left() + 22.0, like_rect.center().y),
+                    pos2(like_rect.left() + 20.0, like_rect.center().y),
                     16.0,
                     like_col,
                     w.is_liked,
                 );
                 ui.painter().text(
-                    pos2(like_rect.left() + 36.0, like_rect.center().y),
+                    pos2(like_rect.left() + 34.0, like_rect.center().y),
                     Align2::LEFT_CENTER,
                     like_text,
                     theme::medium(12.5),
@@ -4745,7 +4993,7 @@ impl YtApp {
         });
     }
 
-    fn draw_related_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn draw_related_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, own_scroll: bool) {
         let Some(w) = self.watch.as_ref() else {
             return;
         };
@@ -6429,11 +6677,21 @@ impl YtApp {
             ui.add_space(4.0);
         }
 
-        let related = w.related.clone();
+        let related_vid = w.id.clone();
+        let related_cont = w.related_continuation.clone();
+        let related_loading = self.up_next_loading;
+        let related: Vec<VideoItem> = w
+            .related
+            .iter()
+            .filter(|it| !it.is_short())
+            .cloned()
+            .collect();
         let mut right_action: Option<GridAction> = None;
-        ScrollArea::vertical().id_salt("related_scroll").show(ui, |ui| {
-            for item in related {
-                let row_w = ui.available_width();
+        let mut load_more_related = false;
+        let row_inset = if own_scroll { 10.0 } else { 0.0 };
+        let mut draw_related_rows = |ui: &mut egui::Ui| {
+            for item in &related {
+                let row_w = (ui.available_width() - row_inset).max(200.0);
                 let (row_rect, row_resp) =
                     ui.allocate_exact_size(Vec2::new(row_w, 94.0), Sense::click());
                 let hover_t = ui
@@ -6465,11 +6723,11 @@ impl YtApp {
                     );
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        let text_w = (inner.width() - 162.0).max(60.0);
+                        let text_w = (inner.width() - 166.0).max(60.0);
                         ui.set_max_width(text_w);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let clamped_title =
-                            clamp_two_lines(ui, &item.title, theme::medium(12.8), text_w - 6.0);
+                            clamp_two_lines(ui, &item.title, theme::medium(12.8), text_w - 4.0);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(clamped_title)
@@ -6500,23 +6758,79 @@ impl YtApp {
                     });
                 });
                 row_resp.context_menu(|ui| {
-                    draw_video_context_menu(ui, &item, &mut right_action, true, true);
+                    draw_video_context_menu(ui, item, &mut right_action, true, true);
                 });
                 let row_hover_resp = if item.title.chars().count() > 28 {
                     row_resp.on_hover_text(&item.title)
                 } else {
                     row_resp
                 };
-                if row_hover_resp.middle_clicked() && right_action.is_none() {
-                    right_action = Some(GridAction::OpenInSecondTab(item));
+                let suppress_mid = super::cards::middle_autoscroll_suppressed(ctx);
+                if row_hover_resp.middle_clicked() && !suppress_mid && right_action.is_none() {
+                    right_action = Some(GridAction::OpenInSecondTab(item.clone()));
                 } else if row_hover_resp.clicked() && right_action.is_none() {
-                    right_action = Some(GridAction::Open(item));
+                    right_action = Some(GridAction::Open(item.clone()));
                 }
                 ui.add_space(4.0);
             }
-        });
+            if related_cont.is_some() {
+                ui.add_space(6.0);
+                if related_loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Loading more...")
+                                .font(theme::regular(12.0))
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                } else {
+                    let btn_resp = ui.add(
+                        egui::Button::new(
+                            RichText::new("Show more")
+                                .font(theme::medium(12.5))
+                                .color(theme::TEXT),
+                        )
+                        .fill(theme::CHIP)
+                        .corner_radius(16),
+                    );
+                    if btn_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if btn_resp.clicked()
+                        || btn_resp.rect.top() <= ui.clip_rect().bottom() + 260.0
+                    {
+                        load_more_related = true;
+                    }
+                }
+            }
+        };
+        if own_scroll {
+            let auto_rel = super::cards::begin_middle_autoscroll(ctx, "related_scroll");
+            let rel_out = auto_rel
+                .apply_to(
+                    ScrollArea::vertical()
+                        .id_salt("related_scroll")
+                        .auto_shrink([false, false]),
+                )
+                .show(ui, |ui| {
+                    draw_related_rows(ui);
+                });
+            auto_rel.finish(ctx, &rel_out);
+        } else {
+            draw_related_rows(ui);
+        }
         if let Some((idx, mode, title, cont)) = clicked_chip {
             self.select_up_next_chip(idx, mode, title, cont);
+        } else if load_more_related {
+            if let Some(tok) = related_cont {
+                self.up_next_loading = true;
+                let _ = self.backend.tx.send(Request::LoadMoreRelated {
+                    video_id: related_vid,
+                    continuation: tok,
+                });
+            }
         }
         if let Some(act) = right_action {
             self.handle_grid_action(ctx, act, |_| {});
@@ -8595,6 +8909,106 @@ fn draw_buffering_overlay_with_reload(
     false
 }
 
+fn draw_waiting_room_overlay(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    rect: Rect,
+    radius: f32,
+    message: &str,
+) -> bool {
+    ui.painter()
+        .rect_filled(rect, radius, Color32::from_black_alpha(128));
+    let compact = rect.width() < 340.0 || rect.height() < 190.0;
+    let card_w = if compact {
+        (rect.width() - 24.0).clamp(160.0, 290.0)
+    } else {
+        (rect.width() - 48.0).clamp(280.0, 440.0)
+    };
+    let card_h = if compact { 86.0 } else { 132.0 };
+    let card_rect = Rect::from_center_size(rect.center(), vec2(card_w, card_h));
+    ui.painter()
+        .rect_filled(card_rect, 14.0, Color32::from_rgba_unmultiplied(18, 20, 26, 232));
+    ui.painter().rect_stroke(
+        card_rect,
+        14.0,
+        Stroke::new(1.0, Color32::from_white_alpha(32)),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut clicked_check = false;
+    let mut cui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(card_rect.shrink(if compact { 10.0 } else { 16.0 }))
+            .layout(Layout::top_down(Align::Center)),
+    );
+    cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 10.0 };
+    if !compact {
+        cui.horizontal(|ui| {
+            let lbl = format!("{}  Upcoming live stream", icon::RADIO);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(lbl.clone(), theme::semibold(14.0), Color32::WHITE);
+            let pad = ((ui.available_width() - galley.size().x) * 0.5).max(0.0);
+            if pad > 0.0 {
+                ui.add_space(pad);
+            }
+            ui.label(
+                RichText::new(lbl)
+                    .font(theme::semibold(14.0))
+                    .color(Color32::WHITE),
+            );
+        });
+    }
+    cui.add(
+        egui::Label::new(
+            RichText::new(message)
+                .font(theme::regular(if compact { 11.5 } else { 13.0 }))
+                .color(Color32::from_rgb(214, 222, 234)),
+        )
+        .truncate(),
+    );
+
+    let btn_label = if compact { "Refresh" } else { "Check now" };
+    let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
+    let btn_galley = cui
+        .painter()
+        .layout_no_wrap(btn_label.to_owned(), btn_font, Color32::WHITE);
+    let ico_sz = if compact { 11.5 } else { 13.0 };
+    let gap = 7.0;
+    let content_w = ico_sz + gap + btn_galley.size().x;
+    let btn_w = (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 92.0 } else { 122.0 });
+    let btn_h = if compact { 26.0 } else { 32.0 };
+    let (brect, bresp) = cui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+    if bresp.hovered() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if bresp.hovered() {
+        Color32::from_white_alpha(46)
+    } else {
+        Color32::from_white_alpha(28)
+    };
+    cui.painter().rect_filled(brect, btn_h * 0.5, fill);
+    let start_x = brect.center().x - content_w * 0.5;
+    theme::draw_refresh_icon(
+        cui.painter(),
+        pos2(start_x + ico_sz * 0.5, brect.center().y),
+        ico_sz,
+        Color32::WHITE,
+    );
+    cui.painter().galley(
+        pos2(
+            start_x + ico_sz + gap,
+            brect.center().y - btn_galley.size().y * 0.5,
+        ),
+        btn_galley,
+        Color32::WHITE,
+    );
+    if bresp.clicked() {
+        clicked_check = true;
+    }
+    clicked_check
+}
+
 fn draw_stream_error_overlay(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -9837,48 +10251,53 @@ enum ShortsUiAction {
     SetFeedMode(ShortsFeedMode),
 }
 
-fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2) -> bool {
+fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2, radius: f32) -> bool {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 12.0, Color32::from_rgb(18, 18, 22));
+    let bg = if theme::is_translucent() {
+        Color32::from_rgba_unmultiplied(18, 18, 22, 165)
+    } else {
+        Color32::from_rgb(18, 18, 22)
+    };
+    ui.painter().rect_filled(rect, radius, bg);
     ui.painter().rect_stroke(
         rect,
-        12.0,
-        Stroke::new(1.0, theme::BORDER),
+        radius,
+        Stroke::new(1.0, theme::card_stroke()),
         egui::StrokeKind::Inside,
     );
     let mut dock_clicked = false;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.vertical_centered(|ui| {
-                theme::draw_miniplayer_icon(
-                    ui.painter(),
-                    pos2(rect.center().x, rect.center().y - 24.0),
-                    28.0,
-                    theme::TEXT_DIM,
-                );
-                ui.add_space(28.0);
-                ui.label(
-                    RichText::new("Playing in Mini-player")
-                        .font(theme::semibold(14.0))
-                        .color(theme::TEXT_DIM),
-                );
-                ui.add_space(8.0);
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("Back to player")
-                                .font(theme::semibold(12.5))
-                                .color(Color32::from_rgb(15, 15, 15)),
-                        )
-                        .fill(Color32::from_rgb(241, 241, 241))
-                        .corner_radius(16),
+    // Use `new_child` (not `scope_builder`) so the centered inner rect does not rewind
+    // the parent Ui's cursor back into the middle of `rect` and overlap metadata below.
+    let mut overlay_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    overlay_ui.centered_and_justified(|ui| {
+        ui.vertical_centered(|ui| {
+            theme::draw_miniplayer_icon(
+                ui.painter(),
+                pos2(rect.center().x, rect.center().y - 24.0),
+                28.0,
+                theme::TEXT_DIM,
+            );
+            ui.add_space(28.0);
+            ui.label(
+                RichText::new("Playing in Mini-player")
+                    .font(theme::semibold(14.0))
+                    .color(theme::TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("Back to player")
+                            .font(theme::semibold(12.5))
+                            .color(Color32::from_rgb(15, 15, 15)),
                     )
-                    .clicked()
-                {
-                    dock_clicked = true;
-                }
-            });
+                    .fill(Color32::from_rgb(241, 241, 241))
+                    .corner_radius(16),
+                )
+                .clicked()
+            {
+                dock_clicked = true;
+            }
         });
     });
     dock_clicked

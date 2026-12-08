@@ -511,10 +511,13 @@ pub(super) fn draw_history_feed(
         return None;
     }
 
-    let scroll_out = ScrollArea::vertical()
-        .id_salt(("history_feed_scroll", heading))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+    let auto = begin_middle_autoscroll(ui.ctx(), ("history_feed_scroll", heading));
+    let sa = auto.apply_to(
+        ScrollArea::vertical()
+            .id_salt(("history_feed_scroll", heading))
+            .auto_shrink([false, false]),
+    );
+    let scroll_out = sa.show(ui, |ui| {
             let avail = (ui.available_width() - 18.0).max(200.0);
             match *filter {
                 super::HistoryFilter::All => {
@@ -594,6 +597,7 @@ pub(super) fn draw_history_feed(
                 }
             }
         });
+    auto.finish(ui.ctx(), &scroll_out);
 
     if has_more && !loading && action.is_none() {
         let remaining = scroll_out.content_size.y
@@ -660,38 +664,100 @@ pub(super) fn draw_shorts_portrait_grid(
         );
         return None;
     }
-    ScrollArea::vertical()
-        .id_salt(("shorts_grid", heading))
-        .auto_shrink([false, false])
+    let auto = begin_middle_autoscroll(ui.ctx(), ("shorts_grid", heading));
+    let scroll_out = auto
+        .apply_to(
+            ScrollArea::vertical()
+                .id_salt(("shorts_grid", heading))
+                .auto_shrink([false, false]),
+        )
         .show(ui, |ui| {
-            let avail = (ui.available_width() - 18.0).max(200.0);
-            let cols = ((avail / 188.0).floor() as usize).clamp(2, 7);
-            let spacing = 14.0;
-            let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).clamp(150.0, 210.0);
-            let thumb_h = (card_w * 16.0 / 9.0).round();
-            for row in items.chunks(cols) {
-                ui.horizontal_top(|ui| {
-                    for (idx, item) in row.iter().enumerate() {
-                        draw_short_portrait_card(ui, item, card_w, thumb_h, false, &mut action);
-                        if idx + 1 < row.len() {
-                            ui.add_space(spacing);
-                        }
-                    }
-                });
-                ui.add_space(16.0);
-            }
+            draw_shorts_portrait_rows(ui, items, loading, false, &mut action);
         });
+    auto.finish(ui.ctx(), &scroll_out);
     action
 }
 
-pub(super) fn draw_video_grid_body(
+pub(super) fn draw_shorts_portrait_grid_body(
     ui: &mut egui::Ui,
     heading: &str,
     items: &[VideoItem],
     loading: bool,
     has_more: bool,
 ) -> Option<GridAction> {
-    draw_video_grid_body_with_shorts(ui, heading, items, loading, has_more, false, heading)
+    let mut action = None;
+    let show_top_spinner = loading && items.is_empty();
+    if !heading.is_empty() || show_top_spinner {
+        ui.horizontal(|ui| {
+            if !heading.is_empty() {
+                ui.label(RichText::new(heading).font(theme::bold(20.0)));
+            }
+            if show_top_spinner {
+                ui.add_space(8.0);
+                ui.spinner();
+            }
+        });
+        ui.add_space(10.0);
+    }
+    if items.is_empty() && !loading {
+        ui.label(
+            RichText::new("No Shorts found.")
+                .font(theme::regular(14.0))
+                .color(theme::TEXT_DIM),
+        );
+        return None;
+    }
+    draw_shorts_portrait_rows(ui, items, loading, has_more, &mut action);
+    action
+}
+
+fn draw_shorts_portrait_rows(
+    ui: &mut egui::Ui,
+    items: &[VideoItem],
+    loading: bool,
+    has_more: bool,
+    action: &mut Option<GridAction>,
+) {
+    let avail = (ui.available_width() - 18.0).max(200.0);
+    let cols = ((avail / 188.0).floor() as usize).clamp(2, 7);
+    let spacing = 14.0;
+    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32).clamp(150.0, 210.0);
+    let thumb_h = (card_w * 16.0 / 9.0).round();
+    for row in items.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            for (idx, item) in row.iter().enumerate() {
+                draw_short_portrait_card(ui, item, card_w, thumb_h, false, action);
+                if idx + 1 < row.len() {
+                    ui.add_space(spacing);
+                }
+            }
+        });
+        ui.add_space(16.0);
+    }
+    if loading && !items.is_empty() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Loading more...")
+                    .font(theme::regular(12.5))
+                    .color(theme::TEXT_DIM),
+            );
+        });
+    } else if has_more && !loading {
+        ui.add_space(8.0);
+        if ui
+            .add(
+                egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
+                    .fill(theme::CHIP)
+                    .corner_radius(18),
+            )
+            .clicked()
+        {
+            *action = Some(GridAction::LoadMore);
+        }
+    }
 }
 
 pub(super) fn draw_video_grid_body_with_shorts(
@@ -850,8 +916,120 @@ struct MiddleAutoScroll {
     viewport_rect: Option<Rect>,
 }
 
-fn middle_autoscroll_suppress_id() -> egui::Id {
-    egui::Id::unique("middle_autoscroll_suppress_click")
+pub(super) struct MiddleAutoScrollFrame {
+    id: egui::Id,
+    state: MiddleAutoScroll,
+    active_dy: f32,
+}
+
+fn middle_autoscroll_suppress_frame_id() -> egui::Id {
+    egui::Id::unique("middle_autoscroll_suppress_frame_nr")
+}
+
+pub(super) fn middle_autoscroll_suppressed(ctx: &egui::Context) -> bool {
+    let cur = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.get_temp::<u64>(middle_autoscroll_suppress_frame_id()))
+        .is_some_and(|f| f == cur)
+}
+
+pub(super) fn begin_middle_autoscroll(
+    ctx: &egui::Context,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> MiddleAutoScrollFrame {
+    let id = egui::Id::unique(("mid_autoscroll", salt));
+    let mut state = ctx
+        .data_mut(|d| d.get_temp::<MiddleAutoScroll>(id))
+        .unwrap_or_default();
+
+    let (mid_pressed, mid_down, mid_released, ptr_pos, dt) = ctx.input(|i| {
+        (
+            i.pointer.button_pressed(egui::PointerButton::Middle),
+            i.pointer.button_down(egui::PointerButton::Middle),
+            i.pointer.button_released(egui::PointerButton::Middle),
+            i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()),
+            i.stable_dt,
+        )
+    });
+
+    if mid_pressed {
+        if let Some(p) = ptr_pos {
+            if state.viewport_rect.is_some_and(|r| r.contains(p)) {
+                state.anchor = Some(p);
+                state.pressed_at = Some(std::time::Instant::now());
+                state.active = false;
+            }
+        }
+    }
+
+    let mut active_dy = 0.0f32;
+    let mut suppress = false;
+    if mid_down {
+        if let (Some(anc), Some(p)) = (state.anchor, ptr_pos) {
+            let dist = (p - anc).length();
+            let held = state
+                .pressed_at
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(150));
+            if !state.active && (dist >= 6.0 || held) {
+                state.active = true;
+            }
+            if state.active {
+                suppress = true;
+                active_dy = p.y - anc.y;
+                let step = compute_autoscroll_step(active_dy, dt);
+                if step.abs() > 0.001 {
+                    state.scroll_y = (state.scroll_y + step).clamp(0.0, state.max_scroll_y);
+                }
+                ctx.set_cursor_icon(CursorIcon::ResizeVertical);
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(32));
+            }
+        }
+    } else {
+        if mid_released && state.active {
+            suppress = true;
+        }
+        state.anchor = None;
+        state.pressed_at = None;
+        state.active = false;
+    }
+
+    if suppress {
+        let cur = ctx.cumulative_frame_nr();
+        ctx.data_mut(|d| d.insert_temp(middle_autoscroll_suppress_frame_id(), cur));
+    }
+
+    MiddleAutoScrollFrame {
+        id,
+        state,
+        active_dy,
+    }
+}
+
+impl MiddleAutoScrollFrame {
+    pub(super) fn apply_to(&self, sa: ScrollArea) -> ScrollArea {
+        if self.state.active {
+            sa.vertical_scroll_offset(self.state.scroll_y)
+        } else {
+            sa
+        }
+    }
+
+    pub(super) fn finish<R>(
+        mut self,
+        ctx: &egui::Context,
+        scroll_out: &egui::scroll_area::ScrollAreaOutput<R>,
+    ) {
+        self.state.viewport_rect = Some(scroll_out.inner_rect);
+        self.state.max_scroll_y =
+            (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+        if !self.state.active {
+            self.state.scroll_y = scroll_out.state.clamped_offset().y;
+        } else if let Some(anc) = self.state.anchor {
+            draw_autoscroll_indicator(ctx, anc, self.active_dy);
+        }
+        ctx.data_mut(|d| d.insert_temp(self.id, self.state));
+    }
 }
 
 pub(super) fn compute_autoscroll_step(dy: f32, dt: f32) -> f32 {
@@ -934,77 +1112,12 @@ fn draw_feed_grid_inner(
         return None;
     }
 
-    let auto_id = egui::Id::unique(("feed_mid_autoscroll", heading));
-    let mut auto = ui
-        .ctx()
-        .data_mut(|d| d.get_temp::<MiddleAutoScroll>(auto_id))
-        .unwrap_or_default();
-
-    let (mid_pressed, mid_down, mid_released, ptr_pos, dt) = ui.ctx().input(|i| {
-        (
-            i.pointer.button_pressed(egui::PointerButton::Middle),
-            i.pointer.button_down(egui::PointerButton::Middle),
-            i.pointer.button_released(egui::PointerButton::Middle),
-            i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()),
-            i.stable_dt,
-        )
-    });
-
-    if mid_pressed {
-        if let Some(p) = ptr_pos {
-            let in_vp = auto.viewport_rect.is_none_or(|r| r.contains(p));
-            if in_vp {
-                auto.anchor = Some(p);
-                auto.pressed_at = Some(std::time::Instant::now());
-                auto.active = false;
-            }
-        }
-    }
-
-    let mut suppress_mid_click = false;
-    let mut active_dy = 0.0f32;
-    if mid_down {
-        if let (Some(anc), Some(p)) = (auto.anchor, ptr_pos) {
-            let dist = (p - anc).length();
-            let held = auto
-                .pressed_at
-                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(150));
-            if !auto.active && (dist >= 6.0 || held) {
-                auto.active = true;
-            }
-            if auto.active {
-                suppress_mid_click = true;
-                active_dy = p.y - anc.y;
-                let step = compute_autoscroll_step(active_dy, dt);
-                if step.abs() > 0.001 {
-                    auto.scroll_y = (auto.scroll_y + step).clamp(0.0, auto.max_scroll_y);
-                }
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
-                ui.ctx().request_repaint();
-            } else {
-                // Keep repainting briefly so the 150ms hold threshold activates even without moving
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(32));
-            }
-        }
-    } else {
-        if mid_released && auto.active {
-            suppress_mid_click = true;
-        }
-        auto.anchor = None;
-        auto.pressed_at = None;
-        auto.active = false;
-    }
-
-    ui.ctx()
-        .data_mut(|d| d.insert_temp(middle_autoscroll_suppress_id(), suppress_mid_click));
-
-    let mut sa = ScrollArea::vertical()
-        .id_salt(heading)
-        .auto_shrink([false, false]);
-    if auto.active {
-        sa = sa.vertical_scroll_offset(auto.scroll_y);
-    }
+    let auto = begin_middle_autoscroll(ui.ctx(), ("feed_grid", heading));
+    let sa = auto.apply_to(
+        ScrollArea::vertical()
+            .id_salt(heading)
+            .auto_shrink([false, false]),
+    );
     let scroll_out = sa.show(ui, |ui| {
         draw_feed_grid_body_inner(
             ui,
@@ -1020,15 +1133,7 @@ fn draw_feed_grid_inner(
             &mut action,
         );
     });
-
-    auto.viewport_rect = Some(scroll_out.inner_rect);
-    auto.max_scroll_y = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
-    if !auto.active {
-        auto.scroll_y = scroll_out.state.clamped_offset().y;
-    } else if let Some(anc) = auto.anchor {
-        draw_autoscroll_indicator(ui.ctx(), anc, active_dy);
-    }
-    ui.ctx().data_mut(|d| d.insert_temp(auto_id, auto));
+    auto.finish(ui.ctx(), &scroll_out);
 
     if has_more && !loading && action.is_none() {
         let remaining = scroll_out.content_size.y
@@ -1905,17 +2010,10 @@ fn draw_video_card_row(
                 }
             });
 
-            let card_hover_resp = if item.title.chars().count() > 46 {
-                card_resp.on_hover_text(&item.title)
-            } else {
-                card_resp
-            };
-
-            let suppress_mid = ui
-                .ctx()
-                .data_mut(|d| d.get_temp::<bool>(middle_autoscroll_suppress_id()))
-                .unwrap_or(false);
-            if card_hover_resp.middle_clicked()
+            // Title label above already carries `.on_hover_text(&item.title)`; avoid attaching
+            // a redundant tooltip on the full card rect (which can interfere with hover-preview).
+            let suppress_mid = middle_autoscroll_suppressed(ui.ctx());
+            if card_resp.middle_clicked()
                 && !suppress_mid
                 && !child_clicked_override
                 && action.is_none()
@@ -1924,7 +2022,7 @@ fn draw_video_card_row(
                 && item.mix_playlist_id.is_none()
             {
                 *action = Some(GridAction::OpenInSecondTab(item.clone()));
-            } else if card_hover_resp.clicked() && !child_clicked_override && action.is_none() {
+            } else if card_resp.clicked() && !child_clicked_override && action.is_none() {
                 *action = Some(GridAction::Open(item.clone()));
             }
         }
@@ -2195,7 +2293,7 @@ fn draw_thumbnail_with_hover(
             ui.painter().add(handle.paint_callback(rect));
         }
     } else {
-        theme::paint_image_rounded(ui, url, rect, cur_radius.round() as u8);
+        theme::paint_image_cover_rounded(ui, url, rect, cur_radius.round() as u8);
         if preview_loading {
             let pill = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 8.0), Vec2::splat(26.0));
             ui.painter()

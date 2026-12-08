@@ -270,6 +270,10 @@ pub enum Request {
         base_related: Vec<VideoItem>,
         home_fallback: Vec<VideoItem>,
     },
+    LoadMoreRelated {
+        video_id: String,
+        continuation: String,
+    },
     LoadMixQueue {
         playlist_id: String,
         video_id: Option<String>,
@@ -624,6 +628,12 @@ pub enum Response {
         mode: UpNextFilterMode,
         chip_title: String,
         items: Vec<VideoItem>,
+        next_continuation: Option<String>,
+    },
+    MoreRelatedLoaded {
+        video_id: String,
+        items: Vec<VideoItem>,
+        next_continuation: Option<String>,
     },
     Error(String),
 }
@@ -3972,8 +3982,9 @@ impl Backend {
                                 let sess_clone = session.clone();
                                 tokio::spawn(async move {
                                     let mut items = Vec::new();
+                                    let mut next_continuation = None;
                                     if let Some(tok) = continuation.as_deref() {
-                                        if let Ok(list) = innertube::fetch_next_chip(
+                                        if let Ok((list, next_cont)) = innertube::fetch_next_chip(
                                             &http,
                                             &video_id,
                                             tok,
@@ -3983,6 +3994,7 @@ impl Backend {
                                         .await
                                         {
                                             items = list;
+                                            next_continuation = next_cont;
                                         }
                                     }
                                     if items.is_empty() {
@@ -4004,6 +4016,31 @@ impl Backend {
                                         mode,
                                         chip_title,
                                         items,
+                                        next_continuation,
+                                    });
+                                    wake();
+                                });
+                            }
+                            Request::LoadMoreRelated {
+                                video_id,
+                                continuation,
+                            } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    let (items, next_continuation) = innertube::fetch_next_chip(
+                                        &http,
+                                        &video_id,
+                                        &continuation,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                    )
+                                    .await
+                                    .unwrap_or_default();
+                                    let _ = resp_tx.send(Response::MoreRelatedLoaded {
+                                        video_id,
+                                        items,
+                                        next_continuation,
                                     });
                                     wake();
                                 });
@@ -4586,6 +4623,102 @@ fn is_hard_unplayable_error(msg: &str) -> bool {
         || lc.contains("this video is unavailable")
 }
 
+/// Detects YouTube's `LIVE_STREAM_OFFLINE` playability state (scheduled livestream / premiere
+/// waiting room) and extracts the clean human-readable countdown/waiting message.
+fn parse_live_stream_offline_reason(msg: &str) -> Option<String> {
+    if let Some(idx) = msg.find("LIVE_STREAM_OFFLINE") {
+        let rest = msg[idx + "LIVE_STREAM_OFFLINE".len()..]
+            .trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+        let clean = rest.lines().next().unwrap_or("").trim();
+        return Some(if clean.is_empty() {
+            "This live event hasn't started yet.".to_owned()
+        } else {
+            clean.to_owned()
+        });
+    }
+    let lc = msg.to_ascii_lowercase();
+    if lc.contains("this live event will begin")
+        || lc.contains("live event will begin in")
+        || lc.contains("premieres in ")
+        || lc.contains("premiere will begin")
+    {
+        let clean = msg
+            .split_once("]:")
+            .map(|(_, r)| r)
+            .unwrap_or(msg)
+            .trim();
+        return Some(clean.to_owned());
+    }
+    None
+}
+
+async fn build_waiting_room_response(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    existing_next: Option<&serde_json::Value>,
+    reason: String,
+) -> Response {
+    let fetched_next = if existing_next.is_some() {
+        None
+    } else {
+        innertube::fetch_next_json(http, video_id, cfg, session).await
+    };
+    let next_ref = existing_next.or(fetched_next.as_ref());
+    let mut data = next_ref
+        .and_then(|n| innertube::watch_data_from_next(video_id, n))
+        .unwrap_or_else(|| WatchData {
+            id: video_id.to_owned(),
+            title: format!("Upcoming Live ({video_id})"),
+            channel: String::new(),
+            channel_id: None,
+            channel_avatar_url: None,
+            subscribers_text: String::new(),
+            views_text: String::new(),
+            published_text: String::new(),
+            likes_text: String::new(),
+            dislikes_text: None,
+            is_liked: false,
+            is_disliked: false,
+            is_subscribed: false,
+            notifications: ChannelNotificationParams::default(),
+            description: String::new(),
+            duration_secs: 0.0,
+            video_formats: Vec::new(),
+            audio_url: None,
+            audio_content_length: 0,
+            audio_tracks: Vec::new(),
+            hls_url: None,
+            captions: Vec::new(),
+            translation_languages: Vec::new(),
+            transcript_params: None,
+            chapters: Vec::new(),
+            heatmap: Vec::new(),
+            storyboard: None,
+            comments_token: None,
+            live_chat_token: None,
+            related: Vec::new(),
+            related_chips: Vec::new(),
+            related_continuation: None,
+            is_live: true,
+            upcoming_waiting_message: None,
+            is_members_only: false,
+            resume_secs: None,
+            loudness_db: None,
+        });
+    data.is_live = true;
+    data.upcoming_waiting_message = Some(reason);
+    Response::WatchReady {
+        data: Box::new(data),
+        selected_video_url: String::new(),
+        selected_audio_url: None,
+        selected_format_idx: None,
+        used_ytdlp: false,
+        stream_source: "Waiting Room".to_owned(),
+    }
+}
+
 fn summarize_probe_url(url: &str) -> String {
     let Ok(u) = reqwest::Url::parse(url) else {
         return "invalid".to_owned();
@@ -5135,6 +5268,19 @@ async fn resolve_web_native(
             }
             Err(e) => {
                 let msg = format!("{e:#}");
+                if let Some(reason) = parse_live_stream_offline_reason(&msg) {
+                    log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
+                    let resp = build_waiting_room_response(
+                        http,
+                        video_id,
+                        cfg,
+                        session,
+                        next_json.as_ref(),
+                        reason,
+                    )
+                    .await;
+                    return (Some(resp), next_json, None, None);
+                }
                 log::warn!("WEB_SAFARI+jsc auth player for {video_id} (po=false) failed: {msg}");
                 if is_hard_unplayable_error(&msg) {
                     return (None, next_json, None, Some(msg));
@@ -5221,6 +5367,19 @@ async fn resolve_web_native(
             }
             Err(e) => {
                 let msg = format!("{e:#}");
+                if let Some(reason) = parse_live_stream_offline_reason(&msg) {
+                    log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
+                    let resp = build_waiting_room_response(
+                        http,
+                        video_id,
+                        cfg,
+                        session,
+                        next_json.as_ref(),
+                        reason,
+                    )
+                    .await;
+                    return (Some(resp), next_json, None, None);
+                }
                 log::warn!("{tv_label} player for {video_id} failed: {msg}");
                 if is_hard_unplayable_error(&msg) {
                     return (None, next_json, None, Some(msg));
@@ -5335,6 +5494,19 @@ async fn resolve_web_native(
                 }
                 Err(e) => {
                     let msg = format!("{e:#}");
+                    if let Some(reason) = parse_live_stream_offline_reason(&msg) {
+                        log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
+                        let resp = build_waiting_room_response(
+                            http,
+                            video_id,
+                            cfg,
+                            session,
+                            next_json.as_ref(),
+                            reason,
+                        )
+                        .await;
+                        return (Some(resp), next_json, None, None);
+                    }
                     log::warn!(
                         "{client_tag}+jsc auth player for {video_id} (po={used_po}) failed: {msg}"
                     );
@@ -5520,7 +5692,21 @@ async fn resolve_web_native(
                 );
             }
             Err(e) => {
-                log::warn!("{client_tag}+jsc anon player for {video_id} failed: {e:#}");
+                let msg = format!("{e:#}");
+                if let Some(reason) = parse_live_stream_offline_reason(&msg) {
+                    log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
+                    let resp = build_waiting_room_response(
+                        http,
+                        video_id,
+                        cfg,
+                        session,
+                        next_json.as_ref(),
+                        reason,
+                    )
+                    .await;
+                    return (Some(resp), next_json, None, None);
+                }
+                log::warn!("{client_tag}+jsc anon player for {video_id} failed: {msg}");
             }
         }
     }
@@ -5743,6 +5929,19 @@ async fn resolve_watch_inner(
             }
             Err(inner_err) => {
                 let inner_msg = format!("{inner_err:#}");
+                if let Some(reason) = parse_live_stream_offline_reason(&inner_msg) {
+                    log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
+                    let resp = build_waiting_room_response(
+                        http,
+                        video_id,
+                        cfg,
+                        session,
+                        None,
+                        reason,
+                    )
+                    .await;
+                    return Ok(resp);
+                }
                 let lc = inner_msg.to_ascii_lowercase();
                 strict_auth = lc.contains("confirm your age")
                     || lc.contains("age-restricted")
@@ -5883,7 +6082,9 @@ async fn resolve_watch_inner(
         live_chat_token: None,
         related: Vec::new(),
         related_chips: Vec::new(),
+        related_continuation: None,
         is_live: false,
+        upcoming_waiting_message: None,
         is_members_only: false,
         resume_secs: None,
         loudness_db: None,
@@ -6280,6 +6481,25 @@ mod tests {
         );
         assert_eq!(
             stream_ua_for_source("InnerTube (VisionOS)", false),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_live_stream_offline_waiting_reason() {
+        assert_eq!(
+            parse_live_stream_offline_reason(
+                "LIVE_STREAM_OFFLINE: This live event will begin in 10 minutes."
+            )
+            .as_deref(),
+            Some("This live event will begin in 10 minutes.")
+        );
+        assert_eq!(
+            parse_live_stream_offline_reason("LIVE_STREAM_OFFLINE").as_deref(),
+            Some("This live event hasn't started yet.")
+        );
+        assert_eq!(
+            parse_live_stream_offline_reason("UNPLAYABLE: Sign in to confirm you're not a bot"),
             None
         );
     }

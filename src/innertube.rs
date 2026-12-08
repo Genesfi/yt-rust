@@ -5563,7 +5563,7 @@ pub async fn fetch_next_chip(
     continuation: &str,
     cfg: &WebConfig,
     session: Option<&Session>,
-) -> anyhow::Result<Vec<VideoItem>> {
+) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
     let v = post_web(
         http,
         "next",
@@ -5576,7 +5576,8 @@ pub async fn fetch_next_chip(
     let mut seen = HashSet::new();
     seen.insert(current_id.to_owned());
     collect_videos(&v, &mut items, &mut seen);
-    Ok(items)
+    let next_cont = find_continuation_item_token(&v);
+    Ok((items, next_cont))
 }
 
 pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
@@ -5616,6 +5617,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         live_chat_token,
         related,
         related_chips,
+        related_continuation,
         is_members_only,
     ) = parse_next_metadata(&next, video_id);
     let resume_secs = as_secs_f64(&next["currentVideoEndpoint"]["watchEndpoint"]["startTimeSeconds"])
@@ -5652,7 +5654,9 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         live_chat_token,
         related,
         related_chips,
+        related_continuation,
         is_live: is_next_live(&next),
+        upcoming_waiting_message: None,
         is_members_only,
         resume_secs,
         loudness_db: None,
@@ -5849,6 +5853,7 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
         live_chat_token,
         related,
         related_chips,
+        related_continuation,
         is_members_only,
     ) = if let Some(ref n) = next {
         parse_next_metadata(n, video_id)
@@ -5870,6 +5875,7 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
             None,
             Vec::new(),
             Vec::new(),
+            None,
             false,
         )
     };
@@ -6006,7 +6012,9 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
         live_chat_token,
         related,
         related_chips,
+        related_continuation,
         is_live,
+        upcoming_waiting_message: None,
         is_members_only,
         resume_secs,
         loudness_db,
@@ -7278,6 +7286,7 @@ fn parse_next_metadata(
     Option<String>,
     Vec<VideoItem>,
     Vec<FeedChip>,
+    Option<String>,
     bool,
 ) {
     let contents = &next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"];
@@ -7479,6 +7488,7 @@ fn parse_next_metadata(
     let sec = &next["contents"]["twoColumnWatchNextResults"]["secondaryResults"];
     collect_videos(sec, &mut related, &mut seen);
     let related_chips = collect_chips(sec);
+    let related_continuation = find_continuation_item_token(sec);
 
     (
         views_text,
@@ -7494,6 +7504,7 @@ fn parse_next_metadata(
         live_chat_token,
         related,
         related_chips,
+        related_continuation,
         is_members_only,
     )
 }
@@ -8955,6 +8966,26 @@ fn find_start_time_seconds(v: &Value) -> Option<f64> {
     }
 }
 
+fn find_continuation_item_token(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(cir) = map.get("continuationItemRenderer") {
+                if let Some(tok) = find_continuation(cir) {
+                    return Some(tok);
+                }
+            }
+            for val in map.values() {
+                if let Some(tok) = find_continuation_item_token(val) {
+                    return Some(tok);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(find_continuation_item_token),
+        _ => None,
+    }
+}
+
 fn find_continuation(v: &Value) -> Option<String> {
     match v {
         Value::Object(map) => {
@@ -9191,11 +9222,47 @@ mod tests {
                 }
             }
         });
-        let (_, _, likes, liked, disliked, _, _, _, _, _, _, _, _, _) =
+        let (_, _, likes, liked, disliked, _, _, _, _, _, _, _, _, _, _) =
             parse_next_metadata(&next, "abc12345678");
         assert_eq!(likes, "313");
         assert!(liked);
         assert!(!disliked);
+    }
+
+    #[test]
+    fn find_continuation_item_token_ignores_chip_continuations() {
+        let sec = json!({
+            "secondaryResults": {
+                "results": [
+                    {
+                        "relatedChipCloudRenderer": {
+                            "content": {
+                                "chipCloudRenderer": {
+                                    "chips": [{
+                                        "chipCloudChipRenderer": {
+                                            "navigationEndpoint": {
+                                                "continuationCommand": { "token": "CHIP_TOKEN" }
+                                            }
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "continuationItemRenderer": {
+                            "continuationEndpoint": {
+                                "continuationCommand": { "token": "PAGE_TOKEN_2" }
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            find_continuation_item_token(&sec).as_deref(),
+            Some("PAGE_TOKEN_2")
+        );
     }
 
     #[test]
