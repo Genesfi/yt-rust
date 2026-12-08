@@ -317,6 +317,128 @@ pub async fn subscriptions_feed(
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct SubscribedChannelsPage {
+    pub channels: Vec<crate::model::SubscribedChannel>,
+    pub sort_options: Vec<crate::model::SubscriptionSortOption>,
+    pub continuation: Option<String>,
+    pub visitor_data: Option<String>,
+}
+
+pub async fn subscribed_channels(
+    http: &reqwest::Client,
+    params: Option<&str>,
+    continuation: Option<&str>,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<SubscribedChannelsPage> {
+    let body = match continuation {
+        Some(token) => json!({ "continuation": token }),
+        None => match params.filter(|p| !p.is_empty()) {
+            Some(p) => json!({ "browseId": "FEchannels", "params": p }),
+            None => json!({ "browseId": "FEchannels" }),
+        },
+    };
+    let v = post_web(http, "browse", body, cfg, Some(session)).await?;
+    Ok(parse_subscribed_channels_page(&v))
+}
+
+pub fn parse_subscribed_channels_page(v: &Value) -> SubscribedChannelsPage {
+    let visitor_data = v["responseContext"]["visitorData"]
+        .as_str()
+        .map(str::to_owned);
+    let mut channels = Vec::new();
+    let mut seen = HashSet::new();
+    let mut sort_options = Vec::new();
+
+    fn walk(
+        node: &Value,
+        channels: &mut Vec<crate::model::SubscribedChannel>,
+        seen: &mut HashSet<String>,
+        sort_options: &mut Vec<crate::model::SubscriptionSortOption>,
+    ) {
+        match node {
+            Value::Object(map) => {
+                if let Some(cr) = map.get("channelRenderer") {
+                    if let Some(base) = parse_channel_renderer(cr) {
+                        if seen.insert(base.id.clone()) {
+                            let is_subscribed = cr["subscribeButton"]["subscribeButtonRenderer"]
+                                ["subscribed"]
+                                .as_bool()
+                                .or_else(|| cr["subscriptionButton"]["subscribed"].as_bool())
+                                .unwrap_or(true);
+                            let notifications =
+                                parse_channel_notification_params(&cr["subscribeButton"]);
+                            channels.push(crate::model::SubscribedChannel {
+                                id: base.id,
+                                title: base.title,
+                                handle: base.handle,
+                                subscribers_text: base.subscribers_text,
+                                video_count_text: base.video_count_text,
+                                description_snippet: base.description_snippet,
+                                avatar_url: base.avatar_url,
+                                is_subscribed,
+                                notifications,
+                            });
+                        }
+                    }
+                }
+                if let Some(sort_menu) = map.get("sortFilterSubMenuRenderer") {
+                    if let Some(items) = sort_menu["subMenuItems"].as_array() {
+                        for it in items {
+                            let label = it["title"].as_str().unwrap_or_default().to_owned();
+                            let Some(sort) = crate::model::SubscriptionsSort::from_yt_label(&label)
+                            else {
+                                continue;
+                            };
+                            if sort_options.iter().any(|o| o.sort == sort) {
+                                continue;
+                            }
+                            let selected = it["selected"].as_bool().unwrap_or(false);
+                            let continuation = it["continuation"]["reloadContinuationData"]
+                                ["continuation"]
+                                .as_str()
+                                .or_else(|| {
+                                    it["serviceEndpoint"]["continuationCommand"]["token"].as_str()
+                                })
+                                .map(str::to_owned);
+                            let params = it["navigationEndpoint"]["browseEndpoint"]["params"]
+                                .as_str()
+                                .or_else(|| it["serviceEndpoint"]["browseEndpoint"]["params"].as_str())
+                                .map(str::to_owned);
+                            sort_options.push(crate::model::SubscriptionSortOption {
+                                sort,
+                                label,
+                                params,
+                                continuation,
+                                selected,
+                            });
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, channels, seen, sort_options);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    walk(val, channels, seen, sort_options);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    walk(v, &mut channels, &mut seen, &mut sort_options);
+    let continuation = find_continuation(v);
+    SubscribedChannelsPage {
+        channels,
+        sort_options,
+        continuation,
+        visitor_data,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct HistoryFeedMeta {
     pub clear_token: Option<String>,
     pub pause_token: Option<String>,
@@ -496,6 +618,15 @@ pub async fn remove_from_history(
     cfg: &WebConfig,
     session: &Session,
 ) -> anyhow::Result<()> {
+    send_feedback(http, feedback_token, cfg, session).await
+}
+
+pub async fn send_feedback(
+    http: &reqwest::Client,
+    feedback_token: &str,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
     post_web(
         http,
         "feedback",
@@ -505,6 +636,90 @@ pub async fn remove_from_history(
     )
     .await?;
     Ok(())
+}
+
+/// Extracts `(not_interested_token, dont_recommend_channel_token)` from a video renderer
+/// (`videoRenderer`, `compactVideoRenderer`, or `lockupViewModel`).
+pub(crate) fn extract_video_feedback_tokens(v: &Value) -> (Option<String>, Option<String>) {
+    let mut not_interested: Option<String> = None;
+    let mut dont_recommend: Option<String> = None;
+
+    fn classify_feedback(label: &str, icon_type: &str) -> Option<bool> {
+        let low = label.trim().to_ascii_lowercase();
+        let ico = icon_type.trim().to_ascii_uppercase();
+        if low.contains("don't recommend")
+            || low.contains("do not recommend")
+            || low.contains("jangan rekomendasikan")
+            || ico == "REMOVE"
+            || ico == "BLOCK"
+            || ico == "NOT_INTERESTED_CHANNEL"
+        {
+            Some(true) // dont_recommend_channel
+        } else if low.contains("not interested")
+            || low.contains("tidak tertarik")
+            || ico == "NOT_INTERESTED"
+        {
+            Some(false) // not_interested
+        } else {
+            None
+        }
+    }
+
+    fn walk(
+        node: &Value,
+        not_interested: &mut Option<String>,
+        dont_recommend: &mut Option<String>,
+    ) {
+        if not_interested.is_some() && dont_recommend.is_some() {
+            return;
+        }
+        match node {
+            Value::Object(map) => {
+                if let Some(msi) = map.get("menuServiceItemRenderer") {
+                    let lbl = text(&msi["text"]).unwrap_or_default();
+                    let ico = msi["icon"]["iconType"].as_str().unwrap_or_default();
+                    if let Some(is_channel) = classify_feedback(&lbl, ico) {
+                        if let Some(tok) = find_first_feedback_token(msi) {
+                            if is_channel && dont_recommend.is_none() {
+                                *dont_recommend = Some(tok);
+                            } else if !is_channel && not_interested.is_none() {
+                                *not_interested = Some(tok);
+                            }
+                        }
+                    }
+                }
+                if let Some(li) = map.get("listItemViewModel") {
+                    let lbl = li["title"]["content"].as_str().unwrap_or_default();
+                    let ico = li["leadingImage"]["sources"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(|s| s["clientResource"]["imageName"].as_str())
+                        .unwrap_or_default();
+                    if let Some(is_channel) = classify_feedback(lbl, ico) {
+                        if let Some(tok) = find_first_feedback_token(li) {
+                            if is_channel && dont_recommend.is_none() {
+                                *dont_recommend = Some(tok);
+                            } else if !is_channel && not_interested.is_none() {
+                                *not_interested = Some(tok);
+                            }
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, not_interested, dont_recommend);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    walk(val, not_interested, dont_recommend);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    walk(v, &mut not_interested, &mut dont_recommend);
+    (not_interested, dont_recommend)
 }
 
 pub async fn fetch_guide_fast(
@@ -767,31 +982,67 @@ fn find_first_thumb_url(v: &Value) -> Option<String> {
     }
 }
 
-fn upsert_playlist(
-    out: &mut Vec<PlaylistSummary>,
-    bid: String,
-    title: String,
-    subtitle: String,
-    thumbnail_url: Option<String>,
-) {
-    if let Some(existing) = out.iter_mut().find(|p| p.browse_id == bid) {
+fn upsert_playlist(out: &mut Vec<PlaylistSummary>, cand: PlaylistSummary) {
+    if let Some(existing) = out.iter_mut().find(|p| p.browse_id == cand.browse_id) {
         if existing.thumbnail_url.is_none() {
-            existing.thumbnail_url = thumbnail_url;
+            existing.thumbnail_url = cand.thumbnail_url;
         }
-        if existing.subtitle.is_empty() && !subtitle.is_empty() {
-            existing.subtitle = subtitle;
+        if existing.subtitle.is_empty() && !cand.subtitle.is_empty() {
+            existing.subtitle = cand.subtitle;
+        }
+        if existing.video_count_text.is_empty() && !cand.video_count_text.is_empty() {
+            existing.video_count_text = cand.video_count_text;
+        }
+        if existing.privacy.is_none() && cand.privacy.is_some() {
+            existing.privacy = cand.privacy;
+        }
+        if existing.updated_text.is_empty() && !cand.updated_text.is_empty() {
+            existing.updated_text = cand.updated_text;
+        }
+        if existing.owner_name.is_empty() && !cand.owner_name.is_empty() {
+            existing.owner_name = cand.owner_name;
+        }
+        if cand.is_owned {
+            existing.is_owned = true;
         }
     } else {
-        out.push(PlaylistSummary {
-            title,
-            browse_id: bid,
-            subtitle,
-            thumbnail_url,
-        });
+        out.push(cand);
     }
 }
 
-fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
+fn parse_privacy_token(s: &str) -> Option<PlaylistPrivacy> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "private" => Some(PlaylistPrivacy::Private),
+        "unlisted" => Some(PlaylistPrivacy::Unlisted),
+        "public" => Some(PlaylistPrivacy::Public),
+        _ => None,
+    }
+}
+
+fn extract_lockup_video_count_badge(lm: &Value) -> String {
+    fn walk(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(badge) = map.get("thumbnailBadgeViewModel") {
+                    if let Some(t) = badge["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                        return Some(t.trim().to_owned());
+                    }
+                }
+                for val in map.values() {
+                    if let Some(found) = walk(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(arr) => arr.iter().find_map(walk),
+            _ => None,
+        }
+    }
+    walk(&lm["contentImage"]).unwrap_or_default()
+}
+
+pub(crate) fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
     fn walk(v: &Value, out: &mut Vec<PlaylistSummary>) {
         match v {
             Value::Object(map) => {
@@ -801,12 +1052,49 @@ fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
                     {
                         if pid != "WL" && pid != "LL" {
                             let bid = format!("VL{pid}");
-                            let subtitle = text(&gp["videoCountShortText"])
-                                .or_else(|| text(&gp["videoCountText"]))
+                            let video_count_text = text(&gp["videoCountText"])
+                                .or_else(|| text(&gp["videoCountShortText"]))
                                 .unwrap_or_default();
+                            let updated_text = text(&gp["publishedTimeText"]).unwrap_or_default();
+                            let owner_name = text(&gp["shortBylineText"])
+                                .or_else(|| text(&gp["longBylineText"]))
+                                .unwrap_or_default();
+                            let privacy = text(&gp["privacyBadge"])
+                                .and_then(|s| parse_privacy_token(&s))
+                                .or_else(|| {
+                                    gp["badges"].as_array().and_then(|arr| {
+                                        arr.iter().find_map(|b| {
+                                            b["metadataBadgeRenderer"]["label"]
+                                                .as_str()
+                                                .and_then(parse_privacy_token)
+                                        })
+                                    })
+                                });
+                            let is_owned = matches!(
+                                privacy,
+                                Some(PlaylistPrivacy::Private | PlaylistPrivacy::Unlisted)
+                            ) || owner_name.is_empty();
+                            let subtitle = if !video_count_text.is_empty() {
+                                video_count_text.clone()
+                            } else {
+                                updated_text.clone()
+                            };
                             let thumbnail_url = find_first_thumb_url(&gp["thumbnail"])
                                 .or_else(|| find_first_thumb_url(gp));
-                            upsert_playlist(out, bid, title, subtitle, thumbnail_url);
+                            upsert_playlist(
+                                out,
+                                PlaylistSummary {
+                                    title,
+                                    browse_id: bid,
+                                    subtitle,
+                                    thumbnail_url,
+                                    video_count_text,
+                                    privacy,
+                                    updated_text,
+                                    owner_name,
+                                    is_owned,
+                                },
+                            );
                         }
                     }
                 } else if let Some(pl) = map.get("playlistRenderer") {
@@ -815,10 +1103,35 @@ fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
                     {
                         if pid != "WL" && pid != "LL" {
                             let bid = format!("VL{pid}");
-                            let subtitle = text(&pl["videoCountText"]).unwrap_or_default();
+                            let video_count_text = text(&pl["videoCountText"])
+                                .or_else(|| {
+                                    pl["videoCount"]
+                                        .as_str()
+                                        .map(|n| format!("{n} videos"))
+                                })
+                                .unwrap_or_default();
+                            let updated_text = text(&pl["publishedTimeText"]).unwrap_or_default();
+                            let owner_name = text(&pl["shortBylineText"])
+                                .or_else(|| text(&pl["longBylineText"]))
+                                .unwrap_or_default();
+                            let is_owned = owner_name.is_empty();
+                            let subtitle = video_count_text.clone();
                             let thumbnail_url = find_first_thumb_url(&pl["thumbnails"])
                                 .or_else(|| find_first_thumb_url(pl));
-                            upsert_playlist(out, bid, title, subtitle, thumbnail_url);
+                            upsert_playlist(
+                                out,
+                                PlaylistSummary {
+                                    title,
+                                    browse_id: bid,
+                                    subtitle,
+                                    thumbnail_url,
+                                    video_count_text,
+                                    privacy: None,
+                                    updated_text,
+                                    owner_name,
+                                    is_owned,
+                                },
+                            );
                         }
                     }
                 } else if let Some(lm) = map.get("lockupViewModel") {
@@ -834,22 +1147,77 @@ fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
                                 } else {
                                     format!("VL{pid}")
                                 };
-                                let subtitle = lm["metadata"]["lockupMetadataViewModel"]["metadata"]
-                                    ["contentMetadataViewModel"]["metadataRows"]
+                                let mut privacy = None;
+                                let mut updated_text = String::new();
+                                let mut owner_name = String::new();
+                                let mut subtitle_fallback = String::new();
+                                if let Some(rows) = lm["metadata"]["lockupMetadataViewModel"]
+                                    ["metadata"]["contentMetadataViewModel"]["metadataRows"]
                                     .as_array()
-                                    .and_then(|rows| rows.last())
-                                    .and_then(|r| r["metadataParts"].as_array())
-                                    .and_then(|parts| parts.first())
-                                    .and_then(|p| p["text"]["content"].as_str())
-                                    .unwrap_or("")
-                                    .to_owned();
+                                {
+                                    for r in rows {
+                                        if let Some(parts) = r["metadataParts"].as_array() {
+                                            for p in parts {
+                                                let Some(s) = p["text"]["content"]
+                                                    .as_str()
+                                                    .map(str::trim)
+                                                    .filter(|s| !s.is_empty())
+                                                else {
+                                                    continue;
+                                                };
+                                                let low = s.to_ascii_lowercase();
+                                                if let Some(pr) = parse_privacy_token(s) {
+                                                    privacy = Some(pr);
+                                                } else if low.starts_with("updated")
+                                                    || low.contains("updated ")
+                                                {
+                                                    if updated_text.is_empty() {
+                                                        updated_text = s.to_owned();
+                                                    }
+                                                } else if low == "playlist"
+                                                    || low.contains("view full playlist")
+                                                {
+                                                    // decorative label
+                                                } else if owner_name.is_empty() {
+                                                    owner_name = s.to_owned();
+                                                }
+                                                if !low.contains("view full playlist") {
+                                                    subtitle_fallback = s.to_owned();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let video_count_text = extract_lockup_video_count_badge(lm);
+                                let has_delete_menu = lm.to_string().contains("playlist/delete")
+                                    || lm.to_string().contains("Delete playlist");
+                                let is_owned = has_delete_menu
+                                    || matches!(
+                                        privacy,
+                                        Some(PlaylistPrivacy::Private | PlaylistPrivacy::Unlisted)
+                                    )
+                                    || owner_name.is_empty();
+                                let subtitle = if !video_count_text.is_empty() {
+                                    video_count_text.clone()
+                                } else if !updated_text.is_empty() {
+                                    updated_text.clone()
+                                } else {
+                                    subtitle_fallback
+                                };
                                 let thumbnail_url = find_first_thumb_url(&lm["contentImage"]);
                                 upsert_playlist(
                                     out,
-                                    bid,
-                                    title.to_owned(),
-                                    subtitle,
-                                    thumbnail_url,
+                                    PlaylistSummary {
+                                        title: title.to_owned(),
+                                        browse_id: bid,
+                                        subtitle,
+                                        thumbnail_url,
+                                        video_count_text,
+                                        privacy,
+                                        updated_text,
+                                        owner_name,
+                                        is_owned,
+                                    },
                                 );
                             }
                         }
@@ -928,6 +1296,8 @@ fn parse_guide_response(v: &Value) -> (Vec<SidebarChannel>, Vec<PlaylistSummary>
                                     browse_id: browse_id.to_owned(),
                                     subtitle,
                                     thumbnail_url,
+                                    is_owned: true,
+                                    ..Default::default()
                                 });
                             }
                         }
@@ -956,6 +1326,11 @@ pub struct PlaylistPageMeta {
     pub description: String,
     pub privacy: PlaylistPrivacy,
     pub is_editable: bool,
+    pub owner_name: String,
+    pub owner_channel_id: Option<String>,
+    pub updated_text: String,
+    pub view_count_text: String,
+    pub cover_thumbnail_url: Option<String>,
 }
 
 pub async fn playlist_feed(
@@ -1041,6 +1416,77 @@ fn parse_playlist_page_meta(v: &Value, browse_id: &str, signed_in: bool) -> Play
                 })
         })
         .unwrap_or("PRIVATE");
+    let owner_run = hdr["ownerText"]["runs"].get(0);
+    let mut owner_name = owner_run
+        .and_then(|r| r["text"].as_str())
+        .map(str::to_owned)
+        .or_else(|| text(&hdr["ownerText"]))
+        .unwrap_or_default();
+    let mut owner_channel_id = owner_run
+        .and_then(|r| r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+        .filter(|s| s.starts_with("UC"))
+        .map(str::to_owned)
+        .or_else(|| {
+            hdr["ownerEndpoint"]["browseEndpoint"]["browseId"]
+                .as_str()
+                .filter(|s| s.starts_with("UC"))
+                .map(str::to_owned)
+        });
+    let mut updated_text = String::new();
+    let mut view_count_text = String::new();
+    if let Some(stats) = hdr["stats"].as_array() {
+        for st in stats {
+            let Some(s) = text(st).filter(|t| !t.trim().is_empty()) else {
+                continue;
+            };
+            let low = s.to_ascii_lowercase();
+            if low.contains("updated") || low.contains("last ") {
+                if updated_text.is_empty() {
+                    updated_text = s;
+                }
+            } else if low.contains("view") {
+                if view_count_text.is_empty() {
+                    view_count_text = s;
+                }
+            }
+        }
+    }
+    let ph = &v["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"];
+    if let Some(rows) = ph["metadata"]["contentMetadataViewModel"]["metadataRows"].as_array() {
+        for row in rows {
+            if let Some(parts) = row["metadataParts"].as_array() {
+                for part in parts {
+                    let Some(s) = part["text"]["content"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                    else {
+                        continue;
+                    };
+                    let low = s.to_ascii_lowercase();
+                    if low.contains("updated") {
+                        if updated_text.is_empty() {
+                            updated_text = s.to_owned();
+                        }
+                    } else if low.contains("view") {
+                        if view_count_text.is_empty() {
+                            view_count_text = s.to_owned();
+                        }
+                    } else if owner_name.is_empty()
+                        && !low.contains("video")
+                        && parse_privacy_token(s).is_none()
+                        && low != "playlist"
+                    {
+                        owner_name = s.trim_start_matches("by ").to_owned();
+                        if owner_channel_id.is_none() {
+                            owner_channel_id = find_first_browse_id(part);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cover_thumbnail_url = extract_first_playlist_video_thumb(v);
     let is_editable = browse_id != "VLLL"
         && signed_in
         && (hdr["isEditable"].as_bool().unwrap_or(false)
@@ -1051,6 +1497,11 @@ fn parse_playlist_page_meta(v: &Value, browse_id: &str, signed_in: bool) -> Play
         description,
         privacy: PlaylistPrivacy::from_api(privacy_raw),
         is_editable,
+        owner_name,
+        owner_channel_id,
+        updated_text,
+        view_count_text,
+        cover_thumbnail_url,
     }
 }
 
@@ -1336,6 +1787,24 @@ pub async fn create_playlist(
         body["videoIds"] = json!(video_ids);
     }
     post_web(http, "playlist/create", body, cfg, Some(session)).await?;
+    Ok(())
+}
+
+pub async fn delete_playlist(
+    http: &reqwest::Client,
+    playlist_id: &str,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    let pid = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    post_web(
+        http,
+        "playlist/delete",
+        json!({ "playlistId": pid }),
+        cfg,
+        Some(session),
+    )
+    .await?;
     Ok(())
 }
 
@@ -8098,6 +8567,8 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     if upcoming.is_upcoming && published_text.is_empty() && !upcoming.upcoming_text.is_empty() {
         published_text = upcoming.upcoming_text.clone();
     }
+    let (not_interested_token, dont_recommend_channel_token) =
+        extract_video_feedback_tokens(&vr["menu"]);
 
     Some(VideoItem {
         id,
@@ -8128,6 +8599,8 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
         reminder_set: upcoming.reminder_set,
         reminder_add_params: upcoming.add_params,
         reminder_remove_params: upcoming.remove_params,
+        not_interested_token,
+        dont_recommend_channel_token,
     })
 }
 
@@ -8162,14 +8635,32 @@ fn parse_playlist_video_renderer(pvr: &Value) -> Option<VideoItem> {
         .as_f64()
         .filter(|&s| s > 2.0);
     let playlist_set_video_id = pvr["setVideoId"].as_str().map(str::to_owned);
+    let mut views_text = String::new();
+    let mut published_text = String::new();
+    if let Some(runs) = pvr["videoInfo"]["runs"].as_array() {
+        for r in runs {
+            let Some(s) = r["text"].as_str().map(str::trim) else {
+                continue;
+            };
+            if s.is_empty() || s == "•" || s == "·" {
+                continue;
+            }
+            let low = s.to_ascii_lowercase();
+            if views_text.is_empty() && (low.contains("view") || low.contains("watching")) {
+                views_text = s.to_owned();
+            } else if published_text.is_empty() {
+                published_text = s.to_owned();
+            }
+        }
+    }
     Some(VideoItem {
         id,
         title,
         channel,
         channel_id,
         channel_avatar_url: None,
-        views_text: String::new(),
-        published_text: String::new(),
+        views_text,
+        published_text,
         duration_text,
         thumbnail_url,
         is_live: false,
@@ -8346,6 +8837,9 @@ fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
         }
     }
 
+    let (not_interested_token, dont_recommend_channel_token) =
+        extract_video_feedback_tokens(meta);
+
     Some(VideoItem {
         id,
         title,
@@ -8369,6 +8863,8 @@ fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
         reminder_set: upcoming.reminder_set,
         reminder_add_params: upcoming.add_params,
         reminder_remove_params: upcoming.remove_params,
+        not_interested_token,
+        dont_recommend_channel_token,
     })
 }
 
@@ -10413,5 +10909,253 @@ mod tests {
             ..cfg
         };
         assert_eq!(brand.auth_po_binding_id(), Some("BRAND_PAGE_ID"));
+    }
+
+    #[test]
+    fn parses_subscribed_channels_fechannels_and_sort_menu() {
+        let sort_menu = json!({
+            "sortFilterSubMenuRenderer": {
+                "subMenuItems": [
+                    {
+                        "title": "Most relevant",
+                        "selected": true,
+                        "continuation": { "reloadContinuationData": { "continuation": "SORT_REL" } }
+                    },
+                    {
+                        "title": "New activity",
+                        "selected": false,
+                        "continuation": { "reloadContinuationData": { "continuation": "SORT_NEW" } }
+                    },
+                    {
+                        "title": "A-Z",
+                        "selected": false,
+                        "continuation": { "reloadContinuationData": { "continuation": "SORT_AZ" } }
+                    }
+                ]
+            }
+        });
+        let notif_btn = json!({
+            "subscriptionNotificationToggleButtonRenderer": {
+                "currentStateId": 2,
+                "states": [{
+                    "stateId": 2,
+                    "state": { "buttonRenderer": { "icon": { "iconType": "NOTIFICATIONS_ACTIVE" } } }
+                }],
+                "command": {
+                    "menuPopupRenderer": {
+                        "items": [
+                            { "menuServiceItemRenderer": { "text": { "runs": [{ "text": "All" }] }, "serviceEndpoint": { "modifyChannelNotificationPreferenceEndpoint": { "params": "P_ALL" } } } },
+                            { "menuServiceItemRenderer": { "text": { "runs": [{ "text": "Personalized" }] }, "serviceEndpoint": { "modifyChannelNotificationPreferenceEndpoint": { "params": "P_PERS" } } } },
+                            { "menuServiceItemRenderer": { "text": { "runs": [{ "text": "None" }] }, "serviceEndpoint": { "modifyChannelNotificationPreferenceEndpoint": { "params": "P_NONE" } } } }
+                        ]
+                    }
+                }
+            }
+        });
+        let channel_item = json!({
+            "channelRenderer": {
+                "channelId": "UC1234567890123456789012",
+                "title": { "simpleText": "Rustacean TV" },
+                "subscriberCountText": { "simpleText": "@rustaceantv" },
+                "videoCountText": { "simpleText": "120K subscribers" },
+                "descriptionSnippet": { "runs": [{ "text": "Systems programming in Rust" }] },
+                "thumbnail": { "thumbnails": [{ "url": "//yt3.ggpht.com/av.jpg" }] },
+                "subscribeButton": {
+                    "subscribeButtonRenderer": {
+                        "subscribed": true,
+                        "notificationPreferenceButton": notif_btn
+                    }
+                }
+            }
+        });
+        let payload = json!({
+            "contents": {
+                "sectionListRenderer": {
+                    "subMenu": { "channelListSubMenuRenderer": { "sortFilter": sort_menu } },
+                    "contents": [{ "itemSectionRenderer": { "contents": [channel_item] } }]
+                }
+            }
+        });
+
+        let page = parse_subscribed_channels_page(&payload);
+        assert_eq!(page.sort_options.len(), 3);
+        assert_eq!(page.sort_options[0].sort, crate::model::SubscriptionsSort::MostRelevant);
+        assert_eq!(page.sort_options[2].sort, crate::model::SubscriptionsSort::AZ);
+        assert_eq!(page.sort_options[2].continuation.as_deref(), Some("SORT_AZ"));
+        assert_eq!(page.channels.len(), 1);
+        let ch = &page.channels[0];
+        assert_eq!(ch.title, "Rustacean TV");
+        assert_eq!(ch.handle, "@rustaceantv");
+        assert_eq!(ch.subscribers_text, "120K subscribers");
+        assert_eq!(ch.description_snippet, "Systems programming in Rust");
+        assert!(ch.is_subscribed);
+        assert_eq!(ch.notifications.level, NotificationLevel::All);
+        assert_eq!(ch.notifications.all_params.as_deref(), Some("P_ALL"));
+        assert_eq!(ch.notifications.none_params.as_deref(), Some("P_NONE"));
+    }
+
+    #[test]
+    fn parses_rich_playlists_library_and_playlist_hero_meta() {
+        let lib = json!({
+            "contents": [
+                {
+                    "lockupViewModel": {
+                        "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                        "contentId": "PL_OWNED_1",
+                        "contentImage": {
+                            "collectionThumbnailViewModel": {
+                                "primaryThumbnail": {
+                                    "thumbnailViewModel": {
+                                        "image": { "sources": [{ "url": "https://i.ytimg.com/vi/abc/hqdefault.jpg" }] },
+                                        "overlays": [{
+                                            "thumbnailOverlayBadgeViewModel": {
+                                                "thumbnailBadges": [{
+                                                    "thumbnailBadgeViewModel": { "text": "18 videos" }
+                                                }]
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        },
+                        "metadata": {
+                            "lockupMetadataViewModel": {
+                                "title": { "content": "Rust Talks" },
+                                "metadata": {
+                                    "contentMetadataViewModel": {
+                                        "metadataRows": [
+                                            { "metadataParts": [{ "text": { "content": "Unlisted" } }, { "text": { "content": "Playlist" } }] },
+                                            { "metadataParts": [{ "text": { "content": "Updated today" } }] }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "gridPlaylistRenderer": {
+                        "playlistId": "PL_SAVED_2",
+                        "title": { "simpleText": "Ambient Mixes" },
+                        "videoCountText": { "runs": [{ "text": "42 videos" }] },
+                        "publishedTimeText": { "simpleText": "Updated 3 days ago" },
+                        "shortBylineText": { "runs": [{ "text": "Other Creator" }] },
+                        "privacyBadge": { "simpleText": "Public" }
+                    }
+                }
+            ]
+        });
+        let mut playlists = Vec::new();
+        merge_playlists_from_browse(&lib, &mut playlists);
+        assert_eq!(playlists.len(), 2);
+        assert_eq!(playlists[0].title, "Rust Talks");
+        assert_eq!(playlists[0].video_count_text, "18 videos");
+        assert_eq!(playlists[0].privacy, Some(PlaylistPrivacy::Unlisted));
+        assert_eq!(playlists[0].updated_text, "Updated today");
+        assert!(playlists[0].is_owned);
+
+        assert_eq!(playlists[1].title, "Ambient Mixes");
+        assert_eq!(playlists[1].video_count_text, "42 videos");
+        assert_eq!(playlists[1].owner_name, "Other Creator");
+        assert_eq!(playlists[1].privacy, Some(PlaylistPrivacy::Public));
+        assert!(!playlists[1].is_owned);
+
+        let detail = json!({
+            "header": {
+                "playlistHeaderRenderer": {
+                    "title": { "simpleText": "Rust Talks" },
+                    "descriptionText": { "simpleText": "Conference talks" },
+                    "privacy": "PUBLIC",
+                    "isEditable": true,
+                    "ownerText": { "runs": [{ "text": "Genesfi", "navigationEndpoint": { "browseEndpoint": { "browseId": "UC9999999999999999999999" } } }] },
+                    "stats": [
+                        { "runs": [{ "text": "18" }, { "text": " videos" }] },
+                        { "simpleText": "1,234 views" },
+                        { "simpleText": "Updated today" }
+                    ]
+                }
+            }
+        });
+        let meta = parse_playlist_page_meta(&detail, "VLPL_OWNED_1", true);
+        assert_eq!(meta.owner_name, "Genesfi");
+        assert_eq!(
+            meta.owner_channel_id.as_deref(),
+            Some("UC9999999999999999999999")
+        );
+        assert_eq!(meta.view_count_text, "1,234 views");
+        assert_eq!(meta.updated_text, "Updated today");
+
+        let pvr = json!({
+            "videoId": "abcdefghijk",
+            "setVideoId": "SET123",
+            "title": { "runs": [{ "text": "Async Rust" }] },
+            "shortBylineText": { "runs": [{ "text": "Jon" }] },
+            "lengthText": { "simpleText": "45:10" },
+            "videoInfo": { "runs": [{ "text": "250K views" }, { "text": " • " }, { "text": "1 year ago" }] }
+        });
+        let item = parse_playlist_video_renderer(&pvr).expect("parse playlist video");
+        assert_eq!(item.views_text, "250K views");
+        assert_eq!(item.published_text, "1 year ago");
+    }
+
+    #[test]
+    fn extracts_not_interested_and_dont_recommend_feedback_tokens() {
+        let vr = json!({
+            "videoId": "dQw4w9WgXcQ",
+            "title": { "runs": [{ "text": "Sample Video" }] },
+            "ownerText": { "runs": [{ "text": "Sample Channel", "navigationEndpoint": { "browseEndpoint": { "browseId": "UC1234567890" } } }] },
+            "menu": {
+                "menuRenderer": {
+                    "items": [
+                        {
+                            "menuServiceItemRenderer": {
+                                "text": { "runs": [{ "text": "Not interested" }] },
+                                "icon": { "iconType": "NOT_INTERESTED" },
+                                "serviceEndpoint": { "feedbackEndpoint": { "feedbackToken": "TOK_NOT_INT" } }
+                            }
+                        },
+                        {
+                            "menuServiceItemRenderer": {
+                                "text": { "runs": [{ "text": "Don't recommend channel" }] },
+                                "icon": { "iconType": "REMOVE" },
+                                "serviceEndpoint": { "feedbackEndpoint": { "feedbackToken": "TOK_NO_CHAN" } }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let parsed = parse_video_renderer(&vr).expect("parse videoRenderer");
+        assert_eq!(parsed.not_interested_token.as_deref(), Some("TOK_NOT_INT"));
+        assert_eq!(
+            parsed.dont_recommend_channel_token.as_deref(),
+            Some("TOK_NO_CHAN")
+        );
+
+        let lockup = json!({
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "menuButton": {
+                        "items": [
+                            {
+                                "listItemViewModel": {
+                                    "title": { "content": "Not interested" },
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "feedbackEndpoint": { "feedbackToken": "LM_NI" } } } } }
+                                }
+                            },
+                            {
+                                "listItemViewModel": {
+                                    "title": { "content": "Don't recommend channel" },
+                                    "rendererContext": { "commandContext": { "onTap": { "innertubeCommand": { "feedbackEndpoint": { "feedbackToken": "LM_DRC" } } } } }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        let (ni, drc) = extract_video_feedback_tokens(&lockup);
+        assert_eq!(ni.as_deref(), Some("LM_NI"));
+        assert_eq!(drc.as_deref(), Some("LM_DRC"));
     }
 }

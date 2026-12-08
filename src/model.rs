@@ -59,6 +59,12 @@ pub struct VideoItem {
     /// InnerTube `params` for `notification/remove_upcoming_event_reminder`.
     #[serde(default)]
     pub reminder_remove_params: Option<String>,
+    /// InnerTube feedback token for "Not interested".
+    #[serde(default)]
+    pub not_interested_token: Option<String>,
+    /// InnerTube feedback token for "Don't recommend channel".
+    #[serde(default)]
+    pub dont_recommend_channel_token: Option<String>,
 }
 
 /// A single choice inside a Channel Community poll (`pollRenderer`).
@@ -170,6 +176,62 @@ pub struct SearchChannelResult {
     pub description_snippet: String,
     pub avatar_url: Option<String>,
     pub is_subscribed: bool,
+}
+
+/// A subscribed channel entry on the All Subscriptions / Manage Channels page (`FEchannels`).
+#[derive(Clone, Debug, Default)]
+pub struct SubscribedChannel {
+    pub id: String,
+    pub title: String,
+    pub handle: String,
+    pub subscribers_text: String,
+    pub video_count_text: String,
+    pub description_snippet: String,
+    pub avatar_url: Option<String>,
+    pub is_subscribed: bool,
+    pub notifications: ChannelNotificationParams,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SubscriptionsSort {
+    #[default]
+    MostRelevant,
+    NewActivity,
+    AZ,
+}
+
+impl SubscriptionsSort {
+    pub const ALL: [Self; 3] = [Self::MostRelevant, Self::NewActivity, Self::AZ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MostRelevant => "Most relevant",
+            Self::NewActivity => "New activity",
+            Self::AZ => "A–Z",
+        }
+    }
+
+    pub fn from_yt_label(label: &str) -> Option<Self> {
+        let low = label.trim().to_ascii_lowercase();
+        if low.contains("a-z") || low.contains("a–z") || low.contains("a to z") {
+            Some(Self::AZ)
+        } else if low.contains("new") || low.contains("activity") || low.contains("recent") {
+            Some(Self::NewActivity)
+        } else if low.contains("relevant") || low.contains("popular") {
+            Some(Self::MostRelevant)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SubscriptionSortOption {
+    pub sort: SubscriptionsSort,
+    pub label: String,
+    pub params: Option<String>,
+    pub continuation: Option<String>,
+    pub selected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -309,12 +371,64 @@ pub struct SidebarChannel {
 }
 
 /// User playlist entry (Watch Later, Liked Videos, custom playlists).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PlaylistSummary {
     pub title: String,
     pub browse_id: String,
     pub subtitle: String,
     pub thumbnail_url: Option<String>,
+    pub video_count_text: String,
+    pub privacy: Option<PlaylistPrivacy>,
+    pub updated_text: String,
+    pub owner_name: String,
+    pub is_owned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PlaylistsLibraryFilter {
+    #[default]
+    RecentlyAdded,
+    Playlists,
+    Owned,
+    Saved,
+}
+
+impl PlaylistsLibraryFilter {
+    pub const ALL: [Self; 4] = [
+        Self::RecentlyAdded,
+        Self::Playlists,
+        Self::Owned,
+        Self::Saved,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "Recently added",
+            Self::Playlists => "Playlists",
+            Self::Owned => "Owned",
+            Self::Saved => "Saved",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PlaylistSortMode {
+    #[default]
+    Manual,
+    DateAdded,
+    Popular,
+}
+
+impl PlaylistSortMode {
+    pub const ALL: [Self; 3] = [Self::Manual, Self::DateAdded, Self::Popular];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::DateAdded => "Date added",
+            Self::Popular => "Popular",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

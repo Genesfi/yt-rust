@@ -13,7 +13,8 @@ use crate::model::{
     LiveChatEmote, LiveChatMessage, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
     PlaylistOption, PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality,
     SearchChannelResult, SearchFilter, ShortsFeedMode, SidebarChannel, SponsorSegment,
-    TranscriptCue, UpNextFilterMode, VideoFormat, VideoItem, WatchData,
+    SubscribedChannel, SubscriptionSortOption, TranscriptCue, UpNextFilterMode, VideoFormat,
+    VideoItem, WatchData,
 };
 use crate::potoken::PoTokenClient;
 use crate::proxy::StreamProxy;
@@ -32,6 +33,11 @@ pub enum Request {
     },
     LoadSubscriptions {
         continuation: Option<String>,
+    },
+    LoadSubscribedChannels {
+        params: Option<String>,
+        continuation: Option<String>,
+        append: bool,
     },
     LoadHistory {
         query: Option<String>,
@@ -165,6 +171,9 @@ pub enum Request {
         video_id: String,
         feedback_token: String,
     },
+    SendFeedFeedback {
+        feedback_token: String,
+    },
     SetLike {
         video_id: String,
         like: bool,
@@ -202,6 +211,14 @@ pub enum Request {
         title: Option<String>,
         description: Option<String>,
         privacy: Option<PlaylistPrivacy>,
+    },
+    DeletePlaylist {
+        playlist_id: String,
+        title: String,
+    },
+    AddPlaylistToQueue {
+        browse_id: String,
+        title: String,
     },
     SetSubscribe {
         channel_id: String,
@@ -296,6 +313,12 @@ pub enum Response {
         continuation: Option<String>,
         append: bool,
     },
+    SubscribedChannelsLoaded {
+        channels: Vec<SubscribedChannel>,
+        sort_options: Vec<SubscriptionSortOption>,
+        continuation: Option<String>,
+        append: bool,
+    },
     HistoryLoaded {
         items: Vec<VideoItem>,
         continuation: Option<String>,
@@ -317,6 +340,11 @@ pub enum Response {
         description: String,
         privacy: PlaylistPrivacy,
         is_editable: bool,
+        owner_name: String,
+        owner_channel_id: Option<String>,
+        updated_text: String,
+        view_count_text: String,
+        cover_thumbnail_url: Option<String>,
         items: Vec<VideoItem>,
         continuation: Option<String>,
         append: bool,
@@ -473,6 +501,7 @@ pub enum Response {
         liked: bool,
     },
     HistoryRemoved,
+    FeedFeedbackSent,
     LikeUpdated {
         video_id: String,
         liked: bool,
@@ -500,6 +529,14 @@ pub enum Response {
     ChannelAvatarsResolved(HashMap<String, String>),
     PlaylistCreated {
         title: String,
+    },
+    PlaylistDeleted {
+        playlist_id: String,
+        title: String,
+    },
+    PlaylistQueued {
+        title: String,
+        items: Vec<VideoItem>,
     },
     SubscribeUpdated {
         channel_id: String,
@@ -1131,6 +1168,46 @@ impl Backend {
                                 }
                                 wake();
                             }
+                            Request::LoadSubscribedChannels {
+                                params,
+                                continuation,
+                                append,
+                            } => {
+                                let Some(ref s) = session else {
+                                    let _ = resp_tx.send(Response::Error(
+                                        "Sign in to view all subscriptions".into(),
+                                    ));
+                                    wake();
+                                    continue;
+                                };
+                                match innertube::subscribed_channels(
+                                    &http,
+                                    params.as_deref(),
+                                    continuation.as_deref(),
+                                    &cfg,
+                                    s,
+                                )
+                                .await
+                                {
+                                    Ok(page) => {
+                                        if page.visitor_data.is_some() {
+                                            cfg.visitor_data = page.visitor_data;
+                                        }
+                                        let _ = resp_tx.send(Response::SubscribedChannelsLoaded {
+                                            channels: page.channels,
+                                            sort_options: page.sort_options,
+                                            continuation: page.continuation,
+                                            append,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = resp_tx.send(Response::Error(format!(
+                                            "All subscriptions failed: {e:#}"
+                                        )));
+                                    }
+                                }
+                                wake();
+                            }
                             Request::LoadHistory {
                                 query,
                                 continuation,
@@ -1270,6 +1347,11 @@ impl Backend {
                                                 description: meta.description,
                                                 privacy: meta.privacy,
                                                 is_editable: meta.is_editable,
+                                                owner_name: meta.owner_name,
+                                                owner_channel_id: meta.owner_channel_id,
+                                                updated_text: meta.updated_text,
+                                                view_count_text: meta.view_count_text,
+                                                cover_thumbnail_url: meta.cover_thumbnail_url,
                                                 items,
                                                 continuation,
                                                 append,
@@ -1922,6 +2004,30 @@ impl Backend {
                                     wake();
                                 });
                             }
+                            Request::SendFeedFeedback { feedback_token } => {
+                                let Some(s) = session.clone() else {
+                                    continue;
+                                };
+                                let cfg_clone = cfg.clone();
+                                tokio::spawn(async move {
+                                    match innertube::send_feedback(
+                                        &http,
+                                        &feedback_token,
+                                        &cfg_clone,
+                                        &s,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            let _ = resp_tx.send(Response::FeedFeedbackSent);
+                                        }
+                                        Err(e) => {
+                                            log::warn!("Feed feedback failed: {e:#}");
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
                             Request::SetLike { video_id, like } => {
                                 let Some(s) = session.clone() else {
                                     let _ = resp_tx.send(Response::Error(
@@ -2272,6 +2378,93 @@ impl Backend {
                                                 "Update playlist failed: {e:#}"
                                             )));
                                         }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::DeletePlaylist { playlist_id, title } => {
+                                let Some(s) = session.clone() else {
+                                    let _ = resp_tx.send(Response::Error(
+                                        "Sign in to delete playlists".into(),
+                                    ));
+                                    wake();
+                                    continue;
+                                };
+                                let cfg_clone = cfg.clone();
+                                let guide_snap = latest_guide_channels.clone();
+                                tokio::spawn(async move {
+                                    match innertube::delete_playlist(
+                                        &http,
+                                        &playlist_id,
+                                        &cfg_clone,
+                                        &s,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            let _ = resp_tx.send(Response::PlaylistDeleted {
+                                                playlist_id,
+                                                title,
+                                            });
+                                            load_guide_and_backfill_thumbs(
+                                                http,
+                                                cfg_clone,
+                                                s,
+                                                thumb_cache,
+                                                guide_snap,
+                                                data_dir,
+                                                resp_tx.clone(),
+                                                wake.clone(),
+                                            )
+                                            .await;
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::Error(format!(
+                                                "Delete playlist failed: {e:#}"
+                                            )));
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::AddPlaylistToQueue { browse_id, title } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    let mut all = Vec::new();
+                                    let mut cont: Option<String> = None;
+                                    for page_idx in 0..4 {
+                                        if page_idx > 0 && cont.is_none() {
+                                            break;
+                                        }
+                                        match innertube::playlist_feed(
+                                            &http,
+                                            &browse_id,
+                                            cont.as_deref(),
+                                            &cfg_clone,
+                                            sess_clone.as_ref(),
+                                        )
+                                        .await
+                                        {
+                                            Ok((_, page)) => {
+                                                all.extend(page.items);
+                                                cont = page.continuation;
+                                            }
+                                            Err(e) => {
+                                                if page_idx == 0 {
+                                                    let _ = resp_tx.send(Response::Error(format!(
+                                                        "Queue playlist failed: {e:#}"
+                                                    )));
+                                                }
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if !all.is_empty() {
+                                        let _ = resp_tx.send(Response::PlaylistQueued {
+                                            title,
+                                            items: all,
+                                        });
                                     }
                                     wake();
                                 });

@@ -49,6 +49,8 @@ pub(super) enum GridAction {
     OpenPlaylistPicker(VideoItem),
     Download { item: VideoItem, audio_only: bool },
     CopyUrl(String),
+    NotInterested(VideoItem),
+    DontRecommendChannel(VideoItem),
     RemoveFromHistory(VideoItem),
     RemoveFromPlaylist(VideoItem),
     LoadMore,
@@ -623,6 +625,7 @@ fn draw_history_video_rows(
             spacing,
             true,
             false,
+            false,
             action,
         );
         ui.add_space(18.0);
@@ -734,6 +737,7 @@ pub(super) fn draw_video_grid_body_with_shorts(
         false,
         false,
         split_shorts_shelf,
+        split_shorts_shelf,
         &mut action,
     );
     action
@@ -750,6 +754,7 @@ fn draw_feed_grid_body_inner(
     show_remove_history: bool,
     show_remove_playlist: bool,
     split_shorts_shelf: bool,
+    show_feed_feedback: bool,
     action: &mut Option<GridAction>,
 ) {
     let avail = (ui.available_width() - 18.0).max(200.0);
@@ -783,6 +788,7 @@ fn draw_feed_grid_body_inner(
             spacing,
             show_remove_history,
             show_remove_playlist,
+            show_feed_feedback,
             action,
         );
         ui.add_space(18.0);
@@ -802,6 +808,7 @@ fn draw_feed_grid_body_inner(
             spacing,
             show_remove_history,
             show_remove_playlist,
+            show_feed_feedback,
             action,
         );
         ui.add_space(18.0);
@@ -882,6 +889,7 @@ fn draw_feed_grid_inner(
             show_remove_history,
             show_remove_playlist,
             split_shorts_shelf,
+            !show_remove_history && !show_remove_playlist,
             &mut action,
         );
     });
@@ -1208,7 +1216,7 @@ fn draw_short_portrait_card(
                         icon_col,
                     );
                     egui::Popup::menu(&mresp).show(|ui| {
-                        draw_video_context_menu(ui, item, action, false);
+                        draw_video_context_menu(ui, item, action, false, true);
                     });
                     if mresp.hovered() || mresp.clicked() {
                         child_clicked_override = true;
@@ -1219,7 +1227,7 @@ fn draw_short_portrait_card(
     });
 
     card_resp.context_menu(|ui| {
-        draw_video_context_menu(ui, item, action, false);
+        draw_video_context_menu(ui, item, action, false, true);
     });
     let card_hover_resp = if item.title.chars().count() > 38 {
         card_resp.on_hover_text(&item.title)
@@ -1232,6 +1240,7 @@ fn draw_short_portrait_card(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_video_card_row(
     ui: &mut egui::Ui,
     row: &[&VideoItem],
@@ -1240,6 +1249,7 @@ fn draw_video_card_row(
     spacing: f32,
     show_remove_history: bool,
     show_remove_playlist: bool,
+    show_feed_feedback: bool,
     action: &mut Option<GridAction>,
 ) {
     let hover_in = ui
@@ -1624,7 +1634,13 @@ fn draw_video_card_row(
                                 icon_col,
                             );
                             egui::Popup::menu(&mresp).show(|ui| {
-                                draw_video_context_menu(ui, item, action, false);
+                                draw_video_context_menu(
+                                    ui,
+                                    item,
+                                    action,
+                                    false,
+                                    show_feed_feedback,
+                                );
                                 if show_remove_history || show_remove_playlist {
                                     draw_menu_divider(ui);
                                 }
@@ -1735,7 +1751,7 @@ fn draw_video_card_row(
             });
 
             card_resp.context_menu(|ui| {
-                draw_video_context_menu(ui, item, action, false);
+                draw_video_context_menu(ui, item, action, false, show_feed_feedback);
                 if show_remove_history || show_remove_playlist {
                     draw_menu_divider(ui);
                 }
@@ -1847,6 +1863,7 @@ pub(super) fn draw_video_context_menu(
     item: &VideoItem,
     action: &mut Option<GridAction>,
     show_play_next: bool,
+    show_feed_feedback: bool,
 ) {
     ui.set_width(CONTEXT_MENU_WIDTH);
     ui.set_max_width(CONTEXT_MENU_WIDTH);
@@ -1875,18 +1892,11 @@ pub(super) fn draw_video_context_menu(
         }
         draw_menu_divider(ui);
     }
-    if !item.is_short()
-        && item.playlist_browse_id.is_none()
-        && draw_menu_action_row(ui, icon::PLAY, "Open in 2nd Player Tab", false)
-    {
-        *action = Some(GridAction::OpenInSecondTab(item.clone()));
-        ui.close();
-    }
-    if show_play_next && draw_menu_action_row(ui, icon::PLAY, "Play Next", false) {
+    if show_play_next && draw_menu_action_row(ui, icon::PLAY, "Play next", false) {
         *action = Some(GridAction::PlayNext(item.clone()));
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::LIST_PLUS, "Add to Queue", false) {
+    if draw_menu_action_row(ui, icon::LIST_PLUS, "Add to queue", false) {
         *action = Some(GridAction::AddQueue(item.clone()));
         ui.close();
     }
@@ -1896,6 +1906,13 @@ pub(super) fn draw_video_context_menu(
     }
     if draw_menu_action_row(ui, icon::LIST_MUSIC, "Save to playlist...", false) {
         *action = Some(GridAction::OpenPlaylistPicker(item.clone()));
+        ui.close();
+    }
+    if !item.is_short()
+        && item.playlist_browse_id.is_none()
+        && draw_menu_action_row(ui, icon::PLAY, "Open in 2nd Player Tab", false)
+    {
+        *action = Some(GridAction::OpenInSecondTab(item.clone()));
         ui.close();
     }
     if let Some(cid) = item.channel_id.clone() {
@@ -1922,9 +1939,27 @@ pub(super) fn draw_video_context_menu(
         });
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::COPY, "Copy URL", false) {
+    if draw_menu_action_row(ui, icon::COPY, "Copy link", false) {
         *action = Some(GridAction::CopyUrl(item.id.clone()));
         ui.close();
+    }
+    let can_feedback = show_feed_feedback
+        && item.playlist_browse_id.is_none()
+        && item.mix_playlist_id.is_none();
+    if can_feedback {
+        draw_menu_divider(ui);
+        if draw_menu_action_row(ui, icon::THUMBS_DOWN, "Not interested", false) {
+            *action = Some(GridAction::NotInterested(item.clone()));
+            ui.close();
+        }
+        if (!item.channel.is_empty()
+            || item.channel_id.is_some()
+            || item.dont_recommend_channel_token.is_some())
+            && draw_menu_action_row(ui, icon::X, "Don't recommend channel", false)
+        {
+            *action = Some(GridAction::DontRecommendChannel(item.clone()));
+            ui.close();
+        }
     }
 }
 

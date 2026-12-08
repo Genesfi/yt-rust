@@ -992,7 +992,7 @@ impl YtApp {
                                             }
                                             row_resp.context_menu(|ui| {
                                                 ctx_menu_open = true;
-                                                draw_video_context_menu(ui, &v_item, &mut ctx_action, true);
+                                                draw_video_context_menu(ui, &v_item, &mut ctx_action, true, false);
                                             });
                                             if row_resp.context_menu_opened() {
                                                 ctx_menu_open = true;

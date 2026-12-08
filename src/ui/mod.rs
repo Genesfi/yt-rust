@@ -19,10 +19,11 @@ use crate::model::{
     AmbientMode, AspectMode, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost,
     EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, KeyBinding, LastWatched, LiveChatEmote,
     LiveChatMessage, LiveChatViewOption, NotificationMenuItem, PlaylistOption, PlaylistPrivacy,
-    PlaylistSummary,
+    PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter,
     PoTokenMode, PreferredQuality, SearchChannelResult, SearchFilter, ShortsFeedMode,
     ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorCategory, SponsorSegment,
-    SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
+    SubscribedChannel, SubscriptionSortOption, SubscriptionsSort, SubtitleColorPreset,
+    TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
 };
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, MpvPlayer, PlaybackState};
 use crate::os_media::OsMedia;
@@ -37,6 +38,7 @@ pub(super) enum Page {
     Home,
     Shorts,
     Subscriptions,
+    AllSubscriptions,
     Trending,
     Playlists,
     Playlist,
@@ -85,6 +87,7 @@ pub(super) enum NavEntry {
     Home,
     Shorts,
     Subscriptions,
+    AllSubscriptions,
     Trending,
     Playlists,
     Playlist { browse_id: String, title: String },
@@ -601,6 +604,14 @@ pub struct YtApp {
 
     pub(super) guide_channels: Vec<SidebarChannel>,
     pub(super) guide_playlists: Vec<PlaylistSummary>,
+    pub(super) playlists_filter: PlaylistsLibraryFilter,
+    pub(super) playlists_search: String,
+    pub(super) playlist_create_modal_open: bool,
+    pub(super) playlist_create_title: String,
+    pub(super) playlist_create_desc: String,
+    pub(super) playlist_create_privacy: PlaylistPrivacy,
+    pub(super) playlist_edit_modal: Option<(String, String, String, PlaylistPrivacy)>,
+    pub(super) playlist_delete_confirm: Option<(String, String)>,
     pub(super) subs_list_open: bool,
     pub(super) you_section_open: bool,
     pub(super) playlists_section_open: bool,
@@ -611,17 +622,23 @@ pub struct YtApp {
     pub(super) active_playlist_title: String,
     pub(super) active_playlist_description: String,
     pub(super) active_playlist_privacy: Option<PlaylistPrivacy>,
+    pub(super) active_playlist_owner: String,
+    pub(super) active_playlist_owner_id: Option<String>,
+    pub(super) active_playlist_updated: String,
+    pub(super) active_playlist_views: String,
+    pub(super) active_playlist_cover_url: Option<String>,
     pub(super) playlist_items: Vec<VideoItem>,
     pub(super) playlist_continuation: Option<String>,
     pub(super) playlist_loading: bool,
     pub(super) playlist_is_editable: bool,
-    pub(super) playlist_manage_mode: bool,
+    pub(super) playlist_sort: PlaylistSortMode,
     pub(super) playlist_search_query: String,
     pub(super) playlist_meta_edit_open: bool,
     pub(super) playlist_edit_title: String,
     pub(super) playlist_edit_desc: String,
     pub(super) playlist_edit_privacy: PlaylistPrivacy,
     pub(super) playlist_drag_idx: Option<usize>,
+    pub(super) playlist_drag_hover_idx: Option<usize>,
     pub(super) playlist_drag_origin: Option<(egui::Pos2, Instant)>,
     pub(super) playlist_drag_active: bool,
 
@@ -640,6 +657,13 @@ pub struct YtApp {
     pub(super) subs_continuation: Option<String>,
     pub(super) subs_loading: bool,
     pub(super) subs_filter: SubsFilter,
+
+    pub(super) all_subs_channels: Vec<SubscribedChannel>,
+    pub(super) all_subs_sort_options: Vec<SubscriptionSortOption>,
+    pub(super) all_subs_sort: SubscriptionsSort,
+    pub(super) all_subs_search: String,
+    pub(super) all_subs_continuation: Option<String>,
+    pub(super) all_subs_loading: bool,
 
     pub(super) trending_items: Vec<VideoItem>,
     pub(super) trending_loading: bool,
@@ -1314,6 +1338,14 @@ impl YtApp {
             search_popup_open: false,
             guide_channels: Vec::new(),
             guide_playlists: Vec::new(),
+            playlists_filter: PlaylistsLibraryFilter::RecentlyAdded,
+            playlists_search: String::new(),
+            playlist_create_modal_open: false,
+            playlist_create_title: String::new(),
+            playlist_create_desc: String::new(),
+            playlist_create_privacy: PlaylistPrivacy::Private,
+            playlist_edit_modal: None,
+            playlist_delete_confirm: None,
             subs_list_open,
             you_section_open,
             playlists_section_open: false,
@@ -1323,17 +1355,23 @@ impl YtApp {
             active_playlist_title: String::new(),
             active_playlist_description: String::new(),
             active_playlist_privacy: None,
+            active_playlist_owner: String::new(),
+            active_playlist_owner_id: None,
+            active_playlist_updated: String::new(),
+            active_playlist_views: String::new(),
+            active_playlist_cover_url: None,
             playlist_items: Vec::new(),
             playlist_continuation: None,
             playlist_loading: false,
             playlist_is_editable: false,
-            playlist_manage_mode: false,
+            playlist_sort: PlaylistSortMode::Manual,
             playlist_search_query: String::new(),
             playlist_meta_edit_open: false,
             playlist_edit_title: String::new(),
             playlist_edit_desc: String::new(),
             playlist_edit_privacy: PlaylistPrivacy::Private,
             playlist_drag_idx: None,
+            playlist_drag_hover_idx: None,
             playlist_drag_origin: None,
             playlist_drag_active: false,
             home_items: Vec::new(),
@@ -1350,6 +1388,12 @@ impl YtApp {
             subs_continuation: None,
             subs_loading: false,
             subs_filter: SubsFilter::All,
+            all_subs_channels: Vec::new(),
+            all_subs_sort_options: Vec::new(),
+            all_subs_sort: SubscriptionsSort::MostRelevant,
+            all_subs_search: String::new(),
+            all_subs_continuation: None,
+            all_subs_loading: false,
             trending_items: Vec::new(),
             trending_loading: false,
             shorts_items: Vec::new(),
@@ -1668,6 +1712,10 @@ impl YtApp {
         self.notifications_loaded_at = None;
         self.seen_fallback_notif_ids.clear();
         self.subs_items.clear();
+        self.all_subs_channels.clear();
+        self.all_subs_sort_options.clear();
+        self.all_subs_continuation = None;
+        self.all_subs_loading = false;
         self.guide_channels.clear();
         self.guide_playlists.clear();
         self.playlist_items.clear();
@@ -1929,17 +1977,27 @@ impl YtApp {
         self.active_playlist_title = title;
         self.active_playlist_description.clear();
         self.active_playlist_privacy = None;
+        self.active_playlist_owner.clear();
+        self.active_playlist_owner_id = None;
+        self.active_playlist_updated.clear();
+        self.active_playlist_views.clear();
+        self.active_playlist_cover_url = self
+            .guide_playlists
+            .iter()
+            .find(|p| p.browse_id == browse_id)
+            .and_then(|p| p.thumbnail_url.clone());
         self.playlist_items.clear();
         self.playlist_continuation = None;
         self.playlist_loading = true;
         self.playlist_is_editable = false;
-        self.playlist_manage_mode = false;
+        self.playlist_sort = PlaylistSortMode::Manual;
         self.playlist_search_query.clear();
         self.playlist_meta_edit_open = false;
         self.playlist_edit_title.clear();
         self.playlist_edit_desc.clear();
         self.playlist_edit_privacy = PlaylistPrivacy::Private;
         self.playlist_drag_idx = None;
+        self.playlist_drag_hover_idx = None;
         self.playlist_drag_origin = None;
         self.playlist_drag_active = false;
         self.last_error = None;
@@ -3998,7 +4056,61 @@ impl YtApp {
             }
             GridAction::CopyUrl(id) => {
                 ctx.copy_text(format!("https://www.youtube.com/watch?v={id}"));
-                self.toast("Copied YouTube URL");
+                self.toast("Copied YouTube link");
+            }
+            GridAction::NotInterested(it) => {
+                self.home_items.retain(|x| x.id != it.id);
+                self.subs_items.retain(|x| x.id != it.id);
+                self.search_items.retain(|x| x.id != it.id);
+                self.trending_items.retain(|x| x.id != it.id);
+                self.shorts_items.retain(|x| x.id != it.id);
+                self.related_base.retain(|x| x.id != it.id);
+                if let Some(w) = &mut self.watch {
+                    w.related.retain(|x| x.id != it.id);
+                }
+                if self.signed_in {
+                    if let Some(tok) = it.not_interested_token {
+                        let _ = self
+                            .backend
+                            .tx
+                            .send(Request::SendFeedFeedback { feedback_token: tok });
+                    }
+                }
+                self.toast("Video removed — marked as Not interested");
+            }
+            GridAction::DontRecommendChannel(it) => {
+                let target_cid = it.channel_id.as_deref();
+                let target_name = it.channel.trim();
+                let matches_channel = |v: &VideoItem| -> bool {
+                    if let Some(cid) = target_cid {
+                        if v.channel_id.as_deref() == Some(cid) {
+                            return true;
+                        }
+                    }
+                    !target_name.is_empty() && v.channel.eq_ignore_ascii_case(target_name)
+                };
+                self.home_items.retain(|x| !matches_channel(x));
+                self.subs_items.retain(|x| !matches_channel(x));
+                self.search_items.retain(|x| !matches_channel(x));
+                self.trending_items.retain(|x| !matches_channel(x));
+                self.shorts_items.retain(|x| !matches_channel(x));
+                self.related_base.retain(|x| !matches_channel(x));
+                if let Some(w) = &mut self.watch {
+                    w.related.retain(|x| !matches_channel(x));
+                }
+                if self.signed_in {
+                    if let Some(tok) = it.dont_recommend_channel_token {
+                        let _ = self
+                            .backend
+                            .tx
+                            .send(Request::SendFeedFeedback { feedback_token: tok });
+                    }
+                }
+                if !target_name.is_empty() {
+                    self.toast(format!("Won't recommend {target_name}"));
+                } else {
+                    self.toast("Won't recommend this channel");
+                }
             }
             GridAction::RemoveFromHistory(it) => {
                 self.history.retain(|x| x.id != it.id);
@@ -4037,6 +4149,7 @@ impl YtApp {
             Page::Home => NavEntry::Home,
             Page::Shorts => NavEntry::Shorts,
             Page::Subscriptions => NavEntry::Subscriptions,
+            Page::AllSubscriptions => NavEntry::AllSubscriptions,
             Page::Trending => NavEntry::Trending,
             Page::Playlists => NavEntry::Playlists,
             Page::Playlist => NavEntry::Playlist {
@@ -4089,6 +4202,9 @@ impl YtApp {
                         .tx
                         .send(Request::LoadSubscriptions { continuation: None });
                 }
+            }
+            NavEntry::AllSubscriptions => {
+                self.open_all_subscriptions_page();
             }
             NavEntry::Trending => {
                 self.page = Page::Trending;
@@ -4256,6 +4372,35 @@ impl YtApp {
                     }
                     self.subs_continuation = continuation;
                 }
+                Response::SubscribedChannelsLoaded {
+                    channels,
+                    sort_options,
+                    continuation,
+                    append,
+                } => {
+                    self.all_subs_loading = false;
+                    for ch in &channels {
+                        if let Some(av) = &ch.avatar_url {
+                            self.channel_avatars.insert(ch.id.clone(), av.clone());
+                        }
+                    }
+                    if !sort_options.is_empty() {
+                        if let Some(sel) = sort_options.iter().find(|o| o.selected) {
+                            self.all_subs_sort = sel.sort;
+                        }
+                        self.all_subs_sort_options = sort_options;
+                    }
+                    if append {
+                        for ch in channels {
+                            if !self.all_subs_channels.iter().any(|x| x.id == ch.id) {
+                                self.all_subs_channels.push(ch);
+                            }
+                        }
+                    } else {
+                        self.all_subs_channels = channels;
+                    }
+                    self.all_subs_continuation = continuation;
+                }
                 Response::HistoryLoaded {
                     mut items,
                     continuation,
@@ -4343,11 +4488,19 @@ impl YtApp {
                     description,
                     privacy,
                     is_editable,
+                    owner_name,
+                    owner_channel_id,
+                    updated_text,
+                    view_count_text,
+                    cover_thumbnail_url,
                     mut items,
                     continuation,
                     append,
                 } => {
-                    if let Some(first_thumb) = items.first().map(|it| it.thumbnail_url.clone()) {
+                    if let Some(first_thumb) = cover_thumbnail_url
+                        .clone()
+                        .or_else(|| items.first().map(|it| it.thumbnail_url.clone()))
+                    {
                         if let Some(gp) = self
                             .guide_playlists
                             .iter_mut()
@@ -4369,6 +4522,21 @@ impl YtApp {
                         if !append {
                             self.active_playlist_description = description;
                             self.active_playlist_privacy = Some(privacy);
+                            if !owner_name.is_empty() {
+                                self.active_playlist_owner = owner_name;
+                            }
+                            if owner_channel_id.is_some() {
+                                self.active_playlist_owner_id = owner_channel_id;
+                            }
+                            if !updated_text.is_empty() {
+                                self.active_playlist_updated = updated_text;
+                            }
+                            if !view_count_text.is_empty() {
+                                self.active_playlist_views = view_count_text;
+                            }
+                            if cover_thumbnail_url.is_some() {
+                                self.active_playlist_cover_url = cover_thumbnail_url;
+                            }
                         }
                         if append {
                             for it in items {
@@ -5088,6 +5256,7 @@ impl YtApp {
                 Response::HistoryRemoved => {
                     self.toast("Removed from Watch History");
                 }
+                Response::FeedFeedbackSent => {}
                 Response::LikeUpdated { video_id, liked } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         if let Some(w) = &mut app.watch {
@@ -5197,17 +5366,62 @@ impl YtApp {
                 Response::PlaylistCreated { title } => {
                     self.toast(format!("Created playlist \"{title}\""));
                 }
+                Response::PlaylistDeleted { playlist_id, title } => {
+                    let norm_id = playlist_id.strip_prefix("VL").unwrap_or(&playlist_id);
+                    self.guide_playlists.retain(|gp| {
+                        gp.browse_id.strip_prefix("VL").unwrap_or(&gp.browse_id) != norm_id
+                    });
+                    self.playlist_options.retain(|opt| opt.id != norm_id);
+                    if self
+                        .active_playlist_id
+                        .as_deref()
+                        .map(|id| id.strip_prefix("VL").unwrap_or(id))
+                        == Some(norm_id)
+                    {
+                        self.active_playlist_id = None;
+                        self.playlist_items.clear();
+                        if self.page == Page::Playlist {
+                            self.page = Page::Playlists;
+                        }
+                    }
+                    self.toast(format!("Deleted playlist \"{title}\""));
+                }
+                Response::PlaylistQueued { title, mut items } => {
+                    self.ingest_resume_metadata(&mut items);
+                    self.ingest_and_request_avatars(&mut items);
+                    let cur_id = self.watch.as_ref().map(|w| w.id.as_str());
+                    let mut added = 0usize;
+                    for it in items {
+                        if it.playlist_browse_id.is_none()
+                            && cur_id != Some(it.id.as_str())
+                            && !self.queue.iter().any(|q| q.id == it.id)
+                        {
+                            self.queue.push(it);
+                            added += 1;
+                        }
+                    }
+                    if added > 0 {
+                        self.persist_queue();
+                        self.toast(format!(
+                            "Added {added} video{} from \"{title}\" to Queue",
+                            if added == 1 { "" } else { "s" }
+                        ));
+                    } else {
+                        self.toast(format!("All videos from \"{title}\" are already in Queue"));
+                    }
+                }
                 Response::PlaylistMetaUpdated {
                     playlist_id,
                     title,
                     description,
                     privacy,
                 } => {
+                    let norm_id = playlist_id.strip_prefix("VL").unwrap_or(&playlist_id);
                     if self
                         .active_playlist_id
                         .as_deref()
                         .map(|id| id.strip_prefix("VL").unwrap_or(id))
-                        == Some(playlist_id.as_str())
+                        == Some(norm_id)
                     {
                         if let Some(t) = &title {
                             self.active_playlist_title = t.clone();
@@ -5219,16 +5433,19 @@ impl YtApp {
                             self.active_playlist_privacy = Some(p);
                         }
                     }
-                    if let Some(t) = title {
-                        for gp in &mut self.guide_playlists {
-                            if gp.browse_id.strip_prefix("VL").unwrap_or(&gp.browse_id)
-                                == playlist_id
-                            {
+                    for gp in &mut self.guide_playlists {
+                        if gp.browse_id.strip_prefix("VL").unwrap_or(&gp.browse_id) == norm_id {
+                            if let Some(t) = &title {
                                 gp.title = t.clone();
                             }
+                            if let Some(p) = privacy {
+                                gp.privacy = Some(p);
+                            }
                         }
+                    }
+                    if let Some(t) = title {
                         for opt in &mut self.playlist_options {
-                            if opt.id == playlist_id {
+                            if opt.id == norm_id {
                                 opt.title = t.clone();
                             }
                         }
@@ -5259,6 +5476,14 @@ impl YtApp {
                         if ch.id == channel_id {
                             ch.is_subscribed = subscribed;
                         }
+                    }
+                    for ch in &mut self.all_subs_channels {
+                        if ch.id == channel_id {
+                            ch.is_subscribed = subscribed;
+                        }
+                    }
+                    if !subscribed {
+                        self.guide_channels.retain(|g| g.browse_id != channel_id);
                     }
                     if subscribed {
                         // If viewing a Subscribers-only livestream, fetch a fresh live chat token
@@ -5338,6 +5563,11 @@ impl YtApp {
                     if let Some(ci) = &mut self.channel_info {
                         if ci.id == channel_id {
                             ci.notifications.level = level;
+                        }
+                    }
+                    for ch in &mut self.all_subs_channels {
+                        if ch.id == channel_id {
+                            ch.notifications.level = level;
                         }
                     }
                     self.toast(format!("Notifications: {}", level.label()));
@@ -5641,6 +5871,7 @@ impl YtApp {
                 Response::Error(msg) => {
                     self.home_loading = false;
                     self.subs_loading = false;
+                    self.all_subs_loading = false;
                     self.playlist_loading = false;
                     self.remote_history_loading = false;
                     self.trending_loading = false;
@@ -8764,6 +8995,7 @@ impl eframe::App for YtApp {
                     Page::Home => self.draw_home_page(ui),
                     Page::Shorts => self.draw_shorts_page(ui),
                     Page::Subscriptions => self.draw_subscriptions_page(ui),
+                    Page::AllSubscriptions => self.draw_all_subscriptions_page(ui),
                     Page::Trending => {
                         let items = self.trending_items.clone();
                         let loading = self.trending_loading;
@@ -8773,7 +9005,7 @@ impl eframe::App for YtApp {
                             self.handle_grid_action(&ctx, act, |_| {});
                         }
                     }
-                    Page::Playlists => self.draw_playlists_library_page(ui),
+                    Page::Playlists => self.draw_playlists_library_page(ui, &ctx),
                     Page::Playlist => self.draw_playlist_page(ui, &ctx),
                     Page::Channel => self.draw_channel_page(ui, &ctx),
                     Page::Search => self.draw_search_page(ui, &ctx),
@@ -8803,6 +9035,7 @@ impl eframe::App for YtApp {
             self.draw_mini_player(&ctx);
         }
         self.draw_playlist_picker_modal(&ctx);
+        self.draw_playlist_crud_modals(&ctx);
         self.draw_toast_snackbar(&ctx);
         self.record_nav_transition();
     }

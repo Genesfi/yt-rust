@@ -6432,7 +6432,7 @@ impl YtApp {
                     });
                 });
                 row_resp.context_menu(|ui| {
-                    draw_video_context_menu(ui, &item, &mut right_action, true);
+                    draw_video_context_menu(ui, &item, &mut right_action, true, true);
                 });
                 let row_hover_resp = if item.title.chars().count() > 28 {
                     row_resp.on_hover_text(&item.title)

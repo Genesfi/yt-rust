@@ -102,17 +102,14 @@ impl YtApp {
                             self.open_shorts_page();
                         }
 
-                        // When collapsed, keep a quick mini-icon for Subscriptions feed
-                        if expand_t <= 0.12
-                            && sidebar_item(
-                                ui,
-                                icon::RADIO,
-                                "Subscriptions",
-                                "Subs",
-                                self.page == Page::Subscriptions,
-                                expand_t,
-                            )
-                        {
+                        if sidebar_item(
+                            ui,
+                            icon::RADIO,
+                            "Subscriptions",
+                            "Subs",
+                            self.page == Page::Subscriptions,
+                            expand_t,
+                        ) {
                             self.open_subscriptions_feed();
                         }
 
@@ -163,21 +160,21 @@ impl YtApp {
                             ui.separator();
                             ui.add_space(6.0);
 
-                            let (open_feed, toggle_subs) = sidebar_section_header(
+                            let (open_all_subs, toggle_subs) = sidebar_section_header(
                                 ui,
                                 "Subscriptions",
-                                self.page == Page::Subscriptions,
+                                self.page == Page::AllSubscriptions,
                                 self.subs_list_open,
                                 sec_alpha,
-                                "Open Subscriptions feed",
+                                "Manage all subscriptions",
                                 if self.subs_list_open {
                                     "Hide channels"
                                 } else {
                                     "Show channels"
                                 },
                             );
-                            if open_feed {
-                                self.open_subscriptions_feed();
+                            if open_all_subs {
+                                self.open_all_subscriptions_page();
                             }
                             if toggle_subs {
                                 self.subs_list_open = !self.subs_list_open;
@@ -628,6 +625,18 @@ impl YtApp {
         }
     }
 
+    pub(super) fn open_all_subscriptions_page(&mut self) {
+        self.page = Page::AllSubscriptions;
+        if self.signed_in && self.all_subs_channels.is_empty() && !self.all_subs_loading {
+            self.all_subs_loading = true;
+            let _ = self.backend.tx.send(Request::LoadSubscribedChannels {
+                params: None,
+                continuation: None,
+                append: false,
+            });
+        }
+    }
+
     pub(super) fn open_history_page(&mut self) {
         self.page = Page::History;
         if self.signed_in && self.sync_history && !self.remote_history_loading {
@@ -689,7 +698,7 @@ fn sidebar_section_header(
     ui.painter().text(
         pos2(main_rect.left() + 10.0, main_rect.center().y),
         Align2::LEFT_CENTER,
-        format!("{title}  ›"),
+        title,
         theme::semibold(13.5),
         text_col,
     );
