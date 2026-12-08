@@ -3588,39 +3588,73 @@ impl Backend {
                                                     if let Some(idx) =
                                                         pick_format_index(&data.video_formats, h)
                                                     {
-                                                        let fmt = &data.video_formats[idx];
-                                                        let ua = if used_ytdlp {
-                                                            proxy_clone
+                                                        let need_rewrap = selected_format_idx
+                                                            != Some(idx)
+                                                            || selected_audio_idx != 0;
+                                                        if need_rewrap {
+                                                            let fmt = &data.video_formats[idx];
+                                                            let ua = proxy_clone
                                                                 .as_ref()
-                                                                .and_then(|p| p.session_user_agent(&selected_video_url))
-                                                        } else {
-                                                            None
-                                                        };
-                                                        let wrap = |url: &str, len: u64| -> String {
-                                                            let is_hls = url.contains(".m3u8")
-                                                                || url.contains("/manifest/hls");
-                                                            match proxy_clone.as_ref() {
-                                                                Some(p) if !is_hls => match ua.as_deref() {
-                                                                    Some(u) => p.register_with_ua(url, len, u),
-                                                                    None => p.register(url, len),
-                                                                },
-                                                                _ => url.to_owned(),
+                                                                .and_then(|p| {
+                                                                    p.session_user_agent(
+                                                                        &selected_video_url,
+                                                                    )
+                                                                })
+                                                                .or_else(|| {
+                                                                    stream_ua_for_source(
+                                                                        &stream_source,
+                                                                        used_ytdlp,
+                                                                    )
+                                                                    .map(str::to_owned)
+                                                                });
+                                                            if let Some(p) = proxy_clone.as_ref() {
+                                                                p.cancel_url(&selected_video_url);
+                                                                if let Some(a) =
+                                                                    selected_audio_url.as_deref()
+                                                                {
+                                                                    p.cancel_url(a);
+                                                                }
                                                             }
-                                                        };
-                                                        selected_format_idx = Some(idx);
-                                                        selected_video_url =
-                                                            wrap(&fmt.url, fmt.content_length);
-                                                        selected_audio_url = if fmt.has_audio {
-                                                            None
-                                                        } else if let Some(tr) =
-                                                            data.audio_tracks.get(selected_audio_idx)
-                                                        {
-                                                            Some(wrap(&tr.url, tr.content_length))
-                                                        } else {
-                                                            data.audio_url.as_deref().map(|u| {
-                                                                wrap(u, data.audio_content_length)
-                                                            })
-                                                        };
+                                                            let wrap = |url: &str, len: u64| -> String {
+                                                                let is_hls = url.contains(".m3u8")
+                                                                    || url.contains("/manifest/hls");
+                                                                match proxy_clone.as_ref() {
+                                                                    Some(p) if !is_hls => {
+                                                                        match ua.as_deref() {
+                                                                            Some(u) => p
+                                                                                .register_with_ua(
+                                                                                    url, len, u,
+                                                                                ),
+                                                                            None => {
+                                                                                p.register(url, len)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    _ => url.to_owned(),
+                                                                }
+                                                            };
+                                                            selected_format_idx = Some(idx);
+                                                            selected_video_url =
+                                                                wrap(&fmt.url, fmt.content_length);
+                                                            selected_audio_url = if fmt.has_audio {
+                                                                None
+                                                            } else if let Some(tr) = data
+                                                                .audio_tracks
+                                                                .get(selected_audio_idx)
+                                                            {
+                                                                Some(wrap(
+                                                                    &tr.url,
+                                                                    tr.content_length,
+                                                                ))
+                                                            } else {
+                                                                data.audio_url.as_deref().map(|u| {
+                                                                    wrap(
+                                                                        u,
+                                                                        data.audio_content_length,
+                                                                    )
+                                                                })
+                                                            };
+                                                        }
                                                     }
                                                 }
                                             }

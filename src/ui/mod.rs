@@ -5065,7 +5065,18 @@ impl YtApp {
                     stream_source,
                     resume_secs,
                 } => {
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                    if self.shorts_slot.matches_video(&video_id) {
+                        self.shorts_slot.ensure_short_mpv(
+                            &self.backend.data_dir,
+                            &self.get_proc_address,
+                            ctx,
+                            self.volume,
+                            self.hwdec_mode,
+                            self.sub_font_size,
+                            self.sub_bg_opacity,
+                        );
+                    }
+                    self.with_matching_slot(&video_id, |app, is_shorts| {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
@@ -5110,7 +5121,7 @@ impl YtApp {
                             };
                             app.pending_hls_target_height = target_fmt_meta.map(|(h, _)| h);
                             app.cancel_stream_pair(&app.active_stream_urls);
-                            if !app.shorts_slot.matches_video(&video_id) {
+                            if !is_shorts {
                                 app.ensure_active_mpv(app.audio_only_mode);
                             }
                             if let Some(mpv) = &app.mpv {
@@ -5120,6 +5131,7 @@ impl YtApp {
                                 mpv.load_stream(&vid_url, aud_url.as_deref(), start_at);
                                 mpv.set_video_enabled(!app.audio_only_mode);
                                 mpv.set_speed(app.speed);
+                                mpv.set_loop_file(is_shorts);
                                 mpv.set_ab_loop(app.ab_loop_a, app.ab_loop_b);
                                 app.apply_active_subtitles();
                             }

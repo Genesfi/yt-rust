@@ -1640,7 +1640,10 @@ fn spawn_mpv_event_thread(
                                 should_wake = true;
                             }
                             ("idle-active", MPV_FORMAT_FLAG) => {
-                                g.state.idle = unsafe { *(prop.data as *const c_int) } != 0;
+                                let idle = unsafe { *(prop.data as *const c_int) } != 0;
+                                if !idle || !awaiting_start_file.load(Ordering::Acquire) {
+                                    g.state.idle = idle;
+                                }
                                 should_wake = true;
                             }
                             ("core-idle", MPV_FORMAT_FLAG) => {

@@ -625,27 +625,41 @@ impl StreamProxy {
                     break;
                 }
             }
-            // Also enforce a hard global RAM ceiling across all proxy sessions.
+            // Also enforce a hard global RAM ceiling across all proxy sessions without killing
+            // live/freshly-registered session IDs (which would cause instant 404s when mpv opens
+            // a newly registered video+audio pair while another tab holds cached blocks).
             let mut total_bytes: usize = st
                 .sessions
                 .values()
                 .map(|s| s.cached_bytes())
                 .sum();
             if total_bytes > MAX_TOTAL_CACHE_BYTES {
-                let mut idle_ids: Vec<u64> = st
+                let mut idle_ids: Vec<(u64, bool)> = st
                     .sessions
                     .iter()
-                    .filter(|(_, s)| s.active_readers.load(Ordering::Acquire) == 0)
-                    .map(|(&k, _)| k)
+                    .filter(|(_, s)| {
+                        s.active_readers.load(Ordering::Acquire) == 0 && s.cached_bytes() > 0
+                    })
+                    .map(|(&k, s)| (k, s.created_at.elapsed() >= Duration::from_secs(15)))
                     .collect();
-                idle_ids.sort_unstable();
-                for vid in idle_ids {
+                // Trim older idle sessions first, keeping freshly created sessions intact.
+                idle_ids.sort_by_key(|&(k, old)| (!old, k));
+                for (vid, is_old) in idle_ids {
                     if total_bytes <= MAX_TOTAL_CACHE_BYTES / 2 {
                         break;
                     }
-                    if let Some(old) = st.sessions.remove(&vid) {
-                        total_bytes = total_bytes.saturating_sub(old.cached_bytes());
-                        old.cancel();
+                    if !is_old {
+                        break;
+                    }
+                    if let Some(s) = st.sessions.get(&vid) {
+                        let freed = s.cached_bytes();
+                        // Pause further speculative prefetch until a reader actually opens this URL,
+                        // while keeping the session alive so mpv never gets HTTP 404.
+                        if !s.ever_read.load(Ordering::Acquire) {
+                            s.head_limit.store(0, Ordering::Release);
+                        }
+                        s.clear_blocks();
+                        total_bytes = total_bytes.saturating_sub(freed);
                     }
                 }
             }
@@ -725,12 +739,11 @@ impl StreamProxy {
         let Some(id) = self.session_id_from_url(url) else {
             return false;
         };
-        self.state
-            .lock()
-            .unwrap()
-            .sessions
-            .get(&id)
-            .is_some_and(|s| s.failed.load(Ordering::Acquire))
+        let st = self.state.lock().unwrap();
+        match st.sessions.get(&id) {
+            Some(s) => s.failed.load(Ordering::Acquire) || s.cancelled.load(Ordering::Acquire),
+            None => true,
+        }
     }
 
     /// Returns `true` if `url` is either not managed by this proxy OR still points to a live,
@@ -1729,6 +1742,36 @@ mod tests {
         let st = proxy.state.lock().unwrap();
         assert!(st.sessions.contains_key(&active_id));
         assert!(st.sessions.len() <= MAX_SESSIONS);
+    }
+
+    #[test]
+    fn ram_ceiling_never_evicts_fresh_paired_video_audio_sessions() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let proxy = rt.block_on(async {
+            StreamProxy::start(reqwest::Client::new()).await.unwrap()
+        });
+        // Simulate a paused main Watch video whose active proxy session holds > MAX_TOTAL_CACHE_BYTES.
+        let main_url = proxy.register("https://example.com/main_watch.mp4", 50 * 1024 * 1024);
+        let main_id = proxy.session_id_from_url(&main_url).unwrap();
+        {
+            let st = proxy.state.lock().unwrap();
+            let s = st.sessions.get(&main_id).unwrap();
+            s.active_readers.store(1, Ordering::Release);
+            let mut blocks = s.blocks.lock().unwrap();
+            for idx in 0..24 {
+                blocks.insert(idx, vec![0u8; BLOCK_SIZE as usize]);
+            }
+        }
+        // Now register a Short's video + audio pair back-to-back (exact select_and_wrap_watch pattern).
+        let short_v = proxy.register("https://example.com/short_v.webm", 2 * 1024 * 1024);
+        let short_a = proxy.register("https://example.com/short_a.webm", 512 * 1024);
+        assert!(
+            proxy.is_url_live(&short_v),
+            "paired video session must not be evicted when audio session registers"
+        );
+        assert!(proxy.is_url_live(&short_a));
+        assert!(!proxy.is_session_failed(&short_v));
+        assert!(!proxy.is_session_failed(&short_a));
     }
 
     #[test]
