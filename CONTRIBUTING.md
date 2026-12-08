@@ -13,6 +13,7 @@ Thank you for your interest in contributing to **yt-rust**! Contributions of all
 ### Prerequisites
 - [Rust toolchain](https://rustup.rs/) (edition 2024, `stable`)
 - **Windows**: WebView2 Runtime (pre-installed on Windows 10/11, used for Google sign-in)
+- **Linux** *(experimental)*: `pkg-config`, `libssl-dev`, `libdbus-1-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` to build (Debian/Ubuntu names; on Arch: `openssl dbus gtk3 webkit2gtk-4.1`), plus `mpv` / `libmpv` and `yt-dlp` at runtime. A Secret Service provider (KWallet or gnome-keyring) is needed for stored credentials.
 - **`libmpv-2.dll`**: Either let the app download it from **Settings -> Download libmpv-2.dll automatically**, or place `libmpv-2.dll` next to your built binary / in `%LOCALAPPDATA%\yt-rust\yt-rust\`.
 - **Optional**: `ffmpeg` + `node` (or let the app auto-fetch `yt-dlp` / QuickJS `qjs`) for fallback streams and MP4/M4A merging.
 

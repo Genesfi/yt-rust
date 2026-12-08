@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub const NUM_BANDS: usize = 64;
+#[cfg_attr(not(windows), allow(dead_code))]
 const FFT_SIZE: usize = 2048;
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ struct SharedSpectrum {
     reopen: AtomicBool,
     stop: AtomicBool,
     wake: Condvar,
+    #[cfg_attr(not(windows), allow(dead_code))]
     wake_mu: Mutex<()>,
 }
 
@@ -98,6 +100,7 @@ impl Drop for AudioSpectrumHandle {
 }
 
 /// In-place radix-2 Cooley-Tukey FFT on `re` / `im` slices (len must be power of two).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && im.len() == n);
@@ -142,6 +145,7 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
 
 /// Compute `NUM_BANDS` logarithmically spaced magnitudes in `0.0..=1.0` using adaptive dB
 /// scaling (`agc_peak_db` tracks live signal peaks so podcasts and music both fill cleanly).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn compute_spectrum_bands(
     samples: &[f32; FFT_SIZE],
     sample_rate: u32,
@@ -217,6 +221,7 @@ pub fn compute_spectrum_bands(
     (out, wave)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn smooth_bands(prev: &mut [f32; NUM_BANDS], target: &[f32; NUM_BANDS]) {
     for (p, &t) in prev.iter_mut().zip(target.iter()) {
         if t > *p {
