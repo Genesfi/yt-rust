@@ -33,6 +33,9 @@ pub enum Request {
         dearrow: bool,
         ryd: bool,
     },
+    LoadDeArrowBatch {
+        video_ids: Vec<String>,
+    },
     LoadSubscriptions {
         continuation: Option<String>,
     },
@@ -579,6 +582,7 @@ pub enum Response {
         video_id: String,
         title: Option<String>,
         thumbnail_url: Option<String>,
+        ok: bool,
     },
     DislikesLoaded {
         video_id: String,
@@ -1155,16 +1159,21 @@ impl Backend {
                                     let da_tx = resp_tx.clone();
                                     let da_wake = wake.clone();
                                     tokio::spawn(async move {
-                                        if let Some(b) =
-                                            sponsorblock::fetch_dearrow(&da_http, &da_id).await
-                                        {
-                                            let _ = da_tx.send(Response::DeArrowLoaded {
-                                                video_id: da_id,
-                                                title: b.title,
-                                                thumbnail_url: b.thumbnail_url,
-                                            });
-                                            da_wake();
-                                        }
+                                        let (title, thumbnail_url, ok) =
+                                            match sponsorblock::fetch_dearrow(&da_http, &da_id)
+                                                .await
+                                            {
+                                                Ok(Some(b)) => (b.title, b.thumbnail_url, true),
+                                                Ok(None) => (None, None, true),
+                                                Err(_) => (None, None, false),
+                                            };
+                                        let _ = da_tx.send(Response::DeArrowLoaded {
+                                            video_id: da_id,
+                                            title,
+                                            thumbnail_url,
+                                            ok,
+                                        });
+                                        da_wake();
                                     });
                                 }
                                 if ryd {
@@ -1183,6 +1192,40 @@ impl Backend {
                                         ryd_wake();
                                     });
                                 }
+                            }
+                            Request::LoadDeArrowBatch { video_ids } => {
+                                let da_http = http.clone();
+                                let da_tx = resp_tx.clone();
+                                let da_wake = wake.clone();
+                                tokio::spawn(async move {
+                                    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+                                    for da_id in video_ids {
+                                        let Ok(permit) = sem.clone().acquire_owned().await else {
+                                            break;
+                                        };
+                                        let http = da_http.clone();
+                                        let tx = da_tx.clone();
+                                        let wake = da_wake.clone();
+                                        tokio::spawn(async move {
+                                            let _permit = permit;
+                                            let (title, thumbnail_url, ok) =
+                                                match sponsorblock::fetch_dearrow(&http, &da_id)
+                                                    .await
+                                                {
+                                                    Ok(Some(b)) => (b.title, b.thumbnail_url, true),
+                                                    Ok(None) => (None, None, true),
+                                                    Err(_) => (None, None, false),
+                                                };
+                                            let _ = tx.send(Response::DeArrowLoaded {
+                                                video_id: da_id,
+                                                title,
+                                                thumbnail_url,
+                                                ok,
+                                            });
+                                            wake();
+                                        });
+                                    }
+                                });
                             }
                             Request::LoadSubscriptions { continuation } => {
                                 let Some(ref s) = session else {

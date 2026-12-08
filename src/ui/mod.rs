@@ -37,15 +37,18 @@ use crate::win_shell::WinShell;
 use crate::ytdlp;
 
 use cards::{GridAction, draw_video_grid};
+use playback::{accumulate_seekbar_delta, clamped_live_seek_target};
+#[cfg(test)]
 use playback::{
-    AbrFallbackAction, accumulate_seekbar_delta, clamped_live_seek_target, is_genuine_frame_stall,
-    pick_abr_fallback_action, pick_abr_recovery_idx, should_upgrade_to_target, sleep_fade_gain,
+    AbrFallbackAction, is_genuine_frame_stall, pick_abr_fallback_action, pick_abr_recovery_idx,
+    should_upgrade_to_target, sleep_fade_gain,
 };
 use state::{
     ActiveDownload, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
     PlayerMenu, PlayerSlot, RightTab, SettingsTab, ShortsOutgoing, SleepTimer, SubsFilter,
     WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
+#[cfg(test)]
 use tabs::{bg_index_for_visual_tab, plan_tab_switch, visual_tab_for_bg_index};
 
 pub struct YtApp {
@@ -364,7 +367,13 @@ pub struct YtApp {
     pub(super) sponsorblock_cache: HashMap<String, Vec<SponsorSegment>>,
     pub(super) sponsorblock_last_ok: Option<bool>,
     pub(super) dearrow_enabled: bool,
-    pub(super) dearrow_cache: HashMap<String, (Option<String>, Option<String>)>,
+    pub(super) dearrow_titles: bool,
+    pub(super) dearrow_thumbnails: bool,
+    pub(super) dearrow_feed_cards: bool,
+    pub(super) dearrow_cache: Arc<HashMap<String, (Option<String>, Option<String>)>>,
+    pub(super) dearrow_inflight: HashSet<String>,
+    pub(super) dearrow_failed_at: HashMap<String, Instant>,
+    pub(super) dearrow_show_original: HashSet<String>,
     pub(super) ryd_enabled: bool,
     pub(super) ryd_cache: HashMap<String, String>,
     pub(super) ryd_inflight: HashSet<String>,
@@ -505,6 +514,9 @@ impl YtApp {
         let mut sponsorblock_show_undo = true;
         let mut sponsorblock_whitelist: Vec<String> = Vec::new();
         let mut dearrow_enabled = false;
+        let mut dearrow_titles = true;
+        let mut dearrow_thumbnails = true;
+        let mut dearrow_feed_cards = true;
         let mut ryd_enabled = false;
         let mut sync_history = true;
         let mut autoplay_next = true;
@@ -605,6 +617,15 @@ impl YtApp {
             }
             if let Some(da) = storage.get_string("dearrow") {
                 dearrow_enabled = da == "1";
+            }
+            if let Some(v) = storage.get_string("dearrow_titles") {
+                dearrow_titles = v != "0";
+            }
+            if let Some(v) = storage.get_string("dearrow_thumbnails") {
+                dearrow_thumbnails = v != "0";
+            }
+            if let Some(v) = storage.get_string("dearrow_feed_cards") {
+                dearrow_feed_cards = v != "0";
             }
             if let Some(ryd) = storage.get_string("ryd") {
                 ryd_enabled = ryd == "1";
@@ -1133,7 +1154,13 @@ impl YtApp {
             sponsorblock_cache: HashMap::new(),
             sponsorblock_last_ok: None,
             dearrow_enabled,
-            dearrow_cache: HashMap::new(),
+            dearrow_titles,
+            dearrow_thumbnails,
+            dearrow_feed_cards,
+            dearrow_cache: Arc::new(HashMap::new()),
+            dearrow_inflight: HashSet::new(),
+            dearrow_failed_at: HashMap::new(),
+            dearrow_show_original: HashSet::new(),
             ryd_enabled,
             ryd_cache: HashMap::new(),
             ryd_inflight: HashSet::new(),
@@ -1285,17 +1312,94 @@ impl YtApp {
         })
     }
 
+    pub(super) fn dearrow_any_active(&self) -> bool {
+        self.dearrow_enabled && (self.dearrow_titles || self.dearrow_thumbnails)
+    }
+
+    pub(super) fn dearrow_has_title(&self, video_id: &str, original: &str) -> bool {
+        if !self.dearrow_enabled || !self.dearrow_titles {
+            return false;
+        }
+        self.dearrow_cache
+            .get(video_id)
+            .and_then(|(t, _)| t.as_deref())
+            .is_some_and(|t| !t.is_empty() && t != original)
+    }
+
+    pub(super) fn dearrow_effective_title<'a>(
+        &'a self,
+        video_id: &str,
+        original: &'a str,
+    ) -> (&'a str, bool) {
+        if self.dearrow_enabled
+            && self.dearrow_titles
+            && !self.dearrow_show_original.contains(video_id)
+        {
+            if let Some((Some(t), _)) = self.dearrow_cache.get(video_id) {
+                if !t.is_empty() && t != original {
+                    return (t.as_str(), true);
+                }
+            }
+        }
+        (original, false)
+    }
+
+    pub(super) fn dearrow_effective_thumbnail<'a>(
+        &'a self,
+        video_id: &str,
+        original: &'a str,
+        is_feed_card: bool,
+    ) -> &'a str {
+        if self.dearrow_enabled
+            && self.dearrow_thumbnails
+            && (!is_feed_card || self.dearrow_feed_cards)
+        {
+            if let Some((_, Some(thumb))) = self.dearrow_cache.get(video_id) {
+                if !thumb.is_empty() {
+                    return thumb.as_str();
+                }
+            }
+        }
+        original
+    }
+
     pub(super) fn request_community_meta(&mut self, video_id: &str, force_sb: bool, force_ryd: bool) {
+        self.request_community_meta_ex(video_id, force_sb, false, force_ryd);
+    }
+
+    pub(super) fn request_community_meta_ex(
+        &mut self,
+        video_id: &str,
+        force_sb: bool,
+        force_da: bool,
+        force_ryd: bool,
+    ) {
         if video_id.is_empty() || video_id.starts_with("local:") {
             return;
         }
         let want_sb = self.sponsorblock_enabled
             && (force_sb || !self.sponsorblock_cache.contains_key(video_id));
-        let want_da = self.dearrow_enabled && !self.dearrow_cache.contains_key(video_id);
+        let da_recently_failed = !force_da
+            && self
+                .dearrow_failed_at
+                .get(video_id)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        let want_da = self.dearrow_any_active()
+            && (force_da
+                || (!self.dearrow_cache.contains_key(video_id)
+                    && !self.dearrow_inflight.contains(video_id)
+                    && !da_recently_failed));
         let want_ryd = self.ryd_enabled
             && (force_ryd
                 || (!self.ryd_cache.contains_key(video_id)
                     && !self.ryd_inflight.contains(video_id)));
+        if want_da {
+            if force_da {
+                self.dearrow_failed_at.remove(video_id);
+                Arc::make_mut(&mut self.dearrow_cache).remove(video_id);
+            }
+            self.dearrow_inflight.insert(video_id.to_owned());
+        }
         if want_ryd {
             self.ryd_inflight.insert(video_id.to_owned());
         }
@@ -2777,6 +2881,18 @@ impl eframe::App for YtApp {
             if self.dearrow_enabled { "1" } else { "0" }.into(),
         );
         storage.set_string(
+            "dearrow_titles",
+            if self.dearrow_titles { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "dearrow_thumbnails",
+            if self.dearrow_thumbnails { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "dearrow_feed_cards",
+            if self.dearrow_feed_cards { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
             "ryd",
             if self.ryd_enabled { "1" } else { "0" }.into(),
         );
@@ -3210,6 +3326,7 @@ impl eframe::App for YtApp {
                     self.draw_player_tab_bar(ui);
                 }
 
+                self.begin_dearrow_card_frame(&ctx);
                 self.begin_hover_preview_frame(&ctx);
                 match self.page {
                     Page::Home => self.draw_home_page(ui),
@@ -3245,6 +3362,7 @@ impl eframe::App for YtApp {
             });
 
         self.end_hover_preview_frame(&ctx);
+        self.end_dearrow_card_frame(&ctx);
 
         let has_video_player = self.watch.is_some() || self.has_any_bg_watch();
         if !self.fullscreen
@@ -3278,6 +3396,69 @@ impl YtApp {
             if self.hover_preview_stopped_at.is_none() {
                 self.hover_preview_stopped_at = Some(Instant::now());
             }
+        }
+    }
+
+    fn begin_dearrow_card_frame(&mut self, ctx: &egui::Context) {
+        let active = self.dearrow_enabled
+            && self.dearrow_feed_cards
+            && (self.dearrow_titles || self.dearrow_thumbnails);
+        let overlay = if active {
+            cards::DeArrowCardOverlay {
+                active: true,
+                titles: self.dearrow_titles,
+                thumbnails: self.dearrow_thumbnails,
+                map: Arc::clone(&self.dearrow_cache),
+            }
+        } else {
+            cards::DeArrowCardOverlay::default()
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(cards::dearrow_overlay_id(), overlay);
+            d.insert_temp(cards::dearrow_misses_id(), Vec::<String>::new());
+        });
+    }
+
+    fn end_dearrow_card_frame(&mut self, ctx: &egui::Context) {
+        let misses = ctx.data_mut(|d| {
+            // Drop overlay Arc ref so `dearrow_cache` keeps strong_count == 1 for O(1) updates.
+            d.remove_temp::<cards::DeArrowCardOverlay>(cards::dearrow_overlay_id());
+            d.remove_temp::<Vec<String>>(cards::dearrow_misses_id())
+                .unwrap_or_default()
+        });
+        if misses.is_empty()
+            || !self.dearrow_enabled
+            || !self.dearrow_feed_cards
+            || !(self.dearrow_titles || self.dearrow_thumbnails)
+            || self.dearrow_inflight.len() >= 24
+        {
+            return;
+        }
+        let budget = (24 - self.dearrow_inflight.len()).min(12);
+        let mut batch = Vec::with_capacity(budget);
+        for vid in misses {
+            if batch.len() >= budget {
+                break;
+            }
+            if vid.is_empty()
+                || vid.starts_with("local:")
+                || self.dearrow_cache.contains_key(&vid)
+                || self.dearrow_inflight.contains(&vid)
+                || self
+                    .dearrow_failed_at
+                    .get(&vid)
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+            {
+                continue;
+            }
+            self.dearrow_inflight.insert(vid.clone());
+            batch.push(vid);
+        }
+        if !batch.is_empty() {
+            let _ = self
+                .backend
+                .tx
+                .send(Request::LoadDeArrowBatch { video_ids: batch });
         }
     }
 

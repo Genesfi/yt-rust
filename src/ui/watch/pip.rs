@@ -55,10 +55,17 @@ impl YtApp {
             return MiniPlayerAction::None;
         };
         let mut mini_action = MiniPlayerAction::None;
-        let title = w.title.clone();
-        let channel = w.channel.clone();
         let cur_id = w.id.clone();
-        let cur_thumb = format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", w.id);
+        let raw_title = w.title.clone();
+        let channel = w.channel.clone();
+        let raw_thumb = format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", w.id);
+        let title = self
+            .dearrow_effective_title(&cur_id, &raw_title)
+            .0
+            .to_owned();
+        let cur_thumb = self
+            .dearrow_effective_thumbnail(&cur_id, &raw_thumb, false)
+            .to_owned();
         let dur = self.playback.duration.max(w.duration_secs).max(0.0);
         let mut pos = self.seeking_pos.unwrap_or(self.playback.time_pos).max(0.0);
         let is_live = w.is_live;
@@ -771,9 +778,18 @@ impl YtApp {
                                                 qui.horizontal_centered(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
                                                     ui.add_space(14.0);
+                                                    let q_thumb = self.dearrow_effective_thumbnail(
+                                                        &qitem.id,
+                                                        &qitem.thumbnail_url,
+                                                        true,
+                                                    );
+                                                    let (q_title, _) = self.dearrow_effective_title(
+                                                        &qitem.id,
+                                                        &qitem.title,
+                                                    );
                                                     draw_thumbnail(
                                                         ui,
-                                                        &qitem.thumbnail_url,
+                                                        q_thumb,
                                                         &qitem.duration_text,
                                                         Vec2::new(68.0, 38.0),
                                                         5.0,
@@ -786,7 +802,7 @@ impl YtApp {
                                                             ui.spacing_mut().item_spacing.y = 2.0;
                                                             ui.add(
                                                                 egui::Label::new(
-                                                                    RichText::new(&qitem.title)
+                                                                    RichText::new(q_title)
                                                                         .font(theme::medium(11.5))
                                                                         .color(theme::TEXT),
                                                                 )

@@ -291,10 +291,21 @@ impl YtApp {
                                     } else {
                                         None
                                     };
-                                    if !lw.thumbnail_url.is_empty() {
+                                    let lw_thumb = self
+                                        .dearrow_effective_thumbnail(
+                                            &lw.id,
+                                            &lw.thumbnail_url,
+                                            true,
+                                        )
+                                        .to_owned();
+                                    let lw_title = self
+                                        .dearrow_effective_title(&lw.id, &lw.title)
+                                        .0
+                                        .to_owned();
+                                    if !lw_thumb.is_empty() {
                                         draw_thumbnail(
                                             ui,
-                                            &lw.thumbnail_url,
+                                            &lw_thumb,
                                             "",
                                             Vec2::new(88.0, 50.0),
                                             7.0,
@@ -326,7 +337,7 @@ impl YtApp {
                                         );
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(&lw.title)
+                                                RichText::new(&lw_title)
                                                     .font(theme::semibold(13.5))
                                                     .color(Color32::WHITE),
                                             )

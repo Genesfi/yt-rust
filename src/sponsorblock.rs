@@ -154,32 +154,67 @@ pub async fn fetch_segments(
     Err(err)
 }
 
+pub fn clean_dearrow_title(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.contains('>') {
+        return trimmed.to_owned();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut out = String::with_capacity(trimmed.len());
+    for i in 0..chars.len() {
+        if chars[i] == '>' {
+            let prev_ok = i == 0
+                || chars[i - 1].is_whitespace()
+                || matches!(chars[i - 1], '(' | '[' | '"' | '\'' | '“' | '‘');
+            let next_ok = chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_alphanumeric());
+            if prev_ok && next_ok {
+                continue;
+            }
+        }
+        out.push(chars[i]);
+    }
+    out
+}
+
 pub fn parse_dearrow_branding(video_id: &str, v: &Value) -> Option<DeArrowBranding> {
     let title = v["titles"].as_array().and_then(|arr| {
-        arr.iter()
-            .filter(|t| !t["original"].as_bool().unwrap_or(false))
-            .max_by_key(|t| {
-                (
-                    t["locked"].as_bool().unwrap_or(false),
-                    t["votes"].as_i64().unwrap_or(0),
-                )
-            })
-            .and_then(|t| t["title"].as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    });
-    let thumbnail_url = v["thumbnails"].as_array().and_then(|arr| {
         let best = arr
             .iter()
-            .filter(|t| !t["original"].as_bool().unwrap_or(false))
+            .filter(|t| {
+                t["locked"].as_bool().unwrap_or(false) || t["votes"].as_i64().unwrap_or(0) >= 0
+            })
             .max_by_key(|t| {
                 (
                     t["locked"].as_bool().unwrap_or(false),
                     t["votes"].as_i64().unwrap_or(0),
                 )
             })?;
-        let ts = best["timestamp"].as_f64()?;
+        if best["original"].as_bool().unwrap_or(false) {
+            return None;
+        }
+        best["title"]
+            .as_str()
+            .map(clean_dearrow_title)
+            .filter(|s| !s.is_empty())
+    });
+    let thumbnail_url = v["thumbnails"].as_array().and_then(|arr| {
+        let best = arr
+            .iter()
+            .filter(|t| {
+                t["locked"].as_bool().unwrap_or(false) || t["votes"].as_i64().unwrap_or(0) >= 0
+            })
+            .max_by_key(|t| {
+                (
+                    t["locked"].as_bool().unwrap_or(false),
+                    t["votes"].as_i64().unwrap_or(0),
+                )
+            })?;
+        if best["original"].as_bool().unwrap_or(false) {
+            return None;
+        }
+        let ts = best["timestamp"].as_f64().filter(|f| f.is_finite() && *f >= 0.0)?;
         Some(format!("{DEARROW_THUMB_API}?videoID={video_id}&time={ts:.2}"))
     });
     if title.is_none() && thumbnail_url.is_none() {
@@ -192,20 +227,43 @@ pub fn parse_dearrow_branding(video_id: &str, v: &Value) -> Option<DeArrowBrandi
     }
 }
 
-pub async fn fetch_dearrow(http: &reqwest::Client, video_id: &str) -> Option<DeArrowBranding> {
-    let url = url::Url::parse_with_params(DEARROW_API, [("videoID", video_id)]).ok()?;
-    let resp = http
-        .get(url)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+pub async fn fetch_dearrow(
+    http: &reqwest::Client,
+    video_id: &str,
+) -> anyhow::Result<Option<DeArrowBranding>> {
+    let url = url::Url::parse_with_params(DEARROW_API, [("videoID", video_id)])?;
+    let mut last_err: Option<anyhow::Error> = None;
+    for (attempt, timeout_secs) in [5u64, 8u64].into_iter().enumerate() {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        match http
+            .get(url.clone())
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                if should_retry_status(status) && attempt == 0 {
+                    last_err = Some(anyhow::anyhow!("DeArrow HTTP {status}"));
+                    continue;
+                }
+                let v: Value = resp.error_for_status()?.json().await?;
+                return Ok(parse_dearrow_branding(video_id, &v));
+            }
+            Err(e) => {
+                last_err = Some(e.into());
+            }
+        }
     }
-    let v: Value = resp.json().await.ok()?;
-    parse_dearrow_branding(video_id, &v)
+    let err = last_err.unwrap_or_else(|| anyhow::anyhow!("DeArrow request failed"));
+    log::warn!("dearrow fetch failed for {video_id}: {err}");
+    Err(err)
 }
 
 pub fn format_compact_count(n: u64) -> String {
@@ -286,7 +344,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        format_compact_count, parse_dearrow_branding, parse_ryd_dislikes,
+        clean_dearrow_title, format_compact_count, parse_dearrow_branding, parse_ryd_dislikes,
         parse_skip_segments_response,
     };
     use crate::model::SponsorCategory;
@@ -325,6 +383,42 @@ mod tests {
             b.thumbnail_url.as_deref(),
             Some("https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=vid123&time=14.50")
         );
+    }
+
+    #[test]
+    fn dearrow_respects_original_winner_negative_votes_and_markers() {
+        assert_eq!(
+            clean_dearrow_title("How >macOS and (>iOS) compare: 10 > 5"),
+            "How macOS and (iOS) compare: 10 > 5"
+        );
+        assert_eq!(clean_dearrow_title(">PS5 Pro Review"), "PS5 Pro Review");
+
+        // When community votes original higher than replacement, keep original (None)
+        let original_wins = json!({
+            "titles": [
+                { "title": "Original Title", "original": true, "votes": 8, "locked": false },
+                { "title": "Alternative", "original": false, "votes": 2, "locked": false }
+            ],
+            "thumbnails": [
+                { "original": true, "votes": 4, "locked": false },
+                { "timestamp": 12.0, "original": false, "votes": 1, "locked": false }
+            ]
+        });
+        assert!(parse_dearrow_branding("vidOrig", &original_wins).is_none());
+
+        // Downvoted submissions are ignored; locked submissions still win and strip '>' markers
+        let filtered = json!({
+            "titles": [
+                { "title": "Bad spam", "original": false, "votes": -3, "locked": false },
+                { "title": "Testing >RTX 5090", "original": false, "votes": 0, "locked": true }
+            ],
+            "thumbnails": [
+                { "timestamp": 5.0, "original": false, "votes": -2, "locked": false }
+            ]
+        });
+        let b = parse_dearrow_branding("vidLock", &filtered).unwrap();
+        assert_eq!(b.title.as_deref(), Some("Testing RTX 5090"));
+        assert!(b.thumbnail_url.is_none());
     }
 
     #[test]

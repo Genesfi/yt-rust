@@ -259,7 +259,7 @@ impl YtApp {
                         let tab_title: String = if is_active {
                             self.watch
                                 .as_ref()
-                                .map(|w| w.title.clone())
+                                .map(|w| self.dearrow_effective_title(&w.id, &w.title).0.to_owned())
                                 .unwrap_or_else(|| {
                                     if self.watch_loading {
                                         "Loading...".to_owned()
@@ -270,7 +270,7 @@ impl YtApp {
                         } else if let Some(b) = bg_idx.and_then(|i| self.bg_player_tabs.get(i)) {
                             b.watch
                                 .as_ref()
-                                .map(|w| w.title.clone())
+                                .map(|w| self.dearrow_effective_title(&w.id, &w.title).0.to_owned())
                                 .unwrap_or_else(|| {
                                     if b.watch_loading {
                                         "Loading...".to_owned()
@@ -514,11 +514,66 @@ impl YtApp {
             draw_members_badge(ui);
             ui.add_space(6.0);
         }
+        let has_da_title = self.dearrow_has_title(&w.id, &w.title);
+        let (effective_title, showing_da_title) = self.dearrow_effective_title(&w.id, &w.title);
+        let effective_title = effective_title.to_owned();
         ui.label(
-            RichText::new(&w.title)
+            RichText::new(&effective_title)
                 .font(theme::bold(20.0))
                 .color(Color32::WHITE),
         );
+        if has_da_title {
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (pill_text, pill_bg, pill_stroke, pill_fg, tip) = if showing_da_title {
+                    (
+                        "DeArrow · Show original",
+                        Color32::from_rgba_unmultiplied(40, 140, 255, 34),
+                        Color32::from_rgba_unmultiplied(62, 166, 255, 110),
+                        theme::YT_BLUE,
+                        format!(
+                            "Original title: {}\nClick to show the original YouTube title",
+                            w.title
+                        ),
+                    )
+                } else {
+                    let da_title = self
+                        .dearrow_cache
+                        .get(&w.id)
+                        .and_then(|(t, _)| t.as_deref())
+                        .unwrap_or(&w.title);
+                    (
+                        "Original · Show DeArrow",
+                        Color32::from_white_alpha(14),
+                        Color32::from_white_alpha(32),
+                        theme::TEXT_DIM,
+                        format!("DeArrow title: {da_title}\nClick to restore the DeArrow title"),
+                    )
+                };
+                let btn = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(pill_text)
+                                .font(theme::semibold(11.0))
+                                .color(pill_fg),
+                        )
+                        .fill(pill_bg)
+                        .stroke(Stroke::new(1.0, pill_stroke))
+                        .corner_radius(12)
+                        .min_size(Vec2::new(0.0, 22.0)),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(tip);
+                if btn.clicked() {
+                    if self.dearrow_show_original.contains(&w.id) {
+                        self.dearrow_show_original.remove(&w.id);
+                    } else {
+                        self.dearrow_show_original.insert(w.id.clone());
+                    }
+                }
+            });
+        }
         ui.add_space(10.0);
 
         let meta_w = ui.available_width();

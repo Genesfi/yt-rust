@@ -1936,9 +1936,22 @@ impl YtApp {
                                                     Stroke::new(1.8, Color32::WHITE),
                                                 );
                                                 ui.add_space(4.0);
+                                                let pl_da =
+                                                    crate::ui::cards::read_dearrow_overlay(ctx);
+                                                if ui.is_rect_visible(ui.available_rect_before_wrap())
+                                                    && pl_da.should_request(it)
+                                                {
+                                                    crate::ui::cards::record_dearrow_miss(
+                                                        ctx, &it.id,
+                                                    );
+                                                }
+                                                let (it_title, _) =
+                                                    pl_da.title(&it.id, &it.title);
+                                                let it_thumb =
+                                                    pl_da.thumbnail(&it.id, &it.thumbnail_url);
                                                 draw_thumbnail(
                                                     ui,
-                                                    &it.thumbnail_url,
+                                                    it_thumb,
                                                     &it.duration_text,
                                                     Vec2::new(132.0, 74.0),
                                                     8.0,
@@ -1956,7 +1969,7 @@ impl YtApp {
                                                         let title_clamped =
                                                             crate::ui::cards::clamp_two_lines(
                                                                 ui,
-                                                                &it.title,
+                                                                it_title,
                                                                 theme::semibold(13.5),
                                                                 text_w - 4.0,
                                                             );

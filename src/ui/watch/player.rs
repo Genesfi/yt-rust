@@ -527,10 +527,11 @@ impl YtApp {
                     Color32::from_black_alpha((195.0 * overlay_alpha).round() as u8),
                     Color32::TRANSPARENT,
                 );
+                let (fs_title, _) = self.dearrow_effective_title(&w.id, &w.title);
                 ui.painter().text(
                     pos2(rect.left() + 24.0, rect.top() + 26.0),
                     Align2::LEFT_CENTER,
-                    &w.title,
+                    fs_title,
                     theme::semibold(16.0),
                     Color32::from_white_alpha((245.0 * overlay_alpha).round() as u8),
                 );
@@ -575,8 +576,14 @@ impl YtApp {
                         .layout(Layout::bottom_up(Align::LEFT)),
                 );
                 iui.set_clip_rect(iui.clip_rect().intersect(rect));
+                let (short_title, short_is_da) = self.dearrow_effective_title(&w.id, &w.title);
                 let title_display =
-                    clamp_two_lines(&iui, &w.title, theme::semibold(13.5), info_rect.width());
+                    clamp_two_lines(&iui, short_title, theme::semibold(13.5), info_rect.width());
+                let short_tip = if short_is_da {
+                    format!("{short_title}\n\nDeArrow · Original: {}", w.title)
+                } else {
+                    short_title.to_owned()
+                };
                 iui.add(
                     egui::Label::new(
                         RichText::new(title_display)
@@ -585,7 +592,7 @@ impl YtApp {
                     )
                     .wrap(),
                 )
-                .on_hover_text(&w.title);
+                .on_hover_text(short_tip);
                 if w.is_members_only {
                     iui.add_space(4.0);
                     draw_members_badge(&mut iui);

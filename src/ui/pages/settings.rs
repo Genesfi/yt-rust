@@ -1407,7 +1407,7 @@ impl YtApp {
         let m_da = settings_match(
             words,
             group,
-            "DeArrow clickbait titles thumbnails branding",
+            "DeArrow clickbait titles thumbnails branding feed cards original",
         );
         let m_ryd = settings_match(words, group, "Return YouTube Dislike counts RYD");
         if !m_sb && !m_da && !m_ryd {
@@ -1772,22 +1772,96 @@ impl YtApp {
                     }
                     count += 1;
                     let mut changed = false;
-                    settings_row(
-                        ui,
-                        "DeArrow",
-                        Some("Replace clickbait video titles & thumbnails via crowd-sourced branding."),
-                        |ui| {
-                            changed = settings_toggle(ui, &mut self.dearrow_enabled, "dearrow");
-                        },
-                    );
-                    if changed && self.dearrow_enabled {
-                        if let Some(vid) = self
-                            .watch
-                            .as_ref()
-                            .map(|w| w.id.clone())
-                            .filter(|id| !id.starts_with("local:"))
-                        {
-                            self.request_community_meta(&vid, false, false);
+                    let mut refresh_da = false;
+                    let cur_vid = self
+                        .watch
+                        .as_ref()
+                        .filter(|w| !w.id.starts_with("local:"))
+                        .map(|w| (w.id.clone(), w.title.clone()));
+                    let da_sub = if self.dearrow_enabled {
+                        if let Some((vid, orig_title)) = &cur_vid {
+                            if self.dearrow_inflight.contains(vid) {
+                                "Crowd-sourced non-clickbait branding · Fetching current video..."
+                                    .to_owned()
+                            } else if self.dearrow_has_title(vid, orig_title) {
+                                if self.dearrow_show_original.contains(vid) {
+                                    "Active · Showing original title for current video".to_owned()
+                                } else {
+                                    "Active · Current video title replaced by DeArrow".to_owned()
+                                }
+                            } else if !self.dearrow_cache.is_empty() {
+                                format!(
+                                    "Crowd-sourced non-clickbait branding · {} cached lookups",
+                                    self.dearrow_cache.len()
+                                )
+                            } else {
+                                "Replace clickbait video titles & thumbnails via crowd-sourced branding."
+                                    .to_owned()
+                            }
+                        } else if !self.dearrow_cache.is_empty() {
+                            format!(
+                                "Crowd-sourced non-clickbait branding · {} cached lookups",
+                                self.dearrow_cache.len()
+                            )
+                        } else {
+                            "Replace clickbait video titles & thumbnails via crowd-sourced branding."
+                                .to_owned()
+                        }
+                    } else {
+                        "Replace clickbait video titles & thumbnails via crowd-sourced branding."
+                            .to_owned()
+                    };
+                    settings_row(ui, "DeArrow", Some(&da_sub), |ui| {
+                        changed = settings_toggle(ui, &mut self.dearrow_enabled, "dearrow");
+                        if self.dearrow_enabled && cur_vid.is_some() {
+                            ui.add_space(6.0);
+                            if settings_pill_btn(ui, "Refresh", None).clicked() {
+                                refresh_da = true;
+                            }
+                        }
+                    });
+                    if self.dearrow_enabled {
+                        ui.add_space(6.0);
+                        let mut sub_changed = false;
+                        settings_row(
+                            ui,
+                            "Replace titles",
+                            Some("Use crowd-sourced non-clickbait titles on Watch, tabs, and feeds."),
+                            |ui| {
+                                sub_changed |=
+                                    settings_toggle(ui, &mut self.dearrow_titles, "dearrow_titles");
+                            },
+                        );
+                        ui.add_space(4.0);
+                        settings_row(
+                            ui,
+                            "Replace thumbnails",
+                            Some("Swap clickbait thumbnails with real video frames from DeArrow."),
+                            |ui| {
+                                sub_changed |= settings_toggle(
+                                    ui,
+                                    &mut self.dearrow_thumbnails,
+                                    "dearrow_thumbnails",
+                                );
+                            },
+                        );
+                        ui.add_space(4.0);
+                        settings_row(
+                            ui,
+                            "Apply on feed cards",
+                            Some("Look up DeArrow branding for visible cards on Home, Subscriptions, Search & Up Next."),
+                            |ui| {
+                                sub_changed |= settings_toggle(
+                                    ui,
+                                    &mut self.dearrow_feed_cards,
+                                    "dearrow_feed_cards",
+                                );
+                            },
+                        );
+                        if (changed || sub_changed || refresh_da) && self.dearrow_any_active() {
+                            if let Some((vid, _)) = cur_vid {
+                                self.request_community_meta_ex(&vid, false, refresh_da, false);
+                            }
                         }
                     }
                 }

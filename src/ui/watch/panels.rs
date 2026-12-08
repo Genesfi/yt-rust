@@ -542,12 +542,18 @@ impl YtApp {
                     i.pointer.interact_pos(),
                 )
             });
+            let q_da = crate::ui::cards::read_dearrow_overlay(ctx);
             ScrollArea::vertical().id_salt("queue_scroll").show(ui, |ui| {
                 for (qi, item) in q_items.iter().enumerate() {
                     let (row_rect, row_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
                         Sense::click_and_drag(),
                     );
+                    if ui.is_rect_visible(row_rect) && q_da.should_request(item) {
+                        crate::ui::cards::record_dearrow_miss(ctx, &item.id);
+                    }
+                    let (q_title, _) = q_da.title(&item.id, &item.title);
+                    let q_thumb = q_da.thumbnail(&item.id, &item.thumbnail_url);
                     row_rects.push((qi, row_rect));
 
                     let inner = row_rect.shrink(6.0);
@@ -619,7 +625,7 @@ impl YtApp {
                     );
                     draw_thumbnail(
                         &mut thumb_ui,
-                        &item.thumbnail_url,
+                        q_thumb,
                         &item.duration_text,
                         Vec2::new(thumb_w, thumb_h),
                         7.0,
@@ -674,7 +680,7 @@ impl YtApp {
                     text_ui.spacing_mut().item_spacing.y = 4.0;
                     let clamped = clamp_two_lines(
                         &text_ui,
-                        &item.title,
+                        q_title,
                         theme::medium(12.5),
                         (text_rect.width() - 4.0).max(40.0),
                     );
@@ -1923,11 +1929,17 @@ impl YtApp {
         let mut right_action: Option<GridAction> = None;
         let mut load_more_related = false;
         let row_inset = if own_scroll { 10.0 } else { 0.0 };
+        let da = crate::ui::cards::read_dearrow_overlay(ctx);
         let mut draw_related_rows = |ui: &mut egui::Ui| {
             for item in &related {
                 let row_w = (ui.available_width() - row_inset).max(200.0);
                 let (row_rect, row_resp) =
                     ui.allocate_exact_size(Vec2::new(row_w, 94.0), Sense::click());
+                if ui.is_rect_visible(row_rect) && da.should_request(item) {
+                    crate::ui::cards::record_dearrow_miss(ctx, &item.id);
+                }
+                let (rel_title, is_da_title) = da.title(&item.id, &item.title);
+                let rel_thumb = da.thumbnail(&item.id, &item.thumbnail_url);
                 let hover_t = ui
                     .ctx()
                     .animate_bool_with_time(row_resp.id, row_resp.hovered(), 0.12);
@@ -1949,7 +1961,7 @@ impl YtApp {
                     let thumb_size = Vec2::new(152.0, 86.0);
                     draw_thumbnail(
                         ui,
-                        &item.thumbnail_url,
+                        rel_thumb,
                         &item.duration_text,
                         thumb_size,
                         8.0,
@@ -1961,7 +1973,7 @@ impl YtApp {
                         ui.set_max_width(text_w);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let clamped_title =
-                            clamp_two_lines(ui, &item.title, theme::medium(12.8), text_w - 4.0);
+                            clamp_two_lines(ui, rel_title, theme::medium(12.8), text_w - 4.0);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(clamped_title)
@@ -1994,8 +2006,13 @@ impl YtApp {
                 row_resp.context_menu(|ui| {
                     draw_video_context_menu(ui, item, &mut right_action, true, true);
                 });
-                let row_hover_resp = if item.title.chars().count() > 28 {
-                    row_resp.on_hover_text(&item.title)
+                let row_hover_resp = if is_da_title {
+                    row_resp.on_hover_text(format!(
+                        "{rel_title}\n\nDeArrow · Original: {}",
+                        item.title
+                    ))
+                } else if rel_title.chars().count() > 28 {
+                    row_resp.on_hover_text(rel_title)
                 } else {
                     row_resp
                 };

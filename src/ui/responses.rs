@@ -1357,54 +1357,22 @@ impl YtApp {
                     video_id,
                     title,
                     thumbnail_url,
+                    ok,
                 } => {
-                    if self.dearrow_cache.len() >= 250 {
-                        self.dearrow_cache.clear();
-                    }
-                    self.dearrow_cache.insert(
-                        video_id.clone(),
-                        (title.clone(), thumbnail_url.clone()),
-                    );
-                    if let Some(t) = &title {
-                        for w in self
-                            .watch
-                            .as_mut()
-                            .into_iter()
-                            .chain(self.bg_player_tabs.iter_mut().filter_map(|b| b.watch.as_mut()))
-                            .chain(self.shorts_slot.watch.as_mut())
-                        {
-                            if w.id == video_id {
-                                w.title = t.clone();
-                            }
+                    self.dearrow_inflight.remove(&video_id);
+                    if ok {
+                        self.dearrow_failed_at.remove(&video_id);
+                        let cache = std::sync::Arc::make_mut(&mut self.dearrow_cache);
+                        if cache.len() >= 800 {
+                            cache.clear();
                         }
-                        for list in [
-                            &mut self.history,
-                            &mut self.saved,
-                            &mut self.queue,
-                            &mut self.home_items,
-                            &mut self.subs_items,
-                            &mut self.shorts_items,
-                            &mut self.shorts_queue,
-                        ] {
-                            for it in list.iter_mut().filter(|x| x.id == video_id) {
-                                it.title = t.clone();
-                            }
+                        cache.insert(video_id, (title, thumbnail_url));
+                    } else {
+                        if self.dearrow_failed_at.len() >= 200 {
+                            self.dearrow_failed_at
+                                .retain(|_, t| t.elapsed() < Duration::from_secs(60));
                         }
-                    }
-                    if let Some(thumb) = &thumbnail_url {
-                        for list in [
-                            &mut self.history,
-                            &mut self.saved,
-                            &mut self.queue,
-                            &mut self.home_items,
-                            &mut self.subs_items,
-                            &mut self.shorts_items,
-                            &mut self.shorts_queue,
-                        ] {
-                            for it in list.iter_mut().filter(|x| x.id == video_id) {
-                                it.thumbnail_url = thumb.clone();
-                            }
-                        }
+                        self.dearrow_failed_at.insert(video_id, Instant::now());
                     }
                 }
                 Response::DislikesLoaded {

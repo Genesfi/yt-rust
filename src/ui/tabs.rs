@@ -1179,16 +1179,12 @@ impl YtApp {
         } else {
             None
         };
-        // Apply any cached RYD / DeArrow / SponsorBlock data before setting `self.watch`
+        // Apply any cached RYD / SponsorBlock data before setting `self.watch`
         // so fast community API responses that arrived before WatchLoaded are never lost.
+        // (DeArrow is applied non-destructively at render time so users can toggle Original.)
         if self.ryd_enabled {
             if let Some(d) = self.ryd_cache.get(&data.id) {
                 data.dislikes_text = Some(d.clone());
-            }
-        }
-        if self.dearrow_enabled {
-            if let Some((Some(t), _)) = self.dearrow_cache.get(&data.id) {
-                data.title = t.clone();
             }
         }
         if self.sponsor_segments.is_empty() {
@@ -1459,11 +1455,21 @@ impl YtApp {
             sync_history: self.sync_history && !self.history_paused,
         });
         // Watch already fetches SponsorBlock in parallel; request DeArrow/RYD cleanly via cache-aware helper
-        if self.dearrow_enabled || self.ryd_enabled {
-            let want_da = self.dearrow_enabled && !self.dearrow_cache.contains_key(video_id);
+        if self.dearrow_any_active() || self.ryd_enabled {
+            let da_recently_failed = self
+                .dearrow_failed_at
+                .get(video_id)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+            let want_da = self.dearrow_any_active()
+                && !self.dearrow_cache.contains_key(video_id)
+                && !self.dearrow_inflight.contains(video_id)
+                && !da_recently_failed;
             let want_ryd = self.ryd_enabled
                 && !self.ryd_cache.contains_key(video_id)
                 && !self.ryd_inflight.contains(video_id);
+            if want_da {
+                self.dearrow_inflight.insert(video_id.to_owned());
+            }
             if want_ryd {
                 self.ryd_inflight.insert(video_id.to_owned());
             }

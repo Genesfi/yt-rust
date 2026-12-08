@@ -38,6 +38,74 @@ pub(super) fn hover_output_id() -> egui::Id {
     egui::Id::unique("hover_preview_bridge_output")
 }
 
+#[derive(Clone, Default)]
+pub(super) struct DeArrowCardOverlay {
+    pub active: bool,
+    pub titles: bool,
+    pub thumbnails: bool,
+    pub map: std::sync::Arc<
+        std::collections::HashMap<String, (Option<String>, Option<String>)>,
+    >,
+}
+
+impl DeArrowCardOverlay {
+    pub(super) fn title<'a>(&'a self, video_id: &str, original: &'a str) -> (&'a str, bool) {
+        if self.active && self.titles {
+            if let Some((Some(t), _)) = self.map.get(video_id) {
+                if !t.is_empty() && t != original {
+                    return (t.as_str(), true);
+                }
+            }
+        }
+        (original, false)
+    }
+
+    pub(super) fn thumbnail<'a>(&'a self, video_id: &str, original: &'a str) -> &'a str {
+        if self.active && self.thumbnails {
+            if let Some((_, Some(thumb))) = self.map.get(video_id) {
+                if !thumb.is_empty() {
+                    return thumb.as_str();
+                }
+            }
+        }
+        original
+    }
+
+    pub(super) fn should_request(&self, item: &VideoItem) -> bool {
+        self.active
+            && !item.id.is_empty()
+            && !item.id.starts_with("local:")
+            && item.playlist_browse_id.is_none()
+            && item.mix_playlist_id.is_none()
+            && !self.map.contains_key(&item.id)
+    }
+}
+
+pub(super) fn dearrow_overlay_id() -> egui::Id {
+    egui::Id::unique("dearrow_card_overlay_input")
+}
+
+pub(super) fn dearrow_misses_id() -> egui::Id {
+    egui::Id::unique("dearrow_card_misses_output")
+}
+
+pub(super) fn read_dearrow_overlay(ctx: &egui::Context) -> DeArrowCardOverlay {
+    ctx.data_mut(|d| d.get_temp::<DeArrowCardOverlay>(dearrow_overlay_id()))
+        .unwrap_or_default()
+}
+
+pub(super) fn record_dearrow_miss(ctx: &egui::Context, video_id: &str) {
+    ctx.data_mut(|d| {
+        let mut misses = d
+            .get_temp::<Vec<String>>(dearrow_misses_id())
+            .unwrap_or_default();
+        if misses.len() < 16 && !misses.iter().any(|x| x == video_id) {
+            misses.push(video_id.to_owned());
+            d.insert_temp(dearrow_misses_id(), misses);
+        }
+    });
+}
+
 pub(super) enum GridAction {
     Open(VideoItem),
     OpenInSecondTab(VideoItem),
@@ -1336,6 +1404,13 @@ fn draw_short_portrait_card(
         );
     }
 
+    let da = read_dearrow_overlay(ui.ctx());
+    if ui.is_rect_visible(card_rect) && da.should_request(item) {
+        record_dearrow_miss(ui.ctx(), &item.id);
+    }
+    let (card_title, is_da_title) = da.title(&item.id, &item.title);
+    let card_thumb = da.thumbnail(&item.id, &item.thumbnail_url);
+
     let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect));
     let cclip = card_ui.clip_rect().intersect(card_rect);
     card_ui.set_clip_rect(cclip);
@@ -1344,7 +1419,7 @@ fn draw_short_portrait_card(
         let (thumb_rect, _) =
             ui.allocate_exact_size(Vec2::new(card_w, thumb_h), Sense::hover());
         ui.painter().rect_filled(thumb_rect, 12.0, Color32::BLACK);
-        theme::paint_image_cover_rounded(ui, &item.thumbnail_url, thumb_rect, 12);
+        theme::paint_image_cover_rounded(ui, card_thumb, thumb_rect, 12);
 
         // Top-left badges ("New", "Members only") matching YouTube Shorts shelf
         let mut badge_y = thumb_rect.top() + 8.0;
@@ -1400,7 +1475,7 @@ fn draw_short_portrait_card(
             ui.vertical(|ui| {
                 ui.set_max_width(text_w);
                 ui.spacing_mut().item_spacing.y = 3.0;
-                let clamped = clamp_two_lines(ui, &item.title, theme::semibold(13.0), text_w - 2.0);
+                let clamped = clamp_two_lines(ui, card_title, theme::semibold(13.0), text_w - 2.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new(clamped)
@@ -1470,8 +1545,10 @@ fn draw_short_portrait_card(
     card_resp.context_menu(|ui| {
         draw_video_context_menu(ui, item, action, false, true);
     });
-    let card_hover_resp = if item.title.chars().count() > 38 {
-        card_resp.on_hover_text(&item.title)
+    let card_hover_resp = if is_da_title {
+        card_resp.on_hover_text(format!("{card_title}\n\nDeArrow · Original: {}", item.title))
+    } else if card_title.chars().count() > 38 {
+        card_resp.on_hover_text(card_title)
     } else {
         card_resp
     };
@@ -1497,6 +1574,7 @@ fn draw_video_card_row(
         .ctx()
         .data_mut(|d| d.get_temp::<HoverPreviewInput>(hover_input_id()))
         .unwrap_or_default();
+    let da = read_dearrow_overlay(ui.ctx());
     let any_popup_open = egui::Popup::is_any_open(ui.ctx());
 
     let row_has_upcoming = row.iter().any(|it| it.is_upcoming);
@@ -1548,6 +1626,12 @@ fn draw_video_card_row(
             let is_preview_loading =
                 can_preview && hover_in.loading_id.as_deref() == Some(item.id.as_str());
 
+            if ui.is_rect_visible(card_rect) && da.should_request(item) {
+                record_dearrow_miss(ui.ctx(), &item.id);
+            }
+            let (card_title, is_da_title) = da.title(&item.id, &item.title);
+            let card_thumb = da.thumbnail(&item.id, &item.thumbnail_url);
+
             let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect));
             let cclip = card_ui.clip_rect().intersect(card_rect);
             card_ui.set_clip_rect(cclip);
@@ -1555,7 +1639,7 @@ fn draw_video_card_row(
             card_ui.vertical(|ui| {
                 let thumb_rect = draw_thumbnail_with_hover(
                     ui,
-                    &item.thumbnail_url,
+                    card_thumb,
                     &item.duration_text,
                     Vec2::new(card_w, thumb_h),
                     12.0,
@@ -1798,9 +1882,14 @@ fn draw_video_card_row(
                         let text_w = (card_w - 72.0).max(90.0);
                         ui.set_max_width(text_w);
                         let display_title = if item.is_upcoming {
-                            clamp_two_lines(ui, &item.title, theme::semibold(13.8), text_w - 2.0)
+                            clamp_two_lines(ui, card_title, theme::semibold(13.8), text_w - 2.0)
                         } else {
-                            item.title.clone()
+                            card_title.to_owned()
+                        };
+                        let title_tip = if is_da_title {
+                            format!("{card_title}\n\nDeArrow · Original: {}", item.title)
+                        } else {
+                            card_title.to_owned()
                         };
                         ui.add(
                             egui::Label::new(
@@ -1810,7 +1899,7 @@ fn draw_video_card_row(
                             )
                             .wrap(),
                         )
-                        .on_hover_text(&item.title);
+                        .on_hover_text(title_tip);
                         ui.add_space(2.0);
                         let ch_lbl = ui.add(
                             egui::Label::new(
