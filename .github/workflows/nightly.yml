@@ -42,26 +42,18 @@ jobs:
           $short = (git rev-parse --short HEAD).Trim()
           $should = "true"
           if ("${{ github.event_name }}" -eq "schedule" -and $tag -eq "nightly") {
-            $prev = $null
-            $oldNativeErr = $PSNativeCommandUseErrorActionPreference
-            $PSNativeCommandUseErrorActionPreference = $false
-            try {
-              $out = git rev-list -n 1 "refs/tags/nightly" 2>$null
-              if ($LASTEXITCODE -eq 0 -and $out) {
-                $prev = "$out".Trim()
+            $hasTag = (git tag --list "nightly" | Out-String).Trim()
+            if ($hasTag) {
+              $prev = (git rev-list -n 1 "refs/tags/nightly").Trim()
+              if ($prev -eq $head) {
+                Write-Host "No new commits on main since last nightly ($short); skipping build."
+                $should = "false"
               }
-            } finally {
-              $PSNativeCommandUseErrorActionPreference = $oldNativeErr
-              $global:LASTEXITCODE = 0
-            }
-            if ($prev -and $prev -eq $head) {
-              Write-Host "No new commits on main since last nightly ($short); skipping build."
-              $should = "false"
             }
           }
-          "should_build=$should" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "short_sha=$short" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "should_build=$should" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "short_sha=$short" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - uses: dtolnay/rust-toolchain@stable
         if: steps.gate.outputs.should_build == 'true'
