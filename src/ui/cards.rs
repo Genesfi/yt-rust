@@ -2455,6 +2455,9 @@ pub(super) fn icon_circle_button(
 }
 
 pub(super) fn paint_avatar_at(ui: &mut egui::Ui, rect: Rect, url: Option<&str>, name: &str) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let size = rect.width().min(rect.height());
     if let Some(u) = url {
         theme::paint_image_rounded(ui, u, rect, (size * 0.5).round() as u8);
@@ -2520,6 +2523,9 @@ fn draw_thumbnail_with_hover(
     preview_loading: bool,
 ) -> Rect {
     let (outer_rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(outer_rect) {
+        return outer_rect;
+    }
 
     let is_mix_thumb = duration.eq_ignore_ascii_case("Mix");
     let rect = if is_mix_thumb && size.y > 70.0 {

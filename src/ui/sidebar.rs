@@ -53,12 +53,13 @@ impl YtApp {
                         s.floating = true;
                         s.bar_width = 5.0;
                         s.floating_width = 6.0;
-                        s.floating_allocated_width = 10.0;
+                        s.floating_allocated_width = 0.0;
                         s.bar_inner_margin = 3.0;
                         s.bar_outer_margin = 2.0;
                     }
                     ScrollArea::vertical()
                         .id_salt("sidebar_nav_scroll")
+                        .auto_shrink([false, false])
                         .scroll_bar_visibility(if expand_t > 0.5 {
                             egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
                         } else {
@@ -67,7 +68,7 @@ impl YtApp {
                         .max_height((ui.available_height() - 32.0).max(160.0))
                         .show(ui, |ui| {
                             if expand_t > 0.5 {
-                                let content_w = (ui.available_width() - 4.0).max(44.0);
+                                let content_w = (inner_w - 12.0).max(44.0);
                                 ui.set_width(content_w);
                             }
                         // Top primary navigation

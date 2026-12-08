@@ -962,6 +962,22 @@ impl YtApp {
                                         }
 
                                         let row_id = ui.make_persistent_id(("notif_row", idx));
+                                        let row_h_id = ui.make_persistent_id((
+                                            "notif_row_h",
+                                            idx,
+                                            popup_w.round() as i32,
+                                        ));
+                                        let cached_h = ui.ctx().data(|d| d.get_temp::<f32>(row_h_id));
+                                        if let Some(h) = cached_h {
+                                            let est_rect = Rect::from_min_size(
+                                                ui.cursor().min,
+                                                Vec2::new(popup_w - 8.0, h),
+                                            );
+                                            if !ui.is_rect_visible(est_rect) {
+                                                ui.allocate_space(Vec2::new(popup_w - 8.0, h));
+                                                continue;
+                                            }
+                                        }
                                         let hovered_prev = ui
                                             .ctx()
                                             .read_response(row_id)
@@ -1044,19 +1060,25 @@ impl YtApp {
                                                     }
                                                 });
                                             });
+                                        let row_rect = frame_resp.response.rect;
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(row_h_id, row_rect.height());
+                                        });
                                         let row_resp =
-                                            ui.interact(frame_resp.response.rect, row_id, Sense::click());
+                                            ui.interact(row_rect, row_id, Sense::click());
                                         if row_resp.hovered() {
                                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
                                         if let Some(vid) = &item.video_id {
-                                            let v_item = notification_to_video_item(item, vid);
                                             if row_resp.middle_clicked() {
                                                 clicked_idx = Some(idx);
-                                                ctx_action = Some(GridAction::OpenInSecondTab(v_item.clone()));
+                                                ctx_action = Some(GridAction::OpenInSecondTab(
+                                                    notification_to_video_item(item, vid),
+                                                ));
                                             }
                                             row_resp.context_menu(|ui| {
                                                 ctx_menu_open = true;
+                                                let v_item = notification_to_video_item(item, vid);
                                                 draw_video_context_menu(ui, &v_item, &mut ctx_action, true, false);
                                             });
                                             if row_resp.context_menu_opened() {
