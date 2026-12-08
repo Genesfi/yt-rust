@@ -3,6 +3,7 @@
 //! - Windows Taskbar thumbnail preview toolbar (`ITaskbarList3`: Prev / Play-Pause / Next)
 //! - Main window restore helper when waking from tray
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
     ShowWindow,
@@ -1673,6 +1674,7 @@ mod imp {
         }
     }
 
+    #[allow(dead_code)]
     pub fn enumerate_monitor_work_areas() -> Vec<super::MonitorWorkArea> {
         Vec::new()
     }
