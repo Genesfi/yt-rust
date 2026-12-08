@@ -678,6 +678,22 @@ mod imp {
         prev.saturating_sub(1)
     }
 
+    static LAST_DEFAULT_AUDIO: std::sync::OnceLock<
+        std::sync::Mutex<(String, std::time::Instant)>,
+    > = std::sync::OnceLock::new();
+
+    unsafe fn utf16_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        while len < 512 && unsafe { *ptr.add(len) } != 0 {
+            len += 1;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+        String::from_utf16_lossy(slice)
+    }
+
     fn emit_audio_output_changed(this: *mut c_void) {
         if this.is_null() {
             return;
@@ -687,11 +703,38 @@ mod imp {
         (obj.wake)();
     }
 
+    fn trigger_instant_audio_reload(device_id: String, reason: &'static str) {
+        // Deduplicate paired eConsole + eMultimedia callbacks for the exact same device_id
+        // fired milliseconds apart, while letting a switch to a DIFFERENT device fire immediately.
+        let slot = LAST_DEFAULT_AUDIO.get_or_init(|| {
+            std::sync::Mutex::new((
+                String::new(),
+                std::time::Instant::now() - std::time::Duration::from_secs(10),
+            ))
+        });
+        if let Ok(mut guard) = slot.lock() {
+            if !device_id.is_empty()
+                && guard.0 == device_id
+                && guard.1.elapsed() < std::time::Duration::from_millis(250)
+            {
+                return;
+            }
+            *guard = (device_id, std::time::Instant::now());
+        }
+        // Dispatch off the COM notification thread so IMMNotificationClient returns S_OK in <10us.
+        let _ = std::thread::Builder::new()
+            .name("yt-rust-ao-switch".into())
+            .spawn(move || {
+                crate::mpv::reload_auto_audio_outputs_now(reason);
+            });
+    }
+
     unsafe extern "system" fn audio_on_state_changed(
         this: *mut c_void,
         _pwstr_device_id: *const u16,
         _dw_new_state: u32,
     ) -> Hresult {
+        let _ = std::thread::spawn(crate::mpv::refresh_all_audio_device_lists);
         emit_audio_output_changed(this);
         S_OK
     }
@@ -700,6 +743,7 @@ mod imp {
         this: *mut c_void,
         _pwstr_device_id: *const u16,
     ) -> Hresult {
+        let _ = std::thread::spawn(crate::mpv::refresh_all_audio_device_lists);
         emit_audio_output_changed(this);
         S_OK
     }
@@ -708,6 +752,7 @@ mod imp {
         this: *mut c_void,
         _pwstr_device_id: *const u16,
     ) -> Hresult {
+        let _ = std::thread::spawn(crate::mpv::refresh_all_audio_device_lists);
         emit_audio_output_changed(this);
         S_OK
     }
@@ -716,9 +761,11 @@ mod imp {
         this: *mut c_void,
         flow: u32,
         role: u32,
-        _pwstr_default_device_id: *const u16,
+        pwstr_default_device_id: *const u16,
     ) -> Hresult {
         if flow == E_RENDER && (role == E_CONSOLE || role == E_MULTIMEDIA) {
+            let dev_id = unsafe { utf16_ptr_to_string(pwstr_default_device_id) };
+            trigger_instant_audio_reload(dev_id, "default_device_changed");
             emit_audio_output_changed(this);
         }
         S_OK

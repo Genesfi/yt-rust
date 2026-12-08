@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use eframe::glow::{self, HasContext};
@@ -15,7 +15,6 @@ pub const AMB_GRID_H: usize = 10;
 #[derive(Clone, Debug)]
 pub struct LiveAmbientSnapshot {
     pub grid: [[u8; 3]; AMB_GRID_W * AMB_GRID_H],
-    pub quadrants: [[u8; 3]; 4],
 }
 
 pub type GlProcAddrFn = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
@@ -263,10 +262,8 @@ impl MpvVtable {
 #[derive(Clone, Debug, Default)]
 pub struct MpvVideoTrack {
     pub id: i64,
-    pub width: u32,
     pub height: u32,
     pub fps: f64,
-    pub selected: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -409,9 +406,108 @@ impl ObservedState {
     }
 }
 
+struct AudioReloadHook {
+    vt: Arc<MpvVtable>,
+    live_handle: Mutex<Option<usize>>,
+    auto_follow: AtomicBool,
+    bg_ops: Arc<Mutex<std::collections::VecDeque<MpvBgOp>>>,
+}
+
+static AUDIO_RELOAD_HOOKS: OnceLock<Mutex<Vec<Weak<AudioReloadHook>>>> = OnceLock::new();
+
+fn audio_reload_hooks() -> &'static Mutex<Vec<Weak<AudioReloadHook>>> {
+    AUDIO_RELOAD_HOOKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_audio_reload_hook(hook: &Arc<AudioReloadHook>) {
+    if let Ok(mut list) = audio_reload_hooks().lock() {
+        list.retain(|w| w.strong_count() > 0);
+        list.push(Arc::downgrade(hook));
+    }
+}
+
+fn live_audio_reload_hooks() -> Vec<Arc<AudioReloadHook>> {
+    let Ok(mut list) = audio_reload_hooks().lock() else {
+        return Vec::new();
+    };
+    list.retain(|w| w.strong_count() > 0);
+    list.iter().filter_map(Weak::upgrade).collect()
+}
+
+/// Immediately reloads WASAPI/audio output on every active `libmpv` instance configured to
+/// `"auto"`, bypassing the egui UI frame loop so switching Windows output works in <50ms
+/// even when the window is unfocused, minimized, or hidden in the system tray.
+pub fn reload_auto_audio_outputs_now(reason: &str) {
+    let hooks = live_audio_reload_hooks();
+    let mut reloaded = 0usize;
+    let Ok(ao_reload) = CString::new("ao-reload") else {
+        return;
+    };
+    let Ok(prop_audio_dev) = CString::new("audio-device") else {
+        return;
+    };
+    let Ok(val_auto) = CString::new("auto") else {
+        return;
+    };
+    let cmd_ptrs: [*const c_char; 2] = [ao_reload.as_ptr(), std::ptr::null()];
+
+    for hook in hooks {
+        if !hook.auto_follow.load(Ordering::Acquire) {
+            continue;
+        }
+        if let Ok(guard) = hook.live_handle.lock() {
+            if let Some(addr) = *guard {
+                let handle = addr as *mut MpvHandle;
+                let mut val_ptr: *const c_char = val_auto.as_ptr();
+                unsafe {
+                    (hook.vt.mpv_set_property_async)(
+                        handle,
+                        0,
+                        prop_audio_dev.as_ptr(),
+                        MPV_FORMAT_STRING,
+                        (&mut val_ptr as *mut *const c_char) as *mut c_void,
+                    );
+                    (hook.vt.mpv_command_async)(handle, 0, cmd_ptrs.as_ptr());
+                }
+                if let Ok(mut q) = hook.bg_ops.lock() {
+                    q.retain(|op| !matches!(op, MpvBgOp::RefreshAudioDevices));
+                    q.push_back(MpvBgOp::RefreshAudioDevices);
+                }
+                unsafe {
+                    (hook.vt.mpv_wakeup)(handle);
+                }
+                reloaded += 1;
+            }
+        }
+    }
+    if reloaded > 0 {
+        log::info!("Audio output reload ({reason}) dispatched immediately to {reloaded} player(s)");
+    }
+}
+
+/// Refreshes the cached `audio-device-list` on active players when devices are plugged/unplugged
+/// without interrupting playback if the default output didn't change.
+pub fn refresh_all_audio_device_lists() {
+    for hook in live_audio_reload_hooks() {
+        if let Ok(guard) = hook.live_handle.lock() {
+            if let Some(addr) = *guard {
+                let handle = addr as *mut MpvHandle;
+                if let Ok(mut q) = hook.bg_ops.lock() {
+                    q.retain(|op| !matches!(op, MpvBgOp::RefreshAudioDevices));
+                    q.push_back(MpvBgOp::RefreshAudioDevices);
+                }
+                unsafe {
+                    (hook.vt.mpv_wakeup)(handle);
+                }
+            }
+        }
+    }
+}
+
 pub struct MpvPlayer {
     vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
+    audio_hook: Arc<AudioReloadHook>,
     render: Arc<Mutex<Option<RenderContextHolder>>>,
     observed: Arc<Mutex<ObservedState>>,
     bg_ops: Arc<Mutex<std::collections::VecDeque<MpvBgOp>>>,
@@ -587,7 +683,12 @@ impl MpvPlayer {
                 }
             };
             #[cfg(windows)]
-            set_opt("ao", "wasapi,null");
+            {
+                set_opt("ao", "wasapi,null");
+                // Keep WASAPI buffer lean (100ms vs 200ms default) so audio output switching
+                // and pause/seek respond noticeably faster without crackling.
+                set_opt("audio-buffer", "0.1");
+            }
             set_opt("audio-fallback-to-null", "yes");
             set_opt("ytdl", "no");
             set_opt("keep-open", "yes");
@@ -718,10 +819,21 @@ impl MpvPlayer {
                 !is_audio_only,
             );
 
+            let audio_hook = Arc::new(AudioReloadHook {
+                vt: vt.clone(),
+                live_handle: Mutex::new(Some(handle as usize)),
+                auto_follow: AtomicBool::new(true),
+                bg_ops: bg_ops.clone(),
+            });
+            if !is_preview {
+                register_audio_reload_hook(&audio_hook);
+            }
+
             if is_audio_only {
                 return Ok(Self {
                     vt,
                     handle,
+                    audio_hook,
                     render: Arc::new(Mutex::new(None)),
                     observed,
                     bg_ops,
@@ -800,6 +912,9 @@ impl MpvPlayer {
                 params.as_mut_ptr(),
             );
             if rrc < 0 || render_ctx.is_null() {
+                if let Ok(mut lh) = audio_hook.live_handle.lock() {
+                    *lh = None;
+                }
                 drop(Box::from_raw(proc_box));
                 let mut sig = Box::from_raw(wake_box);
                 sig.stop.store(true, Ordering::Release);
@@ -825,6 +940,7 @@ impl MpvPlayer {
             Ok(Self {
                 vt: vt.clone(),
                 handle,
+                audio_hook,
                 render: Arc::new(Mutex::new(Some(RenderContextHolder {
                     vt,
                     render_ctx,
@@ -976,6 +1092,9 @@ impl MpvPlayer {
         } else {
             device.trim()
         };
+        self.audio_hook
+            .auto_follow
+            .store(dev == "auto", Ordering::Release);
         self.set_property_str("audio-device", dev);
         self.command(&["ao-reload"]);
         self.push_bg_op(MpvBgOp::RefreshAudioDevices);
@@ -1335,6 +1454,9 @@ impl MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
+        if let Ok(mut lh) = self.audio_hook.live_handle.lock() {
+            *lh = None;
+        }
         self.event_stop.store(true, Ordering::Release);
         self.destroy_gl(None);
         self.command(&["quit"]);
@@ -1391,20 +1513,6 @@ fn mpv_raw_get_double(vt: &MpvVtable, handle: *mut MpvHandle, name: &str) -> Opt
     (rc >= 0).then_some(out)
 }
 
-fn mpv_raw_get_flag(vt: &MpvVtable, handle: *mut MpvHandle, name: &str) -> Option<bool> {
-    let cn = CString::new(name).ok()?;
-    let mut out: c_int = 0;
-    let rc = unsafe {
-        (vt.mpv_get_property)(
-            handle,
-            cn.as_ptr(),
-            MPV_FORMAT_FLAG,
-            (&mut out as *mut c_int) as *mut c_void,
-        )
-    };
-    (rc >= 0).then_some(out != 0)
-}
-
 fn mpv_raw_get_string(vt: &MpvVtable, handle: *mut MpvHandle, name: &str) -> Option<String> {
     let cn = CString::new(name).ok()?;
     let ptr = unsafe { (vt.mpv_get_property_string)(handle, cn.as_ptr()) };
@@ -1449,20 +1557,14 @@ fn query_video_tracks(vt: &MpvVtable, handle: *mut MpvHandle) -> Vec<MpvVideoTra
         let Some(id) = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/id")) else {
             continue;
         };
-        let width = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/demux-w"))
-            .unwrap_or(0.0) as u32;
         let height = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/demux-h"))
             .unwrap_or(0.0) as u32;
         let fps = mpv_raw_get_double(vt, handle, &format!("track-list/{i}/demux-fps"))
             .unwrap_or(0.0);
-        let selected = mpv_raw_get_flag(vt, handle, &format!("track-list/{i}/selected"))
-            .unwrap_or(false);
         out.push(MpvVideoTrack {
             id: id as i64,
-            width,
             height,
             fps,
-            selected,
         });
     }
     out
@@ -1684,6 +1786,8 @@ fn spawn_mpv_event_thread(
                 let mut should_wake = false;
                 let mut want_playing = false;
                 let mut want_video = false;
+                #[cfg(windows)]
+                let mut null_ao_recover = false;
 
                 if let Ok(mut g) = observed.lock() {
                     if !prop.data.is_null() {
@@ -1777,7 +1881,18 @@ fn spawn_mpv_event_thread(
                                     "hwdec-current" => g.state.hwdec = s,
                                     "video-codec" => g.state.video_codec = s,
                                     "audio-codec-name" => g.state.audio_codec = s,
-                                    "current-ao" => g.state.current_ao = s,
+                                    "current-ao" => {
+                                        #[cfg(windows)]
+                                        if track_awake
+                                            && s == "null"
+                                            && g.state.current_ao != "null"
+                                            && !g.state.paused
+                                            && !g.state.idle
+                                        {
+                                            null_ao_recover = true;
+                                        }
+                                        g.state.current_ao = s;
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1801,12 +1916,36 @@ fn spawn_mpv_event_thread(
                 }
 
                 #[cfg(windows)]
-                update_awake(
-                    want_playing,
-                    want_video,
-                    &mut counted_playing,
-                    &mut counted_video,
-                );
+                {
+                    if null_ao_recover {
+                        static LAST_NULL_RETRY: OnceLock<Mutex<Instant>> = OnceLock::new();
+                        let allow = LAST_NULL_RETRY
+                            .get_or_init(|| Mutex::new(Instant::now() - Duration::from_secs(10)))
+                            .lock()
+                            .is_ok_and(|mut last| {
+                                if last.elapsed() >= Duration::from_secs(2) {
+                                    *last = Instant::now();
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                        if allow {
+                            let _ = std::thread::Builder::new()
+                                .name("yt-rust-ao-recover".into())
+                                .spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(300));
+                                    reload_auto_audio_outputs_now("null_ao_recovery");
+                                });
+                        }
+                    }
+                    update_awake(
+                        want_playing,
+                        want_video,
+                        &mut counted_playing,
+                        &mut counted_video,
+                    );
+                }
                 #[cfg(not(windows))]
                 let _ = (track_awake, has_video_output, want_playing, want_video);
 
@@ -2231,7 +2370,7 @@ pub fn format_mpv_sub_back_color(opacity: f32) -> String {
 }
 
 /// Flips bottom-up OpenGL RGBA pixels to top-down `AMB_GRID_W x AMB_GRID_H`, gently boosts
-/// saturation, temporally blends with `smooth`, and computes 4 quadrant tint colors.
+/// saturation, and temporally blends with `smooth`.
 pub fn update_smooth_amb_grid(
     smooth: &mut [[f32; 3]; AMB_GRID_W * AMB_GRID_H],
     rgba_bottom_up: &[u8; AMB_GRID_W * AMB_GRID_H * 4],
@@ -2239,8 +2378,6 @@ pub fn update_smooth_amb_grid(
 ) -> LiveAmbientSnapshot {
     let mix = mix.clamp(0.0, 1.0);
     let mut grid = [[0u8; 3]; AMB_GRID_W * AMB_GRID_H];
-    let mut q_sums = [[0.0_f32; 3]; 4];
-    let mut q_counts = [0.0_f32; 4];
 
     for y in 0..AMB_GRID_H {
         let src_y = AMB_GRID_H - 1 - y;
@@ -2266,29 +2403,13 @@ pub fn update_smooth_amb_grid(
                 smooth[dst_i][1].round().clamp(0.0, 255.0) as u8,
                 smooth[dst_i][2].round().clamp(0.0, 255.0) as u8,
             ];
-
-            let qi = (if y >= AMB_GRID_H / 2 { 2 } else { 0 })
-                + if x >= AMB_GRID_W / 2 { 1 } else { 0 };
-            q_sums[qi][0] += smooth[dst_i][0];
-            q_sums[qi][1] += smooth[dst_i][1];
-            q_sums[qi][2] += smooth[dst_i][2];
-            q_counts[qi] += 1.0;
         }
     }
 
-    let mut quadrants = [[0u8; 3]; 4];
-    for i in 0..4 {
-        let c = q_counts[i].max(1.0);
-        quadrants[i] = [
-            (q_sums[i][0] / c).round().clamp(0.0, 255.0) as u8,
-            (q_sums[i][1] / c).round().clamp(0.0, 255.0) as u8,
-            (q_sums[i][2] / c).round().clamp(0.0, 255.0) as u8,
-        ];
-    }
-
-    LiveAmbientSnapshot { grid, quadrants }
+    LiveAmbientSnapshot { grid }
 }
 
+#[cfg(test)]
 pub fn build_mpv_af_chain(loudnorm: bool, eq: crate::model::EqPreset) -> String {
     build_mpv_af_chain_with_loudness(loudnorm, eq, None)
 }
@@ -2402,6 +2523,6 @@ mod tests {
         assert!(snap.grid[0][2] > snap.grid[0][0]);
         let last_row_start = (AMB_GRID_H - 1) * AMB_GRID_W;
         assert!(snap.grid[last_row_start][0] > snap.grid[last_row_start][2]);
-        assert!(snap.quadrants[0][2] > snap.quadrants[2][2]);
+        assert!(snap.grid[0][2] > snap.grid[last_row_start][2]);
     }
 }

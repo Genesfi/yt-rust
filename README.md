@@ -9,7 +9,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 [![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4.svg?logo=windows)](https://github.com)
 [![GUI egui](https://img.shields.io/badge/GUI-eframe%20%2F%20egui-3EA6FF.svg)](https://crates.io/crates/egui)
 [![Media libmpv](https://img.shields.io/badge/Player-libmpv%20OpenGL-FF0033.svg)](https://mpv.io/)
-[![RAM Footprint](https://img.shields.io/badge/RAM-200--300%20MB-2EA043.svg)](#key-features)
+[![RAM Footprint](https://img.shields.io/badge/RAM-~200--300%20MB%20(1--2%20tabs)-2EA043.svg)](#key-features)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 </div>
@@ -61,7 +61,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 ## Key Features
 
 ### Lightweight Performance & Memory Footprint
-- **~200–300 MB RAM Footprint**: Native Rust/`egui` + event-driven async `libmpv` architecture without an embedded Chromium/Electron browser — keeping playback light via lazy `libmpv` initialization, automatic `vid=no` decoder suspension when minimized/hidden in tray, in background tabs, or while watching Shorts (audio continues cleanly), bounded decoder/demuxer/proxy/texture budgets (`4 MiB` Shorts demuxer + `demuxer-cache-dir` disk spill, `10 MiB` proxy cache, `14 MiB` / `6 MiB` nav-trimmed texture cache), oversized thumbnail downscaling, and automatic OS working-set trimming.
+- **~200–300 MB Typical Working Set (1–2 Tabs)**: Native Rust/`egui` + event-driven async `libmpv` architecture without an embedded Chromium/Electron browser — keeping normal 1–2 tab playback and Shorts around ~200–300 MB Working Set (and ~235 MB avg / ~530 MB peak Working Set even under heavier 5-tab multi-tabbing, trimming back down to ~100–170 MB when idle or switching tabs) via lazy `libmpv` initialization, automatic `vid=no` decoder suspension when minimized/hidden in tray, in background tabs, or while watching Shorts (audio continues cleanly), bounded decoder/demuxer/proxy/texture budgets (`4 MiB` Shorts demuxer + `demuxer-cache-dir` disk spill, `10 MiB` proxy cache, `14 MiB` / `6 MiB` nav-trimmed texture cache), oversized thumbnail downscaling, and automatic OS working-set trimming.
 
 ### Multi-Tab Player, Mini-Player & Smart Playback
 - **Up to 8 Concurrent Player Tabs**: Open multiple videos across a scrollable tab strip (`+ New Tab` or middle-click any video card), control play/pause or mute on background tabs, middle-click or click `×` to close tabs, and switch tabs instantaneously while hidden tabs automatically release video decoder RAM (`vid=no`) and empty tabs consume 0 MB `libmpv` RAM.
@@ -74,7 +74,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 - **DVR Live Streams**: Pinned live-edge scrubber with `-MM:SS` rewind hover timestamps, clickable `● Live` resync badge, and automatic live stream rejoin on interruption.
 
 ### Shorts, Search Filters, Smart Windows PiP & Sleep Timer
-- **Smooth YouTube Shorts Reel & Shelves**: Horizontal 9:16 **Shorts** shelves on Home and Search results, switchable **For You** vs **Subscribed** feed mode, center-locked rounded vertical **Shorts Reel** viewer (stays centered when opening Sidebar or Comments) with overlaid channel/subscribe header, aligned action rail, right-edge hover navigation arrows, zero-old-frame-flash OpenGL transition (`file_loaded` + `fresh_frame_ready`), 2-ahead Shorts preloading, strict filtering against non-Short / `> 180s` videos, **Grid View**, Like/Dislike, Comments drawer, Share, and Save.
+- **Smooth YouTube Shorts Reel & Shelves**: Horizontal 9:16 **Shorts** shelves on Home and Search results, switchable **For You** vs **Subscribed** feed mode, center-locked rounded vertical **Shorts Reel** viewer (stays centered when opening Sidebar or Comments) with overlaid channel/subscribe header, aligned action rail with integrated Up/Down navigation arrows, right-docked Comments drawer on wide screens and a draggable Bottom Sheet in portrait/narrow windows, zero-old-frame-flash OpenGL transition (`file_loaded` + `fresh_frame_ready`), 2-ahead Shorts preloading, strict filtering against non-Short / `> 180s` videos, **Grid View**, Like/Dislike, Share, and Save.
 - **Full YouTube Search & Filters**: Filter tabs (`All`, `Videos`, `Channels`, `Playlists`, `Live`), multi-column Search **Filters** drawer (Upload date, Type, Duration, Sort by), channel & playlist cards, separated Search Shorts shelf, and left-aligned search history + live autocomplete suggestions.
 - **Smart Borderless Windows Floating PiP**: Pop any playing video out into a borderless, always-on-top Windows overlay with multi-edge/corner resizing (`224×126`–`960×540`), inline hover volume slider + scroll wheel volume, persistent position & size across sessions, automatic multi-monitor recovery (`WM_DISPLAYCHANGE` + `EnumDisplayMonitors` relocates PiP if a secondary monitor is unplugged), and double-click / `Esc` to restore.
 - **Sleep Timer with Audio Fade-Out**: Segmented `HH : MM : SS` picker (`^`/`v` arrows, mouse wheel, vertical hold-drag scrubbing, and per-segment typing) plus presets (**Off**, **10 min**–**60 min**, **End of video**) and optional smooth final-10s volume fade-out before pausing.
@@ -99,6 +99,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 | Module | Purpose |
 | :--- | :--- |
 | `src/main.rs` | Application entry point, `--login` / `--potoken` subprocess dispatch, `eframe` OpenGL (`Glow`) & transparent backdrop setup, crash diagnostics |
+| `src/diag.rs` | Rotating file + stderr logger (`app.log`) and background UI/GL hang watchdog (`hang.log`) |
 | `src/ui/` | Modular UI (`mod.rs`, `topbar.rs`, `sidebar.rs`, `cards.rs`, `pages.rs`, `watch.rs`) covering pages, multi-tab player (up to 8 tabs), YouTube-style Settings submenus, heatmap/Jump ahead, smart Windows PiP, Sleep Timer, and responsive Settings |
 | `src/innertube.rs` | InnerTube API client and parsers for feeds, watch/HLS (`144p–4K` + iOS Kids fallback), Most Replayed heatmaps, Shorts, channels, community posts, playlists, comments, transcripts, live chat, captions, and notifications |
 | `src/backend.rs` | Async Tokio worker managing API requests, 3.5h watch/hover prefetch cache, Shorts 2-ahead prefetching, PO Token lifecycle, blurred ambient art generation, avatar/thumb disk cache, and watchtime reporting |

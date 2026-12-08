@@ -561,6 +561,7 @@ impl StreamProxy {
 
     /// Registers a stream for background head-only prefetch (first 2 blocks = ~576 KB)
     /// until a player actually opens the local proxy URL.
+    #[cfg(test)]
     pub fn register_prefetch_with_ua(&self, url: &str, size: u64, user_agent: &str) -> String {
         self.register_prefetch_blocks_with_ua(url, size, user_agent, 2)
     }

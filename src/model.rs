@@ -786,6 +786,7 @@ pub struct LiveChatMessage {
     pub badge_url: Option<String>,
     pub badge_tooltip: Option<String>,
     pub kind: LiveChatKind,
+    #[allow(dead_code)]
     pub offset_ms: Option<u64>,
 }
 
@@ -1362,6 +1363,7 @@ impl KeyBinding {
         parts.join("+")
     }
 
+    #[cfg(test)]
     pub fn parse(spec: &str) -> Option<Self> {
         let mut ctrl = false;
         let mut alt = false;

@@ -171,7 +171,6 @@ pub enum Request {
         liked: bool,
     },
     RemoveFromHistory {
-        video_id: String,
         feedback_token: String,
     },
     SendFeedFeedback {
@@ -2039,10 +2038,7 @@ impl Backend {
                                     wake();
                                 });
                             }
-                            Request::RemoveFromHistory {
-                                video_id: _,
-                                feedback_token,
-                            } => {
+                            Request::RemoveFromHistory { feedback_token } => {
                                 let Some(s) = session.clone() else {
                                     continue;
                                 };

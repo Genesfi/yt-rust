@@ -6042,13 +6042,6 @@ fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> Watch
     }
 }
 
-pub async fn fetch_hls_variants(
-    http: &reqwest::Client,
-    hls_url: &str,
-) -> (Vec<VideoFormat>, Vec<AudioTrack>) {
-    fetch_hls_variants_with_ua(http, hls_url, VISIONOS_UA).await
-}
-
 pub async fn fetch_hls_variants_with_ua(
     http: &reqwest::Client,
     hls_url: &str,

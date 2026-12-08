@@ -4251,7 +4251,6 @@ impl YtApp {
                 if self.signed_in && self.sync_history {
                     if let Some(tok) = self.history_feedback_tokens.remove(&it.id) {
                         let _ = self.backend.tx.send(Request::RemoveFromHistory {
-                            video_id: it.id,
                             feedback_token: tok,
                         });
                     } else {
@@ -7530,7 +7529,9 @@ impl YtApp {
                 ShellEvent::Next => self.play_next_video(),
                 ShellEvent::ToggleAlwaysOnTop => self.set_always_on_top(ctx, !self.always_on_top),
                 ShellEvent::AudioOutputChanged => {
-                    self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(120));
+                    // Instant mpv `ao-reload` is already dispatched directly from win_shell's
+                    // IMMNotificationClient without waiting on UI frames; only notify the
+                    // WASAPI loopback spectrum visualizer here.
                     self.audio_spectrum.notify_device_changed();
                 }
                 ShellEvent::DisplayChanged => {
