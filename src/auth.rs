@@ -59,6 +59,39 @@ pub struct Session {
     pub account_channel_id: Option<String>,
 }
 
+/// Writes a credential fallback file (used when the OS keyring is unavailable).
+///
+/// On Unix the directory is created `0700` and the file `0600`, so other local users cannot
+/// read session cookies or OAuth tokens; an existing, more permissive file is tightened too.
+/// Elsewhere this is a plain write, as before.
+fn write_private_file(data_dir: &Path, name: &str, contents: &str) {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(data_dir);
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(data_dir.join(name))
+            .and_then(|mut f| {
+                // `mode` only applies when the file is created.
+                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                f.write_all(contents.as_bytes())
+            });
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::create_dir_all(data_dir);
+        let _ = std::fs::write(data_dir.join(name), contents);
+    }
+}
+
 impl Session {
     pub fn from_cookie(cookie: String) -> Self {
         Self {
@@ -93,8 +126,7 @@ impl Session {
                     return;
                 }
             }
-            let _ = std::fs::create_dir_all(data_dir);
-            let _ = std::fs::write(data_dir.join(FALLBACK_FILE), json);
+            write_private_file(data_dir, FALLBACK_FILE, &json);
         }
     }
 
@@ -162,8 +194,7 @@ impl Session {
                     return;
                 }
             }
-            let _ = std::fs::create_dir_all(data_dir);
-            let _ = std::fs::write(data_dir.join(SAVED_ACCOUNTS_FILE), json);
+            write_private_file(data_dir, SAVED_ACCOUNTS_FILE, &json);
         }
     }
 
@@ -404,8 +435,7 @@ impl TvAuth {
                     return;
                 }
             }
-            let _ = std::fs::create_dir_all(data_dir);
-            let _ = std::fs::write(data_dir.join(TV_FALLBACK_FILE), json);
+            write_private_file(data_dir, TV_FALLBACK_FILE, &json);
         }
     }
 
@@ -551,7 +581,31 @@ pub async fn poll_tv_device_login(
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, tv_activate_url};
+    use super::{Session, tv_activate_url, write_private_file};
+
+    #[cfg(unix)]
+    #[test]
+    fn credential_fallback_files_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("yt-rust-auth-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("nested");
+        let file = dir.join("session.json");
+
+        write_private_file(&dir, "session.json", "{\"a\":1}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":1}");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+
+        // An existing world-readable file is tightened and overwritten.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_file(&dir, "session.json", "{\"a\":2}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":2}");
+        assert_eq!(mode(&file), 0o600);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn builds_tv_activate_url_with_code() {
