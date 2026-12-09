@@ -28,6 +28,12 @@ impl YtApp {
         let target_h = fmt.height;
         let target_fps = fmt.fps;
         let target_bps = fmt.bitrate;
+        let fmt_url = fmt.url.clone();
+        let fmt_len = fmt.content_length;
+        let fmt_has_audio = fmt.has_audio;
+        let fmt_is_hls = fmt_url.contains(".m3u8") || fmt_url.contains("/manifest/hls");
+        let is_live = w.is_live;
+        let hls_url = w.hls_url.clone();
 
         if is_manual {
             if self.quality_mode == crate::model::QualitySelectionMode::RememberLast {
@@ -44,14 +50,9 @@ impl YtApp {
             self.stable_playback_since = None;
             self.last_error = None;
         }
-        let video_url = self.backend.proxy_url(&fmt.url, fmt.content_length);
-        let audio = if fmt.has_audio {
-            None
-        } else {
-            self.selected_audio_stream(w)
-        };
-        let is_live = w.is_live;
-        let hls_url = w.hls_url.clone();
+        // Capture current playback position before `ensure_active_mpv(false)` resets `self.playback`
+        // when transitioning back from headless Audio-Only mode.
+        let pos = self.playback.time_pos.max(0.0);
 
         self.ensure_active_mpv(false);
 
@@ -63,33 +64,8 @@ impl YtApp {
                     .filter(|t| t.height == target_h)
                     .min_by_key(|t| (t.fps.round() as i32 - target_fps as i32).abs());
                 if let Some(tr) = picked {
-                    self.backend.cancel_proxy_url(&video_url);
-                    if let Some(ref a) = audio {
-                        self.backend.cancel_proxy_url(a);
-                    }
                     mpv.set_vid(Some(tr.id));
                     self.pending_hls_target_height = None;
-                    self.selected_format_idx = Some(idx);
-                    if notify_toast {
-                        self.toast(format!("Quality: {label}"));
-                    }
-                    return;
-                }
-                if let Some(hls) = hls_url.as_deref() {
-                    self.backend.cancel_proxy_url(&video_url);
-                    if let Some(ref a) = audio {
-                        self.backend.cancel_proxy_url(a);
-                    }
-                    let pos = self.playback.time_pos.max(0.0);
-                    let proxied = self.backend.proxy_hls_url(hls, target_h, is_live);
-                    mpv.set_live_stream_tuning(is_live);
-                    mpv.set_hls_bitrate((target_bps > 0).then_some(target_bps));
-                    mpv.load_stream(&proxied, None, (!is_live).then_some(pos));
-                    mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    self.apply_active_subtitles();
-                    self.watch_started_at = Some(Instant::now());
-                    self.active_stream_urls = (proxied, None);
-                    self.pending_hls_target_height = Some(target_h);
                     self.selected_format_idx = Some(idx);
                     if notify_toast {
                         self.toast(format!("Quality: {label}"));
@@ -99,7 +75,40 @@ impl YtApp {
             }
         }
 
-        let pos = self.playback.time_pos.max(0.0);
+        if (self.playing_hls_master && hls_url.is_some())
+            || fmt_is_hls
+            || (is_live && hls_url.is_some())
+        {
+            let hls_src = hls_url.as_deref().unwrap_or(&fmt_url);
+            let proxied = self.backend.proxy_hls_url(hls_src, target_h, is_live);
+            self.cancel_stream_pair(&self.active_stream_urls);
+            if let Some(mpv) = &self.mpv {
+                mpv.set_live_stream_tuning(is_live);
+                mpv.set_hls_bitrate((target_bps > 0).then_some(target_bps));
+                mpv.load_stream(&proxied, None, (!is_live).then_some(pos));
+                mpv.set_speed(self.speed);
+                mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
+                self.apply_active_subtitles();
+            }
+            self.watch_started_at = Some(Instant::now());
+            self.playing_hls_master = hls_url.is_some();
+            self.pending_hls_target_height = hls_url.as_ref().map(|_| target_h);
+            self.active_stream_urls = (proxied, None);
+            self.selected_format_idx = Some(idx);
+            if notify_toast {
+                self.toast(format!("Quality: {label}"));
+            }
+            return;
+        }
+
+        let video_url = self.backend.proxy_url(&fmt_url, fmt_len);
+        let audio = if fmt_has_audio {
+            None
+        } else {
+            let w_cloned = self.watch.clone();
+            w_cloned.as_ref().and_then(|w| self.selected_audio_stream(w))
+        };
+
         self.cancel_stream_pair(&self.active_stream_urls);
         if let Some(mpv) = &self.mpv {
             mpv.set_live_stream_tuning(is_live);
@@ -143,6 +152,8 @@ impl YtApp {
             self.stable_playback_since = None;
             self.last_error = None;
         }
+        // Capture playback position before `ensure_active_mpv(false)` resets `self.playback`.
+        let pos = self.playback.time_pos.max(0.0);
         self.ensure_active_mpv(false);
         let proxied_hls = self
             .backend
@@ -151,7 +162,6 @@ impl YtApp {
             mpv.set_live_stream_tuning(is_live);
             mpv.set_hls_bitrate(None);
             self.cancel_stream_pair(&self.active_stream_urls);
-            let pos = self.playback.time_pos.max(0.0);
             mpv.load_stream(&proxied_hls, None, (!is_live).then_some(pos));
             mpv.set_speed(self.speed);
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
@@ -488,17 +498,17 @@ impl YtApp {
         } else {
             self.cancel_stream_pair(&self.active_stream_urls);
             self.active_stream_urls = (String::new(), None);
-            self.ensure_active_mpv(false);
-            if let Some(mpv) = &self.mpv {
-                mpv.set_live_stream_tuning(w.is_live);
-                mpv.set_video_enabled(true);
-            }
             if let Some(idx) = self.selected_format_idx {
                 self.switch_quality_inner(idx, false, true);
             } else if w.hls_url.is_some() {
                 self.switch_quality_auto_inner(false, true);
             } else if !w.video_formats.is_empty() {
                 self.switch_quality_inner(0, false, true);
+            } else {
+                self.ensure_active_mpv(false);
+            }
+            if !w.is_live {
+                self.playback.time_pos = pos;
             }
             self.watch_started_at = Some(Instant::now());
             if was_paused {
