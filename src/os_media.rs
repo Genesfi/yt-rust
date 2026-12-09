@@ -1,18 +1,21 @@
-//! OS media integration (Windows SMTC & hardware media keys via `souvlaki`).
+//! OS media integration via `souvlaki`: Windows SMTC & hardware media keys, Linux MPRIS (D-Bus).
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod imp {
+    #[cfg(windows)]
     use std::ffi::c_void;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use crossbeam_channel::{Receiver, Sender, unbounded};
+    #[cfg(windows)]
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use souvlaki::{
         MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
         PlatformConfig,
     };
 
+    #[cfg(windows)]
     #[link(name = "ole32")]
     unsafe extern "system" {
         fn CoInitializeEx(pv_reserved: *mut c_void, dw_coinit: u32) -> i32;
@@ -65,6 +68,7 @@ mod imp {
         resend_playback: bool,
     }
 
+    #[cfg(windows)]
     fn extract_hwnd(cc: &eframe::CreationContext<'_>) -> Option<*mut c_void> {
         cc.window_handle().ok().and_then(|h| match h.as_raw() {
             RawWindowHandle::Win32(w) => Some(w.hwnd.get() as *mut c_void),
@@ -72,84 +76,110 @@ mod imp {
         })
     }
 
+    /// Starts the worker thread that owns the souvlaki `MediaControls` (Windows SMTC or
+    /// Linux MPRIS). `hwnd_addr` is only used on Windows.
+    fn spawn_worker(
+        hwnd_addr: usize,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> (Sender<OsMediaCmd>, Receiver<MediaControlEvent>) {
+        let (ev_tx, ev_rx) = unbounded();
+        let (cmd_tx, cmd_rx) = unbounded::<OsMediaCmd>();
+        // Offload all OS media IPC (Windows SMTC WinRT/COM, Linux D-Bus) onto a dedicated worker
+        // thread so slow shell/D-Bus responses can never stall the UI frame thread.
+        let _ = std::thread::Builder::new()
+            .name("yt-rust-os-media".into())
+            .spawn(move || {
+                #[cfg(windows)]
+                let com_inited = {
+                    const COINIT_MULTITHREADED: u32 = 0x0;
+                    let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
+                    hr >= 0
+                };
+                let com_cleanup = || {
+                    #[cfg(windows)]
+                    if com_inited {
+                        unsafe { CoUninitialize() };
+                    }
+                };
+                #[cfg(windows)]
+                let hwnd = Some(hwnd_addr as *mut c_void);
+                #[cfg(not(windows))]
+                let hwnd = {
+                    let _ = hwnd_addr;
+                    None
+                };
+                let config = PlatformConfig {
+                    display_name: "yt-rust",
+                    dbus_name: "yt_rust",
+                    hwnd,
+                };
+                let mut controls = match MediaControls::new(config) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        log::warn!("OS media controls unavailable: {e}");
+                        com_cleanup();
+                        return;
+                    }
+                };
+                if let Err(e) = controls.attach(move |ev| {
+                    let _ = ev_tx.send(ev);
+                    wake();
+                }) {
+                    log::warn!("OS media controls attach failed: {e}");
+                    drop(controls);
+                    com_cleanup();
+                    return;
+                }
+                while let Ok(first) = cmd_rx.recv() {
+                    let mut latest_meta: Option<(String, String, Option<String>, Option<Duration>)> = None;
+                    let mut latest_pb: Option<MediaPlayback> = None;
+                    let mut consume = |cmd: OsMediaCmd| match cmd {
+                        OsMediaCmd::SetMetadata {
+                            title,
+                            artist,
+                            cover_url,
+                            duration,
+                        } => latest_meta = Some((title, artist, cover_url, duration)),
+                        OsMediaCmd::SetPlayback(pb) => latest_pb = Some(pb),
+                    };
+                    consume(first);
+                    while let Ok(more) = cmd_rx.try_recv() {
+                        consume(more);
+                    }
+                    if let Some((title, artist, cover_url, duration)) = latest_meta {
+                        if let Err(e) = controls.set_metadata(MediaMetadata {
+                            title: Some(&title),
+                            artist: Some(&artist),
+                            album: None,
+                            cover_url: cover_url.as_deref(),
+                            duration,
+                        }) {
+                            log::debug!("OS media set_metadata failed: {e}");
+                        }
+                    }
+                    if let Some(pb) = latest_pb {
+                        let _ = controls.set_playback(pb);
+                    }
+                }
+                drop(controls);
+                com_cleanup();
+            });
+        (cmd_tx, ev_rx)
+    }
+
     impl OsMedia {
         pub fn new(
             cc: &eframe::CreationContext<'_>,
             wake: Arc<dyn Fn() + Send + Sync>,
         ) -> Option<Self> {
+            #[cfg(windows)]
             let hwnd_addr = extract_hwnd(cc)? as usize;
-            let (ev_tx, ev_rx) = unbounded();
-            let (cmd_tx, cmd_rx) = unbounded::<OsMediaCmd>();
-            // Offload all Windows SMTC WinRT/COM IPC calls onto a dedicated MTA worker thread
-            // so slow ShellExperienceHost responses can never stall the UI frame thread.
-            let _ = std::thread::Builder::new()
-                .name("yt-rust-os-media".into())
-                .spawn(move || {
-                    const COINIT_MULTITHREADED: u32 = 0x0;
-                    let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
-                    let com_inited = hr >= 0;
-                    let config = PlatformConfig {
-                        display_name: "yt-rust",
-                        dbus_name: "yt_rust",
-                        hwnd: Some(hwnd_addr as *mut c_void),
-                    };
-                    let mut controls = match MediaControls::new(config) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            log::warn!("SMTC init unavailable: {e}");
-                            if com_inited {
-                                unsafe { CoUninitialize() };
-                            }
-                            return;
-                        }
-                    };
-                    if let Err(e) = controls.attach(move |ev| {
-                        let _ = ev_tx.send(ev);
-                        wake();
-                    }) {
-                        log::warn!("SMTC attach failed: {e}");
-                        drop(controls);
-                        if com_inited {
-                            unsafe { CoUninitialize() };
-                        }
-                        return;
-                    }
-                    while let Ok(first) = cmd_rx.recv() {
-                        let mut latest_meta: Option<(String, String, Option<String>, Option<Duration>)> = None;
-                        let mut latest_pb: Option<MediaPlayback> = None;
-                        let mut consume = |cmd: OsMediaCmd| match cmd {
-                            OsMediaCmd::SetMetadata {
-                                title,
-                                artist,
-                                cover_url,
-                                duration,
-                            } => latest_meta = Some((title, artist, cover_url, duration)),
-                            OsMediaCmd::SetPlayback(pb) => latest_pb = Some(pb),
-                        };
-                        consume(first);
-                        while let Ok(more) = cmd_rx.try_recv() {
-                            consume(more);
-                        }
-                        if let Some((title, artist, cover_url, duration)) = latest_meta {
-                            if let Err(e) = controls.set_metadata(MediaMetadata {
-                                title: Some(&title),
-                                artist: Some(&artist),
-                                album: None,
-                                cover_url: cover_url.as_deref(),
-                                duration,
-                            }) {
-                                log::debug!("SMTC set_metadata failed: {e}");
-                            }
-                        }
-                        if let Some(pb) = latest_pb {
-                            let _ = controls.set_playback(pb);
-                        }
-                    }
-                    drop(controls);
-                    if com_inited {
-                        unsafe { CoUninitialize() };
-                    }
-                });
+            #[cfg(not(windows))]
+            let hwnd_addr = {
+                let _ = cc;
+                0usize
+            };
+            let (cmd_tx, ev_rx) = spawn_worker(hwnd_addr, wake);
             Some(Self {
                 cmd_tx,
                 rx: ev_rx,
@@ -305,7 +335,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use std::sync::Arc;
 
@@ -336,5 +366,5 @@ mod imp {
 }
 
 pub use imp::OsMedia;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use imp::seek_target;
