@@ -148,7 +148,7 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1320.0, 840.0])
         .with_min_inner_size([840.0, 540.0])
-        .with_title("YouTube — yt-rust")
+        .with_title("YT-Rust")
         .with_icon(Arc::new(theme::generate_app_icon()));
     if cfg!(windows) {
         viewport = viewport.with_transparent(true);
