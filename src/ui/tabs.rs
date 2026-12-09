@@ -778,6 +778,8 @@ impl YtApp {
         self.shorts_slot.clear_for_new_video(&item.id);
         self.shorts_slot.pending_resume = None;
         self.last_error = None;
+        self.net_online = None;
+        self.net_auto_reloaded = false;
         let _ = self.backend.tx.send(Request::Watch {
             video_id: item.id,
             quality: self.shorts_quality(),
@@ -1114,6 +1116,8 @@ impl YtApp {
                 }
             }
             self.last_error = None;
+        self.net_online = None;
+        self.net_auto_reloaded = false;
             self.watch_started_at = Some(Instant::now());
             return;
         }
@@ -1171,6 +1175,8 @@ impl YtApp {
         };
         if is_waiting_room {
             self.last_error = None;
+        self.net_online = None;
+        self.net_auto_reloaded = false;
         }
         self.watch_started_at = Some(Instant::now());
         if !suppress_resume_toast {
@@ -1328,6 +1334,8 @@ impl YtApp {
         self.abr_upgrade_attempts = 0;
         self.abr_tried_formats.clear();
         self.last_error = None;
+        self.net_online = None;
+        self.net_auto_reloaded = false;
         self.sponsor_segments.clear();
         self.last_skipped_end = -1.0;
         self.sponsor_unskipped.clear();
@@ -1479,6 +1487,8 @@ impl YtApp {
         self.abr_upgrade_attempts = 0;
         self.abr_tried_formats.clear();
         self.last_error = None;
+        self.net_online = None;
+        self.net_auto_reloaded = false;
         self.sponsor_segments.clear();
         self.last_skipped_end = -1.0;
         self.sponsor_unskipped.clear();

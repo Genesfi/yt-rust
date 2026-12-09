@@ -283,6 +283,7 @@ pub enum Request {
         url: String,
     },
     CheckDropBoard,
+    ProbeNetwork,
     ProcessScreenshot {
         temp_path: std::path::PathBuf,
         title: String,
@@ -660,6 +661,9 @@ pub enum Response {
         tiled_height: u32,
         tiled_rgba: Vec<u8>,
         palette: [[u8; 3]; 4],
+    },
+    NetworkProbe {
+        online: bool,
     },
     DropBoardStatus(bool),
     ScreenshotDone {
@@ -4278,6 +4282,20 @@ impl Backend {
                                 set_tv_auth(None, &data_dir).await;
                                 let _ = resp_tx.send(Response::TvAuthStatus { linked: false });
                                 wake();
+                            }
+                            Request::ProbeNetwork => {
+                                tokio::spawn(async move {
+                                    let online = http
+                                        .get("https://www.youtube.com/generate_204")
+                                        .timeout(std::time::Duration::from_secs(3))
+                                        .send()
+                                        .await
+                                        .is_ok_and(|r| {
+                                            r.status().as_u16() == 204 || r.status().is_success()
+                                        });
+                                    let _ = resp_tx.send(Response::NetworkProbe { online });
+                                    wake();
+                                });
                             }
                             Request::DownloadLibmpv => {
                                 tokio::spawn(async move {

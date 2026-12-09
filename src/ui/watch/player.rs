@@ -291,8 +291,16 @@ impl YtApp {
             && self.is_stream_error_active()
         {
             let err_msg = self.last_error.clone().unwrap_or_default();
-            if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
-                self.reload_active_stream();
+            let show_tv_btn = !self.tv_auth_linked && !self.tv_link_pending;
+            match draw_stream_error_overlay(ui, rect, radius, &err_msg, self.net_online, show_tv_btn)
+            {
+                StreamOverlayAction::Reload => self.reload_active_stream(),
+                StreamOverlayAction::LinkTv => {
+                    self.tv_link_pending = true;
+                    self.tv_link_error = None;
+                    let _ = self.backend.tx.send(Request::StartTvLink);
+                }
+                StreamOverlayAction::None => {}
             }
             return open_channel;
         } else if (self.watch_loading || crate::mpv::find_libmpv(&self.backend.data_dir).is_some())
@@ -477,8 +485,16 @@ impl YtApp {
         };
         if has_stream_err && !is_sliding_short {
             let err_msg = self.last_error.clone().unwrap_or_default();
-            if draw_stream_error_overlay(ui, rect, radius, &err_msg) {
-                self.reload_active_stream();
+            let show_tv_btn = !is_shorts && !self.tv_auth_linked && !self.tv_link_pending;
+            match draw_stream_error_overlay(ui, rect, radius, &err_msg, self.net_online, show_tv_btn)
+            {
+                StreamOverlayAction::Reload => self.reload_active_stream(),
+                StreamOverlayAction::LinkTv => {
+                    self.tv_link_pending = true;
+                    self.tv_link_error = None;
+                    let _ = self.backend.tx.send(Request::StartTvLink);
+                }
+                StreamOverlayAction::None => {}
             }
         } else if (self.watch_loading || is_recovering || show_buffering_spinner || is_initial_wait)
             && !is_sliding_short
@@ -1275,14 +1291,16 @@ impl YtApp {
         let lclip = left_ui.clip_rect().intersect(left_rect);
         left_ui.set_clip_rect(lclip);
         left_ui.horizontal_centered(|ui| {
-            let play_ico = if self.playback.paused {
+            let play_ico = if self.playback.paused || self.is_stream_error_active() {
                 icon::PLAY
             } else {
                 icon::PAUSE
             };
             if overlay_icon_btn(ui, play_ico, 18.0, white, "Play/Pause (Space / K)") {
                 any_interacted = true;
-                if let Some(mpv) = &self.mpv {
+                if self.is_stream_error_active() {
+                    self.reload_active_stream();
+                } else if let Some(mpv) = &self.mpv {
                     mpv.toggle_pause();
                     let next_paused = !self.playback.paused;
                     self.trigger_hud(
@@ -2635,93 +2653,198 @@ pub(super) fn draw_waiting_room_overlay(
     clicked_check
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamOverlayAction {
+    None,
+    Reload,
+    LinkTv,
+}
+
 pub(super) fn draw_stream_error_overlay(
     ui: &mut egui::Ui,
     rect: Rect,
     radius: f32,
     message: &str,
-) -> bool {
+    net_online: Option<bool>,
+    allow_tv_link: bool,
+) -> StreamOverlayAction {
+    use crate::ui::{StreamNoticeKind, classify_stream_notice};
+
     ui.painter()
         .rect_filled(rect, radius, Color32::from_black_alpha(165));
+    let info = classify_stream_notice(message, net_online);
     let compact = rect.width() < 320.0 || rect.height() < 180.0;
+    let show_tv_btn =
+        !compact && rect.width() >= 380.0 && allow_tv_link && info.kind == StreamNoticeKind::SessionExpired;
     let card_w = if compact {
-        (rect.width() - 24.0).clamp(140.0, 260.0)
+        (rect.width() - 24.0).clamp(150.0, 270.0)
     } else {
-        (rect.width() - 48.0).clamp(240.0, 390.0)
+        (rect.width() - 48.0).clamp(if show_tv_btn { 340.0 } else { 260.0 }, 430.0)
     };
-    let card_h = if compact { 82.0 } else { 126.0 };
+    let card_h = if compact {
+        86.0
+    } else {
+        132.0
+    };
     let card_rect = Rect::from_center_size(rect.center(), vec2(card_w, card_h));
-    ui.painter()
-        .rect_filled(card_rect, 12.0, Color32::from_rgba_unmultiplied(22, 18, 20, 236));
+    let (card_bg, border_col, title_col, detail_col, pill_bg, pill_hover, pill_fg) = match info.kind
+    {
+        StreamNoticeKind::Network => {
+            let border = if net_online == Some(false) {
+                Color32::from_rgba_unmultiplied(245, 185, 90, 95)
+            } else {
+                theme::YT_BLUE.gamma_multiply(0.45)
+            };
+            let tcol = if net_online == Some(false) {
+                Color32::from_rgb(248, 212, 145)
+            } else {
+                theme::TEXT
+            };
+            (
+                Color32::from_rgba_unmultiplied(20, 24, 30, 242),
+                border,
+                tcol,
+                Color32::from_rgb(188, 198, 212),
+                Color32::from_rgb(241, 241, 241),
+                Color32::WHITE,
+                Color32::from_rgb(15, 15, 15),
+            )
+        }
+        StreamNoticeKind::SessionExpired => (
+            Color32::from_rgba_unmultiplied(24, 24, 28, 242),
+            Color32::from_rgba_unmultiplied(245, 185, 90, 85),
+            Color32::WHITE,
+            theme::TEXT_DIM,
+            Color32::from_rgb(241, 241, 241),
+            Color32::WHITE,
+            Color32::from_rgb(15, 15, 15),
+        ),
+        StreamNoticeKind::Playback => (
+            Color32::from_rgba_unmultiplied(24, 20, 22, 242),
+            Color32::from_rgba_unmultiplied(235, 110, 110, 80),
+            Color32::WHITE,
+            Color32::from_rgb(225, 188, 188),
+            theme::CHIP_HOVER,
+            Color32::from_rgb(76, 76, 80),
+            Color32::WHITE,
+        ),
+    };
+    ui.painter().rect_filled(card_rect, 12.0, card_bg);
     ui.painter().rect_stroke(
         card_rect,
         12.0,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(235, 85, 85, 95)),
+        Stroke::new(1.0, border_col),
         egui::StrokeKind::Inside,
     );
 
-    let mut clicked_reload = false;
+    let mut action = StreamOverlayAction::None;
     let mut cui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(card_rect.shrink(if compact { 8.0 } else { 14.0 }))
             .layout(Layout::top_down(Align::Center)),
     );
-    cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 10.0 };
+    cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 9.0 };
     if !compact {
         cui.label(
-            RichText::new("Playback interrupted")
+            RichText::new(info.title)
                 .font(theme::semibold(14.0))
-                .color(Color32::WHITE),
+                .color(title_col),
         );
     }
     cui.add(
         egui::Label::new(
-            RichText::new(message)
+            RichText::new(&info.detail)
                 .font(theme::regular(if compact { 11.0 } else { 12.0 }))
-                .color(Color32::from_rgb(240, 182, 182)),
+                .color(detail_col),
         )
-        .truncate(),
+        .wrap(),
     );
 
-    let btn_label = if compact { "Reload" } else { "Reload Stream" };
+    let btn_label = if compact {
+        "Retry"
+    } else if info.kind == StreamNoticeKind::Network {
+        "Retry Connection"
+    } else {
+        "Reload Stream"
+    };
     let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
     let btn_galley = cui
         .painter()
-        .layout_no_wrap(btn_label.to_owned(), btn_font, Color32::WHITE);
+        .layout_no_wrap(btn_label.to_owned(), btn_font, pill_fg);
     let ico_sz = if compact { 11.5 } else { 13.0 };
     let gap = 7.0;
     let content_w = ico_sz + gap + btn_galley.size().x;
-    let btn_w = (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 96.0 } else { 132.0 });
+    let btn_w =
+        (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 96.0 } else { 136.0 });
     let btn_h = if compact { 26.0 } else { 32.0 };
-    let (brect, bresp) = cui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
-    if bresp.hovered() {
-        cui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let fill = if bresp.hovered() {
-        Color32::from_rgb(225, 42, 48)
+    let tv_label = format!("{}  Link TV Playback", theme::icon::RADIO);
+    let tv_btn_w = if show_tv_btn {
+        let g = cui.painter().layout_no_wrap(
+            tv_label.clone(),
+            theme::semibold(12.0),
+            Color32::from_rgb(15, 15, 15),
+        );
+        (g.size().x + 28.0).max(136.0)
     } else {
-        theme::YT_RED
+        0.0
     };
-    cui.painter().rect_filled(brect, btn_h * 0.5, fill);
-    let start_x = brect.center().x - content_w * 0.5;
-    theme::draw_refresh_icon(
-        cui.painter(),
-        pos2(start_x + ico_sz * 0.5, brect.center().y),
-        ico_sz,
-        Color32::WHITE,
-    );
-    cui.painter().galley(
-        pos2(
-            start_x + ico_sz + gap,
-            brect.center().y - btn_galley.size().y * 0.5,
-        ),
-        btn_galley,
-        Color32::WHITE,
-    );
-    if bresp.clicked() {
-        clicked_reload = true;
-    }
-    clicked_reload
+    cui.horizontal(|ui| {
+        let total_w = if show_tv_btn {
+            btn_w + 8.0 + tv_btn_w
+        } else {
+            btn_w
+        };
+        let pad = ((ui.available_width() - total_w) * 0.5).max(0.0);
+        if pad > 0.0 {
+            ui.add_space(pad);
+        }
+        let (brect, bresp) = ui.allocate_exact_size(vec2(btn_w, btn_h), Sense::click());
+        if bresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let fill = if bresp.hovered() { pill_hover } else { pill_bg };
+        ui.painter().rect_filled(brect, btn_h * 0.5, fill);
+        let start_x = brect.center().x - content_w * 0.5;
+        theme::draw_refresh_icon(
+            ui.painter(),
+            pos2(start_x + ico_sz * 0.5, brect.center().y),
+            ico_sz,
+            pill_fg,
+        );
+        ui.painter().galley(
+            pos2(
+                start_x + ico_sz + gap,
+                brect.center().y - btn_galley.size().y * 0.5,
+            ),
+            btn_galley,
+            pill_fg,
+        );
+        if bresp.clicked() {
+            action = StreamOverlayAction::Reload;
+        }
+        if show_tv_btn {
+            ui.add_space(8.0);
+            let tv = ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(tv_label)
+                            .font(theme::semibold(12.0))
+                            .color(Color32::from_rgb(15, 15, 15)),
+                    )
+                    .fill(theme::YT_BLUE)
+                    .corner_radius((btn_h * 0.5) as u8)
+                    .min_size(vec2(tv_btn_w, btn_h)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(
+                    "One-time link via youtube.com/activate for more reliable stream sessions",
+                );
+            if tv.clicked() {
+                action = StreamOverlayAction::LinkTv;
+            }
+        }
+    });
+    action
 }
 
 fn sample_heatmap_intensity(heatmap: &[(f64, f64, f32)], t_secs: f64) -> f32 {

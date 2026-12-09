@@ -719,6 +719,9 @@ impl YtApp {
                         if let Some(mpv) = &app.mpv {
                             mpv.stop();
                         }
+                        app.playback.paused = true;
+                        app.playback.buffering = false;
+                        app.playback.idle = true;
                         app.last_error = Some(message);
                     });
                 }
@@ -1626,6 +1629,28 @@ impl YtApp {
                 Response::FallbackToYtdlp { video_id } => {
                     if self.active_watch_id.as_deref() == Some(video_id.as_str()) {
                         self.resolving_ytdlp = true;
+                    }
+                }
+                Response::NetworkProbe { online } => {
+                    self.net_probe_inflight = false;
+                    let was_offline = self.net_online == Some(false);
+                    self.net_online = Some(online);
+                    if online {
+                        if let Some(err) = self.last_error.as_deref() {
+                            let info = crate::ui::classify_stream_notice(err, Some(true));
+                            if info.kind == crate::ui::StreamNoticeKind::Network
+                                && !self.net_auto_reloaded
+                                && self.is_stream_error_active()
+                                && !self.watch_loading
+                                && self.stream_recovering.is_none()
+                            {
+                                self.net_auto_reloaded = true;
+                                if was_offline {
+                                    self.toast("Connection restored — reloading stream");
+                                }
+                                self.reload_active_stream();
+                            }
+                        }
                     }
                 }
                 Response::LibmpvDownloadProgress(progress) => {

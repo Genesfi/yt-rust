@@ -1905,7 +1905,7 @@ fn spawn_mpv_event_thread(
                         match (*name, prop.format) {
                             ("time-pos", MPV_FORMAT_DOUBLE) => {
                                 let v = unsafe { *(prop.data as *const c_double) };
-                                if v.is_finite() {
+                                if v.is_finite() && !g.state.buffering {
                                     g.state.time_pos = v;
                                 }
                             }

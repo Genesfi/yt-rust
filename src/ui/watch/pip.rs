@@ -10,8 +10,8 @@ use crate::ui::cards::{draw_thumbnail, icon_circle_button};
 use crate::ui::{Page, PlayerMenu, RightTab, SleepTimer, YtApp, format_duration};
 
 use super::player::{
-    draw_buffering_overlay_with_reload, draw_expand_icon, draw_stream_error_overlay,
-    draw_win_pip_icon, paint_hover_circle, paint_vertical_gradient,
+    StreamOverlayAction, draw_buffering_overlay_with_reload, draw_expand_icon,
+    draw_stream_error_overlay, draw_win_pip_icon, paint_hover_circle, paint_vertical_gradient,
 };
 
 impl YtApp {
@@ -1059,7 +1059,10 @@ impl YtApp {
             && !self.playback.paused
             && !self.playback.idle;
         if pip_has_err {
-            if draw_stream_error_overlay(ui, vrect, 0.0, "Stream failed") {
+            let err_msg = self.last_error.as_deref().unwrap_or("Connection interrupted");
+            if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
+                == StreamOverlayAction::Reload
+            {
                 any_control_hit = true;
                 reload_stream = true;
             }

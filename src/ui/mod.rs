@@ -67,6 +67,10 @@ pub struct YtApp {
     pub(super) get_proc_address: Option<GlProcAddrFn>,
     pub(super) downloading_mpv: bool,
     pub(super) mpv_download_progress: Option<LibmpvDownloadProgress>,
+    pub(super) net_online: Option<bool>,
+    pub(super) net_probe_inflight: bool,
+    pub(super) net_last_probe_at: Option<Instant>,
+    pub(super) net_auto_reloaded: bool,
     pub(super) updating_stream_tools: bool,
     pub(super) stream_tools_status: Option<String>,
 
@@ -939,6 +943,10 @@ impl YtApp {
             get_proc_address,
             downloading_mpv: false,
             mpv_download_progress: None,
+            net_online: None,
+            net_probe_inflight: false,
+            net_last_probe_at: None,
+            net_auto_reloaded: false,
             updating_stream_tools: false,
             stream_tools_status: None,
             page: Page::Home,
@@ -3345,6 +3353,7 @@ impl eframe::App for YtApp {
         self.handle_win_shell(&ctx);
         crate::diag::set_ui_phase(crate::diag::UiPhase::PollPlayback);
         self.poll_playback_and_sponsorblock(&ctx);
+        self.poll_network_recovery(&ctx);
 
         if self.win_pip_mode {
             crate::diag::set_ui_phase(crate::diag::UiPhase::DrawPage);
@@ -3427,59 +3436,91 @@ impl eframe::App for YtApp {
                     let can_reload_stream = (self.watch.is_some()
                         || self.active_watch_id.is_some())
                         && !Self::is_feed_only_error(&err);
-                    Frame::new()
-                        .fill(Color32::from_rgb(56, 20, 22))
-                        .corner_radius(10)
-                        .inner_margin(Margin::symmetric(14, 10))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.colored_label(Color32::from_rgb(255, 165, 165), &err);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if banner_action_btn(
-                                        ui,
-                                        "Dismiss",
-                                        Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                                        theme::TEXT,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.last_error = None;
-                                    }
-                                    if can_reload_stream {
+                    // On Watch view the video player already shows an inline card over the player,
+                    // so skip duplicating the same notice in a top banner.
+                    let covered_by_player = can_reload_stream
+                        && self.page == Page::Watch
+                        && !self.watch_scrolled_into_pip
+                        && self.watch.is_some();
+                    if !covered_by_player {
+                        let info = classify_stream_notice(&err, self.net_online);
+                        let (bg_fill, border_col, text_col, btn_fill, btn_text) = match info.kind {
+                            StreamNoticeKind::Network | StreamNoticeKind::SessionExpired => (
+                                Color32::from_rgb(33, 29, 24),
+                                Color32::from_rgba_unmultiplied(245, 185, 90, 70),
+                                Color32::from_rgb(245, 206, 140),
+                                theme::TEXT,
+                                Color32::from_rgb(15, 15, 15),
+                            ),
+                            StreamNoticeKind::Playback => (
+                                Color32::from_rgb(40, 26, 28),
+                                Color32::from_rgba_unmultiplied(235, 110, 110, 70),
+                                Color32::from_rgb(245, 190, 190),
+                                Color32::from_rgb(215, 72, 76),
+                                Color32::WHITE,
+                            ),
+                        };
+                        let banner_msg = format!("{} — {}", info.title, info.detail);
+                        Frame::new()
+                            .fill(bg_fill)
+                            .stroke(egui::Stroke::new(1.0, border_col))
+                            .corner_radius(10)
+                            .inner_margin(Margin::symmetric(14, 10))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(text_col, &banner_msg);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
                                         if banner_action_btn(
                                             ui,
-                                            "Reload",
-                                            Color32::from_rgb(175, 42, 48),
-                                            Color32::WHITE,
+                                            "Dismiss",
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                            theme::TEXT,
                                         )
-                                        .on_hover_text("Reload stream (F5)")
                                         .clicked()
                                         {
-                                            self.reload_active_stream();
+                                            self.last_error = None;
+                                            self.net_online = None;
+                                            self.net_auto_reloaded = false;
                                         }
-                                        if !self.tv_auth_linked && !self.tv_link_pending {
-                                            if banner_action_btn(
-                                                ui,
-                                                &format!("{}  Link TV Playback", theme::icon::RADIO),
-                                                theme::YT_BLUE,
-                                                Color32::from_rgb(15, 15, 15),
-                                            )
-                                            .on_hover_text(
-                                                "One-time link via youtube.com/activate to bypass YouTube bot checks and slow yt-dlp fallback",
-                                            )
-                                            .clicked()
+                                        if can_reload_stream {
+                                            let reload_lbl = if info.kind == StreamNoticeKind::Network {
+                                                "Retry"
+                                            } else {
+                                                "Reload"
+                                            };
+                                            if banner_action_btn(ui, reload_lbl, btn_fill, btn_text)
+                                                .on_hover_text("Reload stream (F5)")
+                                                .clicked()
                                             {
-                                                self.tv_link_pending = true;
-                                                self.tv_link_error = None;
-                                                let _ = self.backend.tx.send(Request::StartTvLink);
+                                                self.reload_active_stream();
+                                            }
+                                            if info.kind == StreamNoticeKind::SessionExpired
+                                                && !self.tv_auth_linked
+                                                && !self.tv_link_pending
+                                            {
+                                                if banner_action_btn(
+                                                    ui,
+                                                    &format!("{}  Link TV Playback", theme::icon::RADIO),
+                                                    theme::YT_BLUE,
+                                                    Color32::from_rgb(15, 15, 15),
+                                                )
+                                                .on_hover_text(
+                                                    "One-time link via youtube.com/activate to bypass YouTube bot checks and slow yt-dlp fallback",
+                                                )
+                                                .clicked()
+                                                {
+                                                    self.tv_link_pending = true;
+                                                    self.tv_link_error = None;
+                                                    let _ = self.backend.tx.send(Request::StartTvLink);
+                                                }
                                             }
                                         }
-                                    }
+                                    });
                                 });
                             });
-                        });
-                    ui.add_space(10.0);
+                        ui.add_space(10.0);
+                    }
                 }
 
                 let show_tv_watch_banner = !self.fullscreen
@@ -4347,6 +4388,92 @@ impl YtApp {
     pub(super) fn libmpv_download_progress_ui(&self) -> (Option<f32>, String, String) {
         format_libmpv_progress(self.mpv_download_progress.as_ref())
     }
+
+    fn poll_network_recovery(&mut self, ctx: &egui::Context) {
+        let Some(err) = self.last_error.as_deref() else {
+            self.net_online = None;
+            return;
+        };
+        if classify_stream_notice(err, self.net_online).kind != StreamNoticeKind::Network {
+            self.net_online = None;
+            return;
+        }
+        if !self.net_probe_inflight
+            && self
+                .net_last_probe_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+        {
+            self.net_probe_inflight = true;
+            self.net_last_probe_at = Some(Instant::now());
+            let _ = self.backend.tx.send(Request::ProbeNetwork);
+        }
+        if self.net_online == Some(false) || self.net_probe_inflight {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamNoticeKind {
+    Network,
+    SessionExpired,
+    Playback,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StreamNoticeInfo {
+    pub kind: StreamNoticeKind,
+    pub title: &'static str,
+    pub detail: String,
+}
+
+pub(super) fn classify_stream_notice(raw: &str, net_online: Option<bool>) -> StreamNoticeInfo {
+    let low = raw.to_ascii_lowercase();
+    let is_network = low.contains("timed out")
+        || low.contains("error sending request")
+        || low.contains("network")
+        || low.contains("connection")
+        || low.contains("offline")
+        || low.contains("dns")
+        || low.contains("reset by peer")
+        || low.contains("broken pipe")
+        || low.contains("unexpected eof")
+        || low.contains("failed to start in time")
+        || low.contains("buffering");
+    if is_network {
+        let (title, detail) = match net_online {
+            Some(false) => (
+                "No internet connection",
+                "Waiting for internet connection — playback will retry automatically.",
+            ),
+            None => (
+                "Connection interrupted",
+                "Checking network connection...",
+            ),
+            Some(true) => (
+                "Connection interrupted",
+                "Temporary network hiccup. Click Retry to reload.",
+            ),
+        };
+        return StreamNoticeInfo {
+            kind: StreamNoticeKind::Network,
+            title,
+            detail: detail.to_owned(),
+        };
+    }
+    if low.contains("403") || low.contains("forbidden") || low.contains("expired") {
+        return StreamNoticeInfo {
+            kind: StreamNoticeKind::SessionExpired,
+            title: "Stream session expired",
+            detail: "YouTube closed this stream link (HTTP 403). Reload or switch quality."
+                .to_owned(),
+        };
+    }
+    StreamNoticeInfo {
+        kind: StreamNoticeKind::Playback,
+        title: "Playback paused",
+        detail: raw.to_owned(),
+    }
 }
 
 pub(super) fn format_libmpv_progress(
@@ -4613,6 +4740,29 @@ mod ui_tests {
         assert_eq!(frac_ex, Some(1.0));
         assert!(full_ex.contains("Extracting"));
         assert_eq!(short_ex, "Extracting...");
+    }
+
+    #[test]
+    fn classifies_stream_and_network_notices_calmly() {
+        use super::{StreamNoticeKind, classify_stream_notice};
+        let off = classify_stream_notice(
+            "Home feed failed: error sending request for url (https://www.youtube.com/x): operation timed out",
+            Some(false),
+        );
+        assert_eq!(off.kind, StreamNoticeKind::Network);
+        assert_eq!(off.title, "No internet connection");
+        assert!(!off.detail.contains("https://"));
+
+        let exp = classify_stream_notice(
+            "YouTube closed this stream link (HTTP 403). Click Reload or switch quality.",
+            Some(true),
+        );
+        assert_eq!(exp.kind, StreamNoticeKind::SessionExpired);
+        assert_eq!(exp.title, "Stream session expired");
+
+        let pb = classify_stream_notice("Video decoder stopped producing frames.", None);
+        assert_eq!(pb.kind, StreamNoticeKind::Playback);
+        assert_eq!(pb.title, "Playback paused");
     }
 
     #[test]

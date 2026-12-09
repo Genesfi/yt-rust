@@ -1273,11 +1273,17 @@ impl YtApp {
         self.stall_since = None;
         self.stream_recovering = None;
         self.stream_recovering_since = None;
+        let prev_pos = self.playback.time_pos.max(0.0);
+        let prev_dur = self.playback.duration.max(0.0);
         self.cancel_stream_pair(&self.active_stream_urls);
         if let Some(mpv) = &self.mpv {
             mpv.stop();
         }
         self.playback = PlaybackState::default();
+        self.playback.time_pos = prev_pos;
+        self.playback.duration = prev_dur;
+        self.playback.paused = true;
+        self.playback.idle = true;
         self.last_error = Some(msg.to_owned());
     }
 
@@ -1428,11 +1434,11 @@ impl YtApp {
                     self.stream_source
                 );
                 let msg = if proxy_403 {
-                    "Stream stopped (HTTP 403). Click Reload or switch quality."
+                    "YouTube closed this stream link (HTTP 403). Click Reload or switch quality."
                 } else if start_stalled {
-                    "Stream failed to start in time. Click Reload or switch quality."
+                    "Connection timed out starting playback. Checking network..."
                 } else {
-                    "Stream stopped (HTTP 403 or network error). Click Reload or switch quality."
+                    "Connection interrupted while streaming. Checking network..."
                 };
                 self.fail_active_stream(msg);
             }
@@ -1493,6 +1499,9 @@ impl YtApp {
                 self.stall_since = None;
                 self.stall_last_pos = self.playback.time_pos;
                 // After steady playback resumes, restore auto-recovery budget for long videos.
+                if self.playback.video_h > 0 && !self.playback.buffering && !self.playback.idle {
+                    self.net_auto_reloaded = false;
+                }
                 if self.stream_recovery_attempts > 0
                     && self
                         .stable_playback_since
