@@ -657,9 +657,10 @@ impl YtApp {
                         if expand_t > 0.35 {
                             let a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
                             let label = if self.downloading_mpv {
-                                "● Installing libmpv..."
+                                let (_, _, compact_lbl) = self.libmpv_download_progress_ui();
+                                format!("● Installing {compact_lbl}")
                             } else {
-                                "● Install libmpv"
+                                "● Install libmpv".to_owned()
                             };
                             let r = ui
                                 .add(
@@ -674,8 +675,7 @@ impl YtApp {
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
                             if r.clicked() && !self.downloading_mpv {
-                                self.downloading_mpv = true;
-                                let _ = self.backend.tx.send(Request::DownloadLibmpv);
+                                self.start_libmpv_download();
                             }
                         }
                     });

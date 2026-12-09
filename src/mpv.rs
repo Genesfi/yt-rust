@@ -2398,18 +2398,39 @@ fn render_into_egui(
     }
 }
 
-/// Auto-downloads `libmpv-2.dll` (on Windows x64) from shinchiro/mpv-winbuild-cmake into `data_dir`.
-pub async fn download_libmpv_windows(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibmpvDownloadStage {
+    FetchingRelease,
+    Downloading,
+    Extracting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibmpvDownloadProgress {
+    pub stage: LibmpvDownloadStage,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+/// Auto-downloads `libmpv-2.dll` (on Windows x64) from shinchiro/mpv-winbuild-cmake into `data_dir`
+/// while streaming byte-level download and extraction progress to `on_progress`.
+pub async fn download_libmpv_windows_with_progress(
     http: &reqwest::Client,
     data_dir: &Path,
+    on_progress: impl Fn(LibmpvDownloadProgress) + Send + Sync,
 ) -> anyhow::Result<PathBuf> {
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
-        let _ = (http, data_dir);
+        let _ = (http, data_dir, &on_progress);
         anyhow::bail!("Auto-download is only implemented for Windows x86_64");
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
+        on_progress(LibmpvDownloadProgress {
+            stage: LibmpvDownloadStage::FetchingRelease,
+            downloaded_bytes: 0,
+            total_bytes: None,
+        });
         let release: serde_json::Value = http
             .get("https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest")
             .header("User-Agent", "yt-rust")
@@ -2437,15 +2458,40 @@ pub async fn download_libmpv_windows(
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing download URL"))?
             .to_owned();
+        let asset_size = asset["size"].as_u64().filter(|&s| s > 0);
 
-        let bytes = http
+        let mut resp = http
             .get(url)
             .timeout(Duration::from_secs(180))
             .send()
             .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
+            .error_for_status()?;
+
+        let total_bytes = resp.content_length().filter(|&s| s > 0).or(asset_size);
+        let mut bytes = Vec::with_capacity(
+            total_bytes.unwrap_or(0).min(128 * 1024 * 1024) as usize,
+        );
+        let mut downloaded_bytes: u64 = 0;
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+
+        while let Some(chunk) = resp.chunk().await? {
+            bytes.extend_from_slice(&chunk);
+            downloaded_bytes = bytes.len() as u64;
+            if last_emit.elapsed() >= Duration::from_millis(80) {
+                last_emit = Instant::now();
+                on_progress(LibmpvDownloadProgress {
+                    stage: LibmpvDownloadStage::Downloading,
+                    downloaded_bytes,
+                    total_bytes,
+                });
+            }
+        }
+
+        on_progress(LibmpvDownloadProgress {
+            stage: LibmpvDownloadStage::Extracting,
+            downloaded_bytes,
+            total_bytes: total_bytes.or(Some(downloaded_bytes)),
+        });
 
         std::fs::create_dir_all(data_dir)?;
         let out_dll = data_dir.join("libmpv-2.dll");
@@ -2473,6 +2519,15 @@ pub async fn download_libmpv_windows(
         std::fs::rename(&tmp_dll, &out_dll)?;
         Ok(out_dll)
     }
+}
+
+/// Auto-downloads `libmpv-2.dll` (on Windows x64) from shinchiro/mpv-winbuild-cmake into `data_dir`.
+#[allow(dead_code)]
+pub async fn download_libmpv_windows(
+    http: &reqwest::Client,
+    data_dir: &Path,
+) -> anyhow::Result<PathBuf> {
+    download_libmpv_windows_with_progress(http, data_dir, |_| {}).await
 }
 
 pub fn format_mpv_sub_back_color(opacity: f32) -> String {

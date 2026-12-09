@@ -640,6 +640,7 @@ pub enum Response {
     FallbackToYtdlp {
         video_id: String,
     },
+    LibmpvDownloadProgress(mpv::LibmpvDownloadProgress),
     LibmpvDownloaded(Result<PathBuf, String>),
     StreamToolsUpdated {
         status: String,
@@ -4280,9 +4281,18 @@ impl Backend {
                             }
                             Request::DownloadLibmpv => {
                                 tokio::spawn(async move {
-                                    let res = mpv::download_libmpv_windows(&http, &data_dir)
-                                        .await
-                                        .map_err(|e| format!("{e:#}"));
+                                    let tx = resp_tx.clone();
+                                    let wake_cb = wake.clone();
+                                    let res = mpv::download_libmpv_windows_with_progress(
+                                        &http,
+                                        &data_dir,
+                                        move |progress| {
+                                            let _ = tx.send(Response::LibmpvDownloadProgress(progress));
+                                            wake_cb();
+                                        },
+                                    )
+                                    .await
+                                    .map_err(|e| format!("{e:#}"));
                                     let _ = resp_tx.send(Response::LibmpvDownloaded(res));
                                     wake();
                                 });

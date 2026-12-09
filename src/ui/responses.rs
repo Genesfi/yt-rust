@@ -1628,8 +1628,12 @@ impl YtApp {
                         self.resolving_ytdlp = true;
                     }
                 }
+                Response::LibmpvDownloadProgress(progress) => {
+                    self.mpv_download_progress = Some(progress);
+                }
                 Response::LibmpvDownloaded(res) => {
                     self.downloading_mpv = false;
+                    self.mpv_download_progress = None;
                     match res {
                         Ok(path) => {
                             self.libmpv_installed = true;

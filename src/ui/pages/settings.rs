@@ -1664,6 +1664,8 @@ impl YtApp {
                     }
                 } else if let Some(path) = discovered_dll {
                     format!("Standby (loaded on demand): {}", path.display())
+                } else if self.downloading_mpv {
+                    self.libmpv_download_progress_ui().1
                 } else {
                     self.mpv_error.as_deref().map(str::to_owned).unwrap_or_else(|| {
                         if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
@@ -1677,14 +1679,21 @@ impl YtApp {
                     if mpv_ready {
                         settings_status_badge(ui, "Ready", crate::diag::HealthLevel::Ok);
                     } else if self.downloading_mpv {
-                        ui.spinner();
+                        let (_, _, compact_lbl) = self.libmpv_download_progress_ui();
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(compact_lbl)
+                                    .font(theme::medium(12.0))
+                                    .color(theme::TEXT_DIM),
+                            );
+                        });
                     } else if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
                         settings_status_badge(ui, "Not found", crate::diag::HealthLevel::Warn);
                     } else if settings_pill_btn(ui, "Download libmpv-2.dll", Some(icon::DOWNLOAD))
                         .clicked()
                     {
-                        self.downloading_mpv = true;
-                        let _ = self.backend.tx.send(Request::DownloadLibmpv);
+                        self.start_libmpv_download();
                     }
                 });
             }

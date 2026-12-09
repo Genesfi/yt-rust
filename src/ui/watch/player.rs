@@ -365,8 +365,24 @@ impl YtApp {
                     if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
                         // Installed through the system package manager, nothing to download.
                     } else if self.downloading_mpv {
-                        ui.spinner();
-                        ui.label("Downloading & extracting libmpv-2.dll...");
+                        let (frac, full_lbl, _) = self.libmpv_download_progress_ui();
+                        if let Some(p) = frac {
+                            ui.add(
+                                egui::ProgressBar::new(p)
+                                    .desired_width(240.0)
+                                    .desired_height(6.0)
+                                    .fill(theme::YT_BLUE)
+                                    .corner_radius(3),
+                            );
+                            ui.add_space(6.0);
+                        } else {
+                            ui.spinner();
+                        }
+                        ui.label(
+                            RichText::new(full_lbl)
+                                .font(theme::medium(12.5))
+                                .color(theme::TEXT),
+                        );
                     } else if ui
                         .add(
                             egui::Button::new(
@@ -379,8 +395,7 @@ impl YtApp {
                         )
                         .clicked()
                     {
-                        self.downloading_mpv = true;
-                        let _ = self.backend.tx.send(Request::DownloadLibmpv);
+                        self.start_libmpv_download();
                     }
                 });
             });

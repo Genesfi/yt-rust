@@ -32,7 +32,10 @@ use crate::model::{
     SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
     matches_blocked_channel, should_hide_video_item,
 };
-use crate::mpv::{AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, MpvPlayer, PlaybackState};
+use crate::mpv::{
+    AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, LibmpvDownloadProgress, LibmpvDownloadStage, MpvPlayer,
+    PlaybackState,
+};
 use crate::os_media::OsMedia;
 use crate::theme;
 use crate::win_shell::WinShell;
@@ -63,6 +66,7 @@ pub struct YtApp {
     pub(super) libmpv_installed: bool,
     pub(super) get_proc_address: Option<GlProcAddrFn>,
     pub(super) downloading_mpv: bool,
+    pub(super) mpv_download_progress: Option<LibmpvDownloadProgress>,
     pub(super) updating_stream_tools: bool,
     pub(super) stream_tools_status: Option<String>,
 
@@ -934,6 +938,7 @@ impl YtApp {
             libmpv_installed,
             get_proc_address,
             downloading_mpv: false,
+            mpv_download_progress: None,
             updating_stream_tools: false,
             stream_tools_status: None,
             page: Page::Home,
@@ -4325,6 +4330,68 @@ pub(super) fn parse_sleep_timer_input(raw: &str) -> Option<Duration> {
     (secs >= 10).then(|| Duration::from_secs(secs.min(24 * 3600)))
 }
 
+impl YtApp {
+    pub(super) fn start_libmpv_download(&mut self) {
+        if self.downloading_mpv {
+            return;
+        }
+        self.downloading_mpv = true;
+        self.mpv_download_progress = Some(LibmpvDownloadProgress {
+            stage: LibmpvDownloadStage::FetchingRelease,
+            downloaded_bytes: 0,
+            total_bytes: None,
+        });
+        let _ = self.backend.tx.send(Request::DownloadLibmpv);
+    }
+
+    pub(super) fn libmpv_download_progress_ui(&self) -> (Option<f32>, String, String) {
+        format_libmpv_progress(self.mpv_download_progress.as_ref())
+    }
+}
+
+pub(super) fn format_libmpv_progress(
+    progress: Option<&LibmpvDownloadProgress>,
+) -> (Option<f32>, String, String) {
+    let Some(p) = progress else {
+        return (
+            None,
+            "Downloading & extracting libmpv-2.dll...".to_owned(),
+            "Installing...".to_owned(),
+        );
+    };
+    match p.stage {
+        LibmpvDownloadStage::FetchingRelease => (
+            None,
+            "Checking latest libmpv release...".to_owned(),
+            "Checking...".to_owned(),
+        ),
+        LibmpvDownloadStage::Downloading => {
+            let dl_mb = p.downloaded_bytes as f64 / 1_048_576.0;
+            if let Some(total) = p.total_bytes.filter(|&t| t > 0) {
+                let frac = (p.downloaded_bytes as f64 / total as f64).clamp(0.0, 1.0);
+                let pct = (frac * 100.0).round() as u32;
+                let total_mb = total as f64 / 1_048_576.0;
+                (
+                    Some(frac as f32),
+                    format!("Downloading libmpv-2.dll... {pct}% ({dl_mb:.1} / {total_mb:.1} MB)"),
+                    format!("{pct}%"),
+                )
+            } else {
+                (
+                    None,
+                    format!("Downloading libmpv-2.dll... {dl_mb:.1} MB"),
+                    format!("{dl_mb:.1} MB"),
+                )
+            }
+        }
+        LibmpvDownloadStage::Extracting => (
+            Some(1.0),
+            "Extracting libmpv-2.dll (100%)...".to_owned(),
+            "Extracting...".to_owned(),
+        ),
+    }
+}
+
 fn banner_action_btn(
     ui: &mut egui::Ui,
     label: &str,
@@ -4523,6 +4590,29 @@ mod ui_tests {
         assert!(!should_keep_bg_video_warm(false, true, false, false, 2));
         assert!(!should_keep_bg_video_warm(false, false, true, false, 2));
         assert!(!should_keep_bg_video_warm(false, false, false, true, 2));
+    }
+
+    #[test]
+    fn formats_libmpv_download_progress_percentages() {
+        use super::{LibmpvDownloadProgress, LibmpvDownloadStage, format_libmpv_progress};
+        let (frac, full, short) = format_libmpv_progress(Some(&LibmpvDownloadProgress {
+            stage: LibmpvDownloadStage::Downloading,
+            downloaded_bytes: 25 * 1_048_576,
+            total_bytes: Some(50 * 1_048_576),
+        }));
+        assert_eq!(frac, Some(0.5));
+        assert!(full.contains("50%"));
+        assert!(full.contains("25.0 / 50.0 MB"));
+        assert_eq!(short, "50%");
+
+        let (frac_ex, full_ex, short_ex) = format_libmpv_progress(Some(&LibmpvDownloadProgress {
+            stage: LibmpvDownloadStage::Extracting,
+            downloaded_bytes: 50 * 1_048_576,
+            total_bytes: Some(50 * 1_048_576),
+        }));
+        assert_eq!(frac_ex, Some(1.0));
+        assert!(full_ex.contains("Extracting"));
+        assert_eq!(short_ex, "Extracting...");
     }
 
     #[test]
