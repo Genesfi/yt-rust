@@ -568,6 +568,94 @@ unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
     }
 }
 
+/// Whether yt-rust can fetch libmpv by itself (Windows x86_64 only). Elsewhere
+/// libmpv comes from the system package manager.
+pub const LIBMPV_AUTO_DOWNLOAD: bool = cfg!(all(windows, target_arch = "x86_64"));
+
+/// Short, user-facing instructions for installing libmpv on platforms where
+/// yt-rust cannot download it itself.
+pub fn libmpv_install_hint() -> &'static str {
+    if cfg!(windows) {
+        "libmpv-2.dll not found. Place it beside yt-rust.exe, then restart yt-rust."
+    } else if cfg!(target_os = "macos") {
+        "libmpv not found. Install it with Homebrew (brew install mpv), then restart yt-rust."
+    } else {
+        "libmpv not found. Install it with your package manager (Arch: sudo pacman -S mpv, \
+         Debian/Ubuntu: sudo apt install libmpv2, Fedora: sudo dnf install mpv-libs), then restart yt-rust."
+    }
+}
+
+/// Directories searched for a system-installed libmpv on Linux/BSD, in order:
+/// `LD_LIBRARY_PATH`, then the usual distro locations (including Debian multiarch).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_libmpv_dirs(ld_library_path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = ld_library_path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|d| !d.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let arch = std::env::consts::ARCH;
+    for d in [
+        "/usr/lib".to_owned(),
+        "/usr/lib64".to_owned(),
+        "/usr/local/lib".to_owned(),
+        "/usr/local/lib64".to_owned(),
+        format!("/usr/lib/{arch}-linux-gnu"),
+        "/lib".to_owned(),
+        "/lib64".to_owned(),
+        format!("/lib/{arch}-linux-gnu"),
+    ] {
+        dirs.push(PathBuf::from(d));
+    }
+    dirs
+}
+
+/// First `dir/name` that is a file (symlinks followed), trying names in order per directory.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn find_in_dirs(names: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        for n in names {
+            let p = dir.join(n);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Last resort: let the dynamic linker resolve the bare soname (ld.so.cache,
+/// RPATH, Nix/Flatpak runtimes, ...). Returns the soname if it loads.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn dlopen_probe(names: &[&str]) -> Option<PathBuf> {
+    for n in names {
+        // SAFETY: only probes whether the library can be opened; it is dropped immediately.
+        if unsafe { Library::new(n) }.is_ok() {
+            return Some(PathBuf::from(n));
+        }
+    }
+    None
+}
+
+/// System libmpv lookup for Linux/BSD. `find_libmpv` runs every UI frame in
+/// some places, so a hit is cached for the process and a miss for 5 seconds.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_libmpv(names: &[&str]) -> Option<PathBuf> {
+    static CACHE: Mutex<Option<(Instant, Option<PathBuf>)>> = Mutex::new(None);
+    let mut guard = CACHE.lock().ok()?;
+    if let Some((at, found)) = guard.as_ref() {
+        if found.is_some() || at.elapsed() < Duration::from_secs(5) {
+            return found.clone();
+        }
+    }
+    let dirs = linux_libmpv_dirs(std::env::var_os("LD_LIBRARY_PATH").as_deref());
+    let found = find_in_dirs(names, &dirs).or_else(|| dlopen_probe(names));
+    *guard = Some((Instant::now(), found.clone()));
+    found
+}
+
 pub fn find_libmpv(data_dir: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     let names = ["libmpv-2.dll", "mpv-2.dll", "mpv-1.dll"];
@@ -612,6 +700,12 @@ pub fn find_libmpv(data_dir: &Path) -> Option<PathBuf> {
                     return Some(p);
                 }
             }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(p) = system_libmpv(&names) {
+            return Some(p);
         }
     }
     None
@@ -668,7 +762,11 @@ impl MpvPlayer {
         };
         log::info!("Initializing libmpv instance (mode={mode_name})");
         let dll_path = find_libmpv(data_dir)
-            .ok_or_else(|| anyhow::anyhow!("libmpv-2.dll not found"))?;
+            .ok_or_else(|| anyhow::anyhow!(if LIBMPV_AUTO_DOWNLOAD {
+                "libmpv-2.dll not found".to_owned()
+            } else {
+                libmpv_install_hint().to_owned()
+            }))?;
         let vt = Arc::new(MpvVtable::load(&dll_path)?);
         let is_preview = mode == MpvMode::Preview;
         let is_audio_only = mode == MpvMode::AudioOnly;
@@ -2455,6 +2553,59 @@ pub fn build_mpv_af_chain_with_loudness(
         String::new()
     } else {
         format!("lavfi=[{}]", parts.join(","))
+    }
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod linux_discovery_tests {
+    use super::{find_in_dirs, linux_libmpv_dirs};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("yt-rust-libmpv-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn finds_library_in_later_directory_and_prefers_earlier() {
+        let a = scratch("a");
+        let b = scratch("b");
+        std::fs::write(b.join("libmpv.so.2"), b"").unwrap();
+        let names = ["libmpv.so.2", "libmpv.so"];
+        assert_eq!(
+            find_in_dirs(&names, &[a.clone(), b.clone()]),
+            Some(b.join("libmpv.so.2"))
+        );
+        std::fs::write(a.join("libmpv.so"), b"").unwrap();
+        // Both dirs match; the earlier directory wins.
+        assert_eq!(
+            find_in_dirs(&names, &[a.clone(), b.clone()]),
+            Some(a.join("libmpv.so"))
+        );
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn missing_library_returns_none() {
+        let a = scratch("none");
+        assert_eq!(find_in_dirs(&["libmpv.so.2"], &[a.clone()]), None);
+        let _ = std::fs::remove_dir_all(&a);
+    }
+
+    #[test]
+    fn ld_library_path_comes_first_and_empty_entries_are_skipped() {
+        let ld = OsString::from("/opt/mpv/lib::/custom/lib");
+        let dirs = linux_libmpv_dirs(Some(ld.as_os_str()));
+        assert_eq!(dirs[0], PathBuf::from("/opt/mpv/lib"));
+        assert_eq!(dirs[1], PathBuf::from("/custom/lib"));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib")));
+        assert!(dirs.iter().all(|d| !d.as_os_str().is_empty()));
+        let without = linux_libmpv_dirs(None);
+        assert_eq!(without[0], PathBuf::from("/usr/lib"));
     }
 }
 

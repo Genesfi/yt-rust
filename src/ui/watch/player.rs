@@ -341,20 +341,30 @@ impl YtApp {
                     theme::draw_icon(ui, icon::DOWNLOAD, 34.0, theme::YT_BLUE);
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("libmpv-2.dll is required for hardware video playback")
-                            .font(theme::semibold(16.0)),
+                        RichText::new(if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                            "libmpv-2.dll is required for hardware video playback"
+                        } else {
+                            "libmpv is required for video playback"
+                        })
+                        .font(theme::semibold(16.0)),
                     );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(format!(
-                            "Place libmpv-2.dll beside yt-rust.exe or in {}",
-                            self.backend.data_dir.display()
-                        ))
+                        RichText::new(if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                            format!(
+                                "Place libmpv-2.dll beside yt-rust.exe or in {}",
+                                self.backend.data_dir.display()
+                            )
+                        } else {
+                            crate::mpv::libmpv_install_hint().to_owned()
+                        })
                         .font(theme::regular(12.5))
                         .color(theme::TEXT_DIM),
                     );
                     ui.add_space(12.0);
-                    if self.downloading_mpv {
+                    if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                        // Installed through the system package manager, nothing to download.
+                    } else if self.downloading_mpv {
                         ui.spinner();
                         ui.label("Downloading & extracting libmpv-2.dll...");
                     } else if ui

@@ -528,7 +528,11 @@ impl YtApp {
         let mpv_error = if get_proc_address.is_none() {
             Some("OpenGL get_proc_address unavailable".to_owned())
         } else if !libmpv_installed {
-            Some("libmpv-2.dll not found".to_owned())
+            Some(if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                "libmpv-2.dll not found".to_owned()
+            } else {
+                crate::mpv::libmpv_install_hint().to_owned()
+            })
         } else {
             None
         };
