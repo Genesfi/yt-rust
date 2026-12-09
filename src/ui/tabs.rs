@@ -196,6 +196,45 @@ impl YtApp {
     }
 
     pub(super) const MAX_PLAYER_TABS: usize = 8;
+    pub(super) const MAX_WARM_BG_VIDEO_TABS: usize = 2;
+
+    /// Keeps video tracks attached on up to `MAX_WARM_BG_VIDEO_TABS` unpaused, unmuted
+    /// background tabs so switching tabs never triggers `vid=no -> vid=auto` keyframe seeks
+    /// (which briefly flush/mute audio), while disabling decoders on paused, muted,
+    /// Audio-Only, or hidden-window tabs to save RAM and GPU.
+    pub(super) fn sync_background_tab_video_decoders(&self) {
+        let mut warm_remaining = if self.video_track_hidden {
+            0
+        } else {
+            Self::MAX_WARM_BG_VIDEO_TABS
+        };
+        let active_empty = self.watch.is_none();
+        let mut pip_assigned = false;
+        for bg in &self.bg_player_tabs {
+            let Some(m) = &bg.mpv else {
+                continue;
+            };
+            let is_mini_pip = active_empty && !pip_assigned && bg.watch.is_some();
+            if is_mini_pip {
+                pip_assigned = true;
+            }
+            m.set_render_wake_enabled(is_mini_pip && !self.video_track_hidden);
+            if bg.audio_only_mode {
+                continue;
+            }
+            if should_keep_bg_video_warm(
+                bg.audio_only_mode,
+                bg.playback.paused,
+                bg.muted,
+                self.video_track_hidden,
+                warm_remaining,
+            ) {
+                warm_remaining -= 1;
+            } else {
+                m.set_video_enabled(false);
+            }
+        }
+    }
 
     pub(super) fn total_player_tabs(&self) -> usize {
         1 + self.bg_player_tabs.len()
@@ -228,16 +267,11 @@ impl YtApp {
         };
         let mut slot = self.bg_player_tabs.remove(remove_idx);
         self.swap_active_with(&mut slot);
-        // Disable hidden video decode on the tab moving into background (audio continues cleanly)
-        if let Some(m) = &slot.mpv {
-            if !slot.audio_only_mode {
-                m.set_video_enabled(false);
-            }
-        }
-        // Re-enable video decode on the newly active tab
+        // Re-enable video decode on the newly active tab (if it was disabled)
         let resync_live = self.live_needs_resync && self.watch.as_ref().is_some_and(|w| w.is_live);
         self.live_needs_resync = false;
         if let Some(m) = &self.mpv {
+            m.set_render_wake_enabled(!self.video_track_hidden);
             if !self.audio_only_mode && !self.video_track_hidden {
                 m.set_video_enabled(true);
             }
@@ -253,6 +287,7 @@ impl YtApp {
         }
         self.bg_player_tabs.insert(insert_idx, slot);
         self.active_player_tab = target_tab;
+        self.sync_background_tab_video_decoders();
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
         self.flush_last_watched_now();
@@ -265,11 +300,6 @@ impl YtApp {
         }
         let mut slot = Box::new(PlayerSlot::new(1.0));
         self.swap_active_with(&mut slot);
-        if let Some(m) = &slot.mpv {
-            if !slot.audio_only_mode {
-                m.set_video_enabled(false);
-            }
-        }
         let insert_idx = self.active_player_tab.min(self.bg_player_tabs.len());
         self.bg_player_tabs.insert(insert_idx, slot);
         self.active_player_tab = self.bg_player_tabs.len();
@@ -277,6 +307,7 @@ impl YtApp {
         self.active_watch_id = None;
         self.watch_loading = false;
         self.watch_scrolled_into_pip = false;
+        self.sync_background_tab_video_decoders();
         true
     }
 
@@ -436,6 +467,7 @@ impl YtApp {
             let mut next = self.bg_player_tabs.remove(next_bg_idx);
             self.swap_active_with(&mut next);
             if let Some(m) = &self.mpv {
+                m.set_render_wake_enabled(!self.video_track_hidden);
                 if !self.audio_only_mode && !self.video_track_hidden {
                     m.set_video_enabled(true);
                 }
@@ -444,6 +476,7 @@ impl YtApp {
             self.retire_mpv(next.mpv.take());
             drop(next);
             self.active_player_tab = next_bg_idx;
+            self.sync_background_tab_video_decoders();
         } else if let Some(bg_idx) = self.bg_slot_index_for_tab(tab_idx) {
             let mut bg = self.bg_player_tabs.remove(bg_idx);
             self.cancel_stream_pair(&bg.active_stream_urls);
@@ -452,6 +485,7 @@ impl YtApp {
             if tab_idx < self.active_player_tab {
                 self.active_player_tab -= 1;
             }
+            self.sync_background_tab_video_decoders();
         }
         self.backend.cancel_idle_proxy_sessions();
         if self.watch.is_some() || !self.bg_player_tabs.is_empty() {
@@ -861,15 +895,17 @@ impl YtApp {
             .position(|s| s.matches_video(video_id))
         {
             let mut bg = self.bg_player_tabs.remove(bg_idx);
+            let was_video_enabled = bg.mpv.as_ref().is_some_and(|m| m.is_video_enabled());
             self.swap_active_with(&mut bg);
             let out = f(self, false);
             if let Some(m) = &self.mpv {
-                if !self.audio_only_mode {
+                if !self.audio_only_mode && !was_video_enabled {
                     m.set_video_enabled(false);
                 }
             }
             self.swap_active_with(&mut bg);
             self.bg_player_tabs.insert(bg_idx, bg);
+            self.sync_background_tab_video_decoders();
             return Some(out);
         }
         if self.shorts_slot.matches_video(video_id) {
@@ -1536,6 +1572,16 @@ impl YtApp {
             }
         }
     }
+}
+
+pub(super) fn should_keep_bg_video_warm(
+    audio_only_mode: bool,
+    paused: bool,
+    muted: bool,
+    video_track_hidden: bool,
+    warm_remaining: usize,
+) -> bool {
+    !video_track_hidden && !audio_only_mode && !paused && !muted && warm_remaining > 0
 }
 
 pub(super) fn bg_index_for_visual_tab(

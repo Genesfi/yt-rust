@@ -295,6 +295,7 @@ struct GlSurface {
 
 struct RenderWakeSignal {
     dirty: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: std::thread::Thread,
     join_handle: Option<std::thread::JoinHandle<()>>,
@@ -525,6 +526,7 @@ pub struct MpvPlayer {
     audio_only: bool,
     is_short: bool,
     video_enabled: AtomicBool,
+    render_wake_enabled: Arc<AtomicBool>,
     selected_vid: AtomicI64,
     pub dll_path: PathBuf,
 }
@@ -563,7 +565,7 @@ unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
         return;
     }
     let sig = unsafe { &*(ctx as *const RenderWakeSignal) };
-    if !sig.dirty.swap(true, Ordering::AcqRel) {
+    if sig.enabled.load(Ordering::Acquire) && !sig.dirty.swap(true, Ordering::AcqRel) {
         sig.thread.unpark();
     }
 }
@@ -949,6 +951,7 @@ impl MpvPlayer {
                     audio_only: true,
                     is_short: false,
                     video_enabled: AtomicBool::new(false),
+                    render_wake_enabled: Arc::new(AtomicBool::new(false)),
                     selected_vid: AtomicI64::new(0),
                     dll_path,
                 });
@@ -958,6 +961,7 @@ impl MpvPlayer {
                 gl_init.ok_or_else(|| anyhow::anyhow!("OpenGL init params missing"))?;
             let proc_box = Box::into_raw(Box::new(get_proc_address));
             let wake_dirty = Arc::new(AtomicBool::new(false));
+            let wake_enabled = Arc::new(AtomicBool::new(true));
             let wake_stop = Arc::new(AtomicBool::new(false));
             let wd = wake_dirty.clone();
             let ws = wake_stop.clone();
@@ -977,6 +981,7 @@ impl MpvPlayer {
                 .map_err(|e| anyhow::anyhow!("spawn mpv wake thread: {e}"))?;
             let wake_sig = RenderWakeSignal {
                 dirty: wake_dirty,
+                enabled: wake_enabled.clone(),
                 stop: wake_stop,
                 thread: wake_jh.thread().clone(),
                 join_handle: Some(wake_jh),
@@ -1073,6 +1078,7 @@ impl MpvPlayer {
                 audio_only: false,
                 is_short: mode == MpvMode::Short,
                 video_enabled: AtomicBool::new(true),
+                render_wake_enabled: wake_enabled,
                 selected_vid: AtomicI64::new(0),
                 dll_path,
             })
@@ -1158,6 +1164,15 @@ impl MpvPlayer {
             Some(vid) => self.set_property_str("vid", &vid.to_string()),
             None => self.set_property_str("vid", "auto"),
         }
+    }
+
+    pub fn is_video_enabled(&self) -> bool {
+        self.video_enabled.load(Ordering::Acquire)
+    }
+
+    /// Gates UI frame repaint notifications when this player is hidden in a background tab.
+    pub fn set_render_wake_enabled(&self, enabled: bool) {
+        self.render_wake_enabled.store(enabled, Ordering::Release);
     }
 
     pub fn set_video_enabled(&self, enabled: bool) {

@@ -1505,7 +1505,13 @@ impl YtApp {
 
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollAbrAndDecoder);
         self.poll_adaptive_quality(is_remote_watch, is_live);
-        self.check_frozen_video_decoder(is_live);
+        // Background tabs aren't rendered to GL, so their `presented_frames` counter stays flat
+        // while video decoding continues; never misclassify them as a frozen GPU decoder.
+        if is_bg_tab {
+            self.frame_stall_since = None;
+        } else {
+            self.check_frozen_video_decoder(is_live);
+        }
     }
 
     /// Detects a stalled GPU/hardware video decoder where audio (`time_pos`) keeps advancing
@@ -1932,6 +1938,7 @@ impl YtApp {
         if any_bg_playing {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
+        self.sync_background_tab_video_decoders();
 
         if self.watch.is_none() || self.mpv.is_none() {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollOsMedia);

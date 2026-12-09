@@ -464,17 +464,12 @@ impl YtApp {
         if want_main_video_hidden != self.video_track_hidden {
             self.video_track_hidden = want_main_video_hidden;
             if let Some(mpv) = &self.mpv {
+                mpv.set_render_wake_enabled(!want_main_video_hidden);
                 if !self.audio_only_mode {
                     mpv.set_video_enabled(!want_main_video_hidden);
                 }
             }
-            for bg in &self.bg_player_tabs {
-                if let Some(mpv) = &bg.mpv {
-                    if !bg.audio_only_mode {
-                        mpv.set_video_enabled(false);
-                    }
-                }
-            }
+            self.sync_background_tab_video_decoders();
             if want_main_video_hidden {
                 std::thread::spawn(crate::mpv::trim_process_memory);
             }

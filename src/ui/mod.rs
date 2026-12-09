@@ -3430,44 +3430,40 @@ impl eframe::App for YtApp {
                             ui.horizontal(|ui| {
                                 ui.colored_label(Color32::from_rgb(255, 165, 165), &err);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.small_button("Dismiss").clicked() {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    if banner_action_btn(
+                                        ui,
+                                        "Dismiss",
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                        theme::TEXT,
+                                    )
+                                    .clicked()
+                                    {
                                         self.last_error = None;
                                     }
                                     if can_reload_stream {
-                                        ui.add_space(6.0);
-                                        let rbtn = egui::Button::new(
-                                            egui::RichText::new("Reload")
-                                                .font(theme::semibold(12.0))
-                                                .color(Color32::WHITE),
+                                        if banner_action_btn(
+                                            ui,
+                                            "Reload",
+                                            Color32::from_rgb(175, 42, 48),
+                                            Color32::WHITE,
                                         )
-                                        .fill(Color32::from_rgb(175, 42, 48))
-                                        .corner_radius(6);
-                                        if ui
-                                            .add(rbtn)
-                                            .on_hover_text("Reload stream (F5)")
-                                            .clicked()
+                                        .on_hover_text("Reload stream (F5)")
+                                        .clicked()
                                         {
                                             self.reload_active_stream();
                                         }
                                         if !self.tv_auth_linked && !self.tv_link_pending {
-                                            ui.add_space(6.0);
-                                            let tv_btn = egui::Button::new(
-                                                egui::RichText::new(format!(
-                                                    "{}  Link TV Playback",
-                                                    theme::icon::RADIO
-                                                ))
-                                                .font(theme::semibold(12.0))
-                                                .color(Color32::from_rgb(15, 15, 15)),
+                                            if banner_action_btn(
+                                                ui,
+                                                &format!("{}  Link TV Playback", theme::icon::RADIO),
+                                                theme::YT_BLUE,
+                                                Color32::from_rgb(15, 15, 15),
                                             )
-                                            .fill(theme::YT_BLUE)
-                                            .corner_radius(6);
-                                            if ui
-                                                .add(tv_btn)
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .on_hover_text(
-                                                    "One-time link via youtube.com/activate to bypass YouTube bot checks and slow yt-dlp fallback",
-                                                )
-                                                .clicked()
+                                            .on_hover_text(
+                                                "One-time link via youtube.com/activate to bypass YouTube bot checks and slow yt-dlp fallback",
+                                            )
+                                            .clicked()
                                             {
                                                 self.tv_link_pending = true;
                                                 self.tv_link_error = None;
@@ -3510,49 +3506,41 @@ impl eframe::App for YtApp {
                                     let code_opt = self.tv_link_code.clone();
                                     let url_opt = self.tv_link_url.clone();
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.small_button("Cancel").clicked() {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if banner_action_btn(
+                                            ui,
+                                            "Cancel",
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                            theme::TEXT,
+                                        )
+                                        .clicked()
+                                        {
                                             self.tv_link_pending = false;
                                             self.tv_link_code = None;
                                             self.tv_link_url = None;
                                             let _ = self.backend.tx.send(Request::CancelTvLink);
                                         }
                                         if let Some(ref url) = url_opt {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "{}  Open page",
-                                                            theme::icon::LINK
-                                                        ))
-                                                        .font(theme::semibold(12.0))
-                                                        .color(theme::TEXT),
-                                                    )
-                                                    .fill(theme::CHIP)
-                                                    .corner_radius(6),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .clicked()
+                                            if banner_action_btn(
+                                                ui,
+                                                &format!("{}  Open page", theme::icon::LINK),
+                                                theme::CHIP,
+                                                theme::TEXT,
+                                            )
+                                            .clicked()
                                             {
                                                 ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
                                             }
                                         }
                                         if let Some(ref code) = code_opt {
-                                            if ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new(format!(
-                                                            "{}  {code}",
-                                                            theme::icon::COPY
-                                                        ))
-                                                        .font(theme::semibold(12.5))
-                                                        .color(Color32::from_rgb(15, 15, 15)),
-                                                    )
-                                                    .fill(theme::YT_BLUE)
-                                                    .corner_radius(6),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .on_hover_text("Click to copy activation code")
-                                                .clicked()
+                                            if banner_action_btn(
+                                                ui,
+                                                &format!("{}  {code}", theme::icon::COPY),
+                                                theme::YT_BLUE,
+                                                Color32::from_rgb(15, 15, 15),
+                                            )
+                                            .on_hover_text("Click to copy activation code")
+                                            .clicked()
                                             {
                                                 ctx.copy_text(code.clone());
                                                 self.toast("Copied TV activation code");
@@ -3569,20 +3557,24 @@ impl eframe::App for YtApp {
                                         .color(theme::TEXT),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui.small_button("Dismiss").clicked() {
+                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                        if banner_action_btn(
+                                            ui,
+                                            "Dismiss",
+                                            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                                            theme::TEXT,
+                                        )
+                                        .clicked()
+                                        {
                                             self.tv_hint_dismissed = true;
                                         }
-                                        let link_btn = egui::Button::new(
-                                            egui::RichText::new("Link TV Playback")
-                                                .font(theme::semibold(12.0))
-                                                .color(Color32::from_rgb(15, 15, 15)),
+                                        if banner_action_btn(
+                                            ui,
+                                            "Link TV Playback",
+                                            theme::YT_BLUE,
+                                            Color32::from_rgb(15, 15, 15),
                                         )
-                                        .fill(theme::YT_BLUE)
-                                        .corner_radius(6);
-                                        if ui
-                                            .add(link_btn)
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .clicked()
+                                        .clicked()
                                         {
                                             self.tv_link_pending = true;
                                             self.tv_link_error = None;
@@ -4333,6 +4325,24 @@ pub(super) fn parse_sleep_timer_input(raw: &str) -> Option<Duration> {
     (secs >= 10).then(|| Duration::from_secs(secs.min(24 * 3600)))
 }
 
+fn banner_action_btn(
+    ui: &mut egui::Ui,
+    label: &str,
+    fill: Color32,
+    text_color: Color32,
+) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .font(theme::semibold(12.0))
+                .color(text_color),
+        )
+        .fill(fill)
+        .corner_radius(6),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 #[cfg(test)]
 mod ui_tests {
     use super::{
@@ -4501,6 +4511,18 @@ mod ui_tests {
         assert_eq!(active_val, 'A');
         assert_eq!(bg, vec!['B', 'C', 'D']);
         assert_eq!(bg_index_for_visual_tab(active, 0, bg.len()), None);
+    }
+
+    #[test]
+    fn warm_bg_video_tab_policy_preserves_unmuted_playing_tabs() {
+        use super::tabs::should_keep_bg_video_warm;
+        assert!(should_keep_bg_video_warm(false, false, false, false, 2));
+        assert!(should_keep_bg_video_warm(false, false, false, false, 1));
+        assert!(!should_keep_bg_video_warm(false, false, false, false, 0));
+        assert!(!should_keep_bg_video_warm(true, false, false, false, 2));
+        assert!(!should_keep_bg_video_warm(false, true, false, false, 2));
+        assert!(!should_keep_bg_video_warm(false, false, true, false, 2));
+        assert!(!should_keep_bg_video_warm(false, false, false, true, 2));
     }
 
     #[test]
