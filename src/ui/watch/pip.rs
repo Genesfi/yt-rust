@@ -483,9 +483,11 @@ impl YtApp {
                                 0.0,
                                 theme::YT_RED,
                             );
+                            let k_min = track.left() + 5.5;
+                            let k_max = (track.right() - 5.5).max(k_min);
                             if hot {
                                 let knob_center = pos2(
-                                    fill_x.clamp(track.left() + 5.5, track.right() - 5.5),
+                                    fill_x.clamp(k_min, k_max),
                                     track.center().y,
                                 );
                                 ui.painter().circle_filled(knob_center, 6.0, theme::YT_RED);
@@ -508,8 +510,9 @@ impl YtApp {
                                     );
                                     let pad = vec2(6.0, 2.5);
                                     let tsz = galley.size() + pad * 2.0;
-                                    let tx = (hpos.x - tsz.x * 0.5)
-                                        .clamp(track.left() + 4.0, track.right() - tsz.x - 4.0);
+                                    let tx_min = track.left() + 4.0;
+                                    let tx_max = (track.right() - tsz.x - 4.0).max(tx_min);
+                                    let tx = (hpos.x - tsz.x * 0.5).clamp(tx_min, tx_max);
                                     let trect = Rect::from_min_size(
                                         pos2(tx, track.top() - tsz.y - 7.0),
                                         tsz,

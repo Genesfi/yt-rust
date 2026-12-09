@@ -1483,16 +1483,26 @@ impl YtApp {
             }) {
                 let rem = ui.available_width();
                 if rem > 60.0 {
-                    let ch_resp = ui.add_sized(
-                        [rem, 22.0],
-                        egui::Label::new(
-                            RichText::new(format!("• {ch_title}  ›"))
-                                .font(theme::medium(12.0))
-                                .color(dim),
+                    let ch_resp = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(rem, 22.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("• {ch_title}  ›"))
+                                            .font(theme::medium(12.0))
+                                            .color(dim),
+                                    )
+                                    .truncate()
+                                    .sense(Sense::click()),
+                                )
+                            },
                         )
-                        .truncate()
-                        .sense(Sense::click()),
-                    );
+                        .inner;
+                    if ch_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
                     if ch_resp.clicked() {
                         any_interacted = true;
                         self.show_chapters = !self.show_chapters;

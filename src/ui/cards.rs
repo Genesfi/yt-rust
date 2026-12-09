@@ -583,6 +583,7 @@ pub(super) fn draw_history_feed(
     let sa = auto.apply_to(
         ScrollArea::vertical()
             .id_salt(("history_feed_scroll", heading))
+            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
             .auto_shrink([false, false]),
     );
     let scroll_out = sa.show(ui, |ui| {
@@ -737,6 +738,7 @@ pub(super) fn draw_shorts_portrait_grid(
         .apply_to(
             ScrollArea::vertical()
                 .id_salt(("shorts_grid", heading))
+                .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
                 .auto_shrink([false, false]),
         )
         .show(ui, |ui| {
@@ -1184,6 +1186,7 @@ fn draw_feed_grid_inner(
     let sa = auto.apply_to(
         ScrollArea::vertical()
             .id_salt(heading)
+            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
             .auto_shrink([false, false]),
     );
     let scroll_out = sa.show(ui, |ui| {
@@ -1765,7 +1768,9 @@ fn draw_video_card_row(
                         );
 
                         if hot {
-                            let knob_center = pos2(fill_x.clamp(track.left() + 5.0, track.right() - 5.0), track.center().y);
+                            let k_min = track.left() + 5.0;
+                            let k_max = (track.right() - 5.0).max(k_min);
+                            let knob_center = pos2(fill_x.clamp(k_min, k_max), track.center().y);
                             ui.painter().circle_filled(
                                 knob_center,
                                 6.0,
@@ -1790,8 +1795,9 @@ fn draw_video_card_row(
                                 );
                                 let pad = vec2(6.0, 2.5);
                                 let tsz = galley.size() + pad * 2.0;
-                                let tx = (hpos.x - tsz.x * 0.5)
-                                    .clamp(thumb_rect.left() + 4.0, thumb_rect.right() - tsz.x - 4.0);
+                                let tx_min = thumb_rect.left() + 4.0;
+                                let tx_max = (thumb_rect.right() - tsz.x - 4.0).max(tx_min);
+                                let tx = (hpos.x - tsz.x * 0.5).clamp(tx_min, tx_max);
                                 let trect = Rect::from_min_size(
                                     pos2(tx, track.top() - tsz.y - 6.0),
                                     tsz,

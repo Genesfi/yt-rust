@@ -361,6 +361,7 @@ impl YtApp {
 
         let scroll_out = ScrollArea::vertical()
             .id_salt(("search_results_scroll", &self.active_query))
+            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&heading).font(theme::bold(20.0)));

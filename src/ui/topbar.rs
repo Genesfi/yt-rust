@@ -98,15 +98,19 @@ impl YtApp {
                         Vec2::new(28.0, 20.0),
                     );
                     theme::draw_youtube_logo(ui.painter(), badge);
-                    ui.painter().text(
-                        pos2(badge.right() + 7.0, logo_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        "YouTube",
+                    let yt_galley = ui.painter().layout_no_wrap(
+                        "YouTube".to_owned(),
                         theme::bold(17.5),
                         Color32::WHITE,
                     );
+                    let yt_pos = pos2(
+                        badge.right() + 7.0,
+                        logo_rect.center().y - yt_galley.size().y * 0.5,
+                    );
+                    let rs_x = yt_pos.x + yt_galley.size().x + 2.5;
+                    ui.painter().galley(yt_pos, yt_galley, Color32::WHITE);
                     ui.painter().text(
-                        pos2(badge.right() + 85.0, logo_rect.center().y - 5.0),
+                        pos2(rs_x, logo_rect.center().y - 5.0),
                         Align2::LEFT_CENTER,
                         "rs",
                         theme::semibold(10.0),
@@ -118,8 +122,16 @@ impl YtApp {
 
                     // Centered pill Search bar
                     let total_avail = ui.available_width();
-                    let right_reserve = if self.signed_in { 252.0 } else { 212.0 };
-                    let search_w = (total_avail - right_reserve).clamp(180.0, 560.0);
+                    let right_reserve = if self.signed_in {
+                        if self.show_topbar_account_name {
+                            292.0
+                        } else {
+                            156.0
+                        }
+                    } else {
+                        156.0
+                    };
+                    let search_w = (total_avail - right_reserve - 16.0).clamp(120.0, 560.0);
                     let left_pad = ((total_avail - right_reserve - search_w) * 0.5).max(8.0);
                     ui.add_space(left_pad);
 
@@ -735,9 +747,12 @@ impl YtApp {
         just_toggled: bool,
     ) {
         let screen = ctx.content_rect();
-        let popup_w = 420.0_f32.min((screen.width() - 24.0).max(280.0));
+        let avail_popup_w = (screen.width() - 24.0).max(160.0);
+        let popup_w = 420.0_f32.min(avail_popup_w);
+        let min_x = screen.left() + popup_w + 12.0;
+        let max_x = (screen.right() - 12.0).max(min_x);
         let anchor = pos2(
-            (bell_rect.right()).clamp(screen.left() + popup_w + 12.0, screen.right() - 12.0),
+            (bell_rect.right()).clamp(min_x, max_x),
             bell_rect.bottom() + 8.0,
         );
         let mut open_video: Option<String> = None;

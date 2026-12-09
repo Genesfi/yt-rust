@@ -89,6 +89,7 @@ impl YtApp {
         let mut sa = auto_channel.apply_to(
             ScrollArea::vertical()
                 .id_salt(("channel_page_scroll", cid_key.as_str()))
+                .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
                 .auto_shrink([false, false]),
         );
         if let Some(target_y) = sticky.pending_scroll_y.take() {

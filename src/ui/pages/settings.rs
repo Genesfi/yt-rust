@@ -45,6 +45,7 @@ impl YtApp {
                     |ui| {
                         ScrollArea::vertical()
                             .id_salt("settings_content_scroll")
+                            .wheel_scroll_multiplier(Vec2::new(1.0, 2.2))
                             .show(ui, |ui| {
                                 ui.set_width(max_body_w);
                                 self.draw_settings_groups(ui);
@@ -59,6 +60,7 @@ impl YtApp {
             let body_w = (ui.available_width() - 4.0).max(260.0);
             ScrollArea::vertical()
                 .id_salt("settings_content_scroll_narrow")
+                .wheel_scroll_multiplier(Vec2::new(1.0, 2.2))
                 .show(ui, |ui| {
                     ui.set_width(body_w);
                     self.draw_settings_groups(ui);
@@ -610,10 +612,12 @@ impl YtApp {
                         .unwrap_or("Google Account")
                         .to_owned();
                     let own_cid = self.account_channel_id.clone();
-                    settings_row(
+                    settings_row_ex(
                         ui,
                         &name,
                         Some("Signed in with Google. Home feed, subscriptions, playlists and likes come from this account."),
+                        560.0,
+                        265.0,
                         |ui| {
                             if let Some(cid) = own_cid {
                                 if settings_pill_btn(ui, "View channel", Some(icon::USER)).clicked() {
@@ -657,10 +661,12 @@ impl YtApp {
                 } else if self.tv_link_pending {
                     let code_opt = self.tv_link_code.clone();
                     let url_opt = self.tv_link_url.clone();
-                    settings_row(
+                    settings_row_ex(
                         ui,
                         "Linking TV Playback...",
                         Some("Approve the code at youtube.com/activate in your browser."),
+                        660.0,
+                        360.0,
                         |ui| {
                             ui.spinner();
                             if let Some(ref code) = code_opt {
@@ -2441,7 +2447,7 @@ impl YtApp {
                     "Total app cache & logs: {} (excludes offline downloads folder)",
                     crate::diag::format_bytes(cache.total_bytes)
                 );
-                settings_row(ui, "Cache & Storage", Some(&cache_sub), |ui| {
+                settings_row_ex(ui, "Cache & Storage", Some(&cache_sub), 620.0, 315.0, |ui| {
                     if settings_pill_btn(ui, "Open data folder", Some(icon::FOLDER_OPEN)).clicked() {
                         open_path_in_os(&self.backend.data_dir);
                     }
@@ -2501,10 +2507,13 @@ impl YtApp {
                                         .color(theme::TEXT),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new(value)
-                                            .font(theme::medium(12.0))
-                                            .color(theme::TEXT_DIM),
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(value)
+                                                .font(theme::medium(12.0))
+                                                .color(theme::TEXT_DIM),
+                                        )
+                                        .truncate(),
                                     );
                                 });
                             });
@@ -2520,7 +2529,13 @@ impl YtApp {
                 } else {
                     "No app.log written yet.".to_owned()
                 };
-                settings_row(ui, "Diagnostics Report & Logs", Some(&log_sub), |ui| {
+                settings_row_ex(
+                    ui,
+                    "Diagnostics Report & Logs",
+                    Some(&log_sub),
+                    740.0,
+                    425.0,
+                    |ui| {
                     if settings_pill_btn(ui, "Copy report & logs", Some(icon::COPY)).clicked() {
                         let open_tabs =
                             usize::from(self.watch.is_some()) + self.bg_player_tabs.len();

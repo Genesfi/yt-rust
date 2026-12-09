@@ -55,6 +55,7 @@ impl YtApp {
                         let mut sa = auto_left.apply_to(
                             ScrollArea::vertical()
                                 .id_salt("watch_left_scroll")
+                                .wheel_scroll_multiplier(Vec2::new(1.0, 2.2))
                                 .scroll_bar_visibility(
                                     egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
                                 ),
@@ -151,6 +152,7 @@ impl YtApp {
             let mut sa = auto_theater.apply_to(
                 ScrollArea::vertical()
                     .id_salt("watch_theater_scroll")
+                    .wheel_scroll_multiplier(Vec2::new(1.0, 2.2))
                     .auto_shrink([false, false]),
             );
             if self.scroll_watch_to_top {

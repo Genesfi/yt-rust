@@ -163,7 +163,10 @@ impl YtApp {
 
         let mut play_path: Option<std::path::PathBuf> = None;
         let mut delete_path: Option<std::path::PathBuf> = None;
-        ScrollArea::vertical().id_salt("downloads_scroll").show(ui, |ui| {
+        ScrollArea::vertical()
+            .id_salt("downloads_scroll")
+            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
+            .show(ui, |ui| {
             for (path, size_bytes, _) in &entries {
                 let name = path
                     .file_name()

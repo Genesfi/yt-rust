@@ -200,6 +200,7 @@ impl YtApp {
         let account_name = self.account_name.clone();
         ScrollArea::vertical()
             .id_salt("playlists_library_scroll")
+            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let avail = (ui.available_width() - 12.0).max(160.0);
@@ -1466,6 +1467,7 @@ impl YtApp {
                 .apply_to(
                     ScrollArea::vertical()
                         .id_salt(("playlist_detail_tracks", &browse_id))
+                        .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
                         .auto_shrink([false, false]),
                 )
                 .show(ui, |ui| {

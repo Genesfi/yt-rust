@@ -952,6 +952,7 @@ impl YtApp {
             .apply_to(
                 ScrollArea::vertical()
                     .id_salt("all_subscriptions_scroll")
+                    .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
                     .auto_shrink([false, false]),
             )
             .show(ui, |ui| {
