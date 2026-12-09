@@ -1665,16 +1665,21 @@ impl YtApp {
                 } else if let Some(path) = discovered_dll {
                     format!("Standby (loaded on demand): {}", path.display())
                 } else {
-                    self.mpv_error
-                        .as_deref()
-                        .unwrap_or("libmpv-2.dll is not installed yet.")
-                        .to_owned()
+                    self.mpv_error.as_deref().map(str::to_owned).unwrap_or_else(|| {
+                        if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                            "libmpv-2.dll is not installed yet.".to_owned()
+                        } else {
+                            crate::mpv::libmpv_install_hint().to_owned()
+                        }
+                    })
                 };
                 settings_row(ui, "libmpv Engine", Some(&status_desc), |ui| {
                     if mpv_ready {
                         settings_status_badge(ui, "Ready", crate::diag::HealthLevel::Ok);
                     } else if self.downloading_mpv {
                         ui.spinner();
+                    } else if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                        settings_status_badge(ui, "Not found", crate::diag::HealthLevel::Warn);
                     } else if settings_pill_btn(ui, "Download libmpv-2.dll", Some(icon::DOWNLOAD))
                         .clicked()
                     {

@@ -652,7 +652,7 @@ impl YtApp {
                     }
                 }
 
-                if self.mpv.is_none() && !self.libmpv_installed {
+                if self.mpv.is_none() && !self.libmpv_installed && crate::mpv::LIBMPV_AUTO_DOWNLOAD {
                     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                         if expand_t > 0.35 {
                             let a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
