@@ -504,7 +504,7 @@ impl YtApp {
     }
 
     pub(super) fn handle_os_media(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             use souvlaki::MediaControlEvent;
             let mut events = Vec::new();
