@@ -194,6 +194,7 @@ fn web_context(cfg: &WebConfig) -> Value {
         "clientVersion": cfg.client_version,
         "hl": "en",
         "gl": gl,
+        "utcOffsetMinutes": local_utc_offset_minutes(),
         "platform": "DESKTOP",
         "userAgent": WEB_UA,
         "mainAppWebInfo": {
@@ -7639,6 +7640,7 @@ async fn player_web_with_ua(
         "userAgent": user_agent,
         "hl": "en",
         "gl": gl,
+        "utcOffsetMinutes": local_utc_offset_minutes(),
         "mainAppWebInfo": {
             "graftUrl": format!("/watch?v={video_id}"),
         },
@@ -9090,11 +9092,215 @@ fn collect_videos(v: &Value, out: &mut Vec<VideoItem>, seen: &mut HashSet<String
     }
 }
 
+#[cfg(windows)]
+fn local_utc_offset_minutes() -> i32 {
+    #[repr(C)]
+    struct WinSystemTime {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
+    }
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: WinSystemTime,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: WinSystemTime,
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(lp_time_zone_information: *mut TimeZoneInformation) -> u32;
+    }
+    let mut tzi = unsafe { std::mem::zeroed::<TimeZoneInformation>() };
+    match unsafe { GetTimeZoneInformation(&mut tzi) } {
+        1 => -(tzi.bias + tzi.standard_bias),
+        2 => -(tzi.bias + tzi.daylight_bias),
+        0 => -tzi.bias,
+        _ => 0,
+    }
+}
+
+#[cfg(unix)]
+fn local_utc_offset_minutes() -> i32 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let Some((y, mo, d, h, m)) = unix_secs_to_local_datetime(now) else {
+        return 0;
+    };
+    let days = days_from_civil(i64::from(y), mo, d);
+    let local_secs = days * 86_400 + i64::from(h) * 3600 + i64::from(m) * 60;
+    let utc_mins = now / 60;
+    let local_mins = local_secs / 60;
+    (local_mins - utc_mins) as i32
+}
+
+#[cfg(not(any(windows, unix)))]
+fn local_utc_offset_minutes() -> i32 {
+    0
+}
+
+#[cfg(windows)]
+fn unix_secs_to_local_datetime(unix_secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WinFileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct WinSystemTime {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FileTimeToSystemTime(
+            lp_file_time: *const WinFileTime,
+            lp_system_time: *mut WinSystemTime,
+        ) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            lp_time_zone_information: *const std::ffi::c_void,
+            lp_universal_time: *const WinSystemTime,
+            lp_local_time: *mut WinSystemTime,
+        ) -> i32;
+    }
+    const EPOCH_DIFF_SECS: u64 = 11_644_473_600;
+    let secs = u64::try_from(unix_secs).ok()?;
+    let ticks = secs.checked_add(EPOCH_DIFF_SECS)?.checked_mul(10_000_000)?;
+    let ft = WinFileTime {
+        dw_low_date_time: ticks as u32,
+        dw_high_date_time: (ticks >> 32) as u32,
+    };
+    let mut utc_st = unsafe { std::mem::zeroed::<WinSystemTime>() };
+    let mut local_st = unsafe { std::mem::zeroed::<WinSystemTime>() };
+    unsafe {
+        if FileTimeToSystemTime(&ft, &mut utc_st) == 0 {
+            return None;
+        }
+        if SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc_st, &mut local_st) == 0 {
+            return None;
+        }
+    }
+    Some((
+        i32::from(local_st.w_year),
+        u32::from(local_st.w_month),
+        u32::from(local_st.w_day),
+        u32::from(local_st.w_hour),
+        u32::from(local_st.w_minute),
+    ))
+}
+
+#[cfg(unix)]
+fn unix_secs_to_local_datetime(unix_secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
+    use std::os::raw::{c_char, c_int, c_long};
+    #[repr(C)]
+    struct Tm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
+        tm_gmtoff: c_long,
+        tm_zone: *const c_char,
+    }
+    #[link(name = "c")]
+    unsafe extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let mut tm = unsafe { std::mem::zeroed::<Tm>() };
+    let res = unsafe { localtime_r(&unix_secs, &mut tm) };
+    if res.is_null() {
+        return None;
+    }
+    Some((
+        tm.tm_year + 1900,
+        u32::try_from(tm.tm_mon + 1).ok()?,
+        u32::try_from(tm.tm_mday).ok()?,
+        u32::try_from(tm.tm_hour).ok()?,
+        u32::try_from(tm.tm_min).ok()?,
+    ))
+}
+
+#[cfg(unix)]
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(m);
+    let d = u64::from(d);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+#[cfg(not(any(windows, unix)))]
+fn unix_secs_to_local_datetime(unix_secs: i64) -> Option<(i32, u32, u32, u32, u32)> {
+    let days = unix_secs.div_euclid(86_400);
+    let sod = unix_secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let y = (y + i64::from(m <= 2)) as i32;
+    Some((y, m, d, (sod / 3600) as u32, ((sod % 3600) / 60) as u32))
+}
+
+fn format_upcoming_start_time(unix_secs: i64) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (year, month, day, hour, minute) = unix_secs_to_local_datetime(unix_secs)?;
+    let mon = MONTHS.get(month.checked_sub(1)? as usize)?;
+    Some(format!("{mon} {day}, {year}, {hour:02}:{minute:02}"))
+}
+
+fn resolve_date_placeholder(raw: &str, start_time_secs: Option<i64>) -> String {
+    if !raw.contains("DATE_PLACEHOLDER") {
+        return raw.to_owned();
+    }
+    if let Some(formatted) = start_time_secs.and_then(format_upcoming_start_time) {
+        return raw.replace("DATE_PLACEHOLDER", &formatted);
+    }
+    raw.replace("DATE_PLACEHOLDER", "")
+        .trim()
+        .trim_end_matches([':', '-', '·', ','])
+        .trim()
+        .to_owned()
+}
+
 #[derive(Default)]
 struct UpcomingReminderInfo {
     is_upcoming: bool,
     upcoming_text: String,
+    start_time_secs: Option<i64>,
     reminder_set: bool,
+    reminder_toggled: Option<bool>,
+    reminder_hint: Option<bool>,
     add_params: Option<String>,
     remove_params: Option<String>,
 }
@@ -9102,6 +9308,23 @@ struct UpcomingReminderInfo {
 fn collect_upcoming_reminder_endpoints(v: &Value, out: &mut UpcomingReminderInfo) {
     match v {
         Value::Object(map) => {
+            if let Some(ued) = map.get("upcomingEventData").filter(|x| x.is_object()) {
+                out.is_upcoming = true;
+                if out.start_time_secs.is_none() {
+                    out.start_time_secs = ued["startTime"]
+                        .as_str()
+                        .and_then(|s| s.trim().parse::<i64>().ok())
+                        .or_else(|| ued["startTime"].as_i64());
+                }
+                if out.upcoming_text.is_empty() {
+                    if let Some(t) = text(&ued["upcomingEventText"]).filter(|s| !s.is_empty()) {
+                        out.upcoming_text = t;
+                    }
+                }
+                if out.reminder_hint.is_none() {
+                    out.reminder_hint = ued["isReminderSet"].as_bool();
+                }
+            }
             if let Some(ep) = map.get("addUpcomingEventReminderEndpoint") {
                 out.is_upcoming = true;
                 if out.add_params.is_none() {
@@ -9135,11 +9358,8 @@ fn collect_upcoming_reminder_endpoints(v: &Value, out: &mut UpcomingReminderInfo
                     if out.remove_params.is_none() {
                         out.remove_params = sub.remove_params;
                     }
-                    if let Some(toggled) = tbr["isToggled"]
-                        .as_bool()
-                        .or_else(|| tbr["isToggled"].as_bool())
-                    {
-                        out.reminder_set = toggled;
+                    if let Some(toggled) = tbr["isToggled"].as_bool() {
+                        out.reminder_toggled = Some(toggled);
                     }
                 }
             }
@@ -9168,13 +9388,11 @@ fn extract_upcoming_info(
 ) -> UpcomingReminderInfo {
     let mut info = UpcomingReminderInfo::default();
     collect_upcoming_reminder_endpoints(v, &mut info);
+    info.reminder_set = info
+        .reminder_toggled
+        .or(info.reminder_hint)
+        .unwrap_or(false);
 
-    if let Some(ued) = v.get("upcomingEventData").filter(|x| x.is_object()) {
-        info.is_upcoming = true;
-        if let Some(t) = text(&ued["upcomingEventText"]).filter(|s| !s.is_empty()) {
-            info.upcoming_text = t;
-        }
-    }
     if v["thumbnailOverlays"].as_array().is_some_and(|arr| {
         arr.iter().any(|o| {
             o["thumbnailOverlayTimeStatusRenderer"]["style"]
@@ -9217,7 +9435,29 @@ fn extract_upcoming_info(
     if info.is_upcoming && info.upcoming_text.is_empty() && !published_text.is_empty() {
         info.upcoming_text = published_text.to_owned();
     }
+    if !info.upcoming_text.is_empty() {
+        info.upcoming_text = resolve_date_placeholder(&info.upcoming_text, info.start_time_secs);
+    } else if info.is_upcoming {
+        if let Some(formatted) = info.start_time_secs.and_then(format_upcoming_start_time) {
+            info.upcoming_text = formatted;
+        }
+    }
     info
+}
+
+fn apply_upcoming_published_text(published_text: &mut String, upcoming: &UpcomingReminderInfo) {
+    if published_text.contains("DATE_PLACEHOLDER") {
+        if !upcoming.upcoming_text.is_empty()
+            && !upcoming.upcoming_text.contains("DATE_PLACEHOLDER")
+        {
+            *published_text = upcoming.upcoming_text.clone();
+        } else {
+            *published_text = resolve_date_placeholder(published_text, upcoming.start_time_secs);
+        }
+    } else if upcoming.is_upcoming && published_text.is_empty() && !upcoming.upcoming_text.is_empty()
+    {
+        *published_text = upcoming.upcoming_text.clone();
+    }
 }
 
 fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
@@ -9279,9 +9519,7 @@ fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     let resume_secs = vr["navigationEndpoint"]["watchEndpoint"]["startTimeSeconds"]
         .as_f64()
         .filter(|&s| s > 2.0);
-    if upcoming.is_upcoming && published_text.is_empty() && !upcoming.upcoming_text.is_empty() {
-        published_text = upcoming.upcoming_text.clone();
-    }
+    apply_upcoming_published_text(&mut published_text, &upcoming);
     let (not_interested_token, dont_recommend_channel_token) =
         extract_video_feedback_tokens(&vr["menu"]);
 
@@ -9523,10 +9761,8 @@ fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     let is_live = !upcoming.is_upcoming && duration_text.eq_ignore_ascii_case("LIVE");
     if upcoming.is_upcoming {
         duration_text = "Upcoming".to_owned();
-        if published_text.is_empty() && !upcoming.upcoming_text.is_empty() {
-            published_text = upcoming.upcoming_text.clone();
-        }
     }
+    apply_upcoming_published_text(&mut published_text, &upcoming);
     let (badge_new, badge_members) = detect_video_badges(lm);
     let is_members_only = row_is_members || badge_members;
     let is_new = badge_new || is_recent_publish_text(&published_text);
@@ -12021,6 +12257,71 @@ mod tests {
         assert!(!item.reminder_set);
         assert_eq!(item.reminder_add_params.as_deref(), Some("ADD_REM_PARAM"));
         assert_eq!(item.reminder_remove_params.as_deref(), Some("REM_REM_PARAM"));
+    }
+
+    #[test]
+    fn replaces_date_placeholder_in_upcoming_video_and_lockup() {
+        let vr = json!({
+            "videoId": "abc12345678",
+            "title": { "runs": [{ "text": "Anime Episode 10" }] },
+            "ownerText": { "runs": [{ "text": "Muse Indonesia" }] },
+            "upcomingEventData": {
+                "startTime": "1800000000",
+                "isReminderSet": true,
+                "upcomingEventText": {
+                    "runs": [
+                        { "text": "Premieres " },
+                        { "text": "DATE_PLACEHOLDER" }
+                    ]
+                }
+            }
+        });
+        let item = parse_video_renderer(&vr).expect("parse placeholder videoRenderer");
+        let expected_dt = format_upcoming_start_time(1_800_000_000).expect("formatted startTime");
+        assert!(item.is_upcoming);
+        assert!(item.reminder_set);
+        assert!(!item.upcoming_text.contains("DATE_PLACEHOLDER"));
+        assert_eq!(item.upcoming_text, format!("Premieres {expected_dt}"));
+        assert_eq!(item.published_text, format!("Premieres {expected_dt}"));
+
+        let lm = json!({
+            "contentId": "xyz98765432",
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+            "metadata": {
+                "lockupMetadataViewModel": {
+                    "title": { "content": "Premiere Lockup" },
+                    "metadata": {
+                        "contentMetadataViewModel": {
+                            "metadataRows": [
+                                { "metadataParts": [{ "text": { "content": "Muse Indonesia" } }] },
+                                { "metadataParts": [{ "text": { "content": "Premieres DATE_PLACEHOLDER" } }] }
+                            ]
+                        }
+                    }
+                }
+            },
+            "contentImage": {
+                "thumbnailViewModel": {
+                    "overlays": [{
+                        "thumbnailOverlayTimeStatusViewModel": {
+                            "text": "UPCOMING"
+                        }
+                    }]
+                }
+            },
+            "rendererContext": {
+                "upcomingEventData": {
+                    "startTime": 1800000000
+                }
+            }
+        });
+        let lockup = parse_lockup_view_model(&lm).expect("parse placeholder lockup");
+        assert!(lockup.is_upcoming);
+        assert_eq!(lockup.published_text, format!("Premieres {expected_dt}"));
+
+        assert_eq!(resolve_date_placeholder("Premieres DATE_PLACEHOLDER", None), "Premieres");
+        let off = local_utc_offset_minutes();
+        assert!((-720..=840).contains(&off));
     }
 
     #[test]
