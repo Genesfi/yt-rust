@@ -448,8 +448,12 @@ impl YtApp {
             ui.add_space(12.0);
         }
 
-        let items = self.home_items.clone();
-        let home_shorts = self.prioritized_home_shorts();
+        let items = self.filter_visible_videos(&self.home_items, true);
+        let home_shorts = if self.hide_shorts {
+            Vec::new()
+        } else {
+            self.filter_visible_videos(&self.prioritized_home_shorts(), false)
+        };
         let loading = self.home_loading;
         let cont = self.home_continuation.clone();
         let title = if self.signed_in {
@@ -722,10 +726,13 @@ impl YtApp {
         let items: Vec<VideoItem> = self
             .subs_items
             .iter()
-            .filter(|it| match self.subs_filter {
-                SubsFilter::All => true,
-                SubsFilter::Unwatched => !it.watched_percent.is_some_and(|p| p >= 0.85),
-                SubsFilter::Live => it.is_live,
+            .filter(|it| {
+                !self.is_video_hidden(it, true)
+                    && match self.subs_filter {
+                        SubsFilter::All => true,
+                        SubsFilter::Unwatched => !it.watched_percent.is_some_and(|p| p >= 0.85),
+                        SubsFilter::Live => it.is_live,
+                    }
             })
             .cloned()
             .collect();

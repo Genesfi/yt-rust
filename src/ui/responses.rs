@@ -1683,9 +1683,16 @@ impl YtApp {
                 }
                 Response::ScreenshotDone {
                     sent_to_dropboard,
+                    saved_name,
                     error,
                 } => {
-                    if sent_to_dropboard {
+                    if let Some(name) = saved_name {
+                        if let Some(err) = error {
+                            self.toast(format!("Snapshot failed: {err}"));
+                        } else {
+                            self.toast(format!("Saved snapshot: {name}"));
+                        }
+                    } else if sent_to_dropboard {
                         self.dropboard_online = true;
                         self.toast("Screenshot sent to DropBoard");
                     } else if let Some(err) = error {

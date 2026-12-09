@@ -1307,8 +1307,9 @@ impl MpvPlayer {
         self.set_property_str("cache-pause-wait", &format!("{secs:.2}"));
     }
 
-    /// Capture the current clean video frame as PNG bytes via libmpv `screenshot-to-file`.
-    pub fn capture_frame_png(&self, temp_dir: &Path) -> anyhow::Result<Vec<u8>> {
+    /// Trigger libmpv `screenshot-to-file` asynchronously and return the temp file path immediately
+    /// without blocking the UI thread.
+    pub fn start_screenshot_to_file(&self, temp_dir: &Path) -> anyhow::Result<std::path::PathBuf> {
         std::fs::create_dir_all(temp_dir)?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1319,20 +1320,7 @@ impl MpvPlayer {
             .ok_or_else(|| anyhow::anyhow!("Invalid screenshot temp path"))?;
         self.set_property_str("screenshot-format", "png");
         self.command(&["screenshot-to-file", path_str, "video"]);
-
-        let mut bytes = Vec::new();
-        for _ in 0..20 {
-            if let Ok(b) = std::fs::read(&tmp_path) {
-                if !b.is_empty() {
-                    bytes = b;
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = std::fs::remove_file(&tmp_path);
-        anyhow::ensure!(!bytes.is_empty(), "No video frame available to capture");
-        Ok(bytes)
+        Ok(tmp_path)
     }
 
     /// Returns the latest playback state pushed by the background `mpv-events` thread.

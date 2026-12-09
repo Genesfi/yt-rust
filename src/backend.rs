@@ -270,9 +270,10 @@ pub enum Request {
         url: String,
     },
     CheckDropBoard,
-    SendScreenshot {
-        png_bytes: Vec<u8>,
+    ProcessScreenshot {
+        temp_path: std::path::PathBuf,
         title: String,
+        save_path: Option<std::path::PathBuf>,
     },
     LoadRelatedChip {
         video_id: String,
@@ -645,6 +646,7 @@ pub enum Response {
     DropBoardStatus(bool),
     ScreenshotDone {
         sent_to_dropboard: bool,
+        saved_name: Option<String>,
         error: Option<String>,
     },
     TranscriptLoaded {
@@ -853,6 +855,13 @@ impl Backend {
     pub fn proxy_hls_url(&self, raw_url: &str, max_height: u32, is_live: bool) -> String {
         match &self.proxy {
             Some(p) => p.register_hls(raw_url, max_height, is_live),
+            None => raw_url.to_owned(),
+        }
+    }
+
+    pub fn proxy_hls_live_tail_url(&self, raw_url: &str) -> String {
+        match &self.proxy {
+            Some(p) => p.register_hls_live_tail(raw_url),
             None => raw_url.to_owned(),
         }
     }
@@ -4320,8 +4329,89 @@ impl Backend {
                                     wake();
                                 });
                             }
-                            Request::SendScreenshot { png_bytes, title } => {
+                            Request::ProcessScreenshot {
+                                temp_path,
+                                title,
+                                save_path,
+                            } => {
                                 tokio::spawn(async move {
+                                    let png_res = tokio::task::spawn_blocking(move || {
+                                        let mut bytes = Vec::new();
+                                        for attempt in 0..30 {
+                                            if let Ok(b) = std::fs::read(&temp_path) {
+                                                let png_complete = b.len() > 16
+                                                    && (b.ends_with(&[
+                                                        0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60,
+                                                        0x82,
+                                                    ]) || attempt >= 28);
+                                                if png_complete {
+                                                    bytes = b;
+                                                    break;
+                                                }
+                                            }
+                                            std::thread::sleep(std::time::Duration::from_millis(20));
+                                        }
+                                        let _ = std::fs::remove_file(&temp_path);
+                                        anyhow::ensure!(
+                                            !bytes.is_empty(),
+                                            "No video frame available to capture"
+                                        );
+                                        Ok::<Vec<u8>, anyhow::Error>(bytes)
+                                    })
+                                    .await;
+
+                                    let png_bytes = match png_res {
+                                        Ok(Ok(b)) => b,
+                                        Ok(Err(e)) => {
+                                            let _ = resp_tx.send(Response::ScreenshotDone {
+                                                sent_to_dropboard: false,
+                                                saved_name: save_path.as_ref().map(|p| {
+                                                    p.file_name()
+                                                        .and_then(|s| s.to_str())
+                                                        .unwrap_or("snapshot.png")
+                                                        .to_owned()
+                                                }),
+                                                error: Some(format!("{e:#}")),
+                                            });
+                                            wake();
+                                            return;
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::ScreenshotDone {
+                                                sent_to_dropboard: false,
+                                                saved_name: None,
+                                                error: Some(format!("{e}")),
+                                            });
+                                            wake();
+                                            return;
+                                        }
+                                    };
+
+                                    if let Some(out_path) = save_path {
+                                        let saved_name = out_path
+                                            .file_name()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("snapshot.png")
+                                            .to_owned();
+                                        let err = tokio::task::spawn_blocking(move || {
+                                            if let Some(parent) = out_path.parent() {
+                                                std::fs::create_dir_all(parent)?;
+                                            }
+                                            std::fs::write(&out_path, &png_bytes)
+                                        })
+                                        .await
+                                        .map_err(|e| format!("{e}"))
+                                        .and_then(|r| r.map_err(|e| format!("{e}")))
+                                        .err();
+                                        let _ = resp_tx.send(Response::ScreenshotDone {
+                                            sent_to_dropboard: false,
+                                            saved_name: Some(saved_name),
+                                            error: err,
+                                        });
+                                        wake();
+                                        return;
+                                    }
+
                                     let b64 = encode_base64(&png_bytes);
                                     let payload = serde_json::json!({
                                         "url": format!("data:image/png;base64,{b64}"),
@@ -4337,6 +4427,7 @@ impl Backend {
                                     if sent_to_dropboard {
                                         let _ = resp_tx.send(Response::ScreenshotDone {
                                             sent_to_dropboard: true,
+                                            saved_name: None,
                                             error: None,
                                         });
                                     } else {
@@ -4349,6 +4440,7 @@ impl Backend {
                                         .err();
                                         let _ = resp_tx.send(Response::ScreenshotDone {
                                             sent_to_dropboard: false,
+                                            saved_name: None,
                                             error: err,
                                         });
                                     }

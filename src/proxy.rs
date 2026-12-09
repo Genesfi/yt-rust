@@ -812,6 +812,35 @@ impl StreamProxy {
         format!("http://127.0.0.1:{}/h/{id}.m3u8?max={max_height}", self.port)
     }
 
+    /// Registers a live HLS media playlist URL (such as standalone audio-only live HLS)
+    /// so each fetch returns only the trailing live segments right at the live edge.
+    pub fn register_hls_live_tail(&self, url: &str) -> String {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return url.to_owned();
+        }
+        if url.starts_with(&format!("http://127.0.0.1:{}/", self.port)) {
+            return url.to_owned();
+        }
+        let id = {
+            let mut st = self.state.lock().unwrap();
+            if st.hls_entries.len() > 128 {
+                let min_keep = st.next_id.saturating_sub(64);
+                st.hls_entries.retain(|k, _| *k >= min_keep);
+            }
+            let id = st.alloc_id();
+            st.hls_entries.insert(
+                id,
+                HlsEntry {
+                    url: url.to_owned(),
+                    is_live: true,
+                    max_height: 0,
+                },
+            );
+            id
+        };
+        format!("http://127.0.0.1:{}/hlive/{id}.m3u8", self.port)
+    }
+
     /// Preloads an upcoming VOD Short's HLS master playlist, selected video/audio variant playlists,
     /// init map (`#EXT-X-MAP`), and opening segment into a bounded RAM cache so switching Shorts starts
     /// with zero network wait.
@@ -1054,6 +1083,175 @@ fn extract_selected_rendition_urls(master_url: &str, selected_master: &str) -> V
         }
     }
     out
+}
+
+/// Trims a sliding-window live HLS media playlist down to its trailing `keep_segments`
+/// segments so audio-only live playback opens directly at the live edge rather than
+/// starting 60-120s behind.
+pub fn trim_live_hls_playlist(text: &str, base_url: &str, keep_segments: usize) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !lines.first().is_some_and(|l| l.starts_with("#EXTM3U")) {
+        return None;
+    }
+    if lines
+        .iter()
+        .any(|l| l.starts_with("#EXT-X-ENDLIST") || l.starts_with("#EXT-X-STREAM-INF"))
+    {
+        return None;
+    }
+
+    struct Seg<'a> {
+        discontinuity: bool,
+        map: Option<&'a str>,
+        key: Option<&'a str>,
+        tags: Vec<&'a str>,
+        uri: &'a str,
+    }
+
+    let mut headers: Vec<&str> = Vec::new();
+    let mut media_seq: u64 = 0;
+    let mut disc_seq: u64 = 0;
+    let mut segments: Vec<Seg<'_>> = Vec::new();
+    let mut cur_tags: Vec<&str> = Vec::new();
+    let mut cur_disc = false;
+    let mut active_map: Option<&str> = None;
+    let mut active_key: Option<&str> = None;
+    let mut seg_map: Option<&str> = None;
+    let mut seg_key: Option<&str> = None;
+    let mut seen_first_seg = false;
+
+    for &l in &lines {
+        if let Some(rest) = l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                media_seq = n;
+            }
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("#EXT-X-DISCONTINUITY-SEQUENCE:") {
+            if let Ok(n) = rest.trim().parse::<u64>() {
+                disc_seq = n;
+            }
+            continue;
+        }
+        if l.starts_with("#EXT-X-MAP:") {
+            active_map = Some(l);
+            seg_map = Some(l);
+            continue;
+        }
+        if l.starts_with("#EXT-X-KEY:") {
+            active_key = Some(l);
+            seg_key = Some(l);
+            continue;
+        }
+        if l == "#EXT-X-DISCONTINUITY" {
+            seen_first_seg = true;
+            cur_disc = true;
+            continue;
+        }
+        if l.starts_with("#EXTINF:")
+            || l.starts_with("#EXT-X-PROGRAM-DATE-TIME:")
+            || l.starts_with("#EXT-X-BYTERANGE:")
+        {
+            seen_first_seg = true;
+            cur_tags.push(l);
+            continue;
+        }
+        if !l.starts_with('#') {
+            seen_first_seg = true;
+            segments.push(Seg {
+                discontinuity: cur_disc,
+                map: seg_map.take(),
+                key: seg_key.take(),
+                tags: std::mem::take(&mut cur_tags),
+                uri: l,
+            });
+            cur_disc = false;
+            continue;
+        }
+        if !seen_first_seg {
+            headers.push(l);
+        }
+    }
+
+    if segments.is_empty() {
+        return None;
+    }
+
+    let keep = keep_segments.max(1);
+    let start_idx = segments.len().saturating_sub(keep);
+    let dropped_discs = segments[..start_idx]
+        .iter()
+        .filter(|s| s.discontinuity)
+        .count() as u64;
+    let new_media_seq = media_seq + start_idx as u64;
+    let new_disc_seq = disc_seq + dropped_discs;
+
+    let rewrite_attr_uri = |tag: &str| -> String {
+        if let Some(uri) = hls_attr(tag, "URI") {
+            let abs = resolve_hls_url(base_url, &uri);
+            tag.replacen(&uri, &abs, 1)
+        } else {
+            tag.to_owned()
+        }
+    };
+
+    let mut out = String::with_capacity(text.len() + 128);
+    for h in headers {
+        out.push_str(h);
+        out.push('\n');
+    }
+    out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{new_media_seq}\n"));
+    if new_disc_seq > 0 {
+        out.push_str(&format!("#EXT-X-DISCONTINUITY-SEQUENCE:{new_disc_seq}\n"));
+    }
+
+    if start_idx > 0 && segments[start_idx].map.is_none() {
+        if let Some(m) = segments[..start_idx]
+            .iter()
+            .rev()
+            .find_map(|s| s.map)
+            .or(active_map)
+        {
+            out.push_str(&rewrite_attr_uri(m));
+            out.push('\n');
+        }
+    }
+    if start_idx > 0 && segments[start_idx].key.is_none() {
+        if let Some(k) = segments[..start_idx]
+            .iter()
+            .rev()
+            .find_map(|s| s.key)
+            .or(active_key)
+        {
+            out.push_str(&rewrite_attr_uri(k));
+            out.push('\n');
+        }
+    }
+
+    for seg in &segments[start_idx..] {
+        if seg.discontinuity {
+            out.push_str("#EXT-X-DISCONTINUITY\n");
+        }
+        if let Some(m) = seg.map {
+            out.push_str(&rewrite_attr_uri(m));
+            out.push('\n');
+        }
+        if let Some(k) = seg.key {
+            out.push_str(&rewrite_attr_uri(k));
+            out.push('\n');
+        }
+        for t in &seg.tags {
+            out.push_str(t);
+            out.push('\n');
+        }
+        out.push_str(&resolve_hls_url(base_url, seg.uri));
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// Filters a YouTube HLS master playlist down to the single best video variant (`<= max_height`)
@@ -1427,6 +1625,40 @@ async fn handle_conn(
             let _ = write_half
                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await;
+        }
+        return Ok(());
+    }
+
+    if let Some(rest) = path.strip_prefix("/hlive/") {
+        let id_part = rest.split('?').next().unwrap_or(rest);
+        let hid: u64 = id_part
+            .strip_suffix(".m3u8")
+            .unwrap_or(id_part)
+            .parse()
+            .unwrap_or(0);
+        let entry = state.lock().unwrap().hls_entries.get(&hid).cloned();
+        let Some(entry) = entry else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let Some(raw) = fetch_hls_text(&http, &entry.url).await else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let final_body = trim_live_hls_playlist(&raw, &entry.url, 4)
+            .or_else(|| select_hls_master(&raw, 144))
+            .unwrap_or(raw);
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            final_body.len()
+        );
+        let _ = write_half.write_all(hdr.as_bytes()).await;
+        if !method.eq_ignore_ascii_case("HEAD") {
+            let _ = write_half.write_all(final_body.as_bytes()).await;
         }
         return Ok(());
     }
@@ -1884,5 +2116,51 @@ https://cdn.example/short360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
             Some(IpFamily::V4)
         );
         assert_eq!(ip_family_of_url("https://www.youtube.com/api/timedtext?v=x"), None);
+    }
+
+    #[test]
+    fn trims_live_hls_playlist_to_trailing_segments() {
+        let sample = "\
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:5
+#EXT-X-MEDIA-SEQUENCE:100
+#EXT-X-MAP:URI=\"init.mp4\"
+#EXTINF:5.0,
+seg100.m4s
+#EXTINF:5.0,
+seg101.m4s
+#EXTINF:5.0,
+seg102.m4s
+#EXTINF:5.0,
+seg103.m4s
+#EXTINF:5.0,
+seg104.m4s
+#EXTINF:5.0,
+seg105.m4s
+";
+        let trimmed = trim_live_hls_playlist(
+            sample,
+            "https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/index.m3u8",
+            3,
+        )
+        .expect("should trim live playlist");
+        assert!(trimmed.contains("#EXT-X-MEDIA-SEQUENCE:103"), "{trimmed}");
+        assert!(
+            trimmed.contains("URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/init.mp4\""),
+            "{trimmed}"
+        );
+        assert!(!trimmed.contains("seg102.m4s"), "{trimmed}");
+        assert!(
+            trimmed.contains("https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/seg103.m4s"),
+            "{trimmed}"
+        );
+        assert!(
+            trimmed.contains("https://manifest.googlevideo.com/api/manifest/hls_playlist/id/x/seg105.m4s"),
+            "{trimmed}"
+        );
+
+        let vod = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nseg0.m4s\n#EXT-X-ENDLIST\n";
+        assert!(trim_live_hls_playlist(vod, "https://cdn.example/a.m3u8", 3).is_none());
     }
 }

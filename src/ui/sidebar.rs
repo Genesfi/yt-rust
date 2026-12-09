@@ -92,15 +92,17 @@ impl YtApp {
                             }
                         }
 
-                        if sidebar_item_painted(
-                            ui,
-                            "Shorts",
-                            "Shorts",
-                            self.page == Page::Shorts,
-                            expand_t,
-                            1.0,
-                            |p, c, s, col| theme::draw_shorts_icon(p, c, s, col),
-                        ) {
+                        if (!self.hide_shorts || self.page == Page::Shorts)
+                            && sidebar_item_painted(
+                                ui,
+                                "Shorts",
+                                "Shorts",
+                                self.page == Page::Shorts,
+                                expand_t,
+                                1.0,
+                                |p, c, s, col| theme::draw_shorts_icon(p, c, s, col),
+                            )
+                        {
                             self.open_shorts_page();
                         }
 

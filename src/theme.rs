@@ -741,6 +741,52 @@ pub fn draw_sleep_timer_icon(
     painter.image(tex.id(), rect, uv, color);
 }
 
+/// Crisp vector incognito icon (detective hat + spectacles) scaled around `c`.
+pub fn draw_incognito_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
+    let w = (s * 0.11).max(1.3);
+    // Crown of hat
+    let hat_crown = vec![
+        egui::pos2(c.x - s * 0.28, c.y - s * 0.08),
+        egui::pos2(c.x - s * 0.19, c.y - s * 0.42),
+        egui::pos2(c.x + s * 0.19, c.y - s * 0.42),
+        egui::pos2(c.x + s * 0.28, c.y - s * 0.08),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        hat_crown,
+        color,
+        egui::Stroke::NONE,
+    ));
+    // Brim line
+    painter.line_segment(
+        [
+            egui::pos2(c.x - s * 0.46, c.y - s * 0.06),
+            egui::pos2(c.x + s * 0.46, c.y - s * 0.06),
+        ],
+        egui::Stroke::new((w * 1.15).max(1.5), color),
+    );
+    // Two round glasses lenses + bridge
+    let eye_y = c.y + s * 0.22;
+    let eye_dx = s * 0.21;
+    let r = (s * 0.145).max(2.2);
+    painter.circle_stroke(
+        egui::pos2(c.x - eye_dx, eye_y),
+        r,
+        egui::Stroke::new(w, color),
+    );
+    painter.circle_stroke(
+        egui::pos2(c.x + eye_dx, eye_y),
+        r,
+        egui::Stroke::new(w, color),
+    );
+    painter.line_segment(
+        [
+            egui::pos2(c.x - eye_dx + r, eye_y),
+            egui::pos2(c.x + eye_dx - r, eye_y),
+        ],
+        egui::Stroke::new(w, color),
+    );
+}
+
 /// Generate a crisp 64x64 YouTube-rs RGBA icon for the window titlebar & Windows taskbar.
 pub fn generate_app_icon() -> egui::IconData {
     let size: u32 = 64;

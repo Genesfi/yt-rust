@@ -119,6 +119,7 @@ pub(super) enum GridAction {
     CopyUrl(String),
     NotInterested(VideoItem),
     DontRecommendChannel(VideoItem),
+    BlockChannel(VideoItem),
     RemoveFromHistory(VideoItem),
     RemoveFromPlaylist(VideoItem),
     LoadMore,
@@ -2413,18 +2414,33 @@ pub(super) fn draw_video_context_menu(
     let can_feedback = show_feed_feedback
         && item.playlist_browse_id.is_none()
         && item.mix_playlist_id.is_none();
-    if can_feedback {
+    let can_block = item.playlist_browse_id.is_none()
+        && item.mix_playlist_id.is_none()
+        && (!item.channel.trim().is_empty()
+            || item
+                .channel_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty()));
+    if can_feedback || can_block {
         draw_menu_divider(ui);
-        if draw_menu_action_row(ui, icon::THUMBS_DOWN, "Not interested", false) {
-            *action = Some(GridAction::NotInterested(item.clone()));
-            ui.close();
+        if can_feedback {
+            if draw_menu_action_row(ui, icon::THUMBS_DOWN, "Not interested", false) {
+                *action = Some(GridAction::NotInterested(item.clone()));
+                ui.close();
+            }
+            if (!item.channel.is_empty()
+                || item.channel_id.is_some()
+                || item.dont_recommend_channel_token.is_some())
+                && draw_menu_action_row(ui, icon::X, "Don't recommend channel", false)
+            {
+                *action = Some(GridAction::DontRecommendChannel(item.clone()));
+                ui.close();
+            }
         }
-        if (!item.channel.is_empty()
-            || item.channel_id.is_some()
-            || item.dont_recommend_channel_token.is_some())
-            && draw_menu_action_row(ui, icon::X, "Don't recommend channel", false)
+        if can_block
+            && draw_menu_action_row(ui, icon::TRASH_2, "Block channel locally", true)
         {
-            *action = Some(GridAction::DontRecommendChannel(item.clone()));
+            *action = Some(GridAction::BlockChannel(item.clone()));
             ui.close();
         }
     }

@@ -82,10 +82,12 @@ impl YtApp {
                     }
                     let pos = self.playback.time_pos.max(0.0);
                     let proxied = self.backend.proxy_hls_url(hls, target_h, is_live);
+                    mpv.set_live_stream_tuning(is_live);
                     mpv.set_hls_bitrate((target_bps > 0).then_some(target_bps));
                     mpv.load_stream(&proxied, None, (!is_live).then_some(pos));
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
                     self.apply_active_subtitles();
+                    self.watch_started_at = Some(Instant::now());
                     self.active_stream_urls = (proxied, None);
                     self.pending_hls_target_height = Some(target_h);
                     self.selected_format_idx = Some(idx);
@@ -100,6 +102,7 @@ impl YtApp {
         let pos = self.playback.time_pos.max(0.0);
         self.cancel_stream_pair(&self.active_stream_urls);
         if let Some(mpv) = &self.mpv {
+            mpv.set_live_stream_tuning(is_live);
             mpv.set_hls_bitrate(None);
             mpv.load_stream(
                 &video_url,
@@ -110,6 +113,7 @@ impl YtApp {
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
             self.apply_active_subtitles();
         }
+        self.watch_started_at = Some(Instant::now());
         self.playing_hls_master = false;
         self.pending_hls_target_height = None;
         self.active_stream_urls = (video_url, audio);
@@ -144,6 +148,7 @@ impl YtApp {
             .backend
             .proxy_hls_url(&hls, self.preferred_quality.max_height(), is_live);
         if let Some(mpv) = &self.mpv {
+            mpv.set_live_stream_tuning(is_live);
             mpv.set_hls_bitrate(None);
             self.cancel_stream_pair(&self.active_stream_urls);
             let pos = self.playback.time_pos.max(0.0);
@@ -151,6 +156,7 @@ impl YtApp {
             mpv.set_speed(self.speed);
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
             self.apply_active_subtitles();
+            self.watch_started_at = Some(Instant::now());
             self.playing_hls_master = true;
             self.active_stream_urls = (proxied_hls, None);
         }
@@ -162,12 +168,19 @@ impl YtApp {
     }
 
     pub(super) fn selected_audio_stream(&self, w: &WatchData) -> Option<String> {
+        let wrap = |url: &str, len: u64| -> String {
+            if w.is_live && (url.contains(".m3u8") || url.contains("/manifest/hls")) {
+                self.backend.proxy_hls_live_tail_url(url)
+            } else {
+                self.backend.proxy_url(url, len)
+            }
+        };
         if let Some(tr) = w.audio_tracks.get(self.selected_audio_idx) {
-            return Some(self.backend.proxy_url(&tr.url, tr.content_length));
+            return Some(wrap(&tr.url, tr.content_length));
         }
         w.audio_url
             .as_deref()
-            .map(|a| self.backend.proxy_url(a, w.audio_content_length))
+            .map(|a| wrap(a, w.audio_content_length))
     }
 
     pub(super) fn switch_audio_track(&mut self, idx: usize) {
@@ -175,12 +188,21 @@ impl YtApp {
         let Some(tr) = w.audio_tracks.get(idx) else { return };
         let label = tr.label.clone();
         self.selected_audio_idx = idx;
-        let audio = self.backend.proxy_url(&tr.url, tr.content_length);
+        let audio = if w.is_live && (tr.url.contains(".m3u8") || tr.url.contains("/manifest/hls")) {
+            self.backend.proxy_hls_live_tail_url(&tr.url)
+        } else {
+            self.backend.proxy_url(&tr.url, tr.content_length)
+        };
         let pos = self.playback.time_pos.max(0.0);
+        self.watch_started_at = Some(Instant::now());
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.live_seek_edge_pending = self.audio_only_mode && w.is_live;
         if self.audio_only_mode {
             self.cancel_stream_pair(&self.active_stream_urls);
             self.ensure_active_mpv(true);
             if let Some(mpv) = &self.mpv {
+                mpv.set_live_stream_tuning(w.is_live);
                 mpv.load_stream(&audio, None, (!w.is_live).then_some(pos));
                 mpv.set_video_enabled(false);
                 mpv.set_speed(self.speed);
@@ -414,13 +436,23 @@ impl YtApp {
         }
         let next = !self.audio_only_mode;
         self.audio_only_mode = next;
+        self.stream_recovery_attempts = 0;
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.frame_stall_count = 0;
+        self.frame_stall_since = None;
+        self.last_error = None;
+        self.watch_started_at = Some(Instant::now());
+        self.live_seek_edge_pending = next && w.is_live && !was_paused;
         let start_at = (!w.is_live).then_some(pos);
         if next {
             // Cancel old video proxy sessions & retire OpenGL MpvPlayer -> switch to headless vo=null audio player.
             self.cancel_stream_pair(&self.active_stream_urls);
             self.active_stream_urls = (String::new(), None);
             self.backend.cancel_idle_proxy_sessions();
-            let audio_opt = self.selected_audio_stream(&w);
+            let audio_opt = self
+                .selected_audio_stream(&w)
+                .filter(|u| !w.is_live || u.contains("/hlive/"));
             self.ensure_active_mpv(true);
             if let Some(audio) = audio_opt {
                 if let Some(mpv) = &self.mpv {
@@ -437,10 +469,11 @@ impl YtApp {
                 self.playing_hls_master = false;
                 self.active_stream_urls = (audio, None);
             } else if let Some(hls) = w.hls_url.clone() {
+                let proxied = self.backend.proxy_hls_url(&hls, 144, w.is_live);
                 if let Some(mpv) = &self.mpv {
                     mpv.set_live_stream_tuning(w.is_live);
                     mpv.set_hls_bitrate(Some(160_000));
-                    mpv.load_stream(&hls, None, start_at);
+                    mpv.load_stream(&proxied, None, start_at);
                     mpv.set_video_enabled(false);
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
@@ -449,7 +482,7 @@ impl YtApp {
                     }
                 }
                 self.playing_hls_master = false;
-                self.active_stream_urls = (hls, None);
+                self.active_stream_urls = (proxied, None);
             }
             self.toast("Audio-Only mode: On (lightweight headless audio)");
         } else {
@@ -467,6 +500,7 @@ impl YtApp {
             } else if !w.video_formats.is_empty() {
                 self.switch_quality_inner(0, false, true);
             }
+            self.watch_started_at = Some(Instant::now());
             if was_paused {
                 if let Some(mpv) = &self.mpv {
                     mpv.set_paused(true);
@@ -1128,7 +1162,16 @@ impl YtApp {
             self.persist_queue();
             self.maybe_refill_mix_queue();
             self.open_video(next);
-        } else if let Some(next) = self.watch.as_ref().and_then(|w| w.related.first()).cloned() {
+        } else if let Some(next) = self
+            .watch
+            .as_ref()
+            .and_then(|w| {
+                w.related
+                    .iter()
+                    .find(|it| !it.is_short() && !self.is_video_hidden(it, true))
+            })
+            .cloned()
+        {
             self.open_video(next);
         }
     }
@@ -1183,6 +1226,7 @@ impl YtApp {
         self.stream_recovering = Some(w.id.clone());
         self.stream_recovering_since = Some(Instant::now());
         self.watch_started_at = None;
+        self.live_seek_edge_pending = false;
         self.resolving_ytdlp = false;
         self.buffering_since = None;
         self.stall_since = None;
@@ -1213,6 +1257,7 @@ impl YtApp {
 
     pub(super) fn fail_active_stream(&mut self, msg: &str) {
         self.watch_started_at = None;
+        self.live_seek_edge_pending = false;
         self.resolving_ytdlp = false;
         self.buffering_since = None;
         self.stall_since = None;
@@ -1282,6 +1327,24 @@ impl YtApp {
             }
         }
         let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+        if is_live
+            && self.live_seek_edge_pending
+            && !self.playback.paused
+            && !self.playback.idle
+            && self.playback.duration > 2.0
+            && (self.playback.time_pos > 0.1
+                || self
+                    .watch_started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(600)))
+        {
+            self.live_seek_edge_pending = false;
+            let live_behind = (self.playback.duration - self.playback.time_pos).max(0.0);
+            if live_behind > 28.0 {
+                if let Some(mpv) = &self.mpv {
+                    mpv.seek_live_edge((self.playback.duration - 8.0).max(0.0));
+                }
+            }
+        }
         let is_remote_watch = self
             .watch
             .as_ref()
@@ -1732,7 +1795,11 @@ impl YtApp {
     }
 
     pub(super) fn update_resume_from_active(&mut self) {
-        if self.watch_loading || self.playback.duration <= 15.0 || self.playback.time_pos <= 2.0 {
+        if self.incognito_mode
+            || self.watch_loading
+            || self.playback.duration <= 15.0
+            || self.playback.time_pos <= 2.0
+        {
             return;
         }
         let Some(w) = self.watch.as_ref().map(|w| w.id.clone()) else {
@@ -2070,7 +2137,14 @@ impl YtApp {
                 self.persist_queue();
                 Some(next)
             } else {
-                self.watch.as_ref().and_then(|w| w.related.first()).cloned()
+                self.watch
+                    .as_ref()
+                    .and_then(|w| {
+                        w.related
+                            .iter()
+                            .find(|it| !it.is_short() && !self.is_video_hidden(it, true))
+                    })
+                    .cloned()
             };
             if let Some(next) = next_opt {
                 let stay_in_pip = self.page != Page::Watch || self.watch_scrolled_into_pip;

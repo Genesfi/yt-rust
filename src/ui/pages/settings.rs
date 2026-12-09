@@ -534,6 +534,7 @@ impl YtApp {
                 SettingsTab::Appearance => self.draw_settings_appearance_group(ui, group_name, &words),
                 SettingsTab::Engine => self.draw_settings_engine_group(ui, group_name, &words),
                 SettingsTab::Connections => self.draw_settings_connections_group(ui, group_name, &words),
+                SettingsTab::Privacy => self.draw_settings_privacy_group(ui, group_name, &words),
                 SettingsTab::Shortcuts => self.draw_settings_shortcuts_group(ui, group_name, &words),
                 SettingsTab::Diagnostics => self.draw_settings_diagnostics_group(ui, group_name, &words),
             };
@@ -2246,6 +2247,294 @@ impl YtApp {
         true
     }
 
+    fn draw_settings_privacy_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &str,
+        words: &[String],
+    ) -> bool {
+        let m_incog = settings_match(
+            words,
+            group,
+            "Incognito Mode privacy history search resume watchtime pings",
+        );
+        let m_shorts = settings_match(
+            words,
+            group,
+            "Hide Shorts globally shorts shelf cards home subscriptions search up next",
+        );
+        let m_spoilers = settings_match(
+            words,
+            group,
+            "Title keyword spoiler filters block keywords hide titles",
+        );
+        let m_blocked = settings_match(
+            words,
+            group,
+            "Blocked channels blocklist local hide channel unblock",
+        );
+        if !m_incog && !m_shorts && !m_spoilers && !m_blocked {
+            return false;
+        }
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
+            ui,
+            group,
+            Some("Content filters, local channel blocklist & session Incognito Mode."),
+            Some("Reset filters"),
+            &mut reset_clicked,
+            |ui| {
+                let mut count = 0usize;
+                if m_incog {
+                    count += 1;
+                    let mut next = self.incognito_mode;
+                    settings_row(
+                        ui,
+                        "Incognito Mode (session)",
+                        Some("Pause local watch history, search history, resume positions, last-watched persistence & YouTube watchtime pings."),
+                        |ui| {
+                            if settings_toggle(ui, &mut next, "privacy_incognito") {
+                                self.incognito_mode = next;
+                                if next {
+                                    self.toast("Incognito Mode ON — history & pings paused");
+                                } else {
+                                    self.toast("Incognito Mode OFF — normal history resumed");
+                                }
+                            }
+                        },
+                    );
+                }
+                if m_shorts {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    settings_row(
+                        ui,
+                        "Hide Shorts globally",
+                        Some("Hide Shorts shelves, sidebar link & Short cards across Home, Subscriptions, Trending, Search, Channel feeds, and Up Next."),
+                        |ui| {
+                            if settings_toggle(ui, &mut self.hide_shorts, "privacy_hide_shorts") {
+                                if self.hide_shorts {
+                                    self.toast("Shorts hidden globally");
+                                } else {
+                                    self.toast("Shorts visible again");
+                                }
+                            }
+                        },
+                    );
+                }
+                if m_spoilers {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    settings_row(
+                        ui,
+                        "Title keyword spoiler filters",
+                        Some("Hide videos whose title matches any keyword (case-insensitive, comma-separated)."),
+                        |ui| {
+                            let mut submit = false;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let resp = Frame::new()
+                                    .fill(theme::SURFACE)
+                                    .stroke(Stroke::new(1.0, theme::card_stroke()))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.title_filter_input)
+                                                .hint_text("e.g. finale, spoiler, leaked")
+                                                .desired_width(176.0)
+                                                .frame(Frame::NONE),
+                                        )
+                                    })
+                                    .inner;
+                                if resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    submit = true;
+                                }
+                                if settings_pill_btn(ui, "Add", None).clicked() {
+                                    submit = true;
+                                }
+                            });
+                            if submit {
+                                let parsed = crate::model::parse_filter_keywords(
+                                    &self.title_filter_input,
+                                );
+                                let mut added = 0usize;
+                                for kw in parsed {
+                                    if !self
+                                        .title_filter_keywords
+                                        .iter()
+                                        .any(|k| k.eq_ignore_ascii_case(&kw))
+                                    {
+                                        self.title_filter_keywords.push(kw);
+                                        added += 1;
+                                    }
+                                }
+                                self.title_filter_input.clear();
+                                if added > 0 {
+                                    self.toast(format!(
+                                        "Added {added} spoiler keyword filter{}",
+                                        if added == 1 { "" } else { "s" }
+                                    ));
+                                }
+                            }
+                        },
+                    );
+                    if !self.title_filter_keywords.is_empty() {
+                        ui.add_space(6.0);
+                        let mut remove_idx: Option<usize> = None;
+                        let mut clear_all = false;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            for (idx, kw) in self.title_filter_keywords.iter().enumerate() {
+                                let chip = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(format!("{kw}  ×"))
+                                                .font(theme::medium(11.5))
+                                                .color(theme::TEXT),
+                                        )
+                                        .fill(Color32::from_white_alpha(14))
+                                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
+                                        .corner_radius(14)
+                                        .min_size(Vec2::new(0.0, 24.0)),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text("Click to remove keyword filter");
+                                if chip.clicked() {
+                                    remove_idx = Some(idx);
+                                }
+                            }
+                            if self.title_filter_keywords.len() >= 2
+                                && settings_pill_btn(ui, "Clear all", Some(icon::TRASH_2)).clicked()
+                            {
+                                clear_all = true;
+                            }
+                        });
+                        if clear_all {
+                            self.title_filter_keywords.clear();
+                            self.toast("Cleared title keyword filters");
+                        } else if let Some(i) = remove_idx {
+                            self.title_filter_keywords.remove(i);
+                        }
+                    }
+                }
+                if m_blocked {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    settings_row(
+                        ui,
+                        "Blocked channels",
+                        Some("Locally blocked channels are hidden on Home, Subscriptions, Trending, Search, and Up Next (or use ⋮ on any video card)."),
+                        |ui| {
+                            let mut submit = false;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let resp = Frame::new()
+                                    .fill(theme::SURFACE)
+                                    .stroke(Stroke::new(1.0, theme::card_stroke()))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.block_channel_input)
+                                                .hint_text("Channel name or UC... ID")
+                                                .desired_width(176.0)
+                                                .frame(Frame::NONE),
+                                        )
+                                    })
+                                    .inner;
+                                if resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    submit = true;
+                                }
+                                if settings_pill_btn(ui, "Block", None).clicked() {
+                                    submit = true;
+                                }
+                            });
+                            if submit {
+                                let raw = self.block_channel_input.trim().to_string();
+                                if !raw.is_empty() {
+                                    let looks_like_id = raw.starts_with("UC")
+                                        && raw.len() >= 20
+                                        && !raw.contains(char::is_whitespace);
+                                    let entry = crate::model::BlockedChannel {
+                                        channel_id: if looks_like_id {
+                                            Some(raw.clone())
+                                        } else {
+                                            None
+                                        },
+                                        name: raw,
+                                    };
+                                    self.block_channel_input.clear();
+                                    self.block_channel_entry(entry);
+                                }
+                            }
+                        },
+                    );
+                    ui.add_space(6.0);
+                    if self.blocked_channels.is_empty() {
+                        ui.label(
+                            RichText::new("No blocked channels yet — right-click or open ⋮ on any card -> \"Block channel locally\".")
+                                .font(theme::regular(11.5))
+                                .color(theme::TEXT_DIM),
+                        );
+                    } else {
+                        let mut remove_idx: Option<usize> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            for (idx, ch) in self.blocked_channels.iter().enumerate() {
+                                let label = format!("{}  ×", truncate_label(&ch.name, 26));
+                                let tip = match &ch.channel_id {
+                                    Some(cid) => format!("{} ({cid}) — click to unblock", ch.name),
+                                    None => format!("{} — click to unblock", ch.name),
+                                };
+                                let chip = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(label)
+                                                .font(theme::medium(11.5))
+                                                .color(theme::TEXT),
+                                        )
+                                        .fill(Color32::from_white_alpha(14))
+                                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
+                                        .corner_radius(14)
+                                        .min_size(Vec2::new(0.0, 24.0)),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(tip);
+                                if chip.clicked() {
+                                    remove_idx = Some(idx);
+                                }
+                            }
+                        });
+                        if let Some(i) = remove_idx {
+                            let removed = self.blocked_channels.remove(i);
+                            self.toast(format!("Unblocked {}", removed.name));
+                        }
+                    }
+                }
+            },
+        );
+        if reset_clicked {
+            self.incognito_mode = false;
+            self.hide_shorts = false;
+            self.title_filter_keywords.clear();
+            self.title_filter_input.clear();
+            self.blocked_channels.clear();
+            self.block_channel_input.clear();
+            self.toast("Filters & privacy settings reset");
+        }
+        true
+    }
+
     fn draw_settings_shortcuts_group(
         &mut self,
         ui: &mut egui::Ui,
@@ -2651,6 +2940,7 @@ fn settings_tab_icon(tab: SettingsTab) -> char {
         SettingsTab::Appearance => icon::SPARKLES,
         SettingsTab::Engine => icon::SETTINGS,
         SettingsTab::Connections => icon::LINK,
+        SettingsTab::Privacy => icon::HISTORY,
         SettingsTab::Shortcuts => icon::COMPASS,
         SettingsTab::Diagnostics => icon::RADIO,
     }
@@ -2663,6 +2953,7 @@ fn settings_group_icon(title: &str) -> char {
         "Appearance" => icon::SPARKLES,
         "Downloads & Engine" | "Engine & Storage" | "Engine" => icon::SETTINGS,
         "Connections" => icon::LINK,
+        "Filters & Privacy" => icon::HISTORY,
         "Keyboard shortcuts" | "Shortcuts" => icon::COMPASS,
         "Health & Diagnostics" => icon::RADIO,
         _ => icon::SETTINGS,

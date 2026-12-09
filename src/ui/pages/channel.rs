@@ -84,6 +84,17 @@ impl YtApp {
                     }
             }) || self.channel_tab_params.as_deref() == Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D")
                 || (!items.is_empty() && items.iter().all(|it| it.is_short())));
+        let items: Vec<VideoItem> = items
+            .into_iter()
+            .filter(|it| {
+                !crate::model::should_hide_video_item(
+                    it,
+                    !active_is_shorts && self.hide_shorts,
+                    &self.title_filter_keywords,
+                    &[],
+                )
+            })
+            .collect();
 
         let auto_channel = crate::ui::cards::begin_middle_autoscroll(ctx, ("channel_page_scroll", cid_key.as_str()));
         let mut sa = auto_channel.apply_to(

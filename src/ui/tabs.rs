@@ -182,6 +182,10 @@ impl YtApp {
         std::mem::swap(&mut self.right_tab, &mut slot.right_tab);
         std::mem::swap(&mut self.start_paused, &mut slot.start_paused);
         std::mem::swap(&mut self.live_needs_resync, &mut slot.live_needs_resync);
+        std::mem::swap(
+            &mut self.live_seek_edge_pending,
+            &mut slot.live_seek_edge_pending,
+        );
         std::mem::swap(&mut self.related_base, &mut slot.related_base);
         std::mem::swap(
             &mut self.related_base_continuation,
@@ -344,6 +348,12 @@ impl YtApp {
                 self.configure_mpv_player(&player);
                 self.mpv = Some(player);
                 self.mpv_error = None;
+                self.playback = PlaybackState::default();
+                self.watch_started_at = Some(Instant::now());
+                self.buffering_since = None;
+                self.stall_since = None;
+                self.frame_stall_count = 0;
+                self.frame_stall_since = None;
                 true
             }
             Err(e) => {
@@ -737,7 +747,7 @@ impl YtApp {
         let _ = self.backend.tx.send(Request::Watch {
             video_id: item.id,
             quality: self.shorts_quality(),
-            sync_history: self.sync_history && !self.history_paused,
+            sync_history: self.sync_history && !self.history_paused && !self.incognito_mode,
         });
         self.trigger_shorts_prefetch();
         self.maybe_fetch_more_shorts(&seed);
@@ -946,7 +956,11 @@ impl YtApp {
                 || selected_video_url.contains("/h/")
                 || selected_video_url.contains(".m3u8"));
         let (initial_video_url, initial_audio_url) = if keep_audio {
-            if let Some(aud) = self.selected_audio_stream(&data) {
+            let live_hls_fallback = data.is_live && data.hls_url.is_some();
+            if let Some(aud) = self
+                .selected_audio_stream(&data)
+                .filter(|u| !live_hls_fallback || u.contains("/hlive/"))
+            {
                 if selected_video_url != aud {
                     self.backend.cancel_proxy_url(&selected_video_url);
                 }
@@ -956,6 +970,16 @@ impl YtApp {
                     }
                 }
                 (aud, None)
+            } else if data.is_live {
+                if let Some(hls) = data.hls_url.as_deref() {
+                    self.backend.cancel_proxy_url(&selected_video_url);
+                    if let Some(ref sa) = selected_audio_url {
+                        self.backend.cancel_proxy_url(sa);
+                    }
+                    (self.backend.proxy_hls_url(hls, 144, true), None)
+                } else {
+                    (selected_video_url, selected_audio_url)
+                }
             } else {
                 (selected_video_url, selected_audio_url)
             }
@@ -1096,8 +1120,10 @@ impl YtApp {
                 if self.start_paused || (is_shorts && (self.page != Page::Shorts || self.shorts_grid_view)) {
                     mpv.set_paused(true);
                     self.live_needs_resync = data.is_live;
+                    self.live_seek_edge_pending = false;
                 } else {
                     self.live_needs_resync = false;
+                    self.live_seek_edge_pending = data.is_live && keep_audio;
                 }
             }
             self.start_paused = false;
@@ -1479,7 +1505,7 @@ impl YtApp {
         let _ = self.backend.tx.send(Request::Watch {
             video_id: video_id.to_owned(),
             quality: self.preferred_quality,
-            sync_history: self.sync_history && !self.history_paused,
+            sync_history: self.sync_history && !self.history_paused && !self.incognito_mode,
         });
         // Watch already fetches SponsorBlock in parallel; request DeArrow/RYD cleanly via cache-aware helper
         if self.dearrow_any_active() || self.ryd_enabled {

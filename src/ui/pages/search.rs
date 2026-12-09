@@ -339,8 +339,19 @@ impl YtApp {
         ui.add_space(10.0);
 
         let heading = format!("Results for \"{}\"", self.active_query);
-        let channels = self.search_channels.clone();
-        let items = self.search_items.clone();
+        let channels: Vec<crate::model::SearchChannelResult> = self
+            .search_channels
+            .iter()
+            .filter(|ch| {
+                !self.is_channel_blocked(Some(&ch.id), &ch.title)
+                    && !crate::model::matches_spoiler_keyword(
+                        &self.title_filter_keywords,
+                        &ch.title,
+                    )
+            })
+            .cloned()
+            .collect();
+        let items = self.filter_visible_videos(&self.search_items, true);
         let loading = self.search_loading;
         let cont = self.search_continuation.clone();
         let mut grid_action: Option<crate::ui::cards::GridAction> = None;

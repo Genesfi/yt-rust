@@ -771,7 +771,18 @@ impl YtApp {
         }
 
         if surface_clear {
-            if !is_shorts && resp.double_clicked() {
+            if resp.secondary_clicked() {
+                self.hold_boost_suppress_click = false;
+                let click_pos = resp
+                    .interact_pointer_pos()
+                    .or_else(|| ctx.input(|i| i.pointer.interact_pos()))
+                    .unwrap_or_else(|| rect.center());
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("watch_player_menu_cursor_pos"), click_pos);
+                });
+                self.player_menu = PlayerMenu::Settings;
+                self.last_pointer_move = Instant::now();
+            } else if !is_shorts && resp.double_clicked() {
                 self.hold_boost_suppress_click = false;
                 self.toggle_fullscreen(ctx);
                 self.last_pointer_move = Instant::now();
@@ -1298,7 +1309,8 @@ impl YtApp {
                 }
             }
 
-            // Volume icon + smooth hover-expanding slider (just like YouTube!)
+            // Volume icon + smooth hover-expanding slider (only expand when hovering the icon or
+            // the currently visible slider itself so adjacent `Live` / timestamp pills aren't hijacked).
             let vol_ico = if self.muted || self.volume < 0.5 {
                 icon::VOLUME_X
             } else if self.volume < 50.0 {
@@ -1306,16 +1318,25 @@ impl YtApp {
             } else {
                 icon::VOLUME_2
             };
-            let vol_area_hovered = ui.rect_contains_pointer(Rect::from_min_size(
-                ui.cursor().min,
-                vec2(106.0, 34.0),
-            ));
+            let vol_state_id = egui::Id::unique("player_vol_hover_state");
+            let (prev_rect, prev_dragging) = ui
+                .ctx()
+                .data(|d| d.get_temp::<(Option<Rect>, bool)>(vol_state_id))
+                .unwrap_or((None, false));
+            let vol_area_hovered = prev_dragging
+                || prev_rect.map_or_else(
+                    || ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, vec2(34.0, 34.0))),
+                    |r| ui.rect_contains_pointer(r),
+                );
             let vol_expand_t = ui.ctx().animate_bool_with_time(
                 egui::Id::unique("player_vol_expand"),
                 vol_area_hovered,
                 0.16,
             );
-            if overlay_icon_btn(ui, vol_ico, 17.0, white, "Mute (M)") {
+            let (vol_rect, vol_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            paint_hover_circle(ui, vol_rect, &vol_resp, alpha);
+            theme::draw_icon_centered(ui.painter(), vol_rect.center(), vol_ico, 17.0, white);
+            if vol_resp.on_hover_text("Mute (M)").clicked() {
                 any_interacted = true;
                 self.muted = !self.muted;
                 if let Some(mpv) = &self.mpv {
@@ -1323,9 +1344,13 @@ impl YtApp {
                 }
             }
             let slider_w = 58.0 * theme::ease_out_cubic(vol_expand_t);
+            let mut slider_rect_opt: Option<Rect> = None;
+            let mut slider_dragging = false;
             if slider_w > 2.0 {
                 let (srect, sresp) =
                     ui.allocate_exact_size(Vec2::new(slider_w, 24.0), Sense::click_and_drag());
+                slider_rect_opt = Some(srect);
+                slider_dragging = sresp.dragged();
                 let track_y = srect.center().y;
                 let tr = Rect::from_min_max(
                     pos2(srect.left() + 4.0, track_y - 1.5),
@@ -1366,6 +1391,12 @@ impl YtApp {
                     }
                 }
             }
+            let next_hover_rect = match slider_rect_opt {
+                Some(sr) => vol_rect.union(sr).expand2(vec2(2.0, 4.0)),
+                None => vol_rect,
+            };
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(vol_state_id, (Some(next_hover_rect), slider_dragging)));
 
             ui.add_space(4.0);
             if is_live {
@@ -1430,6 +1461,7 @@ impl YtApp {
                             .data(|d| d.get_temp::<Instant>(soft_reload_id))
                             .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
 
+                    let is_hlive = self.active_stream_urls.0.contains("/hlive/");
                     if recent_soft_reload {
                         ui.ctx().data_mut(|d| {
                             d.remove::<Instant>(jump_id);
@@ -1437,13 +1469,12 @@ impl YtApp {
                         });
                         self.reload_active_stream();
                         self.toast("Re-syncing live edge...");
-                    } else if (live_behind > 35.0 || recent_jump)
-                        && !self.active_stream_urls.0.is_empty()
-                    {
+                    } else if (recent_jump || is_hlive) && !self.active_stream_urls.0.is_empty() {
                         ui.ctx().data_mut(|d| {
                             d.insert_temp(soft_reload_id, Instant::now());
                             d.insert_temp(jump_id, Instant::now());
                         });
+                        self.live_seek_edge_pending = true;
                         if let Some(mpv) = &self.mpv {
                             mpv.set_live_stream_tuning(true);
                             mpv.load_stream(
@@ -1455,8 +1486,9 @@ impl YtApp {
                         }
                     } else {
                         ui.ctx().data_mut(|d| d.insert_temp(jump_id, Instant::now()));
+                        self.live_seek_edge_pending = false;
                         if let Some(mpv) = &self.mpv {
-                            mpv.seek_live_edge((dur - 10.0).max(0.0));
+                            mpv.seek_live_edge((dur - 8.0).max(0.0));
                             if self.playback.paused {
                                 mpv.set_paused(false);
                             }

@@ -2085,7 +2085,7 @@ impl YtApp {
         let related: Vec<VideoItem> = w
             .related
             .iter()
-            .filter(|it| !it.is_short())
+            .filter(|it| !it.is_short() && !self.is_video_hidden(it, true))
             .cloned()
             .collect();
         let mut right_action: Option<GridAction> = None;

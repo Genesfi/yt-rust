@@ -122,15 +122,16 @@ impl YtApp {
 
                     // Centered pill Search bar
                     let total_avail = ui.available_width();
+                    let incog_reserve = if self.incognito_mode { 98.0 } else { 38.0 };
                     let right_reserve = if self.signed_in {
                         if self.show_topbar_account_name {
-                            292.0
+                            280.0
                         } else {
-                            156.0
+                            132.0
                         }
                     } else {
-                        156.0
-                    };
+                        148.0
+                    } + incog_reserve;
                     let search_w = (total_avail - right_reserve - 16.0).clamp(120.0, 560.0);
                     let left_pad = ((total_avail - right_reserve - search_w) * 0.5).max(8.0);
                     ui.add_space(left_pad);
@@ -438,9 +439,10 @@ impl YtApp {
                         }
                     }
 
-                    // Right side: Account Sign-in / Avatar pill + Notifications Bell
+                    // Right side: Account Sign-in / Avatar pill + Notifications Bell + Pin + Incognito
                     let mut bell_anchor: Option<(Rect, bool)> = None;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if self.signed_in {
                             let label = self
                                 .account_name
@@ -569,11 +571,11 @@ impl YtApp {
                                 });
                             } else {
                                 let (av_outer, av_resp) =
-                                    ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                                    ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                                 if av_resp.hovered() {
                                     ui.painter().circle_filled(
                                         av_outer.center(),
-                                        17.0,
+                                        16.5,
                                         theme::CHIP,
                                     );
                                 }
@@ -593,9 +595,9 @@ impl YtApp {
                                 });
                             }
 
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
                             let (brect, bresp) =
-                                ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                                ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                             let b_hov = ui.ctx().animate_bool_with_time(
                                 egui::Id::unique("topbar_notif_bell_hover"),
                                 bresp.hovered() || self.notifications_open,
@@ -604,7 +606,7 @@ impl YtApp {
                             if b_hov > 0.01 {
                                 ui.painter().circle_filled(
                                     brect.center(),
-                                    17.0,
+                                    16.0,
                                     theme::CHIP.gamma_multiply(b_hov),
                                 );
                             }
@@ -689,9 +691,11 @@ impl YtApp {
                         }
 
                         // Always-on-Top pin toggle (handy for mini-player / compact windows)
-                        ui.add_space(4.0);
+                        if !self.signed_in {
+                            ui.add_space(2.0);
+                        }
                         let (pin_rect, pin_resp) =
-                            ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                         let pin_hov = ui.ctx().animate_bool_with_time(
                             egui::Id::unique("topbar_pin_hover"),
                             pin_resp.hovered() || self.always_on_top,
@@ -714,7 +718,7 @@ impl YtApp {
                         theme::draw_pin_icon(
                             ui.painter(),
                             pin_rect.center(),
-                            15.5,
+                            16.0,
                             if self.always_on_top {
                                 theme::YT_RED
                             } else {
@@ -729,6 +733,77 @@ impl YtApp {
                         if pin_resp.on_hover_text(pin_tip).clicked() {
                             let next = !self.always_on_top;
                             self.set_always_on_top(ui.ctx(), next);
+                        }
+
+                        // One-click Incognito Mode toggle
+                        let incog_size = if self.incognito_mode {
+                            Vec2::new(92.0, 30.0)
+                        } else {
+                            Vec2::splat(34.0)
+                        };
+                        let (incog_rect, incog_resp) =
+                            ui.allocate_exact_size(incog_size, Sense::click());
+                        let incog_hov = ui.ctx().animate_bool_with_time(
+                            egui::Id::unique("topbar_incognito_hover"),
+                            incog_resp.hovered() || self.incognito_mode,
+                            0.14,
+                        );
+                        let incog_accent = Color32::from_rgb(174, 140, 255);
+                        if self.incognito_mode {
+                            let fill = Color32::from_rgb(124, 78, 224)
+                                .gamma_multiply(if incog_resp.hovered() { 0.36 } else { 0.24 });
+                            ui.painter().rect_filled(incog_rect, 15.0, fill);
+                            ui.painter().rect_stroke(
+                                incog_rect,
+                                15.0,
+                                Stroke::new(1.0, incog_accent.gamma_multiply(0.85)),
+                                egui::StrokeKind::Inside,
+                            );
+                            theme::draw_incognito_icon(
+                                ui.painter(),
+                                pos2(incog_rect.left() + 15.5, incog_rect.center().y),
+                                15.0,
+                                Color32::WHITE,
+                            );
+                            ui.painter().text(
+                                pos2(incog_rect.left() + 28.0, incog_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                "Incognito",
+                                theme::semibold(12.0),
+                                Color32::WHITE,
+                            );
+                        } else {
+                            if incog_hov > 0.01 {
+                                ui.painter().circle_filled(
+                                    incog_rect.center(),
+                                    16.0,
+                                    theme::CHIP.gamma_multiply(incog_hov),
+                                );
+                            }
+                            theme::draw_incognito_icon(
+                                ui.painter(),
+                                incog_rect.center(),
+                                17.0,
+                                theme::TEXT_DIM,
+                            );
+                        }
+                        if incog_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let incog_tip = if self.incognito_mode {
+                            "Incognito Mode: Active — history, search history, resume & watchtime pings paused (click to turn off)"
+                        } else {
+                            "Incognito Mode (browse without saving watch/search history or sending watchtime pings)"
+                        };
+                        if incog_resp.on_hover_text(incog_tip).clicked() {
+                            self.incognito_mode = !self.incognito_mode;
+                            if self.incognito_mode {
+                                self.toast(
+                                    "Incognito Mode ON — history, search history & pings paused",
+                                );
+                            } else {
+                                self.toast("Incognito Mode OFF — normal history resumed");
+                            }
                         }
                     });
                     if self.notifications_open {

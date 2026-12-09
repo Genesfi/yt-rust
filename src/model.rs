@@ -1641,7 +1641,7 @@ impl Default for ShortcutConfig {
             volume_down: KeyBinding::simple("Down"),
             stats_for_nerds: KeyBinding::ctrl("I"),
             toggle_captions: KeyBinding::simple("C"),
-            screenshot: KeyBinding::simple("S"),
+            screenshot: KeyBinding::ctrl("S"),
             frame_back: KeyBinding::simple(","),
             frame_forward: KeyBinding::simple("."),
             ab_loop: KeyBinding::simple("B"),
@@ -1835,6 +1835,110 @@ pub struct LastWatched {
     pub active_tab: u8,
 }
 
+/// Locally blocked channel entry persisted in user settings.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockedChannel {
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    pub name: String,
+}
+
+impl BlockedChannel {
+    pub fn from_video(item: &VideoItem) -> Option<Self> {
+        let cid = item
+            .channel_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let name = item.channel.trim().to_string();
+        if cid.is_none() && name.is_empty() {
+            return None;
+        }
+        let display_name = if name.is_empty() {
+            cid.clone().unwrap_or_default()
+        } else {
+            name
+        };
+        Some(Self {
+            channel_id: cid,
+            name: display_name,
+        })
+    }
+
+    pub fn matches(&self, channel_id: Option<&str>, name: &str) -> bool {
+        if let (Some(blocked_cid), Some(cand_cid)) = (
+            self.channel_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            channel_id.map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            if blocked_cid.eq_ignore_ascii_case(cand_cid) {
+                return true;
+            }
+        }
+        let blocked_name = self.name.trim();
+        let cand_name = name.trim();
+        !blocked_name.is_empty()
+            && !cand_name.is_empty()
+            && blocked_name.eq_ignore_ascii_case(cand_name)
+    }
+
+    pub fn same_entry(&self, other: &Self) -> bool {
+        self.matches(other.channel_id.as_deref(), &other.name)
+    }
+}
+
+/// Parses comma- or newline-separated keyword tokens into deduplicated lowercase terms.
+pub fn parse_filter_keywords(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split([',', '\n', ';']) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|k: &String| k.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn matches_blocked_channel(
+    blocked: &[BlockedChannel],
+    channel_id: Option<&str>,
+    name: &str,
+) -> bool {
+    blocked.iter().any(|b| b.matches(channel_id, name))
+}
+
+pub fn matches_spoiler_keyword(keywords: &[String], title: &str) -> bool {
+    if keywords.is_empty() || title.trim().is_empty() {
+        return false;
+    }
+    let title_low = title.to_ascii_lowercase();
+    keywords.iter().any(|kw| {
+        let k = kw.trim();
+        !k.is_empty() && title_low.contains(&k.to_ascii_lowercase())
+    })
+}
+
+pub fn should_hide_video_item(
+    item: &VideoItem,
+    hide_shorts: bool,
+    title_keywords: &[String],
+    blocked_channels: &[BlockedChannel],
+) -> bool {
+    if hide_shorts && item.is_short() {
+        return true;
+    }
+    if matches_blocked_channel(blocked_channels, item.channel_id.as_deref(), &item.channel) {
+        return true;
+    }
+    matches_spoiler_keyword(title_keywords, &item.title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{KeyBinding, ShortcutConfig, ShortcutSlot, UpNextFilterMode};
@@ -1884,6 +1988,7 @@ mod tests {
 
         let mut cfg = ShortcutConfig::default();
         assert_eq!(cfg.get(ShortcutSlot::StatsForNerds).display(), "Ctrl+I");
+        assert_eq!(cfg.get(ShortcutSlot::Screenshot).display(), "Ctrl+S");
         assert_eq!(cfg.get(ShortcutSlot::FrameBack).display(), ",");
         assert_eq!(cfg.get(ShortcutSlot::FrameForward).display(), ".");
         assert_eq!(cfg.get(ShortcutSlot::AbLoop).display(), "B");
@@ -1926,5 +2031,69 @@ mod tests {
         for qm in super::QualitySelectionMode::ALL {
             assert_eq!(super::QualitySelectionMode::from_key(qm.key()), qm);
         }
+    }
+
+    #[test]
+    fn filters_shorts_spoilers_and_blocked_channels() {
+        use super::{
+            BlockedChannel, VideoItem, matches_spoiler_keyword, parse_filter_keywords,
+            should_hide_video_item,
+        };
+
+        let kws = parse_filter_keywords("Finale, spoiler\nLEAKED; finale ");
+        assert_eq!(kws, vec!["Finale", "spoiler", "LEAKED"]);
+        assert!(matches_spoiler_keyword(&kws, "Season FINALE Breakdown"));
+        assert!(!matches_spoiler_keyword(&kws, "Regular Episode Review"));
+
+        let short_item = VideoItem {
+            id: "sh1".to_owned(),
+            title: "Quick clip #shorts".to_owned(),
+            duration_text: "Short".to_owned(),
+            ..Default::default()
+        };
+        let regular_item = VideoItem {
+            id: "v1".to_owned(),
+            title: "Rust UI Deep Dive".to_owned(),
+            channel: "RustLab".to_owned(),
+            channel_id: Some("UC1234567890123456789012".to_owned()),
+            duration_text: "12:34".to_owned(),
+            ..Default::default()
+        };
+        let blocked = vec![BlockedChannel {
+            channel_id: Some("UC1234567890123456789012".to_owned()),
+            name: "RustLab".to_owned(),
+        }];
+
+        assert!(should_hide_video_item(&short_item, true, &[], &[]));
+        assert!(!should_hide_video_item(&short_item, false, &[], &[]));
+        assert!(should_hide_video_item(&regular_item, false, &[], &blocked));
+
+        let same_cid_renamed = VideoItem {
+            id: "v2".to_owned(),
+            title: "Other Video".to_owned(),
+            channel: "Renamed Channel".to_owned(),
+            channel_id: Some("UC1234567890123456789012".to_owned()),
+            duration_text: "8:00".to_owned(),
+            ..Default::default()
+        };
+        assert!(should_hide_video_item(&same_cid_renamed, false, &[], &blocked));
+
+        let name_only_blocked = vec![BlockedChannel {
+            channel_id: None,
+            name: "rustlab".to_owned(),
+        }];
+        let no_cid_item = VideoItem {
+            id: "v3".to_owned(),
+            title: "Test".to_owned(),
+            channel: "RustLab".to_owned(),
+            duration_text: "5:00".to_owned(),
+            ..Default::default()
+        };
+        assert!(should_hide_video_item(
+            &no_cid_item,
+            false,
+            &[],
+            &name_only_blocked
+        ));
     }
 }

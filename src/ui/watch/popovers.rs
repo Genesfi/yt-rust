@@ -15,9 +15,15 @@ impl YtApp {
         video_rect: Rect,
         just_toggled: bool,
     ) -> bool {
+        let cursor_key = egui::Id::unique("watch_player_menu_cursor_pos");
         if self.player_menu == PlayerMenu::None {
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(cursor_key));
             return false;
         }
+        if just_toggled {
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(cursor_key));
+        }
+        let cursor_anchor = ctx.data(|d| d.get_temp::<egui::Pos2>(cursor_key));
         let mut interacted = false;
         let is_yt_settings = self.player_menu.is_settings_family();
         let target_w: f32 = if is_yt_settings { 286.0 } else { 352.0 };
@@ -27,10 +33,16 @@ impl YtApp {
             (video_rect.right() - 14.0).max(video_rect.left() + menu_w + 8.0),
             (video_rect.bottom() - 68.0).max(video_rect.top() + 80.0),
         );
+        let (pivot, anchor_pos) = match cursor_anchor {
+            Some(p) => (Align2::LEFT_TOP, p),
+            None => (Align2::RIGHT_BOTTOM, anchor_bottom_right),
+        };
+        let bounds = ctx.content_rect().shrink(6.0);
 
         let area_resp = egui::Area::new(egui::Id::unique("watch_player_popover"))
-            .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(anchor_bottom_right)
+            .pivot(pivot)
+            .fixed_pos(anchor_pos)
+            .constrain_to(bounds)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let margin_x: i8 = if is_yt_settings { 6 } else { 12 };

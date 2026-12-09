@@ -22,14 +22,15 @@ use crate::audio_viz::AudioSpectrumHandle;
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
-    AmbientMode, AspectMode, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost,
-    EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
+    AmbientMode, AspectMode, BlockedChannel, ChannelInfo, ChannelNotificationParams, CommentItem,
+    CommunityPost, EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
     LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistOption,
     PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
     PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortsFeedMode,
     ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
     SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
     SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
+    matches_blocked_channel, should_hide_video_item,
 };
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, MpvPlayer, PlaybackState};
 use crate::os_media::OsMedia;
@@ -385,6 +386,12 @@ pub struct YtApp {
     pub(super) ryd_cache: HashMap<String, String>,
     pub(super) ryd_inflight: HashSet<String>,
     pub(super) sync_history: bool,
+    pub(super) incognito_mode: bool,
+    pub(super) hide_shorts: bool,
+    pub(super) title_filter_keywords: Vec<String>,
+    pub(super) title_filter_input: String,
+    pub(super) blocked_channels: Vec<BlockedChannel>,
+    pub(super) block_channel_input: String,
     pub(super) autoplay_next: bool,
     pub(super) default_audio_only: bool,
     pub(super) auto_resume_on_start: bool,
@@ -415,6 +422,7 @@ pub struct YtApp {
     pub(super) sleep_seg_buf: String,
     pub(super) start_paused: bool,
     pub(super) live_needs_resync: bool,
+    pub(super) live_seek_edge_pending: bool,
     pub(super) close_to_tray: bool,
     pub(super) minimize_to_tray: bool,
     pub(super) hidden_to_tray: bool,
@@ -532,6 +540,9 @@ impl YtApp {
         let mut dearrow_feed_cards = true;
         let mut ryd_enabled = false;
         let mut sync_history = true;
+        let mut hide_shorts = false;
+        let mut title_filter_keywords: Vec<String> = Vec::new();
+        let mut blocked_channels: Vec<BlockedChannel> = Vec::new();
         let mut autoplay_next = true;
         let mut default_audio_only = false;
         let mut auto_resume_on_start = false;
@@ -772,6 +783,19 @@ impl YtApp {
             if let Some(sc) = storage.get_string("shortcuts") {
                 if let Ok(parsed) = serde_json::from_str::<ShortcutConfig>(&sc) {
                     shortcuts = parsed;
+                }
+            }
+            if let Some(hs) = storage.get_string("hide_shorts") {
+                hide_shorts = hs == "1";
+            }
+            if let Some(tf) = storage.get_string("title_filter_keywords") {
+                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(&tf) {
+                    title_filter_keywords = parsed;
+                }
+            }
+            if let Some(bc) = storage.get_string("blocked_channels") {
+                if let Ok(parsed) = serde_json::from_str::<Vec<BlockedChannel>>(&bc) {
+                    blocked_channels = parsed;
                 }
             }
             if let Some(se) = storage.get_string("sidebar") {
@@ -1203,6 +1227,12 @@ impl YtApp {
             ryd_cache: HashMap::new(),
             ryd_inflight: HashSet::new(),
             sync_history,
+            incognito_mode: false,
+            hide_shorts,
+            title_filter_keywords,
+            title_filter_input: String::new(),
+            blocked_channels,
+            block_channel_input: String::new(),
             autoplay_next,
             default_audio_only,
             auto_resume_on_start,
@@ -1233,6 +1263,7 @@ impl YtApp {
             sleep_seg_buf: String::new(),
             start_paused: false,
             live_needs_resync: false,
+            live_seek_edge_pending: false,
             close_to_tray,
             minimize_to_tray,
             hidden_to_tray: false,
@@ -1734,6 +1765,9 @@ impl YtApp {
     }
 
     fn flush_last_watched_now(&mut self) {
+        if self.incognito_mode {
+            return;
+        }
         fn build_lw(w: &WatchData, playback: &PlaybackState) -> Option<LastWatched> {
             let pos = playback.time_pos.max(0.0);
             let dur = playback.duration.max(w.duration_secs).max(0.0);
@@ -1953,6 +1987,59 @@ impl YtApp {
         self.toast(format!("Removed \"{}\"", item.title));
     }
 
+    pub(super) fn is_channel_blocked(&self, channel_id: Option<&str>, name: &str) -> bool {
+        matches_blocked_channel(&self.blocked_channels, channel_id, name)
+    }
+
+    pub(super) fn is_video_hidden(&self, item: &VideoItem, respect_hide_shorts: bool) -> bool {
+        should_hide_video_item(
+            item,
+            respect_hide_shorts && self.hide_shorts,
+            &self.title_filter_keywords,
+            &self.blocked_channels,
+        )
+    }
+
+    pub(super) fn filter_visible_videos(
+        &self,
+        items: &[VideoItem],
+        respect_hide_shorts: bool,
+    ) -> Vec<VideoItem> {
+        if !(respect_hide_shorts && self.hide_shorts)
+            && self.title_filter_keywords.is_empty()
+            && self.blocked_channels.is_empty()
+        {
+            return items.to_vec();
+        }
+        items
+            .iter()
+            .filter(|it| !self.is_video_hidden(it, respect_hide_shorts))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn block_channel_entry(&mut self, entry: BlockedChannel) {
+        if self.blocked_channels.iter().any(|b| b.same_entry(&entry)) {
+            self.toast(format!("{} is already blocked", entry.name));
+            return;
+        }
+        let label = entry.name.clone();
+        self.blocked_channels.push(entry);
+        let purge = |list: &mut Vec<VideoItem>, blocked: &[BlockedChannel]| {
+            list.retain(|v| !matches_blocked_channel(blocked, v.channel_id.as_deref(), &v.channel));
+        };
+        purge(&mut self.home_items, &self.blocked_channels);
+        purge(&mut self.subs_items, &self.blocked_channels);
+        purge(&mut self.search_items, &self.blocked_channels);
+        purge(&mut self.trending_items, &self.blocked_channels);
+        purge(&mut self.shorts_items, &self.blocked_channels);
+        purge(&mut self.related_base, &self.blocked_channels);
+        if let Some(w) = &mut self.watch {
+            purge(&mut w.related, &self.blocked_channels);
+        }
+        self.toast(format!("Blocked channel locally: {label}"));
+    }
+
     pub(super) fn open_video(&mut self, mut item: VideoItem) {
         if self.hover_preview_active_id.as_deref() == Some(item.id.as_str())
             && !item.is_live
@@ -1966,8 +2053,10 @@ impl YtApp {
             }
         }
         self.stop_hover_preview();
-        if let Some(s) = item.resume_secs.filter(|&s| s > 2.0) {
-            self.resume_positions.insert(item.id.clone(), s);
+        if !self.incognito_mode {
+            if let Some(s) = item.resume_secs.filter(|&s| s > 2.0) {
+                self.resume_positions.insert(item.id.clone(), s);
+            }
         }
         self.pending_resume = Some((
             item.id.clone(),
@@ -1979,7 +2068,7 @@ impl YtApp {
     }
 
     fn record_history(&mut self, item: VideoItem) {
-        if self.history_paused {
+        if self.history_paused || self.incognito_mode {
             return;
         }
         self.history.retain(|x| x.id != item.id);
@@ -2030,10 +2119,12 @@ impl YtApp {
             }
             return;
         }
-        self.search_history
-            .retain(|h| !h.eq_ignore_ascii_case(&q));
-        self.search_history.insert(0, q.clone());
-        self.search_history.truncate(15);
+        if !self.incognito_mode {
+            self.search_history
+                .retain(|h| !h.eq_ignore_ascii_case(&q));
+            self.search_history.insert(0, q.clone());
+            self.search_history.truncate(15);
+        }
 
         self.active_query = q.clone();
         self.page = Page::Search;
@@ -2409,6 +2500,13 @@ impl YtApp {
                     self.toast("Won't recommend this channel");
                 }
             }
+            GridAction::BlockChannel(it) => {
+                if let Some(entry) = BlockedChannel::from_video(&it) {
+                    self.block_channel_entry(entry);
+                } else {
+                    self.toast("Channel metadata unavailable for blocking");
+                }
+            }
             GridAction::RemoveFromHistory(it) => {
                 self.history.retain(|x| x.id != it.id);
                 self.remote_history.retain(|x| x.id != it.id);
@@ -2658,9 +2756,13 @@ impl YtApp {
             Some(w) => w.title.clone(),
             None => "YouTube Screenshot".to_owned(),
         };
-        match mpv.capture_frame_png(&self.backend.data_dir) {
-            Ok(png_bytes) => {
-                let _ = self.backend.tx.send(Request::SendScreenshot { png_bytes, title });
+        match mpv.start_screenshot_to_file(&self.backend.data_dir) {
+            Ok(temp_path) => {
+                let _ = self.backend.tx.send(Request::ProcessScreenshot {
+                    temp_path,
+                    title,
+                    save_path: None,
+                });
             }
             Err(e) => {
                 self.toast(format!("Screenshot failed: {e:#}"));
@@ -2674,10 +2776,6 @@ impl YtApp {
             return;
         };
         let dir = self.effective_download_dir();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.toast(format!("Snapshot failed: {e}"));
-            return;
-        }
         let base_title = self
             .watch
             .as_ref()
@@ -2688,14 +2786,14 @@ impl YtApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let out_path = dir.join(format!("{clean}_{stamp}.png"));
-        match mpv.capture_frame_png(&self.backend.data_dir) {
-            Ok(png_bytes) => match std::fs::write(&out_path, &png_bytes) {
-                Ok(()) => self.toast(format!(
-                    "Saved snapshot: {}",
-                    out_path.file_name().and_then(|s| s.to_str()).unwrap_or("snapshot.png")
-                )),
-                Err(e) => self.toast(format!("Snapshot save failed: {e}")),
-            },
+        match mpv.start_screenshot_to_file(&self.backend.data_dir) {
+            Ok(temp_path) => {
+                let _ = self.backend.tx.send(Request::ProcessScreenshot {
+                    temp_path,
+                    title: String::new(),
+                    save_path: Some(out_path),
+                });
+            }
             Err(e) => self.toast(format!("Snapshot failed: {e:#}")),
         }
     }
@@ -3138,6 +3236,16 @@ impl eframe::App for YtApp {
         if let Some([pw, ph]) = self.win_pip_last_size {
             storage.set_string("win_pip_size", format!("{pw:.1},{ph:.1}"));
         }
+        storage.set_string(
+            "hide_shorts",
+            if self.hide_shorts { "1" } else { "0" }.into(),
+        );
+        if let Ok(tf) = serde_json::to_string(&self.title_filter_keywords) {
+            storage.set_string("title_filter_keywords", tf);
+        }
+        if let Ok(bc) = serde_json::to_string(&self.blocked_channels) {
+            storage.set_string("blocked_channels", bc);
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
@@ -3480,7 +3588,7 @@ impl eframe::App for YtApp {
                     }
                     Page::Trending => {
                         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
-                        let items = self.trending_items.clone();
+                        let items = self.filter_visible_videos(&self.trending_items, true);
                         let loading = self.trending_loading;
                         if let Some(act) =
                             draw_video_grid(ui, "Trending", &items, loading, false)

@@ -123,17 +123,19 @@ pub(crate) enum SettingsTab {
     Appearance,
     Engine,
     Connections,
+    Privacy,
     Shortcuts,
     Diagnostics,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Account,
         Self::Playback,
         Self::Appearance,
         Self::Engine,
         Self::Connections,
+        Self::Privacy,
         Self::Shortcuts,
         Self::Diagnostics,
     ];
@@ -145,6 +147,7 @@ impl SettingsTab {
             Self::Appearance => "Appearance",
             Self::Engine => "Downloads & Engine",
             Self::Connections => "Connections",
+            Self::Privacy => "Filters & Privacy",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Diagnostics => "Health & Diagnostics",
         }
@@ -281,6 +284,7 @@ pub(crate) struct PlayerSlot {
     pub right_tab: RightTab,
     pub start_paused: bool,
     pub live_needs_resync: bool,
+    pub live_seek_edge_pending: bool,
     pub related_base: Vec<VideoItem>,
     pub related_base_continuation: Option<String>,
     pub up_next_active_chip: usize,
@@ -382,6 +386,7 @@ impl PlayerSlot {
             right_tab: RightTab::UpNext,
             start_paused: false,
             live_needs_resync: false,
+            live_seek_edge_pending: false,
             related_base: Vec::new(),
             related_base_continuation: None,
             up_next_active_chip: 0,
@@ -403,6 +408,7 @@ impl PlayerSlot {
         self.used_ytdlp = false;
         self.start_paused = false;
         self.live_needs_resync = false;
+        self.live_seek_edge_pending = false;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
         self.playing_hls_master = false;
