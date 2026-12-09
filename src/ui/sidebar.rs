@@ -47,6 +47,8 @@ impl YtApp {
 
                 // Keep the exact same subtle floating translucent scrollbar style as the rest of
                 // the app, while allocating a 10px right lane so it never overlaps live badges.
+                let mut inlist_subs_less_visible = false;
+                let mut inlist_pl_less_visible = false;
                 let scroll_scope = ui.scope(|ui| {
                     if expand_t > 0.5 {
                         let s = &mut ui.style_mut().spacing.scroll;
@@ -67,6 +69,7 @@ impl YtApp {
                         })
                         .max_height((ui.available_height() - 32.0).max(160.0))
                         .show(ui, |ui| {
+                            let scroll_clip = ui.clip_rect();
                             if expand_t > 0.5 {
                                 let content_w = (inner_w - 12.0).max(44.0);
                                 ui.set_width(content_w);
@@ -230,6 +233,13 @@ impl YtApp {
                                     }
                                 }
                                 if has_more {
+                                    let row_top = acc_ui.cursor().top();
+                                    if self.subs_sidebar_expanded
+                                        && row_top >= scroll_clip.top() - 4.0
+                                        && row_top + 28.0 <= scroll_clip.bottom()
+                                    {
+                                        inlist_subs_less_visible = true;
+                                    }
                                     let toggle_lbl = if self.subs_sidebar_expanded {
                                         "Show less"
                                     } else {
@@ -387,6 +397,13 @@ impl YtApp {
                                             }
                                         }
                                         if pl_has_more {
+                                            let row_top = pl_ui.cursor().top();
+                                            if self.playlists_sidebar_expanded
+                                                && row_top >= scroll_clip.top() - 4.0
+                                                && row_top + 28.0 <= scroll_clip.bottom()
+                                            {
+                                                inlist_pl_less_visible = true;
+                                            }
                                             let toggle_lbl = if self.playlists_sidebar_expanded {
                                                 "Show less"
                                             } else {
@@ -539,9 +556,101 @@ impl YtApp {
                         ) {
                             self.page = Page::Settings;
                         }
-                    });
+                    })
                 });
-                let _ = scroll_scope;
+                let scroll_viewport = scroll_scope.inner.inner_rect;
+                let need_float_subs = expand_t > 0.65
+                    && self.signed_in
+                    && self.subs_list_open
+                    && self.subs_sidebar_expanded
+                    && self.guide_channels.len() > 7
+                    && !inlist_subs_less_visible;
+                let need_float_pl = expand_t > 0.65
+                    && self.signed_in
+                    && self.you_section_open
+                    && self.playlists_section_open
+                    && self.playlists_sidebar_expanded
+                    && self.guide_playlists.len() > 7
+                    && !inlist_pl_less_visible;
+                let show_float_less = need_float_subs || need_float_pl;
+                let float_t = ui.ctx().animate_bool_with_time(
+                    egui::Id::unique("sidebar_floating_show_less_anim"),
+                    show_float_less,
+                    0.16,
+                );
+                if float_t > 0.01 && show_float_less {
+                    let pill_w = 108.0_f32.min((scroll_viewport.width() - 16.0).max(84.0));
+                    let pill_h = 28.0;
+                    let pill_rect = Rect::from_center_size(
+                        pos2(
+                            scroll_viewport.center().x - 3.0,
+                            (scroll_viewport.bottom() - 18.0 + (1.0 - float_t) * 10.0)
+                                .max(scroll_viewport.top() + 20.0),
+                        ),
+                        Vec2::new(pill_w, pill_h),
+                    );
+                    let resp = ui.interact(
+                        pill_rect,
+                        egui::Id::unique("sidebar_floating_show_less_btn"),
+                        Sense::click(),
+                    );
+                    let hov = ui.ctx().animate_bool_with_time(
+                        egui::Id::unique("sidebar_floating_show_less_hov"),
+                        resp.hovered(),
+                        0.12,
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let bg_a = ((228.0 + 22.0 * hov) * float_t).round() as u8;
+                    ui.painter().rect_filled(
+                        pill_rect.expand(1.5),
+                        15.5,
+                        Color32::from_black_alpha((95.0 * float_t).round() as u8),
+                    );
+                    ui.painter().rect_filled(
+                        pill_rect,
+                        14.0,
+                        Color32::from_rgba_unmultiplied(38, 38, 42, bg_a),
+                    );
+                    ui.painter().rect_stroke(
+                        pill_rect,
+                        14.0,
+                        egui::Stroke::new(
+                            1.0,
+                            Color32::from_white_alpha(((34.0 + 36.0 * hov) * float_t).round() as u8),
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    let fg = theme::TEXT.gamma_multiply(float_t);
+                    theme::draw_icon_centered(
+                        ui.painter(),
+                        pos2(pill_rect.left() + 18.0, pill_rect.center().y),
+                        icon::CHEVRON_UP,
+                        13.0,
+                        fg,
+                    );
+                    ui.painter().text(
+                        pos2(pill_rect.left() + 31.0, pill_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        "Show less",
+                        theme::semibold(12.0),
+                        fg,
+                    );
+                    let tip = if need_float_subs {
+                        "Collapse Subscriptions list"
+                    } else {
+                        "Collapse Playlists list"
+                    };
+                    if resp.on_hover_text(tip).clicked() {
+                        if need_float_subs {
+                            self.subs_sidebar_expanded = false;
+                        }
+                        if need_float_pl {
+                            self.playlists_sidebar_expanded = false;
+                        }
+                    }
+                }
 
                 if self.mpv.is_none() && !self.libmpv_installed {
                     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {

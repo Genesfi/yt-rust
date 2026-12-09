@@ -1489,6 +1489,9 @@ impl YtApp {
                     let was_signed_in = self.signed_in;
                     self.signed_in = true;
                     self.signing_in = false;
+                    if !restored {
+                        self.has_saved_browser_login = true;
+                    }
                     if name.is_some() || !restored {
                         self.account_name = name;
                     }
@@ -1497,6 +1500,26 @@ impl YtApp {
                     }
                     if channel_id.is_some() || !restored {
                         self.account_channel_id = channel_id;
+                    }
+                    if was_signed_in && !restored {
+                        self.guide_channels.clear();
+                        self.guide_playlists.clear();
+                        self.subs_items.clear();
+                        self.subs_continuation = None;
+                        self.all_subs_channels.clear();
+                        self.all_subs_sort_options.clear();
+                        self.all_subs_continuation = None;
+                        self.all_subs_loading = false;
+                        self.playlist_items.clear();
+                        self.active_playlist_id = None;
+                        self.notifications.clear();
+                        self.unread_notifications = 0;
+                        self.notifications_seen_params = None;
+                        self.notifications_loaded_at = None;
+                        self.seen_fallback_notif_ids.clear();
+                        self.remote_history.clear();
+                        self.remote_history_continuation = None;
+                        self.history_feedback_tokens.clear();
                     }
                     if !restored || self.home_is_fallback {
                         self.home_is_fallback = false;
@@ -1531,9 +1554,26 @@ impl YtApp {
                         self.toast("Signed in to YouTube");
                     }
                 }
-                Response::SignedOut => {
+                Response::SignedOut { kept_browser_login } => {
                     self.reset_signed_out_state();
-                    self.toast("Signed out");
+                    self.sign_out_modal_open = false;
+                    self.has_saved_browser_login =
+                        kept_browser_login && self.backend.data_dir.join("login-webview").exists();
+                    self.toast(if kept_browser_login {
+                        "Signed out (account saved for next login)"
+                    } else {
+                        "Signed out and cleared browser login"
+                    });
+                }
+                Response::SavedAccountsUpdated(list) => {
+                    self.saved_accounts = list;
+                    self.signing_in = false;
+                }
+                Response::LoginBrowserCleared => {
+                    self.has_saved_browser_login = false;
+                    self.saved_accounts.clear();
+                    self.clearing_browser_login = false;
+                    self.toast("Cleared saved accounts and browser login");
                 }
                 Response::SessionRestoreSignedOut => {
                     if self.signed_in {

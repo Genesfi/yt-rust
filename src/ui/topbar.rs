@@ -453,9 +453,155 @@ impl YtApp {
                             let own_cid = self.account_channel_id.clone();
                             let draw_account_menu =
                                 |ui: &mut egui::Ui, app: &mut YtApp| {
-                                    ui.set_width(236.0);
-                                    ui.set_max_width(236.0);
+                                    ui.set_width(248.0);
+                                    ui.set_max_width(248.0);
                                     ui.spacing_mut().item_spacing.y = 2.0;
+                                    let sub_id = egui::Id::unique("topbar_acct_switch_sub");
+                                    let in_switch = ui
+                                        .ctx()
+                                        .data(|d| d.get_temp::<bool>(sub_id))
+                                        .unwrap_or(false);
+                                    if in_switch {
+                                        if super::cards::draw_menu_action_row(
+                                            ui,
+                                            icon::CHEVRON_LEFT,
+                                            "Switch account",
+                                            false,
+                                        ) {
+                                            ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
+                                        }
+                                        super::cards::draw_menu_divider(ui);
+                                        let saved = app.saved_accounts.clone();
+                                        let cur_cid = app.account_channel_id.clone();
+                                        let cur_name = app.account_name.clone();
+                                        if saved.is_empty() {
+                                            super::cards::draw_menu_account_header(
+                                                ui,
+                                                avatar.as_deref(),
+                                                &label,
+                                                "Active account",
+                                            );
+                                        } else {
+                                            for acct in &saved {
+                                                let is_current = match (&acct.channel_id, &cur_cid) {
+                                                    (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => a == b,
+                                                    _ => cur_name
+                                                        .as_deref()
+                                                        .is_some_and(|n| n.eq_ignore_ascii_case(&acct.name)),
+                                                };
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    let trailing_w = if is_current { 24.0 } else { 26.0 };
+                                                    let row_w = (ui.available_width() - trailing_w).max(120.0);
+                                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                                        Vec2::new(row_w, 36.0),
+                                                        Sense::click(),
+                                                    );
+                                                    if is_current {
+                                                        ui.painter().rect_filled(
+                                                            row_rect,
+                                                            8.0,
+                                                            theme::YT_BLUE.gamma_multiply(0.16),
+                                                        );
+                                                    } else if row_resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                        ui.painter().rect_filled(
+                                                            row_rect,
+                                                            8.0,
+                                                            theme::CHIP,
+                                                        );
+                                                    }
+                                                    let av_rect = Rect::from_center_size(
+                                                        pos2(row_rect.left() + 18.0, row_rect.center().y),
+                                                        Vec2::splat(26.0),
+                                                    );
+                                                    super::cards::paint_avatar_at(
+                                                        ui,
+                                                        av_rect,
+                                                        acct.avatar.as_deref(),
+                                                        &acct.name,
+                                                    );
+                                                    ui.painter().text(
+                                                        pos2(row_rect.left() + 38.0, row_rect.center().y),
+                                                        Align2::LEFT_CENTER,
+                                                        &acct.name,
+                                                        theme::medium(13.0),
+                                                        Color32::WHITE,
+                                                    );
+                                                    if !is_current && row_resp.clicked() {
+                                                        ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
+                                                        ui.close();
+                                                        app.signing_in = true;
+                                                        let _ = app.backend.tx.send(Request::QuickSignIn {
+                                                            channel_id: acct.channel_id.clone(),
+                                                            name: Some(acct.name.clone()),
+                                                        });
+                                                    }
+                                                    if is_current {
+                                                        let (chk_rect, _) = ui.allocate_exact_size(
+                                                            Vec2::splat(22.0),
+                                                            Sense::hover(),
+                                                        );
+                                                        theme::draw_icon_centered(
+                                                            ui.painter(),
+                                                            chk_rect.center(),
+                                                            icon::CHECK,
+                                                            13.0,
+                                                            theme::YT_BLUE,
+                                                        );
+                                                    } else {
+                                                        let (rm_rect, rm_resp) = ui.allocate_exact_size(
+                                                            Vec2::splat(24.0),
+                                                            Sense::click(),
+                                                        );
+                                                        if rm_resp.hovered() {
+                                                            ui.ctx().set_cursor_icon(
+                                                                egui::CursorIcon::PointingHand,
+                                                            );
+                                                            ui.painter().circle_filled(
+                                                                rm_rect.center(),
+                                                                11.0,
+                                                                theme::CHIP,
+                                                            );
+                                                        }
+                                                        theme::draw_icon_centered(
+                                                            ui.painter(),
+                                                            rm_rect.center(),
+                                                            icon::X,
+                                                            12.0,
+                                                            theme::TEXT_DIM,
+                                                        );
+                                                        if rm_resp
+                                                            .on_hover_text("Remove saved account")
+                                                            .clicked()
+                                                        {
+                                                            let _ = app.backend.tx.send(
+                                                                Request::RemoveSavedAccount {
+                                                                    channel_id: acct.channel_id.clone(),
+                                                                    name: Some(acct.name.clone()),
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        super::cards::draw_menu_divider(ui);
+                                        if super::cards::draw_menu_action_row(
+                                            ui,
+                                            icon::CIRCLE_USER,
+                                            "Add account (Browser)",
+                                            false,
+                                        ) {
+                                            ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
+                                            ui.close();
+                                            app.start_add_account();
+                                        }
+                                        return;
+                                    }
+
                                     super::cards::draw_menu_account_header(
                                         ui,
                                         avatar.as_deref(),
@@ -473,6 +619,19 @@ impl YtApp {
                                             ui.close();
                                             app.open_channel(cid, label.clone());
                                         }
+                                    }
+                                    let switch_lbl = if app.saved_accounts.len() > 1 {
+                                        format!("Switch account ({})  ›", app.saved_accounts.len())
+                                    } else {
+                                        "Switch account  ›".to_owned()
+                                    };
+                                    if super::cards::draw_menu_action_row(
+                                        ui,
+                                        icon::CIRCLE_USER,
+                                        &switch_lbl,
+                                        false,
+                                    ) {
+                                        ui.ctx().data_mut(|d| d.insert_temp(sub_id, true));
                                     }
                                     let name_toggle = if app.show_topbar_account_name {
                                         "Hide name in top bar"
@@ -505,8 +664,9 @@ impl YtApp {
                                         "Sign out",
                                         true,
                                     ) {
+                                        ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
                                         ui.close();
-                                        let _ = app.backend.tx.send(Request::SignOut);
+                                        app.sign_out_modal_open = true;
                                     }
                                 };
                             if self.show_topbar_account_name {
@@ -566,9 +726,21 @@ impl YtApp {
                                     12.0,
                                     theme::TEXT_DIM,
                                 );
-                                egui::Popup::menu(&pill_resp).show(|ui| {
-                                    draw_account_menu(ui, self);
-                                });
+                                if pill_resp.clicked() {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::unique("topbar_acct_switch_sub"),
+                                            false,
+                                        );
+                                    });
+                                }
+                                egui::Popup::menu(&pill_resp)
+                                    .close_behavior(
+                                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    )
+                                    .show(|ui| {
+                                        draw_account_menu(ui, self);
+                                    });
                             } else {
                                 let (av_outer, av_resp) =
                                     ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
@@ -590,9 +762,21 @@ impl YtApp {
                                 let av_resp = av_resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text(format!("{label} — Account menu"));
-                                egui::Popup::menu(&av_resp).show(|ui| {
-                                    draw_account_menu(ui, self);
-                                });
+                                if av_resp.clicked() {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::unique("topbar_acct_switch_sub"),
+                                            false,
+                                        );
+                                    });
+                                }
+                                egui::Popup::menu(&av_resp)
+                                    .close_behavior(
+                                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    )
+                                    .show(|ui| {
+                                        draw_account_menu(ui, self);
+                                    });
                             }
 
                             ui.add_space(2.0);
@@ -685,8 +869,115 @@ impl YtApp {
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::new(1.0, theme::BORDER))
                             .corner_radius(CornerRadius::same(18));
-                            if ui.add_enabled(!self.signing_in, sign_btn).clicked() {
-                                self.start_sign_in();
+                            let sign_resp = ui.add_enabled(!self.signing_in, sign_btn);
+                            if self.saved_accounts.is_empty() {
+                                if sign_resp.clicked() {
+                                    self.start_sign_in();
+                                }
+                            } else {
+                                let saved = self.saved_accounts.clone();
+                                egui::Popup::menu(&sign_resp)
+                                    .close_behavior(
+                                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                                    )
+                                    .show(|ui| {
+                                    ui.set_width(252.0);
+                                    ui.set_max_width(252.0);
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(
+                                        RichText::new("Choose an account")
+                                            .font(theme::semibold(12.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    super::cards::draw_menu_divider(ui);
+                                    for acct in &saved {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            let row_w = (ui.available_width() - 28.0).max(120.0);
+                                            let (row_rect, row_resp) = ui.allocate_exact_size(
+                                                Vec2::new(row_w, 36.0),
+                                                Sense::click(),
+                                            );
+                                            if row_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                                ui.painter().rect_filled(
+                                                    row_rect,
+                                                    8.0,
+                                                    theme::CHIP,
+                                                );
+                                            }
+                                            let av_rect = Rect::from_center_size(
+                                                pos2(row_rect.left() + 18.0, row_rect.center().y),
+                                                Vec2::splat(26.0),
+                                            );
+                                            super::cards::paint_avatar_at(
+                                                ui,
+                                                av_rect,
+                                                acct.avatar.as_deref(),
+                                                &acct.name,
+                                            );
+                                            ui.painter().text(
+                                                pos2(row_rect.left() + 38.0, row_rect.center().y),
+                                                Align2::LEFT_CENTER,
+                                                &acct.name,
+                                                theme::medium(13.0),
+                                                Color32::WHITE,
+                                            );
+                                            if row_resp.clicked() {
+                                                ui.close();
+                                                self.signing_in = true;
+                                                let _ = self.backend.tx.send(Request::QuickSignIn {
+                                                    channel_id: acct.channel_id.clone(),
+                                                    name: Some(acct.name.clone()),
+                                                });
+                                            }
+                                            let (rm_rect, rm_resp) = ui.allocate_exact_size(
+                                                Vec2::splat(24.0),
+                                                Sense::click(),
+                                            );
+                                            if rm_resp.hovered() {
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                                ui.painter().circle_filled(
+                                                    rm_rect.center(),
+                                                    11.0,
+                                                    theme::CHIP,
+                                                );
+                                            }
+                                            theme::draw_icon_centered(
+                                                ui.painter(),
+                                                rm_rect.center(),
+                                                icon::X,
+                                                12.0,
+                                                theme::TEXT_DIM,
+                                            );
+                                            if rm_resp
+                                                .on_hover_text("Remove saved account")
+                                                .clicked()
+                                            {
+                                                let _ = self.backend.tx.send(
+                                                    Request::RemoveSavedAccount {
+                                                        channel_id: acct.channel_id.clone(),
+                                                        name: Some(acct.name.clone()),
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    }
+                                    super::cards::draw_menu_divider(ui);
+                                    if super::cards::draw_menu_action_row(
+                                        ui,
+                                        icon::CIRCLE_USER,
+                                        "Use another account (Browser)",
+                                        false,
+                                    ) {
+                                        ui.close();
+                                        self.start_add_account();
+                                    }
+                                });
                             }
                         }
 

@@ -78,6 +78,11 @@ pub struct YtApp {
 
     pub(super) signed_in: bool,
     pub(super) signing_in: bool,
+    pub(super) has_saved_browser_login: bool,
+    pub(super) clearing_browser_login: bool,
+    pub(super) sign_out_modal_open: bool,
+    pub(super) sign_out_save_account: bool,
+    pub(super) saved_accounts: Vec<crate::auth::SavedAccountSummary>,
     pub(super) account_name: Option<String>,
     pub(super) account_avatar: Option<String>,
     pub(super) account_channel_id: Option<String>,
@@ -574,6 +579,7 @@ impl YtApp {
         let mut hover_preview_quality = HoverPreviewQuality::P480;
         let mut hover_preview_muted = true;
         let mut show_topbar_account_name = false;
+        let mut sign_out_save_account = true;
         let mut cached_signed_in = false;
         let mut cached_account_name: Option<String> = None;
         let mut cached_account_avatar: Option<String> = None;
@@ -798,6 +804,9 @@ impl YtApp {
                     blocked_channels = parsed;
                 }
             }
+            if let Some(so) = storage.get_string("sign_out_save_account") {
+                sign_out_save_account = so != "0";
+            }
             if let Some(se) = storage.get_string("sidebar") {
                 sidebar_expanded = se != "0";
             }
@@ -888,6 +897,7 @@ impl YtApp {
             p.set_hwdec(hwdec_mode);
         }
 
+        let has_saved_browser_login = backend.data_dir.join("login-webview").exists();
         let mut queue = load_queue_file(&backend.data_dir);
         let live_poll_votes = load_live_poll_votes_file(&backend.data_dir);
         let last_watched = load_last_watched_file(&backend.data_dir);
@@ -933,6 +943,11 @@ impl YtApp {
             sidebar_width,
             signed_in: cached_signed_in,
             signing_in: false,
+            has_saved_browser_login,
+            clearing_browser_login: false,
+            sign_out_modal_open: false,
+            sign_out_save_account,
+            saved_accounts: Vec::new(),
             account_name: cached_account_name,
             account_avatar: cached_account_avatar,
             account_channel_id: cached_account_channel_id,
@@ -1843,7 +1858,19 @@ impl YtApp {
             return;
         }
         self.signing_in = true;
-        let _ = self.backend.tx.send(Request::SignIn);
+        let _ = self.backend.tx.send(Request::SignIn {
+            choose_account: false,
+        });
+    }
+
+    pub(super) fn start_add_account(&mut self) {
+        if self.signing_in {
+            return;
+        }
+        self.signing_in = true;
+        let _ = self.backend.tx.send(Request::SignIn {
+            choose_account: true,
+        });
     }
 
     pub(super) fn open_channel(&mut self, channel_id: String, name: String) {
@@ -3246,6 +3273,10 @@ impl eframe::App for YtApp {
         if let Ok(bc) = serde_json::to_string(&self.blocked_channels) {
             storage.set_string("blocked_channels", bc);
         }
+        storage.set_string(
+            "sign_out_save_account",
+            if self.sign_out_save_account { "1" } else { "0" }.into(),
+        );
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
@@ -3653,6 +3684,7 @@ impl eframe::App for YtApp {
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::Modals);
         self.draw_playlist_picker_modal(&ctx);
         self.draw_playlist_crud_modals(&ctx);
+        self.draw_sign_out_modal(&ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::ToastAndNav);
         self.draw_toast_snackbar(&ctx);
         self.record_nav_transition();
@@ -3660,6 +3692,120 @@ impl eframe::App for YtApp {
 }
 
 impl YtApp {
+    fn draw_sign_out_modal(&mut self, ctx: &egui::Context) {
+        if !self.sign_out_modal_open {
+            return;
+        }
+        if !self.signed_in {
+            self.sign_out_modal_open = false;
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.sign_out_modal_open = false;
+            return;
+        }
+
+        let mut open = true;
+        let mut cancel_now = false;
+        let mut confirm_now = false;
+        let acct_label = self
+            .account_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("your account")
+            .to_owned();
+
+        egui::Window::new("Sign out")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .fixed_size(egui::Vec2::new(392.0, 176.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(14)
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Sign out of {acct_label}?"))
+                        .font(theme::semibold(15.0))
+                        .color(theme::TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "You will switch back to guest mode with signed-out feeds.",
+                    )
+                    .font(theme::regular(12.5))
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(12.0);
+                ui.checkbox(
+                    &mut self.sign_out_save_account,
+                    egui::RichText::new("Save account for next login")
+                        .font(theme::medium(13.0))
+                        .color(theme::TEXT),
+                );
+                ui.add_space(3.0);
+                let hint = if self.sign_out_save_account {
+                    "Keeps your Google browser session so signing back in is 1-click (can be cleared anytime in Settings → Account)."
+                } else {
+                    "Also clears saved Google browser cookies so next Sign in asks for email and password."
+                };
+                ui.label(
+                    egui::RichText::new(hint)
+                        .font(theme::regular(11.5))
+                        .color(theme::TEXT_DIM),
+                );
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let signout_btn = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Sign out")
+                                    .font(theme::semibold(13.0))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::YT_RED)
+                            .corner_radius(16)
+                            .min_size(egui::Vec2::new(88.0, 32.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if signout_btn.clicked() {
+                        confirm_now = true;
+                    }
+                    let cancel_btn = ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Cancel")
+                                    .font(theme::medium(13.0))
+                                    .color(theme::TEXT),
+                            )
+                            .fill(theme::CHIP)
+                            .corner_radius(16)
+                            .min_size(egui::Vec2::new(78.0, 32.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if cancel_btn.clicked() {
+                        cancel_now = true;
+                    }
+                });
+            });
+
+        if confirm_now {
+            self.sign_out_modal_open = false;
+            let _ = self.backend.tx.send(Request::SignOut {
+                keep_browser_login: self.sign_out_save_account,
+            });
+        } else if !open || cancel_now {
+            self.sign_out_modal_open = false;
+        }
+    }
+
     pub(super) fn stop_hover_preview(&mut self) {
         if self.hover_preview_loading_id.take().is_some() {
             let _ = self.backend.tx.send(Request::CancelHoverPreview);

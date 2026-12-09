@@ -7,6 +7,8 @@ use sha1::{Digest, Sha1};
 const SERVICE: &str = "yt-rust";
 const ACCOUNT_KEY: &str = "google_session";
 const FALLBACK_FILE: &str = "session.json";
+const SAVED_ACCOUNTS_KEY: &str = "saved_google_accounts";
+const SAVED_ACCOUNTS_FILE: &str = "saved_accounts.json";
 const TV_ACCOUNT_KEY: &str = "youtube_tv_oauth";
 const TV_FALLBACK_FILE: &str = "tv_oauth.json";
 const ACCOUNTS_ORIGIN: &str = "https://accounts.youtube.com";
@@ -32,6 +34,15 @@ impl std::fmt::Display for RevokedError {
 }
 
 impl std::error::Error for RevokedError {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedAccountSummary {
+    pub name: String,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub channel_id: Option<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
@@ -92,6 +103,100 @@ impl Session {
             let _ = entry.delete_credential();
         }
         let _ = std::fs::remove_file(data_dir.join(FALLBACK_FILE));
+    }
+
+    pub fn summary(&self) -> SavedAccountSummary {
+        let name = self
+            .account_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Google Account")
+            .to_owned();
+        SavedAccountSummary {
+            name,
+            avatar: self.account_avatar.clone(),
+            channel_id: self.account_channel_id.clone(),
+        }
+    }
+
+    pub fn matches_account(&self, channel_id: Option<&str>, name: Option<&str>) -> bool {
+        if let (Some(scid), Some(qcid)) = (
+            self.account_channel_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            channel_id.map(str::trim).filter(|s| !s.is_empty()),
+        ) {
+            return scid == qcid;
+        }
+        let sname = self.account_name.as_deref().map(str::trim).unwrap_or("");
+        let qname = name.map(str::trim).unwrap_or("");
+        !sname.is_empty() && !qname.is_empty() && sname.eq_ignore_ascii_case(qname)
+    }
+
+    pub fn load_saved_accounts(data_dir: &Path) -> Vec<Self> {
+        if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
+            if let Ok(json) = entry.get_password() {
+                if let Ok(list) = serde_json::from_str::<Vec<Self>>(&json) {
+                    return list;
+                }
+            }
+        }
+        let path = data_dir.join(SAVED_ACCOUNTS_FILE);
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn store_saved_accounts(list: &[Self], data_dir: &Path) {
+        if list.is_empty() {
+            Self::clear_saved_accounts(data_dir);
+            return;
+        }
+        if let Ok(json) = serde_json::to_string(list) {
+            if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
+                if entry.set_password(&json).is_ok() {
+                    let _ = std::fs::remove_file(data_dir.join(SAVED_ACCOUNTS_FILE));
+                    return;
+                }
+            }
+            let _ = std::fs::create_dir_all(data_dir);
+            let _ = std::fs::write(data_dir.join(SAVED_ACCOUNTS_FILE), json);
+        }
+    }
+
+    pub fn save_account_snapshot(session: &Self, data_dir: &Path) -> Vec<SavedAccountSummary> {
+        let mut list = Self::load_saved_accounts(data_dir);
+        list.retain(|existing| {
+            !existing.matches_account(
+                session.account_channel_id.as_deref(),
+                session.account_name.as_deref(),
+            )
+        });
+        list.insert(0, session.clone());
+        list.truncate(5);
+        Self::store_saved_accounts(&list, data_dir);
+        summaries_of(&list)
+    }
+
+    pub fn remove_saved_account(
+        channel_id: Option<&str>,
+        name: Option<&str>,
+        data_dir: &Path,
+    ) -> Vec<SavedAccountSummary> {
+        let mut list = Self::load_saved_accounts(data_dir);
+        list.retain(|s| !s.matches_account(channel_id, name));
+        Self::store_saved_accounts(&list, data_dir);
+        summaries_of(&list)
+    }
+
+    pub fn clear_saved_accounts(data_dir: &Path) {
+        if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
+            let _ = entry.delete_credential();
+        }
+        let _ = std::fs::remove_file(data_dir.join(SAVED_ACCOUNTS_FILE));
     }
 
     fn cookie_value(&self, name: &str) -> Option<&str> {
@@ -255,6 +360,10 @@ pub enum TvPollResult {
     Pending,
     SlowDown,
     Approved(TvAuth),
+}
+
+pub fn summaries_of(list: &[Session]) -> Vec<SavedAccountSummary> {
+    list.iter().map(Session::summary).collect()
 }
 
 pub fn tv_activate_url(user_code: &str) -> String {
@@ -477,5 +586,25 @@ mod tests {
         assert!(rotated.cookie.contains("__Secure-1PSIDTS=new_ts"));
         assert!(rotated.cookie.contains("SIDCC=fresh_sidcc"));
         assert!(rotated.cookie.contains("SAPISID=abc"));
+    }
+
+    #[test]
+    fn matches_and_summarizes_saved_accounts() {
+        let mut a = Session::from_cookie("SAPISID=1".to_owned());
+        a.account_name = Some("Yan Gustian".to_owned());
+        a.account_channel_id = Some("UC_YAN_123".to_owned());
+        let mut b = Session::from_cookie("SAPISID=2".to_owned());
+        b.account_name = Some("Alt Account".to_owned());
+
+        assert!(a.matches_account(Some("UC_YAN_123"), None));
+        assert!(!a.matches_account(Some("UC_OTHER"), Some("Yan Gustian")));
+        assert!(b.matches_account(None, Some("alt account")));
+        assert!(!b.matches_account(None, Some("Other")));
+
+        let sum = super::summaries_of(&[a, b]);
+        assert_eq!(sum.len(), 2);
+        assert_eq!(sum[0].name, "Yan Gustian");
+        assert_eq!(sum[0].channel_id.as_deref(), Some("UC_YAN_123"));
+        assert_eq!(sum[1].name, "Alt Account");
     }
 }

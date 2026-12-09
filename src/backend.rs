@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{self, Session, TvAuth, TvPollResult};
+use crate::auth::{self, SavedAccountSummary, Session, TvAuth, TvPollResult};
 use crate::innertube::{self, FeedPage, WebConfig};
 use crate::model::{
     AudioTrack, ChannelInfo, ChannelNotificationParams, CommentItem, CommunityPost, FeedChip,
@@ -252,8 +252,21 @@ pub enum Request {
         max_height: u32,
         output_dir: Option<PathBuf>,
     },
-    SignIn,
-    SignOut,
+    SignIn {
+        choose_account: bool,
+    },
+    QuickSignIn {
+        channel_id: Option<String>,
+        name: Option<String>,
+    },
+    RemoveSavedAccount {
+        channel_id: Option<String>,
+        name: Option<String>,
+    },
+    SignOut {
+        keep_browser_login: bool,
+    },
+    ForgetLoginBrowser,
     StartTvLink,
     CancelTvLink,
     UnlinkTvAuth,
@@ -609,7 +622,11 @@ pub enum Response {
         channel_id: Option<String>,
         restored: bool,
     },
-    SignedOut,
+    SignedOut {
+        kept_browser_login: bool,
+    },
+    SavedAccountsUpdated(Vec<SavedAccountSummary>),
+    LoginBrowserCleared,
     SessionRestoreSignedOut,
     SessionRevoked,
     TvAuthStatus {
@@ -944,6 +961,24 @@ impl Backend {
                     ytdlp::remove_leftover_cookies(&dir_clone);
                     let _ = std::fs::remove_file(dir_clone.join("notif_debug.json"));
                     let session = Session::load(&dir_clone);
+                    let saved = if let Some(ref s) = session {
+                        let list = Session::load_saved_accounts(&dir_clone);
+                        if !list.iter().any(|existing| {
+                            existing.matches_account(
+                                s.account_channel_id.as_deref(),
+                                s.account_name.as_deref(),
+                            )
+                        }) {
+                            Session::save_account_snapshot(s, &dir_clone)
+                        } else {
+                            auth::summaries_of(&list)
+                        }
+                    } else {
+                        auth::summaries_of(&Session::load_saved_accounts(&dir_clone))
+                    };
+                    if !saved.is_empty() {
+                        let _ = resp_tx.send(Response::SavedAccountsUpdated(saved));
+                    }
                     if let Some(ref s) = session {
                         let _ = resp_tx.send(Response::SignedIn {
                             name: s.account_name.clone(),
@@ -3861,14 +3896,13 @@ impl Backend {
                                     wake();
                                 });
                             }
-                            Request::SignIn => {
+                            Request::SignIn { choose_account } => {
                                 let profile = data_dir.join("login-webview");
                                 let (tx, rx) = tokio::sync::oneshot::channel();
-                                login::spawn(profile.clone(), move |outcome| {
+                                login::spawn(profile.clone(), choose_account, move |outcome| {
                                     let _ = tx.send(outcome);
                                 });
                                 if let Ok(outcome) = rx.await {
-                                    login::forget(&profile);
                                     match outcome {
                                         login::Outcome::Cookie(cookie) => {
                                             let mut s = Session::from_cookie(cookie);
@@ -3882,6 +3916,10 @@ impl Backend {
                                                 s.account_channel_id = channel_id;
                                             }
                                             s.save(&data_dir);
+                                            let saved =
+                                                Session::save_account_snapshot(&s, &data_dir);
+                                            let _ =
+                                                resp_tx.send(Response::SavedAccountsUpdated(saved));
                                             let name = s.account_name.clone();
                                             let avatar = s.account_avatar.clone();
                                             let channel_id = s.account_channel_id.clone();
@@ -3966,22 +4004,201 @@ impl Backend {
                                                 });
                                             }
                                         }
-                                        login::Outcome::Cancelled => {}
+                                        login::Outcome::Cancelled => {
+                                            let _ = resp_tx.send(Response::SavedAccountsUpdated(
+                                                auth::summaries_of(&Session::load_saved_accounts(
+                                                    &data_dir,
+                                                )),
+                                            ));
+                                        }
                                         login::Outcome::Failed(msg) => {
+                                            let _ = resp_tx.send(Response::SavedAccountsUpdated(
+                                                auth::summaries_of(&Session::load_saved_accounts(
+                                                    &data_dir,
+                                                )),
+                                            ));
                                             let _ = resp_tx.send(Response::Error(msg));
                                         }
                                     }
                                     wake();
                                 }
                             }
-                            Request::SignOut => {
-                                *shared_session.lock().unwrap() = None;
+                            Request::QuickSignIn { channel_id, name } => {
+                                let saved = Session::load_saved_accounts(&data_dir);
+                                let picked = saved.into_iter().find(|s| {
+                                    s.matches_account(channel_id.as_deref(), name.as_deref())
+                                });
+                                match picked {
+                                    None => {
+                                        let _ = resp_tx.send(Response::Error(
+                                            "Saved account not found — please sign in via Google"
+                                                .to_owned(),
+                                        ));
+                                        let _ = resp_tx.send(Response::SavedAccountsUpdated(
+                                            auth::summaries_of(&Session::load_saved_accounts(
+                                                &data_dir,
+                                            )),
+                                        ));
+                                    }
+                                    Some(mut s) => {
+                                        cfg = innertube::fetch_web_config(&http, Some(&s)).await;
+                                        if let Some((acct_name, avatar, acct_cid)) =
+                                            innertube::fetch_account_info(&http, &cfg, &s).await
+                                        {
+                                            s.account_name = Some(acct_name);
+                                            s.account_avatar = avatar;
+                                            s.account_channel_id = acct_cid;
+                                            s.save(&data_dir);
+                                            let r_name = s.account_name.clone();
+                                            let r_avatar = s.account_avatar.clone();
+                                            let r_cid = s.account_channel_id.clone();
+                                            *shared_session.lock().unwrap() = Some(s.clone());
+                                            auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
+                                            let session_ref = Some(s);
+                                            let _ = resp_tx.send(Response::SignedIn {
+                                                name: r_name,
+                                                avatar: r_avatar,
+                                                channel_id: r_cid,
+                                                restored: false,
+                                            });
+                                            wake();
+                                            match innertube::home_feed(
+                                                &http,
+                                                None,
+                                                None,
+                                                &cfg,
+                                                session_ref.as_ref(),
+                                            )
+                                            .await
+                                            {
+                                                Ok(FeedPage {
+                                                    items,
+                                                    chips,
+                                                    continuation,
+                                                    visitor_data,
+                                                    is_fallback_trending,
+                                                    ..
+                                                }) => {
+                                                    if visitor_data.is_some() {
+                                                        cfg.visitor_data = visitor_data;
+                                                    }
+                                                    *latest_home_items.lock().unwrap() =
+                                                        items.clone();
+                                                    let _ = resp_tx.send(Response::HomeLoaded {
+                                                        items,
+                                                        chips,
+                                                        continuation,
+                                                        append: false,
+                                                        is_fallback_trending,
+                                                    });
+                                                }
+                                                Err(e) => {
+                                                    let _ = resp_tx.send(Response::Error(format!(
+                                                        "Home feed failed: {e:#}"
+                                                    )));
+                                                }
+                                            }
+                                            if let Some(ref s) = session_ref {
+                                                tokio::spawn(load_guide_and_backfill_thumbs(
+                                                    http.clone(),
+                                                    cfg.clone(),
+                                                    s.clone(),
+                                                    thumb_cache.clone(),
+                                                    latest_guide_channels.clone(),
+                                                    data_dir.clone(),
+                                                    resp_tx.clone(),
+                                                    wake.clone(),
+                                                ));
+                                                let http_sub = http.clone();
+                                                let cfg_sub = cfg.clone();
+                                                let s_sub = s.clone();
+                                                let tx_sub = resp_tx.clone();
+                                                let wake_sub = wake.clone();
+                                                tokio::spawn(async move {
+                                                    if let Ok(page) = innertube::subscriptions_feed(
+                                                        &http_sub, None, &cfg_sub, &s_sub,
+                                                    )
+                                                    .await
+                                                    {
+                                                        let _ = tx_sub.send(
+                                                            Response::SubscriptionsLoaded {
+                                                                items: page.items,
+                                                                continuation: page.continuation,
+                                                                append: false,
+                                                            },
+                                                        );
+                                                        wake_sub();
+                                                    }
+                                                });
+                                            }
+                                        } else {
+                                            let rem = Session::remove_saved_account(
+                                                s.account_channel_id.as_deref(),
+                                                s.account_name.as_deref(),
+                                                &data_dir,
+                                            );
+                                            let _ = resp_tx
+                                                .send(Response::SavedAccountsUpdated(rem));
+                                            let _ = resp_tx.send(Response::Error(
+                                                "Saved Google session expired — please sign in via browser".to_owned(),
+                                            ));
+                                        }
+                                    }
+                                }
+                                wake();
+                            }
+                            Request::RemoveSavedAccount { channel_id, name } => {
+                                let rem = Session::remove_saved_account(
+                                    channel_id.as_deref(),
+                                    name.as_deref(),
+                                    &data_dir,
+                                );
+                                let _ = resp_tx.send(Response::SavedAccountsUpdated(rem));
+                                wake();
+                            }
+                            Request::SignOut { keep_browser_login } => {
+                                let prev = shared_session.lock().unwrap().take();
                                 auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
                                 Session::clear(&data_dir);
-                                login::forget(&data_dir.join("login-webview"));
+                                let saved = if keep_browser_login {
+                                    if let Some(ref cur) = prev {
+                                        Session::save_account_snapshot(cur, &data_dir)
+                                    } else {
+                                        auth::summaries_of(&Session::load_saved_accounts(&data_dir))
+                                    }
+                                } else {
+                                    login::forget(&data_dir.join("login-webview"));
+                                    if let Some(ref cur) = prev {
+                                        Session::remove_saved_account(
+                                            cur.account_channel_id.as_deref(),
+                                            cur.account_name.as_deref(),
+                                            &data_dir,
+                                        )
+                                    } else {
+                                        auth::summaries_of(&Session::load_saved_accounts(&data_dir))
+                                    }
+                                };
+                                let _ = resp_tx.send(Response::SavedAccountsUpdated(saved));
                                 cfg = innertube::fetch_web_config(&http, None).await;
-                                let _ = resp_tx.send(Response::SignedOut);
+                                let _ = resp_tx.send(Response::SignedOut {
+                                    kept_browser_login: keep_browser_login,
+                                });
                                 wake();
+                            }
+                            Request::ForgetLoginBrowser => {
+                                let dir = data_dir.clone();
+                                Session::clear_saved_accounts(&dir);
+                                let _ = resp_tx.send(Response::SavedAccountsUpdated(Vec::new()));
+                                let tx = resp_tx.clone();
+                                let wk = wake.clone();
+                                tokio::spawn(async move {
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        login::forget(&dir.join("login-webview"));
+                                    })
+                                    .await;
+                                    let _ = tx.send(Response::LoginBrowserCleared);
+                                    wk();
+                                });
                             }
                             Request::StartTvLink => {
                                 let link_gen = TV_LINK_GEN.fetch_add(1, Ordering::SeqCst) + 1;

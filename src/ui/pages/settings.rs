@@ -584,6 +584,11 @@ impl YtApp {
             group,
             "Google account sign in sign out YouTube feed subscriptions channel",
         );
+        let show_browser_login = settings_match(
+            words,
+            group,
+            "Saved browser login cache remember switch clear forget cookies account",
+        );
         let show_tv_link = settings_match(
             words,
             group,
@@ -593,7 +598,12 @@ impl YtApp {
             self.signed_in && settings_match(words, group, "Sync watch history playback progress");
         let show_topbar_name = self.signed_in
             && settings_match(words, group, "Show account name topbar header pill hide");
-        if !show_auth && !show_tv_link && !show_sync && !show_topbar_name {
+        if !show_auth
+            && !show_browser_login
+            && !show_tv_link
+            && !show_sync
+            && !show_topbar_name
+        {
             return false;
         }
         let mut reset_clicked = false;
@@ -626,21 +636,101 @@ impl YtApp {
                                 }
                             }
                             if settings_pill_btn(ui, "Sign out", Some(icon::LOG_OUT)).clicked() {
-                                let _ = self.backend.tx.send(Request::SignOut);
+                                self.sign_out_modal_open = true;
                             }
                         },
                     );
                 } else {
-                    settings_row(
+                    let first_saved = self.saved_accounts.first().cloned();
+                    settings_row_ex(
                         ui,
                         "Not signed in",
                         Some("Sign in with Google to access your Home feed, Subscriptions and synced history."),
+                        580.0,
+                        280.0,
                         |ui| {
-                            if settings_pill_btn(ui, "Sign in", Some(icon::CIRCLE_USER)).clicked() {
+                            if let Some(acct) = first_saved {
+                                if settings_pill_btn(
+                                    ui,
+                                    &format!("Continue as {}", truncate_label(&acct.name, 16)),
+                                    Some(icon::CIRCLE_USER),
+                                )
+                                .clicked()
+                                {
+                                    self.signing_in = true;
+                                    let _ = self.backend.tx.send(Request::QuickSignIn {
+                                        channel_id: acct.channel_id,
+                                        name: Some(acct.name),
+                                    });
+                                }
+                            }
+                            if settings_pill_btn(ui, "Sign in (Browser)", Some(icon::LINK)).clicked()
+                            {
                                 self.start_sign_in();
                             }
                         },
                     );
+                }
+            }
+            if show_browser_login {
+                if any {
+                    settings_divider(ui);
+                }
+                any = true;
+                let has_any =
+                    self.has_saved_browser_login || !self.saved_accounts.is_empty();
+                let desc = if has_any {
+                    "Saved account sessions & Google browser login data stay stored for 1-click re-login after Sign out. Clear to switch Google accounts or sign in fresh."
+                } else {
+                    "No saved accounts or browser login data. Next Sign in will prompt for your Google email and password."
+                };
+                settings_row(ui, "Saved accounts & browser login", Some(desc), |ui| {
+                    if self.clearing_browser_login {
+                        ui.spinner();
+                    } else if has_any {
+                        if settings_pill_btn(ui, "Clear all saved", Some(icon::TRASH_2)).clicked() {
+                            self.clearing_browser_login = true;
+                            let _ = self.backend.tx.send(Request::ForgetLoginBrowser);
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new("Cleared")
+                                .font(theme::medium(12.0))
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                });
+                if !self.saved_accounts.is_empty() {
+                    ui.add_space(6.0);
+                    let accts = self.saved_accounts.clone();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        for acct in accts {
+                            let chip = ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!(
+                                            "{}  ×",
+                                            truncate_label(&acct.name, 22)
+                                        ))
+                                        .font(theme::medium(11.5))
+                                        .color(theme::TEXT),
+                                    )
+                                    .fill(Color32::from_white_alpha(14))
+                                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
+                                    .corner_radius(14)
+                                    .min_size(Vec2::new(0.0, 24.0)),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Click to remove saved account");
+                            if chip.clicked() {
+                                let _ = self.backend.tx.send(Request::RemoveSavedAccount {
+                                    channel_id: acct.channel_id,
+                                    name: Some(acct.name),
+                                });
+                            }
+                        }
+                    });
                 }
             }
             if show_tv_link {
