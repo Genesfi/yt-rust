@@ -125,27 +125,6 @@ impl YtApp {
                 {
                     action = ShortsUiAction::GridView;
                 }
-                ui.add_space(if narrow_header { 6.0 } else { 10.0 });
-                let (irec, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                theme::draw_shorts_icon(ui.painter(), irec.center(), 16.0, theme::YT_RED);
-                let pos_text = if self.shorts_queue.len() > 1 {
-                    if narrow_header {
-                        format!("{} / {}", self.shorts_idx + 1, self.shorts_queue.len())
-                    } else {
-                        format!("Shorts  ·  {} / {}", self.shorts_idx + 1, self.shorts_queue.len())
-                    }
-                } else if narrow_header {
-                    String::new()
-                } else {
-                    "Shorts".to_owned()
-                };
-                if !pos_text.is_empty() {
-                    ui.label(
-                        RichText::new(pos_text)
-                            .font(theme::medium(if narrow_header { 12.0 } else { 13.0 }))
-                            .color(theme::TEXT_DIM),
-                    );
-                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     Frame::new()
                         .fill(theme::SURFACE)
@@ -206,34 +185,53 @@ impl YtApp {
                     .is_some_and(|w| !w.related.is_empty());
             let has_nav = can_prev || can_next;
 
+            let drawer_gap = 16.0_f32;
             let max_sh = (body_rect.height() - 12.0).clamp(320.0, 820.0);
-            let (drawer_w, drawer_left, left_area_right) =
-                if self.shorts_comments_open && side_by_side_comments {
-                    let dw = (body_rect.width() * 0.28).clamp(290.0, 360.0);
-                    let dl = body_rect.right() - dw - drawer_right_pad;
-                    (dw, dl, (dl - 16.0).max(body_rect.left() + 260.0))
-                } else {
-                    (0.0, body_rect.right(), body_rect.right() - 8.0)
-                };
-
-            let avail_w_for_vid =
-                (left_area_right - body_rect.left() - rail_w - rail_gap - 16.0).max(180.0);
+            let comments_open_side = self.shorts_comments_open && side_by_side_comments;
+            let avail_w_for_vid = (body_rect.width() - rail_w - rail_gap - 24.0).max(180.0);
             // Always preserve true 9:16 portrait aspect ratio so narrow/portrait windows never add black letterbox bars.
-            let sw = (max_sh * 9.0 / 16.0).min(avail_w_for_vid);
-            let sh = (sw * 16.0 / 9.0).min(max_sh);
+            let mut sw = (max_sh * 9.0 / 16.0).min(avail_w_for_vid);
+            let mut sh = (sw * 16.0 / 9.0).min(max_sh);
 
             let min_vid_left = body_rect.left() + 8.0;
-            let max_vid_left = (left_area_right - rail_w - rail_gap - sw).max(min_vid_left);
+            let max_vid_left_unconstrained =
+                (body_rect.right() - 8.0 - rail_w - rail_gap - sw).max(min_vid_left);
             let preferred_vid_left = if side_by_side_comments {
-                // Keep video locked horizontally to the full window center whenever there is room
-                // so opening Comments never shifts the video unnecessarily.
+                // Keep video locked horizontally to the full window center so opening Comments
+                // does not shift the video position when there is space on the right.
                 full_rect.center().x - sw * 0.5
             } else {
-                // In portrait / narrow mode, center the video + rail pair cleanly inside body_rect.
                 let group_w = sw + rail_gap + rail_w;
                 body_rect.center().x - group_w * 0.5
             };
-            let vid_left = preferred_vid_left.clamp(min_vid_left, max_vid_left);
+            let mut vid_left = preferred_vid_left.clamp(min_vid_left, max_vid_left_unconstrained);
+
+            let (drawer_w, drawer_left) = if comments_open_side {
+                let rail_right = vid_left + sw + rail_gap + rail_w;
+                let max_drawer_right = body_rect.right() - drawer_right_pad;
+                let right_space = max_drawer_right - (rail_right + drawer_gap);
+                let min_drawer_w = 270.0_f32;
+                if right_space >= min_drawer_w {
+                    // Anchor Comments snugly right beside the action rail and fill to the right edge
+                    // (capped at 440px on ultrawide screens) without moving the Shorts video.
+                    let dw = right_space.min(440.0);
+                    (dw, rail_right + drawer_gap)
+                } else {
+                    // Compact side-by-side window: shrink/nudge video only by the minimum needed.
+                    let dw = (body_rect.width() * 0.33).clamp(min_drawer_w, 340.0);
+                    let dl = max_drawer_right - dw;
+                    let max_vid_area_w = (dl - drawer_gap - min_vid_left - rail_w - rail_gap).max(180.0);
+                    if sw > max_vid_area_w {
+                        sw = max_vid_area_w;
+                        sh = (sw * 16.0 / 9.0).min(max_sh);
+                    }
+                    let max_vl = (dl - drawer_gap - rail_w - rail_gap - sw).max(min_vid_left);
+                    vid_left = vid_left.min(max_vl);
+                    (dw, dl)
+                }
+            } else {
+                (0.0, body_rect.right())
+            };
             let vid_top = body_rect.top() + ((body_rect.height() - sh) * 0.5).max(0.0);
             let base_vid_rect = Rect::from_min_size(pos2(vid_left, vid_top), Vec2::new(sw, sh));
             let travel = sh + 20.0;
@@ -526,20 +524,50 @@ impl YtApp {
                                 ui.add_space(4.0);
                                 let has_composer =
                                     self.signed_in && self.comment_create_params.is_some();
-                                let composer_h = if has_composer { 58.0 } else { 0.0 };
-                                let list_h = (ui.available_height() - composer_h).max(60.0);
-                                ScrollArea::vertical()
-                                    .id_salt("shorts_comments_drawer")
-                                    .auto_shrink([false, false])
-                                    .max_height(list_h)
-                                    .show(ui, |ui| {
-                                        ui.set_max_width((inner_w - 14.0).max(120.0));
-                                        self.draw_comments_list(ui, &w);
-                                    });
+                                let emoji_open = has_composer
+                                    && self.comment_emoji_picker_is_open(ctx, &w.id);
+                                let avail_h = ui.available_height();
+                                let composer_row_h = 72.0;
+                                let picker_chrome_h = 124.0;
+                                let picker_scroll_h = if emoji_open {
+                                    let max_picker_total =
+                                        (avail_h - composer_row_h - 72.0).max(180.0);
+                                    (max_picker_total - picker_chrome_h).clamp(56.0, 140.0)
+                                } else {
+                                    0.0
+                                };
+                                let composer_total_h = if !has_composer {
+                                    0.0
+                                } else if emoji_open {
+                                    composer_row_h + picker_scroll_h + picker_chrome_h
+                                } else {
+                                    composer_row_h
+                                };
+                                let list_h = (avail_h - composer_total_h).max(48.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(inner_w, list_h),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ScrollArea::vertical()
+                                            .id_salt("shorts_comments_drawer")
+                                            .auto_shrink([false, false])
+                                            .min_scrolled_height(list_h.min(48.0))
+                                            .max_height(list_h)
+                                            .show(ui, |ui| {
+                                                ui.set_max_width((inner_w - 14.0).max(120.0));
+                                                self.draw_comments_list(ui, &w);
+                                            });
+                                    },
+                                );
                                 if has_composer {
                                     ui.separator();
                                     ui.add_space(4.0);
-                                    self.draw_comment_composer(ui, &w);
+                                    self.draw_comment_composer_with_picker_pos(
+                                        ui,
+                                        &w,
+                                        true,
+                                        picker_scroll_h,
+                                    );
                                 }
                             });
                         });
@@ -666,20 +694,50 @@ impl YtApp {
                                         ui.add_space(4.0);
                                         let has_composer = self.signed_in
                                             && self.comment_create_params.is_some();
-                                        let composer_h = if has_composer { 58.0 } else { 0.0 };
-                                        let list_h = (ui.available_height() - composer_h).max(60.0);
-                                        ScrollArea::vertical()
-                                            .id_salt("shorts_comments_sheet")
-                                            .auto_shrink([false, false])
-                                            .max_height(list_h)
-                                            .show(ui, |ui| {
-                                                ui.set_max_width((inner_w - 14.0).max(120.0));
-                                                self.draw_comments_list(ui, &w);
-                                            });
+                                        let emoji_open = has_composer
+                                            && self.comment_emoji_picker_is_open(ctx, &w.id);
+                                        let avail_h = ui.available_height();
+                                        let composer_row_h = 72.0;
+                                        let picker_chrome_h = 124.0;
+                                        let picker_scroll_h = if emoji_open {
+                                            let max_picker_total =
+                                                (avail_h - composer_row_h - 72.0).max(180.0);
+                                            (max_picker_total - picker_chrome_h).clamp(56.0, 140.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        let composer_total_h = if !has_composer {
+                                            0.0
+                                        } else if emoji_open {
+                                            composer_row_h + picker_scroll_h + picker_chrome_h
+                                        } else {
+                                            composer_row_h
+                                        };
+                                        let list_h = (avail_h - composer_total_h).max(48.0);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(inner_w, list_h),
+                                            Layout::top_down(Align::LEFT),
+                                            |ui| {
+                                                ScrollArea::vertical()
+                                                    .id_salt("shorts_comments_sheet")
+                                                    .auto_shrink([false, false])
+                                                    .min_scrolled_height(list_h.min(48.0))
+                                                    .max_height(list_h)
+                                                    .show(ui, |ui| {
+                                                        ui.set_max_width((inner_w - 14.0).max(120.0));
+                                                        self.draw_comments_list(ui, &w);
+                                                    });
+                                            },
+                                        );
                                         if has_composer {
                                             ui.separator();
                                             ui.add_space(4.0);
-                                            self.draw_comment_composer(ui, &w);
+                                            self.draw_comment_composer_with_picker_pos(
+                                                ui,
+                                                &w,
+                                                true,
+                                                picker_scroll_h,
+                                            );
                                         }
                                     });
                                 });

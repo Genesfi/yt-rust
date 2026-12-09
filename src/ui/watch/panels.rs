@@ -31,16 +31,19 @@ impl YtApp {
     ) {
         let mut load_sort: Option<(usize, String)> = None;
         let compact = show_close_shorts;
+        let title_text = if self.comments.is_empty() {
+            "Comments".to_owned()
+        } else {
+            format!("Comments ({})", self.comments.len())
+        };
+        let stack_sort_row = compact && ui.available_width() < 380.0;
+
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(if self.comments.is_empty() {
-                    "Comments".to_owned()
-                } else {
-                    format!("Comments ({})", self.comments.len())
-                })
-                .font(theme::semibold(if compact { 15.0 } else { 16.0 })),
+                RichText::new(&title_text)
+                    .font(theme::semibold(if compact { 15.0 } else { 16.0 })),
             );
-            if !self.comment_sort_options.is_empty() {
+            if !stack_sort_row && !self.comment_sort_options.is_empty() {
                 ui.add_space(if compact { 4.0 } else { 8.0 });
                 for (idx, (label, tok)) in self.comment_sort_options.iter().enumerate() {
                     let active = idx == self.selected_comment_sort;
@@ -78,6 +81,36 @@ impl YtApp {
                 });
             }
         });
+        if stack_sort_row && !self.comment_sort_options.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (idx, (label, tok)) in self.comment_sort_options.iter().enumerate() {
+                    let active = idx == self.selected_comment_sort;
+                    let (fill, col) = if active {
+                        (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
+                    } else {
+                        (theme::CHIP, theme::TEXT)
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(label)
+                                    .font(theme::medium(11.5))
+                                    .color(col),
+                            )
+                            .fill(fill)
+                            .corner_radius(8),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                        && !active
+                    {
+                        load_sort = Some((idx, tok.clone()));
+                    }
+                }
+            });
+        }
         if let Some((idx, tok)) = load_sort {
             self.selected_comment_sort = idx;
             self.comments.clear();
@@ -101,7 +134,23 @@ impl YtApp {
         out
     }
 
+    pub(super) fn comment_emoji_picker_is_open(&self, ctx: &egui::Context, video_id: &str) -> bool {
+        let picker_id = egui::Id::unique(("watch_comment_emoji", video_id));
+        ctx.data(|d| d.get_temp::<(bool, u8, String)>(picker_id))
+            .is_some_and(|(open, _, _)| open)
+    }
+
     pub(super) fn draw_comment_composer(&mut self, ui: &mut egui::Ui, w: &crate::model::WatchData) {
+        self.draw_comment_composer_with_picker_pos(ui, w, false, 172.0);
+    }
+
+    pub(super) fn draw_comment_composer_with_picker_pos(
+        &mut self,
+        ui: &mut egui::Ui,
+        w: &crate::model::WatchData,
+        picker_above: bool,
+        picker_scroll_h: f32,
+    ) {
         if !self.signed_in {
             return;
         }
@@ -109,35 +158,79 @@ impl YtApp {
             return;
         };
         let picker_emotes = self.merged_comment_emotes();
-        let picker_id = ui.make_persistent_id(("watch_comment_emoji", &w.id));
+        let picker_id = egui::Id::unique(("watch_comment_emoji", &w.id));
         let (mut picker_open, mut picker_tab, mut picker_search) = ui
             .ctx()
             .data(|d| d.get_temp::<(bool, u8, String)>(picker_id))
             .unwrap_or((false, 0, String::new()));
 
+        if picker_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            picker_open = false;
+        }
+
+        if picker_above && picker_open {
+            if let Some(pick) = draw_emoji_picker_panel(
+                ui,
+                "watch_comment_emoji_picker",
+                &picker_emotes,
+                &mut picker_tab,
+                &mut picker_search,
+                picker_scroll_h,
+            ) {
+                apply_emoji_pick(&mut self.comment_draft, pick, true);
+            }
+            ui.add_space(6.0);
+        }
+
         let enter_pressed_no_shift = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
         let mut submit = false;
         ui.horizontal_top(|ui| {
-            let input_w = (ui.available_width() - 130.0).max(90.0);
+            let btn_w = if picker_above { 76.0 } else { 82.0 };
+            let input_w = (ui.available_width() - (btn_w + 46.0)).max(84.0);
             Frame::new()
                 .fill(Color32::from_rgb(20, 20, 24))
                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
-                    ui.set_width((input_w - 16.0).max(74.0));
-                    let te_out = draw_inline_emote_text_edit(
-                        ui,
-                        &mut self.comment_draft,
-                        &picker_emotes,
-                        (input_w - 16.0).max(74.0),
-                        "Add a comment...",
-                    );
-                    if te_out.response.changed() {
-                        collapse_typed_emotes_to_pua(&mut self.comment_draft, &picker_emotes);
-                    }
-                    if te_out.response.has_focus() && enter_pressed_no_shift {
-                        submit = true;
+                    let inner_w = (input_w - 16.0).max(68.0);
+                    ui.set_width(inner_w);
+                    if picker_above {
+                        ScrollArea::vertical()
+                            .id_salt(("shorts_comment_draft_scroll", &w.id))
+                            .max_height(38.0)
+                            .show(ui, |ui| {
+                                let te_out = draw_inline_emote_text_edit(
+                                    ui,
+                                    &mut self.comment_draft,
+                                    &picker_emotes,
+                                    inner_w,
+                                    "Add a comment...",
+                                );
+                                if te_out.response.changed() {
+                                    collapse_typed_emotes_to_pua(
+                                        &mut self.comment_draft,
+                                        &picker_emotes,
+                                    );
+                                }
+                                if te_out.response.has_focus() && enter_pressed_no_shift {
+                                    submit = true;
+                                }
+                            });
+                    } else {
+                        let te_out = draw_inline_emote_text_edit(
+                            ui,
+                            &mut self.comment_draft,
+                            &picker_emotes,
+                            inner_w,
+                            "Add a comment...",
+                        );
+                        if te_out.response.changed() {
+                            collapse_typed_emotes_to_pua(&mut self.comment_draft, &picker_emotes);
+                        }
+                        if te_out.response.has_focus() && enter_pressed_no_shift {
+                            submit = true;
+                        }
                     }
                 });
             if draw_emoji_toggle_button(ui, picker_open, "Add emoji") {
@@ -162,7 +255,7 @@ impl YtApp {
                         theme::CHIP
                     })
                     .corner_radius(16)
-                    .min_size(Vec2::new(82.0, 32.0)),
+                    .min_size(Vec2::new(btn_w, 32.0)),
                 )
                 .clicked()
             {
@@ -170,7 +263,7 @@ impl YtApp {
             }
         });
 
-        if picker_open {
+        if !picker_above && picker_open {
             ui.add_space(6.0);
             if let Some(pick) = draw_emoji_picker_panel(
                 ui,
@@ -3356,7 +3449,11 @@ fn draw_comments_thread_ui(
     }
 
     if *comments_loading && comments.is_empty() {
-        ui.spinner();
+        ui.add_space(18.0);
+        ui.vertical_centered(|ui| {
+            ui.spinner();
+        });
+        ui.add_space(18.0);
         return None;
     }
 

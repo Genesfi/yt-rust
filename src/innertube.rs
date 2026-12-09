@@ -8574,8 +8574,11 @@ pub async fn shorts_feed(
 
     match mode {
         crate::model::ShortsFeedMode::Recommended => {
-            // 1. Native seedless Shorts reel sequence (YouTube's evolving Shorts algorithm — works both signed-in and signed-out)
-            if let Ok((seq, cont)) = fetch_shorts_sequence(http, None, None, cfg, session).await {
+            // 1. Single fast seedless reel_watch_sequence request (returns initial Short + continuation
+            //    immediately so Watch + next-batch LoadShortsQueue run in parallel without blocking on Home).
+            if let Ok((seq, cont)) =
+                fetch_shorts_sequence_impl(http, None, None, cfg, session, false).await
+            {
                 if cont.is_some() {
                     continuation = cont;
                 }
@@ -8585,8 +8588,10 @@ pub async fn shorts_feed(
                     }
                 }
             }
-            // 2. Pull algorithmic Shorts directly from personalized Home feed when signed in
-            //    (signed-out Home falls back to video-only Trending search and contains no Shorts)
+            if !out.is_empty() {
+                return Ok((out, continuation));
+            }
+            // 2. Fallback only when seedless sequence returned nothing
             if let Some(sess) = session {
                 if let Ok(home) = home_feed(http, None, None, cfg, Some(sess)).await {
                     for it in home.items {
@@ -8596,24 +8601,6 @@ pub async fn shorts_feed(
                     }
                 }
             }
-            // 3. If seedless didn't give us a sequence continuation yet, seed from a recommended Home Short
-            if continuation.is_none() || out.len() < 12 {
-                if let Some(seed_id) = out.first().map(|s| s.id.clone()) {
-                    if let Ok((seq, cont)) =
-                        fetch_shorts_sequence(http, Some(&seed_id), None, cfg, session).await
-                    {
-                        if cont.is_some() {
-                            continuation = cont;
-                        }
-                        for it in seq {
-                            if seen.insert(it.id.clone()) {
-                                out.push(it);
-                            }
-                        }
-                    }
-                }
-            }
-            // 4. Fallback for sparse feeds
             if out.len() < 12 {
                 if let Ok(sp) = search(http, "#shorts", None, None, cfg, session).await {
                     for mut it in sp.items {
@@ -8627,16 +8614,16 @@ pub async fn shorts_feed(
                         }
                     }
                 }
-                if continuation.is_none() {
-                    if let Some(seed_id) = out.first().map(|s| s.id.clone()) {
-                        if let Ok((seq, cont)) =
-                            fetch_shorts_sequence(http, Some(&seed_id), None, cfg, session).await
-                        {
-                            continuation = cont;
-                            for it in seq {
-                                if seen.insert(it.id.clone()) {
-                                    out.push(it);
-                                }
+            }
+            if continuation.is_none() {
+                if let Some(seed_id) = out.first().map(|s| s.id.clone()) {
+                    if let Ok((seq, cont)) =
+                        fetch_shorts_sequence(http, Some(&seed_id), None, cfg, session).await
+                    {
+                        continuation = cont;
+                        for it in seq {
+                            if seen.insert(it.id.clone()) {
+                                out.push(it);
                             }
                         }
                     }
@@ -8644,9 +8631,13 @@ pub async fn shorts_feed(
             }
         }
         crate::model::ShortsFeedMode::Subscriptions => {
-            // 1. Prioritize Shorts from Subscriptions first when signed in; when signed out, use native seedless reel sequence
+            // 1. Prioritize Shorts from Subscriptions + Home concurrently when signed in; when signed out, use native seedless reel sequence
             if let Some(sess) = session {
-                if let Ok(subs) = subscriptions_feed(http, None, cfg, sess).await {
+                let (subs_res, home_res) = tokio::join!(
+                    subscriptions_feed(http, None, cfg, sess),
+                    home_feed(http, None, None, cfg, Some(sess)),
+                );
+                if let Ok(subs) = subs_res {
                     for mut it in subs.items {
                         if it.is_short() && seen.insert(it.id.clone()) {
                             if is_recent_publish_text(&it.published_text) {
@@ -8656,7 +8647,7 @@ pub async fn shorts_feed(
                         }
                     }
                 }
-                if let Ok(home) = home_feed(http, None, None, cfg, Some(sess)).await {
+                if let Ok(home) = home_res {
                     for it in home.items {
                         if it.is_short() && seen.insert(it.id.clone()) {
                             out.push(it);
@@ -8664,7 +8655,7 @@ pub async fn shorts_feed(
                     }
                 }
             } else if let Ok((seq, cont)) =
-                fetch_shorts_sequence(http, None, None, cfg, None).await
+                fetch_shorts_sequence_impl(http, None, None, cfg, None, false).await
             {
                 if cont.is_some() {
                     continuation = cont;
@@ -8795,6 +8786,17 @@ pub async fn fetch_shorts_sequence(
     cfg: &WebConfig,
     session: Option<&Session>,
 ) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
+    fetch_shorts_sequence_impl(http, seed_video_id, continuation, cfg, session, true).await
+}
+
+async fn fetch_shorts_sequence_impl(
+    http: &reqwest::Client,
+    seed_video_id: Option<&str>,
+    continuation: Option<&str>,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    follow_if_short: bool,
+) -> anyhow::Result<(Vec<VideoItem>, Option<String>)> {
     let has_continuation = continuation.is_some_and(|s| !s.is_empty());
     let body = if let Some(tok) = continuation.filter(|s| !s.is_empty()) {
         json!({ "continuation": tok })
@@ -8818,8 +8820,8 @@ pub async fn fetch_shorts_sequence(
     let mut next_cont = parse_shorts_sequence_response(&v, &mut seen, &mut out);
 
     // Initial seedless/seeded reel_watch_sequence responses return only 1 seed Short plus
-    // a continuation token; immediately follow that continuation once to return a full reel batch.
-    if !has_continuation && out.len() < 4 {
+    // a continuation token; follow that continuation immediately when a full batch is requested.
+    if follow_if_short && !has_continuation && out.len() < 4 {
         if let Some(tok) = next_cont.clone() {
             if let Ok(v2) = post_web(
                 http,

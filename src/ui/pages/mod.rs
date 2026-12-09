@@ -489,16 +489,30 @@ impl YtApp {
             return;
         }
         if self.shorts_loading && self.shorts_items.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.vertical_centered(|ui| {
-                    ui.spinner();
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Opening Shorts Reel...")
-                            .font(theme::medium(14.0))
-                            .color(theme::TEXT_DIM),
-                    );
-                });
+            if self.shorts_slot.mpv.is_none() && self.mpv_error.is_none() {
+                self.shorts_slot.ensure_short_mpv(
+                    &self.backend.data_dir,
+                    &self.get_proc_address,
+                    &ctx,
+                    self.volume,
+                    self.hwdec_mode,
+                    self.sub_font_size,
+                    self.sub_bg_opacity,
+                );
+                if let Some(m) = &self.shorts_slot.mpv {
+                    m.set_cache_pause_wait(0.3);
+                }
+            }
+            let top_pad = ((ui.available_height() - 58.0) * 0.42).max(24.0);
+            ui.add_space(top_pad);
+            ui.vertical_centered(|ui| {
+                ui.spinner();
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("Opening Shorts Reel...")
+                        .font(theme::medium(14.0))
+                        .color(theme::TEXT_DIM),
+                );
             });
             return;
         }
@@ -915,6 +929,21 @@ impl YtApp {
         }
 
         ui.add_space(12.0);
+
+        if self.all_subs_channels.is_empty() && self.all_subs_loading {
+            let top_pad = ((ui.available_height() - 58.0) * 0.40).max(24.0);
+            ui.add_space(top_pad);
+            ui.vertical_centered(|ui| {
+                ui.spinner();
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Loading subscriptions...")
+                        .font(theme::regular(13.0))
+                        .color(theme::TEXT_DIM),
+                );
+            });
+            return;
+        }
 
         if self.all_subs_channels.is_empty() && !self.all_subs_loading {
             ui.label(

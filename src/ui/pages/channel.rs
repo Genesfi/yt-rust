@@ -1004,7 +1004,10 @@ impl YtApp {
                 }
 
                 if loading {
-                    ui.spinner();
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        ui.spinner();
+                    });
                 } else if has_more && settings_pill_btn(ui, "Load more posts", None).clicked() {
                     load_more = true;
                 }

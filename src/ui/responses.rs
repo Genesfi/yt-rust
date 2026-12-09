@@ -305,6 +305,13 @@ impl YtApp {
                             }
                             self.trigger_shorts_prefetch();
                         }
+                    } else if self.shorts_grid_view
+                        && self.shorts_items.len() < 8
+                        && self.shorts_sequence_continuation.is_some()
+                    {
+                        if let Some(first) = self.shorts_items.first().map(|s| s.id.clone()) {
+                            self.maybe_fetch_more_shorts(&first);
+                        }
                     }
                 }
                 Response::ShortsQueueLoaded {

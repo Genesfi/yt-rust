@@ -712,18 +712,8 @@ pub(super) fn draw_shorts_portrait_grid(
     loading: bool,
 ) -> Option<GridAction> {
     let mut action = None;
-    let show_top_spinner = loading && items.is_empty();
-    if !heading.is_empty() || show_top_spinner {
-        ui.horizontal(|ui| {
-            if !heading.is_empty() {
-                ui.label(RichText::new(heading).font(theme::bold(20.0)));
-            }
-            if show_top_spinner {
-                ui.add_space(8.0);
-                ui.spinner();
-            }
-        });
-        ui.add_space(10.0);
+    if draw_grid_header_or_loading(ui, heading, items.is_empty(), loading, false) {
+        return None;
     }
     if items.is_empty() && !loading {
         ui.label(
@@ -756,18 +746,8 @@ pub(super) fn draw_shorts_portrait_grid_body(
     has_more: bool,
 ) -> Option<GridAction> {
     let mut action = None;
-    let show_top_spinner = loading && items.is_empty();
-    if !heading.is_empty() || show_top_spinner {
-        ui.horizontal(|ui| {
-            if !heading.is_empty() {
-                ui.label(RichText::new(heading).font(theme::bold(20.0)));
-            }
-            if show_top_spinner {
-                ui.add_space(8.0);
-                ui.spinner();
-            }
-        });
-        ui.add_space(10.0);
+    if draw_grid_header_or_loading(ui, heading, items.is_empty(), loading, false) {
+        return None;
     }
     if items.is_empty() && !loading {
         ui.label(
@@ -840,18 +820,8 @@ pub(super) fn draw_video_grid_body_with_shorts(
     shorts_shelf_salt: &str,
 ) -> Option<GridAction> {
     let mut action = None;
-    let show_top_spinner = loading && items.is_empty();
-    if !heading.is_empty() || show_top_spinner {
-        ui.horizontal(|ui| {
-            if !heading.is_empty() {
-                ui.label(RichText::new(heading).font(theme::bold(20.0)));
-            }
-            if show_top_spinner {
-                ui.add_space(8.0);
-                ui.spinner();
-            }
-        });
-        ui.add_space(10.0);
+    if draw_grid_header_or_loading(ui, heading, items.is_empty(), loading, false) {
+        return None;
     }
 
     if items.is_empty() && !loading {
@@ -1159,18 +1129,9 @@ fn draw_feed_grid_inner(
     split_shorts_shelf: bool,
 ) -> Option<GridAction> {
     let mut action = None;
-    let show_top_spinner = loading && items.is_empty();
-    if !heading.is_empty() || show_top_spinner {
-        ui.horizontal(|ui| {
-            if !heading.is_empty() {
-                ui.label(RichText::new(heading).font(theme::bold(20.0)));
-            }
-            if show_top_spinner {
-                ui.add_space(8.0);
-                ui.spinner();
-            }
-        });
-        ui.add_space(10.0);
+    let has_shorts_below = prioritized_shorts.is_some_and(|s| !s.is_empty());
+    if draw_grid_header_or_loading(ui, heading, items.is_empty(), loading, has_shorts_below) {
+        return None;
     }
 
     if items.is_empty() && !loading {
@@ -1215,6 +1176,48 @@ fn draw_feed_grid_inner(
     }
 
     action
+}
+
+fn draw_grid_header_or_loading(
+    ui: &mut egui::Ui,
+    heading: &str,
+    items_empty: bool,
+    loading: bool,
+    has_extra_below: bool,
+) -> bool {
+    let show_spinner = loading && items_empty;
+    if !heading.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(heading).font(theme::bold(20.0)));
+            if show_spinner && has_extra_below {
+                ui.add_space(8.0);
+                ui.spinner();
+            }
+        });
+        ui.add_space(10.0);
+    }
+    if show_spinner && !has_extra_below {
+        let top_pad = ((ui.available_height() - 56.0) * 0.38).max(32.0);
+        ui.add_space(top_pad);
+        ui.vertical_centered(|ui| {
+            ui.spinner();
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Loading videos...")
+                    .font(theme::regular(13.0))
+                    .color(theme::TEXT_DIM),
+            );
+        });
+        return true;
+    }
+    if show_spinner && heading.is_empty() && has_extra_below {
+        ui.add_space(10.0);
+        ui.vertical_centered(|ui| {
+            ui.spinner();
+        });
+        ui.add_space(10.0);
+    }
+    false
 }
 
 #[derive(Clone, Default)]
