@@ -62,6 +62,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -107,15 +110,82 @@ jobs:
         with:
           name: yt-rust-${{ matrix.asset_suffix }}
           path: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_mac.outputs.archive }}
+      - name: Generate release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == *-* ]]; then
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
+          else
+            PREV_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' "${TAG}^" 2>/dev/null || true)
+          fi
+          if [ -n "$PREV_TAG" ]; then
+            LOG_ARGS=("${PREV_TAG}..${TAG}")
+          else
+            LOG_ARGS=("-n" "30" "${TAG}")
+          fi
+
+          FEAT_LINES=""
+          PLAYBACK_LINES=""
+          FIX_LINES=""
+          INFRA_LINES=""
+
+          shopt -s nocasematch
+          re_infra='^- (CI|Docs|Linux):'
+          re_fix='^- (fix\(|Fix |Memory:)|(fix |deadlock|prevent |cull |offload|guard clamp|lock-free|avoid |remove stray|shorten )'
+          re_play='^- (Playback|Video|Audio)'
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            [[ "$line" == "- Release: bump version "* || "$line" == "- chore: bump version "* ]] && continue
+
+            if [[ "$line" =~ $re_infra ]]; then
+              INFRA_LINES+="${line}"$'\n'
+            elif [[ "$line" =~ $re_fix ]]; then
+              FIX_LINES+="${line}"$'\n'
+            elif [[ "$line" =~ $re_play ]]; then
+              PLAYBACK_LINES+="${line}"$'\n'
+            else
+              FEAT_LINES+="${line}"$'\n'
+            fi
+          done < <(git log "${LOG_ARGS[@]}" --no-merges --pretty=format:"- %s (\`%h\`)" 2>/dev/null || true)
+
+          {
+            echo "### Quick Start"
+            echo "- **Windows (x64)**: Extract \`yt-rust-*-windows-x86_64.zip\` and run \`yt-rust.exe\`. If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
+            echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), extract the \`.tar.gz\`, then run \`./yt-rust\` (if Gatekeeper blocks an unsigned binary, run \`xattr -cr yt-rust\`)."
+            echo ""
+            echo "---"
+            echo ""
+            echo "### What's New"
+            echo ""
+            if [ -n "$FEAT_LINES" ]; then
+              echo "#### Features, UI & Privacy"
+              printf '%s\n' "$FEAT_LINES"
+            fi
+            if [ -n "$PLAYBACK_LINES" ]; then
+              echo "#### Playback, Audio & Streaming"
+              printf '%s\n' "$PLAYBACK_LINES"
+            fi
+            if [ -n "$FIX_LINES" ]; then
+              echo "#### Fixes, Memory & Performance"
+              printf '%s\n' "$FIX_LINES"
+            fi
+            if [ -n "$INFRA_LINES" ]; then
+              echo "#### Linux, CI & Docs"
+              printf '%s\n' "$INFRA_LINES"
+            fi
+            if [ -z "$FEAT_LINES$PLAYBACK_LINES$FIX_LINES$INFRA_LINES" ]; then
+              echo "- Maintenance and release updates"
+              echo ""
+            fi
+            if [ -n "$PREV_TAG" ]; then
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release_notes.md
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          body: |
-            ### Quick Start
-            - **Windows (x64)**: Extract `yt-rust-*-windows-x86_64.zip` and run `yt-rust.exe`. If `libmpv-2.dll` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**.
-            - **macOS (Apple Silicon / Intel)**: Install `mpv` via Homebrew (`brew install mpv`), extract the `.tar.gz`, then run `./yt-rust` (if Gatekeeper blocks an unsigned binary, run `xattr -cr yt-rust`).
-
-            ---
+          body_path: release_notes.md
           files: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_mac.outputs.archive }}
