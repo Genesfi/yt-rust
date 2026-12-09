@@ -1,6 +1,6 @@
 [package]
 name = "yt-rust"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Lightweight native YouTube desktop client in Rust with egui and libmpv"
