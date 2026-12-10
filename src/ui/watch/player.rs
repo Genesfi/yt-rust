@@ -6,6 +6,7 @@ use egui::{
 };
 
 use crate::audio_viz::NUM_BANDS;
+use crate::autocut::{AutoCutKind, AutoCutSource};
 use crate::backend::Request;
 use crate::model::{SpectrumTheme, SponsorAction};
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, LiveAmbientSnapshot};
@@ -160,6 +161,17 @@ impl YtApp {
                 // Always run the GL callback so mpv decodes & uploads frame #1 immediately
                 // (render_into_egui clears the FBO on every load and suppresses blitting until fresh_frame_ready).
                 ui.painter().add(mpv.paint_callback_rounded(rect, radius, radius));
+                // Subtle dip-to-dark fade during Transcript Auto-Cut / AI Cut seeks so jump-cuts feel smooth
+                if !is_shorts
+                    && self.autocut.is_active()
+                    && self.autocut_config.visual_fade
+                    && self.autocut.visual_dim > 0.005
+                {
+                    let dim_a =
+                        (self.autocut.visual_dim.clamp(0.0, 1.0) * 0.68 * 255.0).round() as u8;
+                    ui.painter()
+                        .rect_filled(rect, radius, Color32::from_black_alpha(dim_a));
+                }
             }
             if !is_shorts && self.audio_only_mode {
                 if let Some(w) = self.watch.clone() {
@@ -778,6 +790,49 @@ impl YtApp {
             clicked_overlay = true;
         }
 
+        // Subtle floating Auto-Cut / AI Cut status pill while actively fading/speeding past a segment
+        if !is_shorts && self.autocut.is_active() {
+            if let Some((label, source)) = self.autocut.active_overlay_label() {
+                let text = format!("{} {label}", icon::SPARKLES);
+                let (fg, bg, border) = match source {
+                    AutoCutSource::Ai => (
+                        Color32::from_rgb(240, 232, 255),
+                        Color32::from_rgba_unmultiplied(24, 16, 38, 212),
+                        Color32::from_rgba_unmultiplied(168, 132, 255, 155),
+                    ),
+                    AutoCutSource::Silence => (
+                        Color32::from_rgb(230, 250, 245),
+                        Color32::from_rgba_unmultiplied(12, 22, 20, 205),
+                        Color32::from_rgba_unmultiplied(56, 208, 176, 130),
+                    ),
+                };
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(text, theme::semibold(11.5), fg);
+                let pill_w = galley.size().x + 20.0;
+                let pill_h = 26.0;
+                let pill_rect = Rect::from_center_size(
+                    pos2(rect.center().x, rect.top() + 26.0),
+                    vec2(pill_w, pill_h),
+                );
+                ui.painter().rect_filled(pill_rect, 13.0, bg);
+                ui.painter().rect_stroke(
+                    pill_rect,
+                    13.0,
+                    Stroke::new(1.0, border),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().galley(
+                    pos2(
+                        pill_rect.center().x - galley.size().x * 0.5,
+                        pill_rect.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    fg,
+                );
+            }
+        }
+
         // Floating Settings / CC popovers above the bottom-right controls
         let popup_open = self.player_menu != PlayerMenu::None;
         let popup_hit = self.draw_player_popovers(ctx, rect, toggled_menu);
@@ -958,6 +1013,31 @@ impl YtApp {
             );
             cui.painter()
                 .rect_filled(fill, h * 0.5, theme::YT_RED.gamma_multiply(alpha));
+
+            // Transcript Auto-Cut & AI Cut markers (rendered subtly under SponsorBlock markers)
+            if self.autocut.is_active() && !is_live && dur > 0.0 && !self.autocut.segments.is_empty()
+            {
+                for seg in &self.autocut.segments {
+                    let x0 = track.left() + (seg.start / dur).clamp(0.0, 1.0) as f32 * track.width();
+                    let x1 = track.left() + (seg.end / dur).clamp(0.0, 1.0) as f32 * track.width();
+                    let col = match (seg.source, seg.kind) {
+                        (AutoCutSource::Ai, _) => {
+                            Color32::from_rgba_unmultiplied(168, 132, 255, 185).gamma_multiply(alpha)
+                        }
+                        (AutoCutSource::Silence, AutoCutKind::FadeCut) => {
+                            Color32::from_rgba_unmultiplied(56, 208, 176, 165).gamma_multiply(alpha)
+                        }
+                        (AutoCutSource::Silence, AutoCutKind::SpeedUp) => {
+                            Color32::from_rgba_unmultiplied(56, 208, 176, 95).gamma_multiply(alpha)
+                        }
+                    };
+                    let seg_rect = Rect::from_min_max(
+                        pos2(x0, track.top()),
+                        pos2(x1.max(x0 + 1.5), track.bottom()),
+                    );
+                    cui.painter().rect_filled(seg_rect, 1.0, col);
+                }
+            }
 
             // SponsorBlock segment markers rendered on top of played bar so they stay clearly visible
             if self.sponsorblock_enabled && !is_live && dur > 0.0 {

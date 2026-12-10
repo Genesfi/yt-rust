@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_cut;
 mod auth;
 mod audio_viz;
+mod autocut;
 mod backend;
 mod diag;
 mod images;

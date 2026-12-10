@@ -12,6 +12,9 @@ use crate::ui::{YtApp, format_duration};
 
 impl YtApp {
     pub(super) fn swap_active_with(&mut self, slot: &mut PlayerSlot) {
+        if self.autocut.is_transitioning() {
+            self.cancel_autocut_transition(true);
+        }
         std::mem::swap(&mut self.mpv, &mut slot.mpv);
         std::mem::swap(&mut self.watch, &mut slot.watch);
         std::mem::swap(&mut self.active_watch_id, &mut slot.active_watch_id);
@@ -92,6 +95,7 @@ impl YtApp {
             &mut self.transcript_caption_idx,
             &mut slot.transcript_caption_idx,
         );
+        std::mem::swap(&mut self.autocut, &mut slot.autocut);
         std::mem::swap(&mut self.used_ytdlp, &mut slot.used_ytdlp);
         std::mem::swap(&mut self.stream_source, &mut slot.stream_source);
         std::mem::swap(&mut self.sponsor_segments, &mut slot.sponsor_segments);
@@ -984,6 +988,8 @@ impl YtApp {
         self.transcript_auto_scroll = true;
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
+        self.cancel_autocut_transition(true);
+        self.autocut.reset_for_new_video();
         self.used_ytdlp = used_ytdlp;
         self.stream_source = stream_source;
 
@@ -1361,6 +1367,8 @@ impl YtApp {
         self.transcript_auto_scroll = true;
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
+        self.cancel_autocut_transition(true);
+        self.autocut.reset_for_new_video();
         self.used_ytdlp = false;
         self.stream_source.clear();
         self.player_menu = PlayerMenu::None;
@@ -1517,6 +1525,8 @@ impl YtApp {
         self.transcript_auto_scroll = true;
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
+        self.cancel_autocut_transition(true);
+        self.autocut.reset_for_new_video();
         self.player_menu = PlayerMenu::None;
         self.last_pointer_move = Instant::now();
         self.comments.clear();

@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use eframe::glow;
 use egui::{Align, Color32, Frame, Layout, Margin, ViewportCommand};
 
+use crate::ai_cut::AiCutConfig;
 use crate::audio_viz::AudioSpectrumHandle;
+use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
@@ -260,6 +262,13 @@ pub struct YtApp {
     pub(super) transcript_auto_scroll: bool,
     pub(super) transcript_last_active_idx: Option<usize>,
     pub(super) transcript_caption_idx: usize,
+    pub(super) autocut: AutoCutRuntime,
+    pub(super) autocut_config: AutoCutConfig,
+    pub(super) ai_cut_config: AiCutConfig,
+    pub(super) ai_api_key_revealed: bool,
+    pub(super) ai_models_loading: bool,
+    pub(super) ai_fetched_models: Vec<String>,
+    pub(super) ai_models_error: Option<String>,
     pub(super) used_ytdlp: bool,
     pub(super) stream_source: String,
     pub(super) sponsor_segments: Vec<SponsorSegment>,
@@ -602,6 +611,8 @@ impl YtApp {
         let mut cached_account_channel_id: Option<String> = None;
         let mut sleep_timer = SleepTimer::Off;
         let mut sleep_fade_enabled = true;
+        let mut autocut_config = AutoCutConfig::default();
+        let mut ai_cut_config = AiCutConfig::default();
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -741,6 +752,16 @@ impl YtApp {
             }
             if let Some(sf) = storage.get_string("sleep_fade_enabled") {
                 sleep_fade_enabled = sf != "0";
+            }
+            if let Some(ac) = storage.get_string("autocut_config") {
+                if let Ok(parsed) = serde_json::from_str::<AutoCutConfig>(&ac) {
+                    autocut_config = parsed;
+                }
+            }
+            if let Some(aic) = storage.get_string("ai_cut_config") {
+                if let Ok(parsed) = serde_json::from_str::<AiCutConfig>(&aic) {
+                    ai_cut_config = parsed;
+                }
             }
             if let Some(pt) = storage.get_string("po_token_mode") {
                 po_token_mode = match pt.as_str() {
@@ -1125,6 +1146,13 @@ impl YtApp {
             transcript_auto_scroll: true,
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
+            autocut: AutoCutRuntime::default(),
+            autocut_config,
+            ai_cut_config,
+            ai_api_key_revealed: false,
+            ai_models_loading: false,
+            ai_fetched_models: Vec::new(),
+            ai_models_error: None,
             used_ytdlp: false,
             stream_source: String::new(),
             sponsor_segments: Vec::new(),
@@ -3297,6 +3325,12 @@ impl eframe::App for YtApp {
             "sleep_fade_enabled",
             if self.sleep_fade_enabled { "1" } else { "0" }.into(),
         );
+        if let Ok(ac) = serde_json::to_string(&self.autocut_config) {
+            storage.set_string("autocut_config", ac);
+        }
+        if let Ok(aic) = serde_json::to_string(&self.ai_cut_config) {
+            storage.set_string("ai_cut_config", aic);
+        }
         if let Some((px, py)) = self.win_pip_last_pos {
             storage.set_string("win_pip_pos", format!("{px},{py}"));
         }

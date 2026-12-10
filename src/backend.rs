@@ -331,6 +331,17 @@ pub enum Request {
         transcript_params: Option<String>,
         fallback_vtt_url: Option<String>,
     },
+    AnalyzeAiCut {
+        video_id: String,
+        video_title: String,
+        video_duration: f64,
+        cues: Vec<TranscriptCue>,
+        config: crate::ai_cut::AiCutConfig,
+        force_refresh: bool,
+    },
+    FetchAiModels {
+        config: crate::ai_cut::AiCutConfig,
+    },
 }
 
 pub enum Response {
@@ -674,6 +685,18 @@ pub enum Response {
     TranscriptLoaded {
         video_id: String,
         cues: Vec<TranscriptCue>,
+        error: Option<String>,
+    },
+    AiCutReady {
+        video_id: String,
+        segments: Vec<crate::ai_cut::AiCutSegment>,
+        model: String,
+        from_cache: bool,
+        error: Option<String>,
+    },
+    AiModelsLoaded {
+        provider: crate::ai_cut::AiProvider,
+        models: Vec<String>,
         error: Option<String>,
     },
     RelatedChipLoaded {
@@ -4957,6 +4980,72 @@ impl Backend {
                                             let _ = resp_tx.send(Response::TranscriptLoaded {
                                                 video_id,
                                                 cues: Vec::new(),
+                                                error: Some(format!("{e:#}")),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::AnalyzeAiCut {
+                                video_id,
+                                video_title,
+                                video_duration,
+                                cues,
+                                config,
+                                force_refresh,
+                            } => {
+                                tokio::spawn(async move {
+                                    match crate::ai_cut::analyze_transcript_for_cuts(
+                                        &http,
+                                        &data_dir,
+                                        &config,
+                                        &video_id,
+                                        &video_title,
+                                        video_duration,
+                                        &cues,
+                                        force_refresh,
+                                    )
+                                    .await
+                                    {
+                                        Ok((segments, model, from_cache)) => {
+                                            let _ = resp_tx.send(Response::AiCutReady {
+                                                video_id,
+                                                segments,
+                                                model,
+                                                from_cache,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::AiCutReady {
+                                                video_id,
+                                                segments: Vec::new(),
+                                                model: config.active_model().to_owned(),
+                                                from_cache: false,
+                                                error: Some(format!("{e:#}")),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::FetchAiModels { config } => {
+                                tokio::spawn(async move {
+                                    let provider = config.provider;
+                                    match crate::ai_cut::fetch_available_models(&http, &config).await
+                                    {
+                                        Ok(models) => {
+                                            let _ = resp_tx.send(Response::AiModelsLoaded {
+                                                provider,
+                                                models,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::AiModelsLoaded {
+                                                provider,
+                                                models: Vec::new(),
                                                 error: Some(format!("{e:#}")),
                                             });
                                         }

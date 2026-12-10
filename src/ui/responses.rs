@@ -1776,12 +1776,65 @@ impl YtApp {
                     cues,
                     error,
                 } => {
+                    let cfg = self.autocut_config;
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.transcript_loading = false;
                         app.transcript_error = error;
                         app.transcript = cues;
                         app.transcript_last_active_idx = None;
+                        let dur = app.playback.duration;
+                        app.autocut.rebuild(&app.transcript, cfg, dur);
                     });
+                }
+                Response::AiCutReady {
+                    video_id,
+                    segments,
+                    model,
+                    from_cache,
+                    error,
+                } => {
+                    let cfg = self.autocut_config;
+                    let mut toast_msg: Option<String> = None;
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        app.autocut.ai_loading = false;
+                        app.autocut.ai_error = error.clone();
+                        if error.is_none() {
+                            let count = segments.len();
+                            app.autocut.ai_segments = segments;
+                            app.autocut.ai_model_used = Some(model.clone());
+                            app.autocut.ai_from_cache = from_cache;
+                            app.autocut.ai_enabled = count > 0;
+                            app.autocut.ai_panel_open = true;
+                            app.autocut.bypass_segment = None;
+                            app.autocut.last_cut_target = -1.0;
+                            app.autocut.recompute_effective(&app.transcript, cfg);
+                            let saved = crate::ui::format_duration(app.autocut.ai_saved_secs);
+                            let src = if from_cache { "cached" } else { model.as_str() };
+                            toast_msg = Some(if count > 0 {
+                                format!("AI Cut ready ({count} cuts, -{saved} · {src})")
+                            } else {
+                                format!("AI Cut: no segments to cut ({src})")
+                            });
+                        } else if let Some(err) = &error {
+                            toast_msg = Some(format!("AI Cut failed: {err}"));
+                        }
+                    });
+                    if let Some(msg) = toast_msg {
+                        self.toast(msg);
+                    }
+                }
+                Response::AiModelsLoaded {
+                    provider,
+                    models,
+                    error,
+                } => {
+                    self.ai_models_loading = false;
+                    self.ai_models_error = error.clone();
+                    if error.is_none() && self.ai_cut_config.provider == provider {
+                        let count = models.len();
+                        self.ai_fetched_models = models;
+                        self.toast(format!("Loaded {count} available models"));
+                    }
                 }
                 Response::RelatedChipLoaded {
                     video_id,

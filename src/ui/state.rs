@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::time::Instant;
 
+use crate::autocut::AutoCutRuntime;
 use crate::model::{
     CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
     SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
@@ -120,6 +121,7 @@ pub(crate) enum SettingsTab {
     #[default]
     Account,
     Playback,
+    Ai,
     Appearance,
     Engine,
     Connections,
@@ -129,9 +131,10 @@ pub(crate) enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Account,
         Self::Playback,
+        Self::Ai,
         Self::Appearance,
         Self::Engine,
         Self::Connections,
@@ -144,6 +147,7 @@ impl SettingsTab {
         match self {
             Self::Account => "Account",
             Self::Playback => "Playback",
+            Self::Ai => "AI & Auto-Cut",
             Self::Appearance => "Appearance",
             Self::Engine => "Downloads & Engine",
             Self::Connections => "Connections",
@@ -239,6 +243,7 @@ pub(crate) struct PlayerSlot {
     pub transcript_auto_scroll: bool,
     pub transcript_last_active_idx: Option<usize>,
     pub transcript_caption_idx: usize,
+    pub autocut: AutoCutRuntime,
     pub used_ytdlp: bool,
     pub stream_source: String,
     pub sponsor_segments: Vec<SponsorSegment>,
@@ -341,6 +346,7 @@ impl PlayerSlot {
             transcript_auto_scroll: true,
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
+            autocut: AutoCutRuntime::default(),
             used_ytdlp: false,
             stream_source: String::new(),
             sponsor_segments: Vec::new(),
@@ -450,6 +456,7 @@ impl PlayerSlot {
         self.transcript_auto_scroll = true;
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
+        self.autocut.reset_for_new_video();
         self.player_menu = PlayerMenu::None;
         self.comments.clear();
         self.comments_next_token = None;
