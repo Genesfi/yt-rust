@@ -1111,7 +1111,13 @@ impl MpvPlayer {
             self.set_property_str("start", "none");
         }
         if let Some(audio) = audio_url {
+            // `audio-files` is a path list: libmpv splits a plain string on ':' on Unix
+            // (';' on Windows), which tears `http://127.0.0.1:PORT/...` into pieces and
+            // leaves the video silent. `change-list ... append` adds one item unsplit.
+            #[cfg(windows)]
             self.set_property_str("audio-files", audio);
+            #[cfg(not(windows))]
+            self.command(&["change-list", "audio-files", "append", audio]);
         }
         self.command(&["loadfile", video_url, "replace"]);
         self.set_paused(false);
