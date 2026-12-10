@@ -123,6 +123,9 @@ pub struct AiCutConfig {
     /// Optional comma-separated fallback model IDs (leave empty to use built-in Gemini fallbacks).
     #[serde(default)]
     pub fallback_models: String,
+    /// If the primary provider fails completely, try the other configured provider (Gemini <-> OpenAI-Compatible).
+    #[serde(default = "default_true")]
+    pub fallback_secondary_provider: bool,
     #[serde(default)]
     pub preset: AiCutPreset,
     #[serde(default = "default_custom_prompt")]
@@ -156,6 +159,7 @@ impl Default for AiCutConfig {
             openai_model: default_openai_model(),
             auto_rotate_models: true,
             fallback_models: String::new(),
+            fallback_secondary_provider: true,
             preset: AiCutPreset::StorytellingOnly,
             custom_prompt: default_custom_prompt(),
         }
@@ -171,15 +175,26 @@ impl AiCutConfig {
         copy
     }
 
-    pub fn is_configured(&self) -> bool {
-        match self.provider {
+    pub fn is_provider_configured(&self, provider: AiProvider) -> bool {
+        match provider {
             AiProvider::Gemini => {
                 !self.gemini_api_key.trim().is_empty() && !self.gemini_model.trim().is_empty()
             }
             AiProvider::OpenAiCompatible => {
-                !self.openai_base_url.trim().is_empty() && !self.openai_model.trim().is_empty()
+                let base = self.openai_base_url.trim();
+                let model = self.openai_model.trim();
+                if base.is_empty() || model.is_empty() {
+                    return false;
+                }
+                let is_local = base.contains("127.0.0.1") || base.contains("localhost");
+                is_local || !self.openai_api_key.trim().is_empty()
             }
         }
+    }
+
+    pub fn has_any_provider_configured(&self) -> bool {
+        self.is_provider_configured(AiProvider::Gemini)
+            || self.is_provider_configured(AiProvider::OpenAiCompatible)
     }
 
     pub fn active_model(&self) -> &str {
@@ -189,36 +204,73 @@ impl AiCutConfig {
         }
     }
 
-    /// Returns the ordered list of model IDs to try (primary first, then fallbacks if auto-rotate is ON).
-    pub fn candidate_models(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let primary = self.active_model();
-        if !primary.is_empty() {
-            out.push(primary.to_owned());
-        }
-        if !self.auto_rotate_models {
-            return out;
-        }
-        for raw in self.fallback_models.split([',', '\n']) {
-            let m = raw.trim();
-            if !m.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(m)) {
-                out.push(m.to_owned());
+    /// Returns candidate `(provider, model_id)` pairs in priority order.
+    pub fn candidate_endpoints(&self) -> Vec<(AiProvider, String)> {
+        let mut out: Vec<(AiProvider, String)> = Vec::new();
+        let mut push_for = |provider: AiProvider, include_fallbacks: bool| {
+            let primary = match provider {
+                AiProvider::Gemini => self.gemini_model.trim(),
+                AiProvider::OpenAiCompatible => self.openai_model.trim(),
+            };
+            if !primary.is_empty() {
+                out.push((provider, primary.to_owned()));
             }
-        }
-        if self.provider == AiProvider::Gemini {
-            for builtin in [
-                "gemini-4-hydrogen",
-                "gemini-3.5-flash-lite",
-                "gemini-3.8-flash",
-                "gemini-4-neon",
-                "gemini-2.5-flash",
-            ] {
-                if !out.iter().any(|x| x.eq_ignore_ascii_case(builtin)) {
-                    out.push(builtin.to_owned());
+            if !include_fallbacks || !self.auto_rotate_models {
+                return;
+            }
+            if provider == self.provider {
+                for raw in self.fallback_models.split([',', '\n']) {
+                    let m = raw.trim();
+                    if !m.is_empty()
+                        && !out
+                            .iter()
+                            .any(|(p, x)| *p == provider && x.eq_ignore_ascii_case(m))
+                    {
+                        out.push((provider, m.to_owned()));
+                    }
                 }
+            }
+            if provider == AiProvider::Gemini {
+                for builtin in [
+                    "gemini-4-hydrogen",
+                    "gemini-3.5-flash-lite",
+                    "gemini-3.8-flash",
+                    "gemini-4-neon",
+                    "gemini-2.5-flash",
+                ] {
+                    if !out
+                        .iter()
+                        .any(|(p, x)| *p == provider && x.eq_ignore_ascii_case(builtin))
+                    {
+                        out.push((provider, builtin.to_owned()));
+                    }
+                }
+            }
+        };
+
+        if self.is_provider_configured(self.provider) {
+            push_for(self.provider, true);
+        }
+        if self.fallback_secondary_provider {
+            let other = match self.provider {
+                AiProvider::Gemini => AiProvider::OpenAiCompatible,
+                AiProvider::OpenAiCompatible => AiProvider::Gemini,
+            };
+            if self.is_provider_configured(other) {
+                push_for(other, true);
             }
         }
         out
+    }
+
+    /// Returns the ordered list of model IDs to try for the active provider.
+    #[cfg(test)]
+    pub fn candidate_models(&self) -> Vec<String> {
+        self.candidate_endpoints()
+            .into_iter()
+            .filter(|(p, _)| *p == self.provider)
+            .map(|(_, m)| m)
+            .collect()
     }
 
     pub fn cache_key(&self, video_id: &str) -> String {
@@ -1032,7 +1084,7 @@ pub async fn analyze_transcript_for_cuts(
     if cues.is_empty() {
         anyhow::bail!("Transcript is empty");
     }
-    if !cfg.is_configured() {
+    if !cfg.has_any_provider_configured() {
         anyhow::bail!("AI provider is not configured. Add an API key in Settings -> AI & Auto-Cut.");
     }
 
@@ -1054,7 +1106,7 @@ pub async fn analyze_transcript_for_cuts(
     let chunks = chunk_blocks(&blocks, max_chunk_chars);
     let instruction = cfg.preset.instruction(&cfg.custom_prompt);
     let keep_mode = cfg.preset.uses_keep_mode();
-    let candidates = cfg.candidate_models();
+    let candidates = cfg.candidate_endpoints();
     if candidates.is_empty() {
         anyhow::bail!("No AI model configured.");
     }
@@ -1066,7 +1118,7 @@ pub async fn analyze_transcript_for_cuts(
     };
 
     let mut active_candidate_idx = 0usize;
-    let mut used_model = candidates[0].clone();
+    let mut used_model = candidates[0].1.clone();
     let mut all_cuts = Vec::new();
     let mut all_keeps = Vec::new();
     for chunk in &chunks {
@@ -1083,8 +1135,8 @@ pub async fn analyze_transcript_for_cuts(
         let mut tried: Vec<String> = Vec::new();
 
         for idx in active_candidate_idx..candidates.len() {
-            let model_id = &candidates[idx];
-            let res = match cfg.provider {
+            let (provider, model_id) = &candidates[idx];
+            let res = match provider {
                 AiProvider::Gemini => {
                     call_gemini(http, &cfg.gemini_api_key, model_id, &system, &user).await
                 }
@@ -1110,7 +1162,11 @@ pub async fn analyze_transcript_for_cuts(
                 Err(err) => {
                     tried.push(format!("{model_id} ({})", err.short_reason));
                     last_err = Some(err.message);
-                    if !err.rotatable {
+                    // Only abort early on non-rotatable errors if there is no secondary provider left to try.
+                    let has_other_provider_ahead = candidates[idx + 1..]
+                        .iter()
+                        .any(|(p, _)| p != provider);
+                    if !err.rotatable && !has_other_provider_ahead {
                         break;
                     }
                 }
@@ -1186,6 +1242,7 @@ mod tests {
     #[test]
     fn builds_deduplicated_rotation_candidates() {
         let mut cfg = AiCutConfig::default();
+        cfg.gemini_api_key = "AIza-test".to_owned();
         cfg.gemini_model = "gemini-4-hydrogen".to_owned();
         cfg.fallback_models = "gemini-3.5-flash-lite, gemini-4-hydrogen, custom-fast".to_owned();
         let list = cfg.candidate_models();
@@ -1193,6 +1250,11 @@ mod tests {
         assert_eq!(list[1], "gemini-3.5-flash-lite");
         assert_eq!(list[2], "custom-fast");
         assert!(list.iter().filter(|m| m.as_str() == "gemini-4-hydrogen").count() == 1);
+
+        // Cross-provider fallback includes OpenAI-compatible when configured
+        cfg.openai_api_key = "sk-test".to_owned();
+        let endpoints = cfg.candidate_endpoints();
+        assert!(endpoints.iter().any(|(p, _)| *p == AiProvider::OpenAiCompatible));
 
         cfg.auto_rotate_models = false;
         assert_eq!(cfg.candidate_models(), vec!["gemini-4-hydrogen"]);

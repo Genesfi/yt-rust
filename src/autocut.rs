@@ -98,12 +98,58 @@ impl AutoCutPreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AutoRunMode {
+    #[default]
+    Off,
+    QueueOnly,
+    AllVods,
+}
+
+impl AutoRunMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::QueueOnly, Self::AllVods];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::QueueOnly => "Queue Only",
+            Self::AllVods => "All VODs",
+        }
+    }
+
+    pub fn pill_label(self) -> &'static str {
+        match self {
+            Self::Off => "Auto: Off",
+            Self::QueueOnly => "Auto: Queue",
+            Self::AllVods => "Auto: Always",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::QueueOnly,
+            Self::QueueOnly => Self::AllVods,
+            Self::AllVods => Self::Off,
+        }
+    }
+
+    pub fn is_enabled(self, in_queue: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::QueueOnly => in_queue,
+            Self::AllVods => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoCutConfig {
     #[serde(default)]
     pub mode: AutoCutMode,
     #[serde(default)]
     pub preset: AutoCutPreset,
+    #[serde(default)]
+    pub auto_run: AutoRunMode,
     /// Ignore pure non-speech caption tags like `[Music]`, `[Applause]`, `♪`.
     #[serde(default = "default_true")]
     pub skip_non_speech_cues: bool,
@@ -128,6 +174,7 @@ impl Default for AutoCutConfig {
         Self {
             mode: AutoCutMode::Hybrid,
             preset: AutoCutPreset::Normal,
+            auto_run: AutoRunMode::Off,
             skip_non_speech_cues: true,
             visual_fade: true,
             fade_ms: default_fade_ms(),
@@ -208,6 +255,8 @@ pub enum AutoCutPhase {
 pub struct AutoCutRuntime {
     /// Opt-in silence Auto-Cut toggle for the current video.
     pub enabled: bool,
+    /// Guards automatic Queue/VOD activation so it runs once per video without fighting manual toggles.
+    pub auto_ran_for_video: bool,
     pub settings_open: bool,
     pub segments_built: bool,
     /// Silence-only dead-air segments detected from transcript timestamps.
@@ -250,6 +299,7 @@ impl Default for AutoCutRuntime {
     fn default() -> Self {
         Self {
             enabled: false,
+            auto_ran_for_video: false,
             settings_open: false,
             segments_built: false,
             silence_segments: Vec::new(),

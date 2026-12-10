@@ -4,7 +4,7 @@ use egui::{
 };
 
 use crate::ai_cut::AiCutPreset;
-use crate::autocut::{AutoCutKind, AutoCutMode, AutoCutPreset, AutoCutSource};
+use crate::autocut::{AutoCutKind, AutoCutMode, AutoCutPreset, AutoCutSource, AutoRunMode};
 use crate::theme::{self, icon};
 use crate::ui::cards::icon_circle_button;
 use crate::ui::state::{Page, SettingsTab};
@@ -275,6 +275,35 @@ impl YtApp {
                                 self.autocut.ai_panel_open = false;
                             }
                         }
+
+                        let auto_mode = self.autocut_config.auto_run;
+                        let auto_active = auto_mode != AutoRunMode::Off;
+                        let auto_btn = egui::Button::new(
+                            RichText::new(auto_mode.pill_label())
+                                .font(theme::medium(10.5))
+                                .color(if auto_active {
+                                    Color32::from_rgb(14, 20, 18)
+                                } else {
+                                    theme::TEXT_DIM
+                                }),
+                        )
+                        .fill(if auto_active { accent } else { theme::CHIP })
+                        .corner_radius(7);
+                        let auto_resp = ui
+                            .add(auto_btn)
+                            .on_hover_text("Cycle automatic Silence + AI Cut on open: Off -> Queue -> Always");
+                        if auto_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if auto_resp.clicked() {
+                            let next = auto_mode.next();
+                            self.autocut_config.auto_run = next;
+                            if next != AutoRunMode::Off {
+                                self.autocut.auto_ran_for_video = false;
+                                self.maybe_auto_run_autocut();
+                            }
+                            self.toast(format!("Auto-Cut: {}", next.label()));
+                        }
                     });
 
                     if let Some(next) = toggle_autocut {
@@ -344,7 +373,8 @@ impl YtApp {
                                             .color(ai_accent),
                                         );
                                     } else {
-                                        let configured = self.ai_cut_config.is_configured();
+                                        let configured =
+                                            self.ai_cut_config.has_any_provider_configured();
                                         let has_results = !self.autocut.ai_segments.is_empty();
                                         let run_lbl = if has_results {
                                             "Re-analyze"
@@ -418,7 +448,7 @@ impl YtApp {
                                             .font(theme::regular(10.5))
                                             .color(Color32::from_rgb(255, 128, 128)),
                                     );
-                                } else if !self.ai_cut_config.is_configured() {
+                                } else if !self.ai_cut_config.has_any_provider_configured() {
                                     ui.add_space(4.0);
                                     ui.label(
                                         RichText::new(

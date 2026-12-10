@@ -483,6 +483,7 @@ impl YtApp {
         if has_queue && self.right_tab == RightTab::Queue {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedQueue);
             let mut clear_queue = false;
+            let mut toggle_queue_auto = false;
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width(), 26.0),
                 Layout::left_to_right(Align::Center),
@@ -566,9 +567,73 @@ impl YtApp {
                                 }
                             }
                         }
+
+                        // Auto-Cut pill for Queue mode (automatically runs Silence + AI Cut per queued video)
+                        let auto_on = self.autocut_config.auto_run != crate::autocut::AutoRunMode::Off;
+                        let auto_lbl = if self.autocut.ai_loading {
+                            "AI..."
+                        } else if auto_on {
+                            "Auto-Cut: ON"
+                        } else {
+                            "Auto-Cut"
+                        };
+                        let teal = Color32::from_rgb(56, 208, 176);
+                        let acol = if auto_on { teal } else { theme::TEXT };
+                        let galley = ui.painter().layout_no_wrap(
+                            auto_lbl.to_owned(),
+                            theme::medium(11.5),
+                            acol,
+                        );
+                        let auto_w = (galley.size().x + 34.0).max(76.0);
+                        let (arect, aresp) =
+                            ui.allocate_exact_size(Vec2::new(auto_w, 26.0), Sense::click());
+                        let ahov = ui
+                            .ctx()
+                            .animate_bool_with_time(aresp.id, aresp.hovered(), 0.12);
+                        if aresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let afill = if auto_on {
+                            teal.gamma_multiply(0.24)
+                        } else {
+                            theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, ahov)
+                        };
+                        ui.painter().rect_filled(arect, 8.0, afill);
+                        theme::draw_icon_centered(
+                            ui.painter(),
+                            pos2(arect.left() + 14.0, arect.center().y),
+                            icon::SPARKLES,
+                            12.0,
+                            acol,
+                        );
+                        ui.painter().galley(
+                            pos2(arect.left() + 24.0, arect.center().y - galley.size().y * 0.5),
+                            galley,
+                            acol,
+                        );
+                        let auto_tip = if auto_on {
+                            "Auto-Cut is ON for Queue (runs Silence + AI Cut automatically on each queued video)"
+                        } else {
+                            "Enable automatic Silence + AI Cut for every video in Queue"
+                        };
+                        if aresp.on_hover_text(auto_tip).clicked() {
+                            toggle_queue_auto = true;
+                        }
                     });
                 },
             );
+            if toggle_queue_auto {
+                use crate::autocut::AutoRunMode;
+                if self.autocut_config.auto_run == AutoRunMode::Off {
+                    self.autocut_config.auto_run = AutoRunMode::QueueOnly;
+                    self.autocut.auto_ran_for_video = false;
+                    self.maybe_auto_run_autocut();
+                    self.toast("Queue Auto-Cut ON");
+                } else {
+                    self.autocut_config.auto_run = AutoRunMode::Off;
+                    self.toast("Queue Auto-Cut OFF");
+                }
+            }
             if clear_queue {
                 self.queue.clear();
                 self.queue_history.clear();

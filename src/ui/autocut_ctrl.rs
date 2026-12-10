@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
-use crate::autocut::{AutoCutKind, AutoCutPhase, AutoCutSource, smooth_fade_curve};
+use crate::ai_cut::AiCutConfig;
+use crate::autocut::{AutoCutConfig, AutoCutKind, AutoCutPhase, AutoCutSource, smooth_fade_curve};
 use crate::backend::Request;
 use crate::ui::state::Page;
 use crate::ui::{YtApp, format_duration};
@@ -90,27 +91,39 @@ impl YtApp {
     }
 
     pub(super) fn request_ai_cut(&mut self, force_refresh: bool) {
+        self.request_ai_cut_inner(force_refresh, true);
+    }
+
+    pub(super) fn request_ai_cut_inner(&mut self, force_refresh: bool, open_panel: bool) {
         let Some(w) = self.watch.clone() else {
             return;
         };
         if w.is_live {
-            self.toast("AI Cut is only available on VODs, not live streams");
+            if open_panel {
+                self.toast("AI Cut is only available on VODs, not live streams");
+            }
             return;
         }
         if self.transcript.is_empty() {
-            self.toast("Transcript is required for AI Cut");
+            if open_panel {
+                self.toast("Transcript is required for AI Cut");
+            }
             return;
         }
-        if !self.ai_cut_config.is_configured() {
-            self.autocut.ai_error = Some(
-                "Add an API key in Settings -> AI & Auto-Cut first.".to_owned(),
-            );
-            self.autocut.ai_panel_open = true;
+        if !self.ai_cut_config.has_any_provider_configured() {
+            if open_panel {
+                self.autocut.ai_error = Some(
+                    "Add an API key in Settings -> AI & Auto-Cut first.".to_owned(),
+                );
+                self.autocut.ai_panel_open = true;
+            }
             return;
         }
         self.autocut.ai_loading = true;
         self.autocut.ai_error = None;
-        self.autocut.ai_panel_open = true;
+        if open_panel {
+            self.autocut.ai_panel_open = true;
+        }
         let _ = self.backend.tx.send(Request::AnalyzeAiCut {
             video_id: w.id,
             video_title: w.title,
@@ -119,6 +132,75 @@ impl YtApp {
             config: self.ai_cut_config.clone(),
             force_refresh,
         });
+    }
+
+    pub(super) fn maybe_auto_run_autocut(&mut self) {
+        let cfg = self.autocut_config;
+        let ai_cfg = self.ai_cut_config.clone();
+        let is_shorts = self.page == Page::Shorts;
+        let in_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
+        self.maybe_auto_run_autocut_with(cfg, &ai_cfg, is_shorts, in_queue);
+    }
+
+    pub(super) fn maybe_auto_run_autocut_with(
+        &mut self,
+        cfg: AutoCutConfig,
+        ai_cfg: &AiCutConfig,
+        is_shorts: bool,
+        in_queue: bool,
+    ) {
+        if self.autocut.auto_ran_for_video || is_shorts || !cfg.auto_run.is_enabled(in_queue) {
+            return;
+        }
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        if w.is_live || w.id.starts_with("local:") {
+            return;
+        }
+        // Wait for transcript first; fetch silently in background if not loaded yet.
+        if self.transcript.is_empty() {
+            if !self.transcript_loading
+                && self.transcript_error.is_none()
+                && (w.transcript_params.is_some() || !w.captions.is_empty())
+            {
+                self.request_transcript(None);
+            }
+            return;
+        }
+
+        self.autocut.auto_ran_for_video = true;
+
+        // 1. Always enable Silence Auto-Cut immediately (zero API dependency).
+        if !self.autocut.enabled {
+            self.autocut.enabled = true;
+            self.autocut.bypass_segment = None;
+            self.autocut.last_cut_target = -1.0;
+            self.autocut.last_observed_pos = self.playback.time_pos;
+            if !self.autocut.segments_built {
+                self.autocut
+                    .rebuild(&self.transcript, cfg, self.playback.duration);
+            } else {
+                self.autocut.recompute_effective(&self.transcript, cfg);
+            }
+        }
+
+        // 2. If any AI provider is configured, also kick off AI Cut silently (using cache if present).
+        if ai_cfg.has_any_provider_configured()
+            && !self.autocut.ai_loading
+            && self.autocut.ai_segments.is_empty()
+        {
+            self.autocut.ai_loading = true;
+            self.autocut.ai_error = None;
+            let _ = self.backend.tx.send(Request::AnalyzeAiCut {
+                video_id: w.id,
+                video_title: w.title,
+                video_duration: self.playback.duration,
+                cues: self.transcript.clone(),
+                config: ai_cfg.clone(),
+                force_refresh: false,
+            });
+        }
     }
 
     pub(super) fn tick_autocut(&mut self, ctx: &egui::Context) {

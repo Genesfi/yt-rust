@@ -206,8 +206,20 @@ pub fn parse_vtt_cues(vtt: &str) -> Vec<TranscriptCue> {
         if text.is_empty() {
             continue;
         }
-        if let Some(prev) = cues.last() {
-            if prev.text == text && (start - prev.start_secs).abs() < 0.25 {
+        if let Some(prev) = cues.last_mut() {
+            if prev.text == text && (start - prev.start_secs).abs() < 0.5 {
+                prev.end_secs = prev.end_secs.max(end);
+                continue;
+            }
+            // YouTube auto-captions emit rolling 2-line updates at nearly the same timestamp:
+            // merge extensions in-place and skip pure scrolled-up echo lines.
+            if (start - prev.start_secs).abs() < 0.75 && text.starts_with(&prev.text) {
+                prev.text = text;
+                prev.end_secs = prev.end_secs.max(end);
+                continue;
+            }
+            if start <= prev.end_secs + 0.5 && prev.text.ends_with(&text) {
+                prev.end_secs = prev.end_secs.max(end);
                 continue;
             }
         }

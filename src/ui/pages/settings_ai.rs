@@ -1,7 +1,7 @@
 use egui::{Color32, Frame, Margin, RichText, Stroke, Vec2};
 
 use crate::ai_cut::{AiCutConfig, AiCutPreset, AiProvider};
-use crate::autocut::{AutoCutConfig, AutoCutMode, AutoCutPreset};
+use crate::autocut::{AutoCutConfig, AutoCutMode, AutoCutPreset, AutoRunMode};
 use crate::backend::Request;
 use crate::theme::{self, icon};
 use crate::ui::YtApp;
@@ -422,6 +422,19 @@ impl YtApp {
                             );
                         },
                     );
+                    ui.add_space(8.0);
+                    settings_row_compact(
+                        ui,
+                        "Fallback to secondary provider",
+                        Some("If the primary provider fails completely, automatically try the other configured provider (Gemini <-> OpenAI-Compatible)."),
+                        |ui| {
+                            settings_toggle(
+                                ui,
+                                &mut self.ai_cut_config.fallback_secondary_provider,
+                                "ai_fallback_secondary_provider",
+                            );
+                        },
+                    );
                     if self.ai_cut_config.auto_rotate_models {
                         ui.add_space(8.0);
                         ui.label(
@@ -513,6 +526,48 @@ impl YtApp {
                     if count > 0 {
                         settings_divider(ui);
                     }
+                    ui.label(
+                        RichText::new("Automatic Run Mode")
+                            .font(theme::medium(13.5))
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Automatically fetch transcript and run Silence + AI Cut (if configured) on VODs.",
+                            )
+                            .font(theme::regular(12.0))
+                            .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                        for mode in AutoRunMode::ALL {
+                            let active = self.autocut_config.auto_run == mode;
+                            let btn = egui::Button::new(
+                                RichText::new(mode.label())
+                                    .font(theme::medium(11.5))
+                                    .color(if active {
+                                        Color32::from_rgb(14, 20, 18)
+                                    } else {
+                                        theme::TEXT
+                                    }),
+                            )
+                            .fill(if active { teal } else { theme::CHIP })
+                            .corner_radius(8);
+                            if ui.add(btn).clicked() {
+                                self.autocut_config.auto_run = mode;
+                                if mode != AutoRunMode::Off {
+                                    self.autocut.auto_ran_for_video = false;
+                                    self.maybe_auto_run_autocut();
+                                }
+                            }
+                        }
+                    });
+                    settings_divider(ui);
                     ui.label(
                         RichText::new("Silence Auto-Cut Mode")
                             .font(theme::medium(13.5))

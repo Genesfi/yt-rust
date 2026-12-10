@@ -600,6 +600,9 @@ impl YtApp {
                         );
                     }
                     let vid = data.id.clone();
+                    let cfg = self.autocut_config;
+                    let ai_cfg = self.ai_cut_config.clone();
+                    let in_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
                     self.with_matching_slot(&vid, |app, is_shorts| {
                         app.apply_watch_ready(
                             data,
@@ -610,6 +613,7 @@ impl YtApp {
                             stream_source,
                             is_shorts,
                         );
+                        app.maybe_auto_run_autocut_with(cfg, &ai_cfg, is_shorts, in_queue);
                     });
                 }
                 Response::StreamRecovered {
@@ -1777,13 +1781,16 @@ impl YtApp {
                     error,
                 } => {
                     let cfg = self.autocut_config;
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                    let ai_cfg = self.ai_cut_config.clone();
+                    let in_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
+                    self.with_matching_slot(&video_id, |app, is_shorts| {
                         app.transcript_loading = false;
                         app.transcript_error = error;
                         app.transcript = cues;
                         app.transcript_last_active_idx = None;
                         let dur = app.playback.duration;
                         app.autocut.rebuild(&app.transcript, cfg, dur);
+                        app.maybe_auto_run_autocut_with(cfg, &ai_cfg, is_shorts, in_queue);
                     });
                 }
                 Response::AiCutReady {
@@ -1795,6 +1802,7 @@ impl YtApp {
                 } => {
                     let cfg = self.autocut_config;
                     let mut toast_msg: Option<String> = None;
+                    let silent_auto = self.autocut.auto_ran_for_video && !self.autocut.ai_panel_open;
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         app.autocut.ai_loading = false;
                         app.autocut.ai_error = error.clone();
@@ -1804,7 +1812,9 @@ impl YtApp {
                             app.autocut.ai_model_used = Some(model.clone());
                             app.autocut.ai_from_cache = from_cache;
                             app.autocut.ai_enabled = count > 0;
-                            app.autocut.ai_panel_open = true;
+                            if !silent_auto {
+                                app.autocut.ai_panel_open = true;
+                            }
                             app.autocut.bypass_segment = None;
                             app.autocut.last_cut_target = -1.0;
                             app.autocut.recompute_effective(&app.transcript, cfg);
@@ -1816,7 +1826,11 @@ impl YtApp {
                                 format!("AI Cut: no segments to cut ({src})")
                             });
                         } else if let Some(err) = &error {
-                            toast_msg = Some(format!("AI Cut failed: {err}"));
+                            toast_msg = if silent_auto {
+                                Some("AI Cut unavailable — using Silence Auto-Cut".to_owned())
+                            } else {
+                                Some(format!("AI Cut failed: {err}"))
+                            };
                         }
                     });
                     if let Some(msg) = toast_msg {
