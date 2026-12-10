@@ -1,3 +1,4 @@
+mod autocut_ctrl;
 mod cards;
 mod emoji;
 mod pages;
@@ -956,6 +957,8 @@ impl YtApp {
             append: false,
             auth_epoch: backend.auth_epoch(),
         });
+
+        crate::ai_cut::load_or_migrate_private_keys(&backend.data_dir, &mut ai_cut_config);
 
         let mut app = Self {
             backend,
@@ -3328,9 +3331,10 @@ impl eframe::App for YtApp {
         if let Ok(ac) = serde_json::to_string(&self.autocut_config) {
             storage.set_string("autocut_config", ac);
         }
-        if let Ok(aic) = serde_json::to_string(&self.ai_cut_config) {
+        if let Ok(aic) = serde_json::to_string(&self.ai_cut_config.without_secrets()) {
             storage.set_string("ai_cut_config", aic);
         }
+        crate::ai_cut::save_private_keys(&self.backend.data_dir, &self.ai_cut_config);
         if let Some((px, py)) = self.win_pip_last_pos {
             storage.set_string("win_pip_pos", format!("{px},{py}"));
         }

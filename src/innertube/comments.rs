@@ -1,0 +1,511 @@
+#[allow(unused_imports)]
+use std::collections::{HashMap, HashSet};
+#[allow(unused_imports)]
+use std::time::Duration;
+
+#[allow(unused_imports)]
+use serde_json::{Value, json};
+
+#[allow(unused_imports)]
+use crate::auth::Session;
+#[allow(unused_imports)]
+use crate::model::{
+    AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
+    CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote,
+    LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatPoll, LiveChatPollAction,
+    LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
+    PlaylistOption, PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter,
+    SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel,
+    StoryboardSpec, TranscriptCue, VideoFormat, VideoItem, WatchData,
+};
+
+#[allow(unused_imports)]
+use super::*;
+#[allow(unused_imports)]
+use super::parsers::*;
+pub struct CommentPage {
+    pub comments: Vec<CommentItem>,
+    pub next_token: Option<String>,
+    pub sort_options: Vec<(String, String)>,
+    pub create_params: Option<String>,
+    pub custom_emojis: Vec<LiveChatEmote>,
+}
+
+pub(super) fn find_nested_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    match v {
+        Value::Object(map) => {
+            if let Some(s) = map.get(key).and_then(|x| x.as_str()) {
+                return Some(s);
+            }
+            for val in map.values() {
+                if let Some(found) = find_nested_str(val, key) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(|val| find_nested_str(val, key)),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_comment_entry(
+    entry: &Value,
+    entity_map: &std::collections::HashMap<String, Value>,
+    surface_map: &std::collections::HashMap<String, Value>,
+) -> Option<CommentItem> {
+    let thread = if entry["commentThreadRenderer"].is_object() {
+        &entry["commentThreadRenderer"]
+    } else {
+        entry
+    };
+    let (reply_count_text, replies_token) = {
+        let rr = &thread["replies"]["commentRepliesRenderer"];
+        let label = text(&rr["viewReplies"]["buttonRenderer"]["text"]).unwrap_or_default();
+        let tok = rr["contents"]
+            .as_array()
+            .and_then(|a| {
+                a.iter().find_map(|x| {
+                    x["continuationItemRenderer"]["continuationEndpoint"]
+                        ["continuationCommand"]["token"]
+                        .as_str()
+                })
+            })
+            .map(str::to_owned);
+        (label, tok)
+    };
+
+    let c_val = if thread["comment"]["commentRenderer"].is_object() {
+        Some(&thread["comment"]["commentRenderer"])
+    } else if thread["commentRenderer"].is_object() {
+        Some(&thread["commentRenderer"])
+    } else {
+        None
+    };
+
+    if let Some(cr) = c_val {
+        let id = cr["commentId"].as_str().unwrap_or_default().to_owned();
+        let author = text(&cr["authorText"]).unwrap_or_else(|| "User".to_owned());
+        let avatar_url = cr["authorThumbnail"]["thumbnails"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|t| t["url"].as_str())
+            .map(normalize_url);
+        let published = text(&cr["publishedTimeText"]).unwrap_or_default();
+        let likes = text(&cr["voteCount"]).unwrap_or_default();
+        let body_txt = text(&cr["contentText"]).unwrap_or_default();
+        if body_txt.is_empty() {
+            return None;
+        }
+        let reply_params = find_nested_str(cr, "createReplyParams")
+            .or_else(|| find_nested_str(thread, "createReplyParams"))
+            .map(str::to_owned);
+        let action_btns = &cr["actionButtons"]["commentActionButtonsRenderer"];
+        let is_liked = cr["isLiked"].as_bool().unwrap_or(false)
+            || action_btns["likeButton"]["toggleButtonRenderer"]["isToggled"]
+                .as_bool()
+                .unwrap_or(false);
+        let like_action_params = action_btns["likeButton"]["toggleButtonRenderer"]
+            ["defaultServiceEndpoint"]["performCommentActionEndpoint"]["action"]
+            .as_str()
+            .map(str::to_owned);
+        let unlike_action_params = action_btns["likeButton"]["toggleButtonRenderer"]
+            ["toggledServiceEndpoint"]["performCommentActionEndpoint"]["action"]
+            .as_str()
+            .map(str::to_owned);
+        let is_pinned = cr["pinnedCommentBadge"].is_object();
+        let has_creator_heart = action_btns["creatorHeart"]["creatorHeartRenderer"]["isHearted"]
+            .as_bool()
+            .unwrap_or(false);
+        return Some(CommentItem {
+            id,
+            author,
+            avatar_url,
+            published,
+            likes,
+            text: body_txt,
+            reply_count_text,
+            replies_token,
+            reply_params,
+            replies: Vec::new(),
+            replies_loading: false,
+            is_liked,
+            like_action_params,
+            unlike_action_params,
+            is_pinned,
+            has_creator_heart,
+        });
+    }
+
+    let vm = if thread["commentViewModel"]["commentViewModel"].is_object() {
+        &thread["commentViewModel"]["commentViewModel"]
+    } else {
+        &entry["commentViewModel"]
+    };
+    let key = vm["commentKey"].as_str()?;
+    let payload = entity_map.get(key)?;
+    let author = payload["author"]["displayName"]
+        .as_str()
+        .unwrap_or("User")
+        .to_owned();
+    let avatar_url = payload["author"]["avatarThumbnailUrl"]
+        .as_str()
+        .map(normalize_url);
+    let published = payload["properties"]["publishedTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let toolbar = &payload["toolbar"];
+    let likes = toolbar["likeCountLiked"]
+        .as_str()
+        .filter(|_| toolbar["likeState"].as_str() == Some("TOOLBAR_LIKE_STATE_LIKED"))
+        .or_else(|| toolbar["likeCountNotliked"].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let body_txt = payload["properties"]["content"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if body_txt.is_empty() {
+        return None;
+    }
+    let surface = vm["commentSurfaceKey"]
+        .as_str()
+        .and_then(|sk| surface_map.get(sk));
+    let tb_surface = vm["toolbarSurfaceKey"]
+        .as_str()
+        .or_else(|| find_nested_str(payload, "toolbarSurfaceKey"))
+        .or_else(|| surface.and_then(|s| find_nested_str(s, "toolbarSurfaceKey")))
+        .and_then(|tk| surface_map.get(tk));
+    let shared_entity = vm["sharedKey"]
+        .as_str()
+        .or_else(|| find_nested_str(payload, "sharedKey"))
+        .and_then(|sk| surface_map.get(sk));
+    let reply_params = [surface, tb_surface, shared_entity, Some(payload), Some(vm), Some(thread)]
+        .into_iter()
+        .flatten()
+        .find_map(|v| find_nested_str(v, "createReplyParams"))
+        .map(str::to_owned);
+    let is_liked = toolbar["likeState"].as_str() == Some("TOOLBAR_LIKE_STATE_LIKED");
+    let like_action_params = [surface, tb_surface]
+        .into_iter()
+        .flatten()
+        .find_map(|s| {
+            find_nested_str(&s["likeCommand"], "action")
+                .or_else(|| find_nested_str(&s["toolbar"]["likeCommand"], "action"))
+        })
+        .map(str::to_owned);
+    let unlike_action_params = [surface, tb_surface]
+        .into_iter()
+        .flatten()
+        .find_map(|s| {
+            find_nested_str(&s["unlikeCommand"], "action")
+                .or_else(|| find_nested_str(&s["toolbar"]["unlikeCommand"], "action"))
+        })
+        .map(str::to_owned);
+    let is_pinned = vm["pinnedText"].as_str().is_some_and(|s| !s.is_empty())
+        || payload["pinnedText"].as_str().is_some_and(|s| !s.is_empty())
+        || surface.is_some_and(|s| s["pinnedText"].as_str().is_some_and(|t| !t.is_empty()));
+    let has_creator_heart = toolbar["heartState"].as_str() == Some("TOOLBAR_HEART_STATE_HEARTED")
+        || toolbar["heartActiveTooltip"].as_str().is_some_and(|s| !s.is_empty());
+    Some(CommentItem {
+        id: payload["properties"]["commentId"]
+            .as_str()
+            .unwrap_or(key)
+            .to_owned(),
+        author,
+        avatar_url,
+        published,
+        likes,
+        text: body_txt,
+        reply_count_text,
+        replies_token,
+        reply_params,
+        replies: Vec::new(),
+        replies_loading: false,
+        is_liked,
+        like_action_params,
+        unlike_action_params,
+        is_pinned,
+        has_creator_heart,
+    })
+}
+
+pub async fn fetch_comments(
+    http: &reqwest::Client,
+    continuation: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<CommentPage> {
+    let v = post_web(
+        http,
+        "next",
+        json!({ "continuation": continuation }),
+        cfg,
+        session,
+    )
+    .await?;
+    Ok(parse_comments_page(&v))
+}
+
+pub(super) fn parse_comments_page(v: &Value) -> CommentPage {
+    let mut entity_map = std::collections::HashMap::<String, Value>::new();
+    let mut surface_map = std::collections::HashMap::<String, Value>::new();
+    if let Some(muts) = v["frameworkUpdates"]["entityBatchUpdate"]["mutations"].as_array() {
+        for m in muts {
+            let outer_key = m["entityKey"].as_str();
+            if let Some(p) = m["payload"]["commentEntityPayload"].as_object() {
+                if let Some(key) = p.get("key").and_then(|k| k.as_str()).or(outer_key) {
+                    entity_map.insert(key.to_owned(), Value::Object(p.clone()));
+                }
+            }
+            for payload_field in [
+                "commentSurfaceEntityPayload",
+                "engagementToolbarSurfaceEntityPayload",
+                "commentSharedEntityPayload",
+            ] {
+                if let Some(p) = m["payload"][payload_field].as_object() {
+                    if let Some(key) = p.get("key").and_then(|k| k.as_str()).or(outer_key) {
+                        surface_map.insert(key.to_owned(), Value::Object(p.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut next_token = None;
+    let mut sort_options = Vec::new();
+    let mut create_params = None;
+    let mut custom_emojis: Vec<LiveChatEmote> = Vec::new();
+
+    if let Some(eps) = v["onResponseReceivedEndpoints"].as_array() {
+        for ep in eps {
+            let items = ep["reloadContinuationItemsCommand"]["continuationItems"]
+                .as_array()
+                .or_else(|| ep["appendContinuationItemsAction"]["continuationItems"].as_array());
+            let Some(arr) = items else { continue };
+            for entry in arr {
+                if let Some(header) = entry.get("commentsHeaderRenderer") {
+                    if let Some(menu_items) = header["sortMenu"]["sortFilterSubMenuRenderer"]
+                        ["subMenuItems"]
+                        .as_array()
+                    {
+                        for mi in menu_items {
+                            let label = mi["title"].as_str().unwrap_or_default().to_owned();
+                            let tok = mi["serviceEndpoint"]["continuationCommand"]["token"]
+                                .as_str()
+                                .or_else(|| {
+                                    mi["continuationEndpoint"]["continuationCommand"]["token"]
+                                        .as_str()
+                                })
+                                .map(str::to_owned);
+                            if let (false, Some(tok)) = (label.is_empty(), tok) {
+                                sort_options.push((label, tok));
+                            }
+                        }
+                    }
+                    if create_params.is_none() {
+                        create_params = find_nested_str(header, "createCommentParams")
+                            .map(str::to_owned);
+                    }
+                    if custom_emojis.is_empty() {
+                        let mut ch_ids = HashSet::new();
+                        let mut yt_ids = HashSet::new();
+                        let mut locked_ids = HashSet::new();
+                        let mut _upsell = false;
+                        let mut _unlocked_ch = false;
+                        collect_picker_category_hints(
+                            header,
+                            &mut ch_ids,
+                            &mut yt_ids,
+                            &mut locked_ids,
+                            &mut _upsell,
+                            &mut _unlocked_ch,
+                        );
+                        if let Some(arr) = header["customEmojis"].as_array() {
+                            for em in arr {
+                                if let Some(parsed) =
+                                    parse_emoji_object(em, &ch_ids, &yt_ids, &locked_ids)
+                                {
+                                    if !custom_emojis.iter().any(|e| e.emoji_id == parsed.emoji_id)
+                                    {
+                                        custom_emojis.push(parsed);
+                                    }
+                                }
+                            }
+                        }
+                        collect_picker_emotes(
+                            header,
+                            &ch_ids,
+                            &yt_ids,
+                            &locked_ids,
+                            &mut custom_emojis,
+                        );
+                    }
+                    continue;
+                }
+                if let Some(tok) = entry["continuationItemRenderer"]["continuationEndpoint"]
+                    ["continuationCommand"]["token"]
+                    .as_str()
+                {
+                    next_token = Some(tok.to_owned());
+                    continue;
+                }
+                if let Some(item) = parse_comment_entry(entry, &entity_map, &surface_map) {
+                    out.push(item);
+                }
+            }
+        }
+    }
+
+    CommentPage {
+        comments: out,
+        next_token,
+        sort_options,
+        create_params,
+        custom_emojis,
+    }
+}
+
+pub async fn fetch_comment_replies(
+    http: &reqwest::Client,
+    continuation: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<(Vec<CommentItem>, Option<String>)> {
+    let page = fetch_comments(http, continuation, cfg, session).await?;
+    Ok((page.comments, page.next_token))
+}
+
+pub async fn create_comment(
+    http: &reqwest::Client,
+    text_body: &str,
+    create_params: &str,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    post_web(
+        http,
+        "comment/create_comment",
+        json!({
+            "commentText": text_body,
+            "createCommentParams": create_params,
+        }),
+        cfg,
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn create_comment_reply(
+    http: &reqwest::Client,
+    text_body: &str,
+    reply_params: &str,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    post_web(
+        http,
+        "comment/create_comment_reply",
+        json!({
+            "commentText": text_body,
+            "createReplyParams": reply_params,
+        }),
+        cfg,
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn perform_comment_action(
+    http: &reqwest::Client,
+    action_params: &str,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    post_web(
+        http,
+        "comment/perform_comment_action",
+        json!({
+            "actions": [action_params],
+        }),
+        cfg,
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn set_like(
+    http: &reqwest::Client,
+    video_id: &str,
+    like: bool,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    let endpoint = if like { "like/like" } else { "like/removelike" };
+    post_web(
+        http,
+        endpoint,
+        json!({ "target": { "videoId": video_id } }),
+        cfg,
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn set_dislike(
+    http: &reqwest::Client,
+    video_id: &str,
+    dislike: bool,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    let endpoint = if dislike {
+        "like/dislike"
+    } else {
+        "like/removelike"
+    };
+    post_web(
+        http,
+        endpoint,
+        json!({ "target": { "videoId": video_id } }),
+        cfg,
+        Some(session),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn set_subscribe(
+    http: &reqwest::Client,
+    channel_id: &str,
+    subscribe: bool,
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    let (endpoint, body) = if subscribe {
+        // Include standard non-kids web subscribe params (`EgIIAhgA`) so YouTube does not
+        // tag the subscription as a restricted "Made for Kids" sub (which forces bell=Off
+        // and blocks participation in Subscribers-only live chat).
+        (
+            "subscription/subscribe",
+            json!({
+                "channelIds": [channel_id],
+                "params": "EgIIAhgA",
+            }),
+        )
+    } else {
+        (
+            "subscription/unsubscribe",
+            json!({ "channelIds": [channel_id] }),
+        )
+    };
+    post_web(http, endpoint, body, cfg, Some(session)).await?;
+    Ok(())
+}

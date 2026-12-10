@@ -3,6 +3,7 @@ mod downloads;
 mod playlists;
 mod search;
 mod settings;
+mod settings_ai;
 
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, RichText, ScrollArea,

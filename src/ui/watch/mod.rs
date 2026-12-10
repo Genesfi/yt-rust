@@ -3,6 +3,7 @@ mod pip;
 mod player;
 mod popovers;
 mod shorts;
+mod transcript;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, ScrollArea,

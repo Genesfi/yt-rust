@@ -1,0 +1,762 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::auth::SavedAccountSummary;
+use crate::model::{
+    AudioTrack, ChannelInfo, CommentItem, CommunityPost, FeedChip, LiveChatEmote, LiveChatMessage,
+    LiveChatPollAction, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
+    PlaylistOption, PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality,
+    SearchChannelResult, ShortsFeedMode, SidebarChannel, SponsorSegment, SubscribedChannel,
+    SubscriptionSortOption, TranscriptCue, UpNextFilterMode, VideoFormat, VideoItem, WatchData,
+};
+use crate::mpv;
+
+pub enum Request {
+    LoadHome {
+        params: Option<String>,
+        continuation: Option<String>,
+        append: bool,
+        auth_epoch: u64,
+    },
+    LoadCommunityMeta {
+        video_id: String,
+        sponsorblock: bool,
+        dearrow: bool,
+        ryd: bool,
+    },
+    LoadDeArrowBatch {
+        video_ids: Vec<String>,
+    },
+    RefreshGuide,
+    LoadSubscriptions {
+        continuation: Option<String>,
+    },
+    LoadSubscribedChannels {
+        params: Option<String>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    LoadHistory {
+        query: Option<String>,
+        continuation: Option<String>,
+    },
+    ClearWatchHistory {
+        feedback_token: Option<String>,
+    },
+    TogglePauseWatchHistory {
+        pause: bool,
+        feedback_token: Option<String>,
+    },
+    LoadPlaylist {
+        browse_id: String,
+        continuation: Option<String>,
+    },
+    LoadFullPlaylistForQueue {
+        browse_id: String,
+        continuation: String,
+        shuffle: bool,
+    },
+    PlaylistRemoveItem {
+        playlist_id: String,
+        video_id: String,
+        set_video_id: Option<String>,
+    },
+    PlaylistMoveItem {
+        playlist_id: String,
+        set_video_id: String,
+        successor_set_video_id: Option<String>,
+    },
+    LoadTrending,
+    LoadShorts {
+        mode: ShortsFeedMode,
+        auth_epoch: u64,
+    },
+    LoadShortsQueue {
+        seed_video_id: String,
+        continuation: Option<String>,
+        mode: ShortsFeedMode,
+        auth_epoch: u64,
+    },
+    LoadChannel {
+        channel_id: String,
+        params: Option<String>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    SearchChannel {
+        channel_id: String,
+        query: String,
+        continuation: Option<String>,
+    },
+    Search {
+        query: String,
+        params: Option<String>,
+        continuation: Option<String>,
+    },
+    SearchSuggest {
+        query: String,
+    },
+    Watch {
+        video_id: String,
+        quality: PreferredQuality,
+        sync_history: bool,
+    },
+    PrefetchShort {
+        video_id: String,
+        quality: PreferredQuality,
+        head_blocks: usize,
+    },
+    PrefetchWatch {
+        video_id: String,
+        quality: PreferredQuality,
+    },
+    ResolveHoverPreview {
+        video_id: String,
+        max_height: u32,
+    },
+    CancelHoverPreview,
+    RecoverStream {
+        video_id: String,
+        quality: PreferredQuality,
+        preferred_height: Option<u32>,
+        preferred_audio_id: Option<String>,
+        resume_secs: f64,
+        bypass_anon: bool,
+    },
+    LoadComments {
+        video_id: String,
+        continuation: String,
+        append: bool,
+    },
+    LoadCommentReplies {
+        video_id: String,
+        comment_id: String,
+        continuation: String,
+    },
+    PostComment {
+        video_id: String,
+        text: String,
+        params: String,
+        reload_continuation: Option<String>,
+    },
+    PostCommentReply {
+        video_id: String,
+        comment_id: String,
+        text: String,
+        params: String,
+        replies_continuation: Option<String>,
+    },
+    LoadLiveChat {
+        video_id: String,
+        continuation: String,
+        replay_offset_ms: Option<u64>,
+    },
+    RefreshLiveChat {
+        video_id: String,
+    },
+    SendLiveChat {
+        video_id: String,
+        params: String,
+        message: String,
+        emotes: Vec<LiveChatEmote>,
+    },
+    VoteLiveChatPoll {
+        video_id: String,
+        endpoint: String,
+        payload: serde_json::Value,
+    },
+    PerformCommentAction {
+        video_id: String,
+        comment_id: String,
+        action_params: String,
+        liked: bool,
+    },
+    RemoveFromHistory {
+        feedback_token: String,
+    },
+    SendFeedFeedback {
+        feedback_token: String,
+    },
+    SetLike {
+        video_id: String,
+        like: bool,
+    },
+    SetDislike {
+        video_id: String,
+        dislike: bool,
+    },
+    SetWatchLater {
+        video_id: String,
+        add: bool,
+    },
+    SetUpcomingReminder {
+        video_id: String,
+        params: Option<String>,
+        add: bool,
+    },
+    EditPlaylist {
+        playlist_id: String,
+        playlist_title: String,
+        video_id: String,
+        add: bool,
+    },
+    LoadPlaylistOptions {
+        video_id: String,
+    },
+    CreatePlaylist {
+        title: String,
+        description: Option<String>,
+        privacy: PlaylistPrivacy,
+        video_ids: Vec<String>,
+    },
+    UpdatePlaylistMeta {
+        playlist_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        privacy: Option<PlaylistPrivacy>,
+    },
+    DeletePlaylist {
+        playlist_id: String,
+        title: String,
+    },
+    AddPlaylistToQueue {
+        browse_id: String,
+        title: String,
+    },
+    SetSubscribe {
+        channel_id: String,
+        subscribe: bool,
+    },
+    LoadNotifications,
+    MarkNotificationsSeen {
+        params: String,
+    },
+    SetChannelNotifications {
+        channel_id: String,
+        level: NotificationLevel,
+        params: String,
+    },
+    DownloadVideo {
+        video_id: String,
+        title: String,
+        audio_only: bool,
+        max_height: u32,
+        output_dir: Option<PathBuf>,
+    },
+    SignIn {
+        choose_account: bool,
+    },
+    QuickSignIn {
+        channel_id: Option<String>,
+        name: Option<String>,
+    },
+    RemoveSavedAccount {
+        channel_id: Option<String>,
+        name: Option<String>,
+    },
+    SignOut {
+        keep_browser_login: bool,
+    },
+    ForgetLoginBrowser,
+    StartTvLink,
+    CancelTvLink,
+    UnlinkTvAuth,
+    DownloadLibmpv,
+    UpdateStreamTools,
+    RunDiagnostics,
+    ClearTempCaches,
+    ResolveChannelAvatars {
+        channel_ids: Vec<String>,
+    },
+    SetPoTokenMode(PoTokenMode),
+    LoadAmbientArt {
+        key: String,
+        url: String,
+    },
+    CheckDropBoard,
+    ProbeNetwork,
+    ProcessScreenshot {
+        temp_path: std::path::PathBuf,
+        title: String,
+        save_path: Option<std::path::PathBuf>,
+    },
+    LoadRelatedChip {
+        video_id: String,
+        mode: UpNextFilterMode,
+        chip_title: String,
+        continuation: Option<String>,
+        channel_name: String,
+        video_title: String,
+        base_related: Vec<VideoItem>,
+        home_fallback: Vec<VideoItem>,
+    },
+    LoadMoreRelated {
+        video_id: String,
+        continuation: String,
+    },
+    LoadMixQueue {
+        playlist_id: String,
+        video_id: Option<String>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    VoteCommunityPoll {
+        post_id: String,
+        choice_idx: usize,
+        action_params: Option<String>,
+    },
+    LikeCommunityPost {
+        post_id: String,
+        action_params: String,
+        liked: bool,
+    },
+    LoadPostComments {
+        post_id: String,
+        browse_id: Option<String>,
+        params: Option<String>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    LoadTranscript {
+        video_id: String,
+        transcript_params: Option<String>,
+        fallback_vtt_url: Option<String>,
+    },
+    AnalyzeAiCut {
+        video_id: String,
+        video_title: String,
+        video_duration: f64,
+        cues: Vec<TranscriptCue>,
+        config: crate::ai_cut::AiCutConfig,
+        force_refresh: bool,
+    },
+    FetchAiModels {
+        config: crate::ai_cut::AiCutConfig,
+    },
+}
+
+pub enum Response {
+    HomeLoaded {
+        items: Vec<VideoItem>,
+        chips: Vec<FeedChip>,
+        continuation: Option<String>,
+        append: bool,
+        is_fallback_trending: bool,
+    },
+    SubscriptionsLoaded {
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    SubscribedChannelsLoaded {
+        channels: Vec<SubscribedChannel>,
+        sort_options: Vec<SubscriptionSortOption>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    HistoryLoaded {
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        append: bool,
+        feedback_tokens: HashMap<String, String>,
+        clear_token: Option<String>,
+        pause_token: Option<String>,
+        is_paused: bool,
+    },
+    HistoryCleared,
+    HistoryPauseUpdated(bool),
+    GuideLoaded {
+        channels: Vec<SidebarChannel>,
+        playlists: Vec<PlaylistSummary>,
+    },
+    PlaylistLoaded {
+        browse_id: String,
+        title: String,
+        description: String,
+        privacy: PlaylistPrivacy,
+        is_editable: bool,
+        owner_name: String,
+        owner_channel_id: Option<String>,
+        updated_text: String,
+        view_count_text: String,
+        cover_thumbnail_url: Option<String>,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    PlaylistMetaUpdated {
+        playlist_id: String,
+        title: Option<String>,
+        description: Option<String>,
+        privacy: Option<PlaylistPrivacy>,
+    },
+    FullPlaylistQueueLoaded {
+        items: Vec<VideoItem>,
+        shuffle: bool,
+    },
+    PlaylistItemRemoved,
+    PlaylistReordered,
+    TrendingLoaded {
+        items: Vec<VideoItem>,
+    },
+    ShortsLoaded {
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        mode: ShortsFeedMode,
+    },
+    ShortsQueueLoaded {
+        seed_video_id: String,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        mode: ShortsFeedMode,
+    },
+    ChannelLoaded {
+        channel_id: String,
+        info: ChannelInfo,
+        items: Vec<VideoItem>,
+        posts: Vec<CommunityPost>,
+        chips: Vec<FeedChip>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    MixQueueLoaded {
+        playlist_id: String,
+        title: String,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    CommunityPollVoted {
+        post_id: String,
+        choice_idx: usize,
+        synced: bool,
+    },
+    CommunityPostLikeUpdated {
+        post_id: String,
+        liked: bool,
+    },
+    ChannelSearchLoaded {
+        channel_id: String,
+        query: String,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    SearchLoaded {
+        query: String,
+        params: Option<String>,
+        channels: Vec<SearchChannelResult>,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        append: bool,
+    },
+    SearchSuggestions {
+        query: String,
+        suggestions: Vec<String>,
+    },
+    WatchReady {
+        data: Box<WatchData>,
+        selected_video_url: String,
+        selected_audio_url: Option<String>,
+        selected_format_idx: Option<usize>,
+        used_ytdlp: bool,
+        stream_source: String,
+    },
+    HoverPreviewReady {
+        video_id: String,
+        video_url: String,
+        audio_url: Option<String>,
+        duration_secs: f64,
+        is_live: bool,
+    },
+    HoverPreviewFailed {
+        video_id: String,
+    },
+    StreamRecovered {
+        video_id: String,
+        video_formats: Vec<VideoFormat>,
+        audio_url: Option<String>,
+        audio_content_length: u64,
+        audio_tracks: Vec<AudioTrack>,
+        hls_url: Option<String>,
+        selected_video_url: String,
+        selected_audio_url: Option<String>,
+        selected_format_idx: Option<usize>,
+        selected_audio_idx: usize,
+        used_ytdlp: bool,
+        stream_source: String,
+        resume_secs: f64,
+    },
+    StreamRecoverFailed {
+        video_id: String,
+        message: String,
+    },
+    CommentsLoaded {
+        video_id: String,
+        comments: Vec<CommentItem>,
+        next_token: Option<String>,
+        sort_options: Vec<(String, String)>,
+        create_params: Option<String>,
+        custom_emojis: Vec<LiveChatEmote>,
+        append: bool,
+    },
+    CommentRepliesLoaded {
+        video_id: String,
+        comment_id: String,
+        replies: Vec<CommentItem>,
+        next_token: Option<String>,
+    },
+    CommentPosted {
+        video_id: String,
+    },
+    CommentReplyPosted {
+        video_id: String,
+        comment_id: String,
+        text: String,
+    },
+    LiveChatLoaded {
+        video_id: String,
+        messages: Vec<LiveChatMessage>,
+        next_token: Option<String>,
+        send_params: Option<String>,
+        restricted_message: Option<String>,
+        emotes: Vec<LiveChatEmote>,
+        view_options: Vec<LiveChatViewOption>,
+        viewer_is_member: Option<bool>,
+        viewer_badge_url: Option<String>,
+        poll_interval_ms: u64,
+        is_replay: bool,
+        poll_action: Option<LiveChatPollAction>,
+    },
+    LiveChatSent {
+        video_id: String,
+        messages: Vec<LiveChatMessage>,
+    },
+    LiveChatPollUpdated {
+        video_id: String,
+        action: LiveChatPollAction,
+    },
+    CommentActionUpdated {
+        video_id: String,
+        comment_id: String,
+        liked: bool,
+    },
+    HistoryRemoved,
+    FeedFeedbackSent,
+    LikeUpdated {
+        video_id: String,
+        liked: bool,
+    },
+    DislikeUpdated {
+        video_id: String,
+        disliked: bool,
+    },
+    WatchLaterUpdated,
+    UpcomingReminderSet {
+        video_id: String,
+        reminder_set: bool,
+        ok: bool,
+        error: Option<String>,
+    },
+    PlaylistEdited {
+        playlist_title: String,
+        added: bool,
+    },
+    PlaylistOptionsLoaded {
+        video_id: String,
+        options: Vec<PlaylistOption>,
+    },
+    PlaylistThumbsResolved(HashMap<String, String>),
+    ChannelAvatarsResolved(HashMap<String, String>),
+    PlaylistCreated {
+        title: String,
+    },
+    PlaylistDeleted {
+        playlist_id: String,
+        title: String,
+    },
+    PlaylistQueued {
+        title: String,
+        items: Vec<VideoItem>,
+    },
+    SubscribeUpdated {
+        channel_id: String,
+        subscribed: bool,
+    },
+    NotificationsCountLoaded(u32),
+    NotificationsLoaded {
+        items: Vec<NotificationMenuItem>,
+        unseen_count: u32,
+        seen_params: Option<String>,
+    },
+    ChannelNotificationLevelUpdated {
+        channel_id: String,
+        level: NotificationLevel,
+    },
+    DownloadProgress {
+        video_id: String,
+        audio_only: bool,
+        progress: crate::ytdlp::DownloadProgress,
+    },
+    VideoDownloaded {
+        video_id: String,
+        audio_only: bool,
+        title: String,
+        result: Result<PathBuf, String>,
+    },
+    SponsorSegments {
+        video_id: String,
+        segments: Vec<SponsorSegment>,
+        ok: bool,
+    },
+    DeArrowLoaded {
+        video_id: String,
+        title: Option<String>,
+        thumbnail_url: Option<String>,
+        ok: bool,
+    },
+    DislikesLoaded {
+        video_id: String,
+        dislikes_text: Option<String>,
+    },
+    SignedIn {
+        name: Option<String>,
+        avatar: Option<String>,
+        channel_id: Option<String>,
+        restored: bool,
+    },
+    SignedOut {
+        kept_browser_login: bool,
+    },
+    SavedAccountsUpdated(Vec<SavedAccountSummary>),
+    LoginBrowserCleared,
+    SessionRestoreSignedOut,
+    SessionRevoked,
+    TvAuthStatus {
+        linked: bool,
+    },
+    TvLinkCode {
+        user_code: String,
+        activate_url: String,
+    },
+    TvLinkFailed(String),
+    FallbackToYtdlp {
+        video_id: String,
+    },
+    LibmpvDownloadProgress(mpv::LibmpvDownloadProgress),
+    LibmpvDownloaded(Result<PathBuf, String>),
+    StreamToolsUpdated {
+        status: String,
+        ok: bool,
+    },
+    DiagnosticsReady(crate::diag::DiagnosticsSnapshot),
+    TempCachesCleared {
+        freed_bytes: u64,
+        usage: crate::diag::CacheUsage,
+    },
+    AmbientArtReady {
+        key: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        tiled_width: u32,
+        tiled_height: u32,
+        tiled_rgba: Vec<u8>,
+        palette: [[u8; 3]; 4],
+    },
+    NetworkProbe {
+        online: bool,
+    },
+    DropBoardStatus(bool),
+    ScreenshotDone {
+        sent_to_dropboard: bool,
+        saved_name: Option<String>,
+        error: Option<String>,
+    },
+    TranscriptLoaded {
+        video_id: String,
+        cues: Vec<TranscriptCue>,
+        error: Option<String>,
+    },
+    AiCutReady {
+        video_id: String,
+        segments: Vec<crate::ai_cut::AiCutSegment>,
+        model: String,
+        from_cache: bool,
+        error: Option<String>,
+    },
+    AiModelsLoaded {
+        provider: crate::ai_cut::AiProvider,
+        models: Vec<String>,
+        error: Option<String>,
+    },
+    RelatedChipLoaded {
+        video_id: String,
+        mode: UpNextFilterMode,
+        chip_title: String,
+        items: Vec<VideoItem>,
+        next_continuation: Option<String>,
+    },
+    MoreRelatedLoaded {
+        video_id: String,
+        items: Vec<VideoItem>,
+        next_continuation: Option<String>,
+    },
+    Error(String),
+}
+
+pub struct PlaybackCursor {
+    pub(super) pos_ms: AtomicU64,
+    pub(super) paused: AtomicBool,
+    pub(super) generation: AtomicU64,
+    pub(super) completed_gen: AtomicU64,
+    pub(super) completed_pos_ms: AtomicU64,
+    pub(super) notify: tokio::sync::Notify,
+}
+
+impl PlaybackCursor {
+    pub(super) fn new() -> Self {
+        Self {
+            pos_ms: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            completed_gen: AtomicU64::new(0),
+            completed_pos_ms: AtomicU64::new(0),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub fn update(&self, pos_secs: f64, paused: bool) {
+        self.pos_ms
+            .store((pos_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// Marks the active video as finished at `duration_secs` and wakes the watchtime loop
+    /// so YouTube receives `final=1` with the full duration immediately at EOF.
+    pub fn mark_completed(&self, duration_secs: f64) {
+        let play_gen = self.generation.load(Ordering::Acquire);
+        self.completed_pos_ms
+            .store((duration_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        self.completed_gen.store(play_gen, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.notify.notify_waiters();
+    }
+
+    pub(super) fn pos_secs(&self) -> f64 {
+        self.pos_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    pub(super) fn completed_pos_for(&self, play_gen: u64) -> Option<f64> {
+        if self.completed_gen.load(Ordering::Acquire) == play_gen {
+            Some(self.completed_pos_ms.load(Ordering::Relaxed) as f64 / 1000.0)
+        } else {
+            None
+        }
+    }
+}

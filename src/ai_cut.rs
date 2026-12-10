@@ -163,6 +163,14 @@ impl Default for AiCutConfig {
 }
 
 impl AiCutConfig {
+    /// Returns a copy with API keys stripped so general app storage (`app.ron`) never holds secrets.
+    pub fn without_secrets(&self) -> Self {
+        let mut copy = self.clone();
+        copy.gemini_api_key.clear();
+        copy.openai_api_key.clear();
+        copy
+    }
+
     pub fn is_configured(&self) -> bool {
         match self.provider {
             AiProvider::Gemini => {
@@ -253,6 +261,53 @@ pub struct AiCutSegment {
     pub reason: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+const AI_KEYS_FILE: &str = "ai_keys.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct StoredAiKeys {
+    #[serde(default)]
+    gemini_api_key: String,
+    #[serde(default)]
+    openai_api_key: String,
+}
+
+/// Loads API keys from the owner-only private file (`data_dir/ai_keys.json`) into `cfg`.
+/// If `cfg` already carries legacy keys migrated from `eframe::Storage` and no private file
+/// exists yet, writes them into the private file immediately.
+pub fn load_or_migrate_private_keys(data_dir: &Path, cfg: &mut AiCutConfig) {
+    let path = data_dir.join(AI_KEYS_FILE);
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(keys) = serde_json::from_str::<StoredAiKeys>(&raw) {
+            if !keys.gemini_api_key.is_empty() {
+                cfg.gemini_api_key = keys.gemini_api_key;
+            }
+            if !keys.openai_api_key.is_empty() {
+                cfg.openai_api_key = keys.openai_api_key;
+            }
+            return;
+        }
+    }
+    if !cfg.gemini_api_key.is_empty() || !cfg.openai_api_key.is_empty() {
+        save_private_keys(data_dir, cfg);
+    }
+}
+
+/// Persists AI API keys to `data_dir/ai_keys.json` with owner-only `0600` permissions on Unix.
+pub fn save_private_keys(data_dir: &Path, cfg: &AiCutConfig) {
+    let path = data_dir.join(AI_KEYS_FILE);
+    if cfg.gemini_api_key.trim().is_empty() && cfg.openai_api_key.trim().is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let payload = StoredAiKeys {
+        gemini_api_key: cfg.gemini_api_key.clone(),
+        openai_api_key: cfg.openai_api_key.clone(),
+    };
+    if let Ok(json_str) = serde_json::to_string_pretty(&payload) {
+        crate::auth::write_private_file(data_dir, AI_KEYS_FILE, &json_str);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -682,7 +737,30 @@ pub fn normalize_ai_segments(mut segs: Vec<AiCutSegment>) -> Vec<AiCutSegment> {
 
 struct AiCallError {
     rotatable: bool,
+    short_reason: String,
     message: String,
+}
+
+fn summarize_http_error(status: reqwest::StatusCode, msg: &str) -> String {
+    let low = msg.to_ascii_lowercase();
+    let code = status.as_u16();
+    if low.contains("limit: 0") || (low.contains("free_tier") && low.contains("limit")) {
+        format!("{code} free-tier limit 0")
+    } else if low.contains("high demand") || low.contains("overloaded") {
+        format!("{code} high demand")
+    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || low.contains("rate limit")
+        || low.contains("quota")
+    {
+        format!("{code} rate limit")
+    } else if status == reqwest::StatusCode::NOT_FOUND {
+        format!("{code} not found")
+    } else if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN
+    {
+        format!("{code} auth/key error")
+    } else {
+        format!("{code} {}", status.canonical_reason().unwrap_or("error"))
+    }
 }
 
 fn is_rotatable_http_error(status: reqwest::StatusCode, msg: &str) -> bool {
@@ -736,11 +814,17 @@ async fn call_gemini(
         .await
         .map_err(|e| AiCallError {
             rotatable: e.is_timeout(),
+            short_reason: if e.is_timeout() {
+                "timeout".to_owned()
+            } else {
+                "network error".to_owned()
+            },
             message: format!("Gemini request failed: {e}"),
         })?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| AiCallError {
         rotatable: true,
+        short_reason: "read error".to_owned(),
         message: format!("Gemini response read failed: {e}"),
     })?;
     if !status.is_success() {
@@ -750,17 +834,20 @@ async fn call_gemini(
             .unwrap_or_else(|| text.chars().take(240).collect());
         return Err(AiCallError {
             rotatable: is_rotatable_http_error(status, &msg),
+            short_reason: summarize_http_error(status, &msg),
             message: format!("Gemini API error ({status}): {msg}"),
         });
     }
     let val: Value = serde_json::from_str(&text).map_err(|e| AiCallError {
         rotatable: false,
+        short_reason: "invalid json".to_owned(),
         message: format!("Invalid JSON from Gemini: {e}"),
     })?;
     let content = val["candidates"][0]["content"]["parts"][0]["text"]
         .as_str()
         .ok_or_else(|| AiCallError {
             rotatable: true,
+            short_reason: "empty response".to_owned(),
             message: "Empty response from Gemini".to_owned(),
         })?;
     Ok(content.to_owned())
@@ -797,11 +884,17 @@ async fn call_openai_compatible(
     }
     let resp = req.send().await.map_err(|e| AiCallError {
         rotatable: e.is_timeout(),
+        short_reason: if e.is_timeout() {
+            "timeout".to_owned()
+        } else {
+            "network error".to_owned()
+        },
         message: format!("AI request failed: {e}"),
     })?;
     let status = resp.status();
     let text = resp.text().await.map_err(|e| AiCallError {
         rotatable: true,
+        short_reason: "read error".to_owned(),
         message: format!("AI response read failed: {e}"),
     })?;
     if !status.is_success() {
@@ -811,17 +904,20 @@ async fn call_openai_compatible(
             .unwrap_or_else(|| text.chars().take(240).collect());
         return Err(AiCallError {
             rotatable: is_rotatable_http_error(status, &msg),
+            short_reason: summarize_http_error(status, &msg),
             message: format!("AI API error ({status}): {msg}"),
         });
     }
     let val: Value = serde_json::from_str(&text).map_err(|e| AiCallError {
         rotatable: false,
+        short_reason: "invalid json".to_owned(),
         message: format!("Invalid JSON from AI provider: {e}"),
     })?;
     let content = val["choices"][0]["message"]["content"]
         .as_str()
         .ok_or_else(|| AiCallError {
             rotatable: true,
+            short_reason: "empty response".to_owned(),
             message: "Empty response from AI provider".to_owned(),
         })?;
     Ok(content.to_owned())
@@ -987,7 +1083,6 @@ pub async fn analyze_transcript_for_cuts(
 
         for idx in active_candidate_idx..candidates.len() {
             let model_id = &candidates[idx];
-            tried.push(model_id.clone());
             let res = match cfg.provider {
                 AiProvider::Gemini => {
                     call_gemini(http, &cfg.gemini_api_key, model_id, &system, &user).await
@@ -1012,6 +1107,7 @@ pub async fn analyze_transcript_for_cuts(
                     break;
                 }
                 Err(err) => {
+                    tried.push(format!("{model_id} ({})", err.short_reason));
                     last_err = Some(err.message);
                     if !err.rotatable {
                         break;
@@ -1021,11 +1117,10 @@ pub async fn analyze_transcript_for_cuts(
         }
 
         let Some(raw) = raw_opt else {
-            let detail = last_err.unwrap_or_else(|| "Unknown AI error".to_owned());
             if tried.len() > 1 {
-                anyhow::bail!("Tried {} ({detail})", tried.join(" -> "));
+                anyhow::bail!("All models unavailable: {}", tried.join(" · "));
             }
-            anyhow::bail!("{detail}");
+            anyhow::bail!("{}", last_err.unwrap_or_else(|| "Unknown AI error".to_owned()));
         };
         match parse_ai_edit_json(&raw, effective_dur)? {
             ParsedAiEdit::Keep(mut keeps) => all_keeps.append(&mut keeps),

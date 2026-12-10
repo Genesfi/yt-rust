@@ -64,7 +64,7 @@ pub struct Session {
 /// On Unix the directory is created `0700` and the file `0600`, so other local users cannot
 /// read session cookies or OAuth tokens; an existing, more permissive file is tightened too.
 /// Elsewhere this is a plain write, as before.
-fn write_private_file(data_dir: &Path, name: &str, contents: &str) {
+pub(crate) fn write_private_file(data_dir: &Path, name: &str, contents: &str) {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -581,7 +581,9 @@ pub async fn poll_tv_device_login(
 
 #[cfg(test)]
 mod tests {
-    use super::{Session, tv_activate_url, write_private_file};
+    use super::{Session, tv_activate_url};
+    #[cfg(unix)]
+    use super::write_private_file;
 
     #[cfg(unix)]
     #[test]

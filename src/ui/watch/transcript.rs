@@ -1,0 +1,1006 @@
+use egui::{
+    Align, Color32, CursorIcon, Frame, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Vec2,
+    pos2, vec2,
+};
+
+use crate::ai_cut::AiCutPreset;
+use crate::autocut::{AutoCutKind, AutoCutMode, AutoCutPreset, AutoCutSource};
+use crate::theme::{self, icon};
+use crate::ui::cards::icon_circle_button;
+use crate::ui::state::{Page, SettingsTab};
+use crate::ui::{HudIcon, YtApp, format_duration};
+
+impl YtApp {
+    pub(super) fn draw_transcript_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        Frame::new()
+            .fill(theme::SURFACE)
+            .stroke(Stroke::new(1.0, theme::BORDER))
+            .corner_radius(12)
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let input_w = (ui.available_width() - 82.0).max(90.0);
+                    ui.add_sized(
+                        Vec2::new(input_w, 28.0),
+                        egui::TextEdit::singleline(&mut self.transcript_query)
+                            .hint_text("Search transcript..."),
+                    );
+                    if !self.transcript_query.is_empty() && icon_circle_button(ui, icon::X, 12.0, "Clear") {
+                        self.transcript_query.clear();
+                    }
+                    let follow_btn = egui::Button::new(
+                        RichText::new("Follow")
+                            .font(theme::medium(11.5))
+                            .color(if self.transcript_auto_scroll {
+                                Color32::from_rgb(15, 15, 15)
+                            } else {
+                                theme::TEXT
+                            }),
+                    )
+                    .fill(if self.transcript_auto_scroll {
+                        theme::YT_BLUE
+                    } else {
+                        theme::CHIP
+                    })
+                    .corner_radius(8);
+                    if ui
+                        .add(follow_btn)
+                        .on_hover_text("Auto-scroll transcript with current playback time")
+                        .clicked()
+                    {
+                        self.transcript_auto_scroll = !self.transcript_auto_scroll;
+                        if self.transcript_auto_scroll {
+                            self.transcript_last_active_idx = None;
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                    if w.captions.len() > 1 {
+                        let cur_name = w
+                            .captions
+                            .get(self.transcript_caption_idx)
+                            .map(|c| c.name.as_str())
+                            .unwrap_or("Track");
+                        let mut switch_cap: Option<usize> = None;
+                        egui::ComboBox::from_id_salt("transcript_lang_pick")
+                            .width(120.0)
+                            .selected_text(cur_name)
+                            .show_ui(ui, |ui| {
+                                for (idx, c) in w.captions.iter().enumerate() {
+                                    if ui
+                                        .selectable_label(
+                                            self.transcript_caption_idx == idx,
+                                            &c.name,
+                                        )
+                                        .clicked()
+                                    {
+                                        switch_cap = Some(idx);
+                                    }
+                                }
+                            });
+                        if let Some(idx) = switch_cap {
+                            self.request_transcript(Some(idx));
+                        }
+                    }
+                    if !self.transcript.is_empty() {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Copy").font(theme::medium(11.0)),
+                                )
+                                .fill(theme::CHIP)
+                                .corner_radius(7),
+                            )
+                            .clicked()
+                        {
+                            ctx.copy_text(crate::innertube::format_transcript_txt(
+                                &self.transcript,
+                            ));
+                            self.toast("Copied transcript to clipboard");
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Export .txt").font(theme::medium(11.0)),
+                                )
+                                .fill(theme::CHIP)
+                                .corner_radius(7),
+                            )
+                            .clicked()
+                        {
+                            self.export_transcript_file(&w.title, false);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Export .srt").font(theme::medium(11.0)),
+                                )
+                                .fill(theme::CHIP)
+                                .corner_radius(7),
+                            )
+                            .clicked()
+                        {
+                            self.export_transcript_file(&w.title, true);
+                        }
+                    } else if !self.transcript_loading
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Reload").font(theme::medium(11.0)),
+                                )
+                                .fill(theme::CHIP)
+                                .corner_radius(7),
+                            )
+                            .clicked()
+                    {
+                        self.request_transcript(None);
+                    }
+                });
+
+                if !w.is_live && !self.transcript.is_empty() {
+                    if !self.autocut.segments_built {
+                        // Compute preview stats once when transcript is available.
+                        self.rebuild_autocut();
+                    }
+                    ui.add_space(6.0);
+                    let accent = Color32::from_rgb(56, 208, 176);
+                    let ai_accent = Color32::from_rgb(168, 132, 255);
+                    let mut toggle_autocut: Option<bool> = None;
+                    let mut toggle_ai_cut: Option<bool> = None;
+                    let mut trigger_ai_analyze: Option<bool> = None;
+                    let mut open_ai_settings = false;
+                    let mut config_changed = false;
+                    let mut ai_segments_changed = false;
+                    let mut ai_preview_seek: Option<f64> = None;
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                        let est = self.autocut.silence_saved_secs;
+                        let lbl = if est >= 5.0 {
+                            format!(
+                                "{} Auto-Cut · -{}",
+                                icon::SPARKLES,
+                                format_duration(est)
+                            )
+                        } else {
+                            format!("{} Auto-Cut", icon::SPARKLES)
+                        };
+                        let cut_btn = egui::Button::new(
+                            RichText::new(lbl)
+                                .font(theme::semibold(11.0))
+                                .color(if self.autocut.enabled {
+                                    Color32::from_rgb(14, 20, 18)
+                                } else {
+                                    theme::TEXT
+                                }),
+                        )
+                        .fill(if self.autocut.enabled {
+                            accent
+                        } else {
+                            theme::CHIP
+                        })
+                        .corner_radius(7);
+                        let hover_tip = if self.autocut.enabled {
+                            "Silence Auto-Cut is ON — skips or speeds through silent pauses"
+                        } else {
+                            "Turn on Silence Auto-Cut to fade-cut or speed past silent pauses"
+                        };
+                        let resp = ui.add(cut_btn).on_hover_text(hover_tip);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            toggle_autocut = Some(!self.autocut.enabled);
+                        }
+
+                        // AI Cut pill (Storytelling / Skip Donations / Custom)
+                        let has_ai = !self.autocut.ai_segments.is_empty();
+                        let ai_lbl = if self.autocut.ai_loading {
+                            format!("{} AI Cutting...", icon::SPARKLES)
+                        } else if has_ai && self.autocut.ai_saved_secs >= 1.0 {
+                            format!(
+                                "{} AI Cut · -{}",
+                                icon::SPARKLES,
+                                format_duration(self.autocut.ai_saved_secs)
+                            )
+                        } else {
+                            format!("{} AI Cut", icon::SPARKLES)
+                        };
+                        let ai_btn = egui::Button::new(
+                            RichText::new(ai_lbl)
+                                .font(theme::semibold(11.0))
+                                .color(if self.autocut.ai_enabled {
+                                    Color32::from_rgb(18, 14, 28)
+                                } else {
+                                    theme::TEXT
+                                }),
+                        )
+                        .fill(if self.autocut.ai_enabled {
+                            ai_accent
+                        } else if self.autocut.ai_panel_open {
+                            Color32::from_rgba_unmultiplied(168, 132, 255, 34)
+                        } else {
+                            theme::CHIP
+                        })
+                        .corner_radius(7);
+                        let ai_tip = "Use an AI API (Gemini / OpenAI-compatible) to keep storytelling and cut donations or off-topic chat";
+                        let ai_resp = ui.add(ai_btn).on_hover_text(ai_tip);
+                        if ai_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if ai_resp.clicked() {
+                            self.autocut.ai_panel_open = !self.autocut.ai_panel_open;
+                            if self.autocut.ai_panel_open {
+                                self.autocut.settings_open = false;
+                            }
+                        }
+
+                        let tune_lbl = format!(
+                            "{} {} · {:.1}s",
+                            icon::SETTINGS,
+                            self.autocut_config.mode.label(),
+                            self.autocut_config.preset.min_gap_secs()
+                        );
+                        let tune_btn = egui::Button::new(
+                            RichText::new(tune_lbl)
+                                .font(theme::medium(10.5))
+                                .color(if self.autocut.settings_open {
+                                    accent
+                                } else {
+                                    theme::TEXT_DIM
+                                }),
+                        )
+                        .fill(if self.autocut.settings_open {
+                            Color32::from_rgba_unmultiplied(56, 208, 176, 26)
+                        } else {
+                            theme::CHIP
+                        })
+                        .corner_radius(7);
+                        let tune_resp = ui
+                            .add(tune_btn)
+                            .on_hover_text("Configure Silence Auto-Cut mode, sensitivity, and fade");
+                        if tune_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if tune_resp.clicked() {
+                            self.autocut.settings_open = !self.autocut.settings_open;
+                            if self.autocut.settings_open {
+                                self.autocut.ai_panel_open = false;
+                            }
+                        }
+                    });
+
+                    if let Some(next) = toggle_autocut {
+                        self.set_autocut_enabled(next);
+                    }
+
+                    if self.autocut.ai_panel_open {
+                        ui.add_space(6.0);
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(168, 132, 255, 14))
+                            .stroke(Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(168, 132, 255, 65),
+                            ))
+                            .corner_radius(8)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width((ui.available_width() - 4.0).max(80.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    for preset in AiCutPreset::ALL {
+                                        let active = self.ai_cut_config.preset == preset;
+                                        let r = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(preset.short_label())
+                                                    .font(theme::medium(10.5))
+                                                    .color(if active {
+                                                        Color32::from_rgb(18, 14, 28)
+                                                    } else {
+                                                        theme::TEXT
+                                                    }),
+                                            )
+                                            .fill(if active { ai_accent } else { theme::CHIP })
+                                            .corner_radius(6),
+                                        );
+                                        if r.clicked() {
+                                            self.ai_cut_config.preset = preset;
+                                        }
+                                    }
+                                });
+
+                                if self.ai_cut_config.preset == AiCutPreset::Custom {
+                                    ui.add_space(5.0);
+                                    ui.add(
+                                        egui::TextEdit::multiline(
+                                            &mut self.ai_cut_config.custom_prompt,
+                                        )
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text(
+                                            "e.g. Keep only the main story; cut donations and chat...",
+                                        ),
+                                    );
+                                }
+
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                                    if self.autocut.ai_loading {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Analyzing with {}...",
+                                                self.ai_cut_config.active_model()
+                                            ))
+                                            .font(theme::medium(11.0))
+                                            .color(ai_accent),
+                                        );
+                                    } else {
+                                        let configured = self.ai_cut_config.is_configured();
+                                        let has_results = !self.autocut.ai_segments.is_empty();
+                                        let run_lbl = if has_results {
+                                            "Re-analyze"
+                                        } else {
+                                            "Analyze with AI"
+                                        };
+                                        let run_btn = egui::Button::new(
+                                            RichText::new(format!("{} {run_lbl}", icon::SPARKLES))
+                                                .font(theme::semibold(11.0))
+                                                .color(if configured {
+                                                    Color32::from_rgb(18, 14, 28)
+                                                } else {
+                                                    theme::TEXT_DIM
+                                                }),
+                                        )
+                                        .fill(if configured { ai_accent } else { theme::CHIP })
+                                        .corner_radius(7);
+                                        let run_resp = ui.add_enabled(configured, run_btn);
+                                        if run_resp.clicked() {
+                                            trigger_ai_analyze = Some(has_results);
+                                        }
+
+                                        if has_results {
+                                            let en = self.autocut.ai_enabled;
+                                            let active_btn = egui::Button::new(
+                                                RichText::new(if en {
+                                                    "Active: ON"
+                                                } else {
+                                                    "Active: OFF"
+                                                })
+                                                .font(theme::medium(10.5))
+                                                .color(if en {
+                                                    Color32::from_rgb(14, 20, 18)
+                                                } else {
+                                                    theme::TEXT
+                                                }),
+                                            )
+                                            .fill(if en { accent } else { theme::CHIP })
+                                            .corner_radius(7);
+                                            if ui.add(active_btn).clicked() {
+                                                toggle_ai_cut = Some(!en);
+                                            }
+                                        }
+
+                                        let key_lbl = if configured {
+                                            format!("{} API", icon::SETTINGS)
+                                        } else {
+                                            format!("{} Set API Key", icon::SETTINGS)
+                                        };
+                                        let key_btn = egui::Button::new(
+                                            RichText::new(key_lbl)
+                                                .font(theme::medium(10.5))
+                                                .color(theme::TEXT_DIM),
+                                        )
+                                        .fill(theme::CHIP)
+                                        .corner_radius(7);
+                                        if ui
+                                            .add(key_btn)
+                                            .on_hover_text("Open Settings -> AI & Auto-Cut")
+                                            .clicked()
+                                        {
+                                            open_ai_settings = true;
+                                        }
+                                    }
+                                });
+
+                                if let Some(err) = &self.autocut.ai_error {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(err)
+                                            .font(theme::regular(10.5))
+                                            .color(Color32::from_rgb(255, 128, 128)),
+                                    );
+                                } else if !self.ai_cut_config.is_configured() {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(
+                                            "Add a Gemini or OpenAI-compatible API key in Settings -> AI & Auto-Cut.",
+                                        )
+                                        .font(theme::regular(10.5))
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                }
+
+                                if !self.autocut.ai_segments.is_empty() {
+                                    ui.add_space(5.0);
+                                    let active_cnt = self
+                                        .autocut
+                                        .ai_segments
+                                        .iter()
+                                        .filter(|s| s.enabled)
+                                        .count();
+                                    let total_cnt = self.autocut.ai_segments.len();
+                                    let model_str = self
+                                        .autocut
+                                        .ai_model_used
+                                        .as_deref()
+                                        .unwrap_or("AI");
+                                    let cache_tag = if self.autocut.ai_from_cache {
+                                        " · cached"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{active_cnt}/{total_cnt} cuts active · -{} ({model_str}{cache_tag})",
+                                            format_duration(self.autocut.ai_saved_secs)
+                                        ))
+                                        .font(theme::regular(10.5))
+                                        .color(theme::TEXT_DIM),
+                                    );
+                                    ui.add_space(4.0);
+                                    ScrollArea::vertical()
+                                        .id_salt("ai_cut_segments_list")
+                                        .max_height(132.0)
+                                        .show(ui, |ui| {
+                                            for seg in &mut self.autocut.ai_segments {
+                                                let dur_s = (seg.end - seg.start).max(0.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    if ui.checkbox(&mut seg.enabled, "").changed() {
+                                                        ai_segments_changed = true;
+                                                    }
+                                                    let range_txt = format!(
+                                                        "{}-{}",
+                                                        format_duration(seg.start),
+                                                        format_duration(seg.end)
+                                                    );
+                                                    let ts_resp = ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                RichText::new(range_txt)
+                                                                    .font(theme::semibold(10.5))
+                                                                    .color(if seg.enabled {
+                                                                        ai_accent
+                                                                    } else {
+                                                                        theme::TEXT_FAINT
+                                                                    }),
+                                                            )
+                                                            .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text("Jump to segment start");
+                                                    if ts_resp.hovered() {
+                                                        ui.ctx().set_cursor_icon(
+                                                            CursorIcon::PointingHand,
+                                                        );
+                                                    }
+                                                    if ts_resp.clicked() {
+                                                        ai_preview_seek = Some(seg.start);
+                                                    }
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!(
+                                                                "{} (-{})",
+                                                                seg.reason,
+                                                                format_duration(dur_s)
+                                                            ))
+                                                            .font(theme::regular(10.5))
+                                                            .color(if seg.enabled {
+                                                                theme::TEXT
+                                                            } else {
+                                                                theme::TEXT_FAINT
+                                                            }),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                }
+                            });
+                    }
+
+                    if let Some(force) = trigger_ai_analyze {
+                        self.request_ai_cut(force);
+                    }
+                    if let Some(next) = toggle_ai_cut {
+                        self.set_ai_cut_enabled(next);
+                    }
+                    if ai_segments_changed {
+                        if self.autocut.is_transitioning() {
+                            self.cancel_autocut_transition(true);
+                        }
+                        self.recompute_autocut_effective();
+                    }
+                    if let Some(secs) = ai_preview_seek {
+                        if self.autocut.is_transitioning() {
+                            self.cancel_autocut_transition(true);
+                        }
+                        self.autocut.bypass_segment = self
+                            .autocut
+                            .find_segment_at(secs)
+                            .map(|s| (s.start, s.end));
+                        self.autocut.last_observed_pos = secs;
+                        if let Some(mpv) = &self.mpv {
+                            mpv.seek_abs(secs);
+                            self.trigger_hud(HudIcon::SeekForward, format_duration(secs));
+                        }
+                    }
+                    if open_ai_settings {
+                        self.settings_tab = SettingsTab::Ai;
+                        self.page = Page::Settings;
+                    }
+
+                    if self.autocut.settings_open {
+                        ui.add_space(6.0);
+                        Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 10))
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .corner_radius(8)
+                            .inner_margin(Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_width((ui.available_width() - 4.0).max(80.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    ui.label(
+                                        RichText::new("Mode:")
+                                            .font(theme::medium(11.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    for mode in AutoCutMode::ALL {
+                                        let active = self.autocut_config.mode == mode;
+                                        let r = ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(mode.label())
+                                                        .font(theme::medium(10.5))
+                                                        .color(if active {
+                                                            Color32::from_rgb(14, 20, 18)
+                                                        } else {
+                                                            theme::TEXT
+                                                        }),
+                                                )
+                                                .fill(if active { accent } else { theme::CHIP })
+                                                .corner_radius(6),
+                                            )
+                                            .on_hover_text(mode.description());
+                                        if r.clicked() && !active {
+                                            self.autocut_config.mode = mode;
+                                            config_changed = true;
+                                        }
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    ui.label(
+                                        RichText::new("Pause:")
+                                            .font(theme::medium(11.0))
+                                            .color(theme::TEXT_DIM),
+                                    );
+                                    for preset in AutoCutPreset::ALL {
+                                        let active = self.autocut_config.preset == preset;
+                                        let r = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(preset.label())
+                                                    .font(theme::medium(10.5))
+                                                    .color(if active {
+                                                        Color32::from_rgb(14, 20, 18)
+                                                    } else {
+                                                        theme::TEXT
+                                                    }),
+                                            )
+                                            .fill(if active { accent } else { theme::CHIP })
+                                            .corner_radius(6),
+                                        );
+                                        if r.clicked() && !active {
+                                            self.autocut_config.preset = preset;
+                                            config_changed = true;
+                                        }
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                if ui
+                                    .checkbox(
+                                        &mut self.autocut_config.skip_non_speech_cues,
+                                        RichText::new("Skip non-speech tags ([Music], [Applause], ...)")
+                                            .font(theme::regular(11.0))
+                                            .color(theme::TEXT),
+                                    )
+                                    .changed()
+                                {
+                                    config_changed = true;
+                                }
+                                ui.checkbox(
+                                    &mut self.autocut_config.visual_fade,
+                                    RichText::new("Soft visual fade dip during cut")
+                                        .font(theme::regular(11.0))
+                                        .color(theme::TEXT),
+                                );
+                                ui.add_space(3.0);
+                                let seg_count = self.autocut.silence_segments.len();
+                                let fade_count = self
+                                    .autocut
+                                    .silence_segments
+                                    .iter()
+                                    .filter(|s| s.kind == AutoCutKind::FadeCut)
+                                    .count();
+                                let speed_count = seg_count.saturating_sub(fade_count);
+                                let mut summary = if seg_count == 0 {
+                                    "No pauses above threshold detected".to_owned()
+                                } else if speed_count > 0 {
+                                    format!(
+                                        "{seg_count} pauses ({fade_count} fade-cut, {speed_count} speed-up) · est. -{}",
+                                        format_duration(self.autocut.silence_saved_secs)
+                                    )
+                                } else {
+                                    format!(
+                                        "{seg_count} fade-cuts · est. -{}",
+                                        format_duration(self.autocut.silence_saved_secs)
+                                    )
+                                };
+                                if self.autocut.cuts_done > 0 {
+                                    summary.push_str(&format!(
+                                        " · saved {}",
+                                        format_duration(self.autocut.saved_so_far_secs)
+                                    ));
+                                }
+                                ui.label(
+                                    RichText::new(summary)
+                                        .font(theme::regular(10.5))
+                                        .color(theme::TEXT_DIM),
+                                );
+                            });
+                    }
+
+                    if config_changed {
+                        if self.autocut.is_transitioning() {
+                            self.cancel_autocut_transition(true);
+                        }
+                        self.rebuild_autocut();
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                if self.transcript_loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("Loading transcript...")
+                                .font(theme::regular(12.5))
+                                .color(theme::TEXT_DIM),
+                        );
+                    });
+                    return;
+                }
+                if let Some(err) = &self.transcript_error {
+                    ui.label(
+                        RichText::new(err)
+                            .font(theme::regular(12.0))
+                            .color(theme::TEXT_DIM),
+                    );
+                    return;
+                }
+                if self.transcript.is_empty() {
+                    ui.label(
+                        RichText::new("No transcript available for this video.")
+                            .font(theme::regular(12.5))
+                            .color(theme::TEXT_DIM),
+                    );
+                    return;
+                }
+
+                let q = self.transcript_query.trim().to_ascii_lowercase();
+                let pos = self.playback.time_pos.max(0.0);
+                // O(log N) lookup for active cue instead of scanning all 5,000+ cues every frame.
+                let active_idx = {
+                    let upper = self.transcript.partition_point(|c| c.start_secs <= pos);
+                    let search_start = upper.saturating_sub(12);
+                    (search_start..upper)
+                        .rev()
+                        .find(|&i| pos <= self.transcript[i].end_secs + 0.5)
+                };
+                let should_scroll = self.transcript_auto_scroll
+                    && q.is_empty()
+                    && active_idx.is_some()
+                    && active_idx != self.transcript_last_active_idx;
+                if should_scroll {
+                    self.transcript_last_active_idx = active_idx;
+                }
+
+                // Viewport-virtualized list: only builds widgets for ~15-25 visible cues,
+                // keeping 60+ FPS even on 3-hour VODs with 8,000+ transcript cues.
+                #[derive(Clone, Default)]
+                struct TranscriptRowCache {
+                    width_px: i32,
+                    query_key: String,
+                    heights: Vec<f32>,
+                    filtered_indices: Vec<usize>,
+                }
+
+                let avail_w = (ui.available_width() - 6.0).max(80.0);
+                let width_px = avail_w.round() as i32;
+                let cache_id = egui::Id::unique("watch_transcript_row_cache");
+                let mut cache = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<TranscriptRowCache>(cache_id))
+                    .unwrap_or_default();
+
+                let total_cues = self.transcript.len();
+                let query_changed = cache.query_key != q;
+                let expected_len = if q.is_empty() {
+                    total_cues
+                } else {
+                    if query_changed || cache.filtered_indices.iter().any(|&i| i >= total_cues) {
+                        cache.filtered_indices = self
+                            .transcript
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| c.text.to_ascii_lowercase().contains(&q))
+                            .map(|(i, _)| i)
+                            .collect();
+                    }
+                    cache.filtered_indices.len()
+                };
+                if query_changed {
+                    cache.query_key = q.clone();
+                    if q.is_empty() {
+                        cache.filtered_indices.clear();
+                    }
+                }
+                if cache.heights.len() != expected_len || (cache.width_px - width_px).abs() > 6 {
+                    cache.width_px = width_px;
+                    cache.heights = vec![38.0; expected_len];
+                }
+
+                let mut seek_to: Option<f64> = None;
+                let max_h = (ui.available_height() - 8.0).clamp(240.0, 560.0);
+                let autocut_active = self.autocut.is_active();
+                let skip_non_speech =
+                    self.autocut.enabled && self.autocut_config.skip_non_speech_cues;
+
+                ScrollArea::vertical()
+                    .id_salt("watch_transcript_scroll")
+                    .max_height(max_h)
+                    .show_viewport(ui, |ui, viewport| {
+                        let prev_spacing_y = ui.spacing().item_spacing.y;
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let origin = ui.cursor().min;
+
+                        // Fast float-only prefix scan to find visible slice & exact spacers.
+                        let overscan = 160.0_f32;
+                        let vis_top = (viewport.min.y - overscan).max(0.0);
+                        let vis_bot = viewport.max.y + overscan;
+                        let mut y = 0.0_f32;
+                        let mut first_vis = expected_len;
+                        let mut last_vis = 0usize;
+                        let mut top_spacer = 0.0_f32;
+                        let mut vis_end_y = 0.0_f32;
+                        let mut active_scroll_rect: Option<Rect> = None;
+
+                        for (row_i, &h) in cache.heights.iter().enumerate() {
+                            let row_end = y + h;
+                            if should_scroll && q.is_empty() && active_idx == Some(row_i) {
+                                active_scroll_rect = Some(Rect::from_min_size(
+                                    pos2(origin.x, origin.y + y),
+                                    vec2(avail_w, h),
+                                ));
+                            }
+                            if first_vis == expected_len && row_end >= vis_top {
+                                first_vis = row_i;
+                                top_spacer = y;
+                            }
+                            if y <= vis_bot {
+                                last_vis = row_i;
+                                vis_end_y = row_end;
+                            }
+                            y = row_end;
+                        }
+                        let total_h = y;
+
+                        if let Some(target_rect) = active_scroll_rect {
+                            ui.scroll_to_rect(target_rect, Some(Align::Center));
+                        }
+
+                        if first_vis < expected_len && last_vis >= first_vis {
+                            if top_spacer > 0.0 {
+                                ui.allocate_space(vec2(avail_w, top_spacer));
+                            }
+                            for row_i in first_vis..=last_vis {
+                                let idx = if q.is_empty() {
+                                    row_i
+                                } else {
+                                    cache.filtered_indices[row_i]
+                                };
+                                let cue = &self.transcript[idx];
+                                let row_start_y = ui.cursor().top();
+
+                                let is_skipped_tag = skip_non_speech
+                                    && self
+                                        .autocut
+                                        .cue_is_non_speech
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(false);
+                                if autocut_active && q.is_empty() && !is_skipped_tag {
+                                    if let Some(seg_idx) =
+                                        self.autocut.cue_cut_before.get(idx).copied().flatten()
+                                    {
+                                        if let Some(seg) = self.autocut.segments.get(seg_idx) {
+                                            let (badge_txt, badge_col) = match seg.source {
+                                                AutoCutSource::Ai => {
+                                                    let reason = seg
+                                                        .reason
+                                                        .as_deref()
+                                                        .unwrap_or("AI Cut");
+                                                    (
+                                                        format!(
+                                                            "{} AI Cut · {reason} (-{})",
+                                                            icon::SPARKLES,
+                                                            format_duration(seg.duration())
+                                                        ),
+                                                        Color32::from_rgb(168, 132, 255),
+                                                    )
+                                                }
+                                                AutoCutSource::Silence => {
+                                                    let kind_str = match seg.kind {
+                                                        AutoCutKind::FadeCut => "fade-cut",
+                                                        AutoCutKind::SpeedUp => "speed-up",
+                                                    };
+                                                    let secs =
+                                                        seg.duration().round().max(1.0) as u64;
+                                                    (
+                                                        format!(
+                                                            "{} {secs}s pause · {kind_str}",
+                                                            icon::SPARKLES
+                                                        ),
+                                                        Color32::from_rgb(56, 208, 176),
+                                                    )
+                                                }
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(8.0);
+                                                ui.label(
+                                                    RichText::new(badge_txt)
+                                                        .font(theme::medium(10.0))
+                                                        .color(badge_col),
+                                                );
+                                            });
+                                            ui.add_space(2.0);
+                                        }
+                                    }
+                                }
+
+                                let is_active = active_idx == Some(idx);
+                                let row_fill = if is_active {
+                                    Color32::from_rgba_unmultiplied(62, 166, 255, 34)
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let frame_resp = Frame::new()
+                                    .fill(row_fill)
+                                    .corner_radius(7)
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.set_width(avail_w);
+                                        ui.horizontal_top(|ui| {
+                                            let ts_col = if is_active {
+                                                theme::YT_BLUE
+                                            } else if is_skipped_tag {
+                                                theme::TEXT_FAINT
+                                            } else {
+                                                theme::TEXT_DIM
+                                            };
+                                            ui.label(
+                                                RichText::new(format_duration(cue.start_secs))
+                                                    .font(theme::semibold(11.5))
+                                                    .color(ts_col),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&cue.text)
+                                                        .font(if is_active {
+                                                            theme::semibold(12.5)
+                                                        } else {
+                                                            theme::regular(12.5)
+                                                        })
+                                                        .color(if is_active {
+                                                            Color32::WHITE
+                                                        } else if is_skipped_tag {
+                                                            theme::TEXT_FAINT
+                                                        } else {
+                                                            theme::TEXT
+                                                        }),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if frame_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if frame_resp.clicked() {
+                                    seek_to = Some(cue.start_secs);
+                                }
+                                ui.add_space(2.0);
+                                let measured_h = (ui.cursor().top() - row_start_y).max(22.0);
+                                cache.heights[row_i] = measured_h;
+                            }
+                            let bottom_spacer = (total_h - vis_end_y).max(0.0);
+                            if bottom_spacer > 0.0 {
+                                ui.allocate_space(vec2(avail_w, bottom_spacer));
+                            }
+                        } else if total_h > 0.0 {
+                            ui.allocate_space(vec2(avail_w, total_h));
+                        }
+
+                        ui.spacing_mut().item_spacing.y = prev_spacing_y;
+                    });
+                ui.ctx().data_mut(|d| d.insert_temp(cache_id, cache));
+                if let Some(secs) = seek_to {
+                    if self.autocut.is_transitioning() {
+                        self.cancel_autocut_transition(true);
+                    }
+                    self.autocut.bypass_segment = self
+                        .autocut
+                        .find_segment_at(secs)
+                        .map(|s| (s.start, s.end));
+                    self.autocut.last_observed_pos = secs;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.seek_abs(secs);
+                        if self.playback.eof {
+                            mpv.set_paused(false);
+                        }
+                        self.trigger_hud(HudIcon::SeekForward, format_duration(secs));
+                    }
+                }
+            });
+    }
+
+    fn export_transcript_file(&mut self, title: &str, as_srt: bool) {
+        let dir = self.effective_download_dir();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.toast(format!("Export failed: {e}"));
+            return;
+        }
+        let clean = crate::ui::sanitize_filename(title);
+        let ext = if as_srt { "srt" } else { "txt" };
+        let path = dir.join(format!("{clean}.{ext}"));
+        let content = if as_srt {
+            crate::innertube::format_transcript_srt(&self.transcript)
+        } else {
+            crate::innertube::format_transcript_txt(&self.transcript)
+        };
+        match std::fs::write(&path, content) {
+            Ok(()) => self.toast(format!(
+                "Exported {}",
+                path.file_name().and_then(|s| s.to_str()).unwrap_or(ext)
+            )),
+            Err(e) => self.toast(format!("Export failed: {e}")),
+        }
+    }
+}

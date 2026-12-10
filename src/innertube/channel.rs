@@ -1,0 +1,821 @@
+#[allow(unused_imports)]
+use std::collections::{HashMap, HashSet};
+#[allow(unused_imports)]
+use std::time::Duration;
+
+#[allow(unused_imports)]
+use serde_json::{Value, json};
+
+#[allow(unused_imports)]
+use crate::auth::Session;
+#[allow(unused_imports)]
+use crate::model::{
+    AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
+    CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote,
+    LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatPoll, LiveChatPollAction,
+    LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
+    PlaylistOption, PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter,
+    SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel,
+    StoryboardSpec, TranscriptCue, VideoFormat, VideoItem, WatchData,
+};
+
+#[allow(unused_imports)]
+use super::*;
+#[allow(unused_imports)]
+use super::parsers::*;
+use super::comments::parse_comments_page;
+use super::notifications::parse_channel_notification_params;
+
+pub(super) const DEFAULT_CHANNEL_VIDEOS_PARAMS: &str = "EgZ2aWRlb3PyBgQKAjoA";
+
+pub(super) fn fallback_videos_tab_params(tabs: &[ChannelTab], requested_params: &str) -> Option<String> {
+    tabs.iter().find_map(|t| {
+        (t.title.eq_ignore_ascii_case("Videos") && !t.selected)
+            .then_some(t.params.as_deref())
+            .flatten()
+            .filter(|p| *p != requested_params)
+            .map(str::to_owned)
+    })
+}
+
+pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInfo, FeedPage) {
+    let new_vd = v["responseContext"]["visitorData"]
+        .as_str()
+        .map(str::to_owned);
+    let channel_name = v["metadata"]["channelMetadataRenderer"]["title"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| text(&v["header"]["c4TabbedHeaderRenderer"]["title"]))
+        .or_else(|| {
+            v["header"]["pageHeaderRenderer"]["pageTitle"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "Channel".to_owned());
+
+    let c4 = &v["header"]["c4TabbedHeaderRenderer"];
+    let ph = &v["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"];
+    let avatar_url = c4["avatar"]["thumbnails"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|t| t["url"].as_str())
+        .or_else(|| {
+            ph["image"]["decoratedAvatarViewModel"]["avatar"]["avatarViewModel"]["image"]["sources"]
+                .as_array()
+                .and_then(|a| a.last())
+                .and_then(|s| s["url"].as_str())
+        })
+        .map(normalize_url);
+    let banner_url = c4["banner"]["thumbnails"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|t| t["url"].as_str())
+        .or_else(|| {
+            ph["banner"]["imageBannerViewModel"]["image"]["sources"]
+                .as_array()
+                .and_then(|a| a.last())
+                .and_then(|s| s["url"].as_str())
+        })
+        .map(normalize_url);
+    let mut handle = text(&c4["channelHandleText"]).unwrap_or_default();
+    let mut sub_parts = Vec::new();
+    if let Some(sub) = text(&c4["subscriberCountText"]) {
+        sub_parts.push(sub);
+    }
+    if let Some(vc) = text(&c4["videosCountText"]) {
+        sub_parts.push(vc);
+    }
+    if sub_parts.is_empty() || handle.is_empty() {
+        if let Some(rows) = ph["metadata"]["contentMetadataViewModel"]["metadataRows"].as_array() {
+            for r in rows {
+                if let Some(parts) = r["metadataParts"].as_array() {
+                    for p in parts {
+                        if let Some(s) = p["text"]["content"].as_str() {
+                            if handle.is_empty() && s.starts_with('@') {
+                                handle = s.to_owned();
+                            } else if (s.contains("subscriber") || s.contains("video"))
+                                && !sub_parts.iter().any(|x| x == s)
+                            {
+                                sub_parts.push(s.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let subscribers_text = sub_parts.join(" · ");
+    let is_subscribed = find_is_subscribed(&v["header"]);
+    let notifications = parse_channel_notification_params(&v["header"]);
+    let tabs = parse_channel_tabs(v);
+
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    collect_videos_with_channel_items(v, &mut items, &mut seen, &channel_name, channel_id);
+    for it in &mut items {
+        if it.channel_avatar_url.is_none() {
+            it.channel_avatar_url = avatar_url.clone();
+        }
+    }
+    let cont = find_continuation(v);
+    let chips = collect_chips(v);
+    let posts = collect_community_posts(v, &channel_name, avatar_url.as_deref());
+    (
+        ChannelInfo {
+            id: channel_id.to_owned(),
+            name: channel_name,
+            handle,
+            avatar_url,
+            banner_url,
+            subscribers_text,
+            is_subscribed,
+            notifications,
+            tabs,
+        },
+        FeedPage {
+            items,
+            posts,
+            chips,
+            continuation: cont,
+            visitor_data: new_vd,
+            is_fallback_trending: false,
+        },
+    )
+}
+
+pub async fn channel_videos(
+    http: &reqwest::Client,
+    channel_id: &str,
+    params: Option<&str>,
+    continuation: Option<&str>,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<(ChannelInfo, FeedPage)> {
+    // DEFAULT_CHANNEL_VIDEOS_PARAMS selects the Videos tab when opening a channel;
+    // if YouTube still falls back to another tab (e.g. Home) and advertises a different
+    // `params` token for its Videos tab, retry once with that channel's actual token.
+    let initial_params = params.unwrap_or(DEFAULT_CHANNEL_VIDEOS_PARAMS);
+    let body = match continuation {
+        Some(token) => json!({ "continuation": token }),
+        None => json!({
+            "browseId": channel_id,
+            "params": initial_params,
+        }),
+    };
+    let v = post_web(http, "browse", body, cfg, session).await?;
+    let (info, page) = parse_channel_response(&v, channel_id);
+    if params.is_none() && continuation.is_none() {
+        if let Some(actual_videos_params) =
+            fallback_videos_tab_params(&info.tabs, DEFAULT_CHANNEL_VIDEOS_PARAMS)
+        {
+            let retry_body = json!({
+                "browseId": channel_id,
+                "params": actual_videos_params,
+            });
+            if let Ok(v2) = post_web(http, "browse", retry_body, cfg, session).await {
+                return Ok(parse_channel_response(&v2, channel_id));
+            }
+        }
+    }
+    Ok((info, page))
+}
+
+pub(super) fn parse_channel_search_response(v: &Value, channel_id: &str) -> FeedPage {
+    let new_vd = v["responseContext"]["visitorData"]
+        .as_str()
+        .map(str::to_owned);
+    let channel_name = v["metadata"]["channelMetadataRenderer"]["title"]
+        .as_str()
+        .or_else(|| {
+            v["header"]["c4TabbedHeaderRenderer"]["title"]
+                .as_str()
+        })
+        .or_else(|| v["header"]["pageHeaderRenderer"]["pageTitle"].as_str())
+        .unwrap_or("");
+    let search_root = v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"]
+        .as_array()
+        .and_then(|tabs| {
+            tabs.iter().find_map(|t| {
+                if let Some(et) = t.get("expandableTabRenderer") {
+                    if et["selected"].as_bool().unwrap_or(false) {
+                        return Some(&et["content"]);
+                    }
+                }
+                if let Some(tr) = t.get("tabRenderer") {
+                    if tr["selected"].as_bool().unwrap_or(false) {
+                        return Some(&tr["content"]);
+                    }
+                }
+                None
+            })
+        })
+        .unwrap_or(v);
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    collect_videos_with_channel_items(search_root, &mut items, &mut seen, channel_name, channel_id);
+    let cont = find_continuation(search_root).or_else(|| find_continuation(v));
+    FeedPage {
+        items,
+        chips: Vec::new(),
+        continuation: cont,
+        visitor_data: new_vd,
+        is_fallback_trending: false,
+        ..Default::default()
+    }
+}
+
+pub async fn search_channel(
+    http: &reqwest::Client,
+    channel_id: &str,
+    query: &str,
+    continuation: Option<&str>,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<FeedPage> {
+    let body = match continuation {
+        Some(token) => json!({ "continuation": token }),
+        None => json!({
+            "browseId": channel_id,
+            "params": "EgZzZWFyY2jyBgQKAloA",
+            "query": query,
+        }),
+    };
+    let v = post_web(http, "browse", body, cfg, session).await?;
+    Ok(parse_channel_search_response(&v, channel_id))
+}
+
+pub(super) fn find_is_subscribed(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => {
+            if let Some(b) = map.get("subscribed").and_then(|x| x.as_bool()) {
+                return b;
+            }
+            if let Some(b) = map.get("isSubscribed").and_then(|x| x.as_bool()) {
+                return b;
+            }
+            map.values().any(find_is_subscribed)
+        }
+        Value::Array(arr) => arr.iter().any(find_is_subscribed),
+        _ => false,
+    }
+}
+
+pub(super) fn parse_channel_tabs(v: &Value) -> Vec<ChannelTab> {
+    let mut tabs = Vec::new();
+    let Some(arr) = v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"].as_array() else {
+        return tabs;
+    };
+    for t in arr {
+        let tr = &t["tabRenderer"];
+        if !tr.is_object() {
+            continue;
+        }
+        let Some(title) = tr["title"].as_str() else { continue };
+        let lower = title.to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "home" | "videos" | "shorts" | "live" | "playlists" | "podcasts" | "releases" | "posts" | "community"
+        ) {
+            continue;
+        }
+        let params = tr["endpoint"]["browseEndpoint"]["params"]
+            .as_str()
+            .map(str::to_owned);
+        let selected = tr["selected"].as_bool().unwrap_or(false);
+        tabs.push(ChannelTab {
+            title: title.to_owned(),
+            params,
+            selected,
+        });
+    }
+    tabs
+}
+
+pub(super) fn collect_videos_with_channel_items(
+    v: &Value,
+    out: &mut Vec<VideoItem>,
+    seen: &mut HashSet<String>,
+    channel_name: &str,
+    channel_id: &str,
+) {
+    fn walk(
+        v: &Value,
+        out: &mut Vec<VideoItem>,
+        seen: &mut HashSet<String>,
+        channel_name: &str,
+        channel_id: &str,
+    ) {
+        match v {
+            Value::Object(map) => {
+                if let Some(rr) = map
+                    .get("compactRadioRenderer")
+                    .or_else(|| map.get("radioRenderer"))
+                {
+                    if let Some(item) = parse_radio_renderer(rr) {
+                        let key = format!(
+                            "mix:{}",
+                            item.mix_playlist_id.as_deref().unwrap_or(&item.id)
+                        );
+                        if seen.insert(key) {
+                            out.push(item);
+                        }
+                    }
+                } else if let Some(vr) = map
+                    .get("videoRenderer")
+                    .or_else(|| map.get("compactVideoRenderer"))
+                    .or_else(|| map.get("gridVideoRenderer"))
+                {
+                    if let Some(mut item) = parse_video_renderer(vr) {
+                        if item.channel.is_empty() {
+                            item.channel = channel_name.to_owned();
+                        }
+                        if item.channel_id.is_none() {
+                            item.channel_id = Some(channel_id.to_owned());
+                        }
+                        if seen.insert(item.id.clone()) {
+                            out.push(item);
+                        }
+                    }
+                } else if let Some(lm) = map.get("lockupViewModel") {
+                    let ctype = lm["contentType"].as_str().unwrap_or_default();
+                    if ctype.contains("PLAYLIST") {
+                        if let (Some(pid), Some(title)) = (
+                            lm["contentId"].as_str(),
+                            lm["metadata"]["lockupMetadataViewModel"]["title"]["content"].as_str(),
+                        ) {
+                            let bid = if pid.starts_with("VL") {
+                                pid.to_owned()
+                            } else {
+                                format!("VL{pid}")
+                            };
+                            if seen.insert(bid.clone()) {
+                                let thumb = lm["contentImage"]["collectionThumbnailViewModel"]
+                                    ["primaryThumbnail"]["thumbnailViewModel"]["image"]["sources"]
+                                    .as_array()
+                                    .or_else(|| {
+                                        lm["contentImage"]["thumbnailViewModel"]["image"]["sources"]
+                                            .as_array()
+                                    })
+                                    .and_then(|a| a.last())
+                                    .and_then(|s| s["url"].as_str())
+                                    .map(normalize_url)
+                                    .unwrap_or_default();
+                                out.push(VideoItem {
+                                    id: bid.clone(),
+                                    title: title.to_owned(),
+                                    channel: channel_name.to_owned(),
+                                    channel_id: Some(channel_id.to_owned()),
+                                    channel_avatar_url: None,
+                                    views_text: "Playlist".to_owned(),
+                                    published_text: String::new(),
+                                    duration_text: "Playlist".to_owned(),
+                                    thumbnail_url: thumb,
+                                    is_live: false,
+                                    watched_percent: None,
+                                    resume_secs: None,
+                                    playlist_browse_id: Some(bid),
+                                    mix_playlist_id: None,
+                                    playlist_set_video_id: None,
+                                    is_new: false,
+                                    is_members_only: false,
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    } else if let Some(mut item) = parse_lockup_view_model(lm) {
+                        if item.channel.is_empty() {
+                            item.channel = channel_name.to_owned();
+                        }
+                        if item.channel_id.is_none() {
+                            item.channel_id = Some(channel_id.to_owned());
+                        }
+                        let key = if let Some(pid) = &item.mix_playlist_id {
+                            format!("mix:{pid}")
+                        } else {
+                            item.id.clone()
+                        };
+                        if seen.insert(key) {
+                            out.push(item);
+                        }
+                    }
+                } else if let Some(item) =
+                    parse_shorts_entry(map, channel_name, Some(channel_id))
+                {
+                    if seen.insert(item.id.clone()) {
+                        out.push(item);
+                    }
+                } else if let Some(gp) = map.get("gridPlaylistRenderer") {
+                    if let (Some(pid), Some(title)) =
+                        (gp["playlistId"].as_str(), text(&gp["title"]))
+                    {
+                        let bid = format!("VL{pid}");
+                        if seen.insert(bid.clone()) {
+                            let count = text(&gp["videoCountShortText"])
+                                .or_else(|| text(&gp["videoCountText"]))
+                                .unwrap_or_else(|| "Playlist".to_owned());
+                            let thumb = gp["thumbnail"]["thumbnails"]
+                                .as_array()
+                                .and_then(|a| a.last())
+                                .and_then(|t| t["url"].as_str())
+                                .map(normalize_url)
+                                .unwrap_or_default();
+                            out.push(VideoItem {
+                                id: bid.clone(),
+                                title,
+                                channel: channel_name.to_owned(),
+                                channel_id: Some(channel_id.to_owned()),
+                                channel_avatar_url: None,
+                                views_text: count,
+                                published_text: String::new(),
+                                duration_text: "Playlist".to_owned(),
+                                thumbnail_url: thumb,
+                                is_live: false,
+                                watched_percent: None,
+                                resume_secs: None,
+                                playlist_browse_id: Some(bid),
+                                mix_playlist_id: None,
+                                playlist_set_video_id: None,
+                                is_new: false,
+                                is_members_only: false,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, out, seen, channel_name, channel_id);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    walk(val, out, seen, channel_name, channel_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, out, seen, channel_name, channel_id);
+}
+
+pub(super) fn parse_poll_ratio(c: &Value, selected: bool) -> Option<f32> {
+    let ratio_key = if selected {
+        "voteRatioIfSelected"
+    } else {
+        "voteRatioIfNotSelected"
+    };
+    if let Some(r) = c[ratio_key]
+        .as_f64()
+        .or_else(|| c["voteRatio"].as_f64())
+    {
+        return Some((r as f32).clamp(0.0, 1.0));
+    }
+    let pct_key = if selected {
+        "votePercentageIfSelected"
+    } else {
+        "votePercentageIfNotSelected"
+    };
+    let pct_str = text(&c[pct_key]).or_else(|| text(&c["votePercentage"]))?;
+    let num: f32 = pct_str.trim().trim_end_matches('%').trim().parse().ok()?;
+    Some((num / 100.0).clamp(0.0, 1.0))
+}
+
+pub(super) fn parse_community_post(
+    pr: &Value,
+    default_author: &str,
+    default_avatar: Option<&str>,
+) -> Option<CommunityPost> {
+    let id = pr["postId"].as_str()?.to_owned();
+    let author = text(&pr["authorText"])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_author.to_owned());
+    let author_avatar_url = find_first_thumb_url(&pr["authorThumbnail"])
+        .or_else(|| default_avatar.map(str::to_owned));
+    let published_text = text(&pr["publishedTimeText"]).unwrap_or_default();
+    let content = text(&pr["contentText"]).unwrap_or_default();
+    let actions = &pr["actionButtons"]["commentActionButtonsRenderer"];
+    let like_tb = &actions["likeButton"]["toggleButtonRenderer"];
+    let is_liked = like_tb["isToggled"].as_bool().unwrap_or(false);
+    let like_params = like_tb["defaultServiceEndpoint"]["performCommentActionEndpoint"]["action"]
+        .as_str()
+        .map(str::to_owned);
+    let unlike_params = like_tb["toggledServiceEndpoint"]["performCommentActionEndpoint"]["action"]
+        .as_str()
+        .map(str::to_owned);
+    let likes_text = text(&pr["voteCount"])
+        .or_else(|| text(&like_tb["defaultText"]))
+        .unwrap_or_default();
+    let reply_node = &actions["replyButton"];
+    let reply_btn = &reply_node["buttonRenderer"];
+    let comments_text = text(&reply_btn["text"])
+        .or_else(|| text(&reply_node["buttonViewModel"]["title"]))
+        .unwrap_or_default();
+    let (comments_browse_id, comments_browse_params) = extract_browse_endpoint(reply_node)
+        .or_else(|| extract_browse_endpoint(&pr["publishedTimeText"]))
+        .map(|(bid, params)| (Some(bid), params))
+        .unwrap_or((None, None));
+    let comments_token = find_continuation(reply_node)
+        .or_else(|| find_continuation(pr));
+    let is_members_only =
+        pr["sponsorsOnlyBadge"].is_object() || detect_video_badges(&pr["badges"]).1;
+
+    let mut images = Vec::new();
+    let mut attached_video = None;
+    let mut poll_total_votes = String::new();
+    let mut poll_choices = Vec::new();
+
+    for att in [&pr["backstageAttachment"], &pr["attachment"]] {
+        if !att.is_object() {
+            continue;
+        }
+        if let Some(url) = find_first_thumb_url(&att["backstageImageRenderer"]["image"]) {
+            if !images.contains(&url) {
+                images.push(url);
+            }
+        }
+        if let Some(arr) = att["postMultiImageRenderer"]["images"].as_array() {
+            for item in arr {
+                if let Some(url) = find_first_thumb_url(&item["backstageImageRenderer"]["image"]) {
+                    if !images.contains(&url) {
+                        images.push(url);
+                    }
+                }
+            }
+        }
+        if attached_video.is_none() && att["videoRenderer"].is_object() {
+            attached_video = parse_video_renderer(&att["videoRenderer"]);
+        }
+        let poll = &att["pollRenderer"];
+        if poll.is_object() && poll_choices.is_empty() {
+            poll_total_votes = text(&poll["totalVotes"]).unwrap_or_default();
+            if let Some(choices) = poll["choices"].as_array() {
+                for c in choices {
+                    let ctext = text(&c["text"]).unwrap_or_default();
+                    if ctext.is_empty() {
+                        continue;
+                    }
+                    let selected = c["selected"].as_bool().unwrap_or(false);
+                    let pct_key = if selected {
+                        "votePercentageIfSelected"
+                    } else {
+                        "votePercentageIfNotSelected"
+                    };
+                    let num_votes_text = text(&c[pct_key])
+                        .or_else(|| text(&c["numVotesSelected"]))
+                        .or_else(|| text(&c["numVotes"]))
+                        .unwrap_or_default();
+                    let vote_ratio = parse_poll_ratio(c, selected);
+                    let vote_params = c["serviceEndpoint"]["performCommentActionEndpoint"]
+                        ["action"]
+                        .as_str()
+                        .or_else(|| {
+                            c["selectOptionCommand"]["performCommentActionEndpoint"]["action"]
+                                .as_str()
+                        })
+                        .map(str::to_owned);
+                    poll_choices.push(CommunityPollChoice {
+                        text: ctext,
+                        num_votes_text,
+                        vote_ratio,
+                        selected,
+                        vote_params,
+                    });
+                }
+            }
+        }
+    }
+
+    Some(CommunityPost {
+        id,
+        author,
+        author_avatar_url,
+        published_text,
+        content,
+        likes_text,
+        is_liked,
+        like_params,
+        unlike_params,
+        comments_text,
+        comments_browse_id,
+        comments_browse_params,
+        comments_token,
+        images,
+        attached_video,
+        poll_total_votes,
+        poll_choices,
+        is_members_only,
+    })
+}
+
+/// Fetch comments for a Channel Community Post using continuation or post detail browse endpoint.
+pub(super) fn extract_browse_endpoint(v: &Value) -> Option<(String, Option<String>)> {
+    match v {
+        Value::Object(map) => {
+            if let Some(be) = map.get("browseEndpoint") {
+                if let Some(bid) = be.get("browseId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    let params = be
+                        .get("params")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    return Some((bid.to_owned(), params));
+                }
+            }
+            for val in map.values() {
+                if let Some(found) = extract_browse_endpoint(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(extract_browse_endpoint),
+        _ => None,
+    }
+}
+
+pub async fn fetch_post_comments(
+    http: &reqwest::Client,
+    browse_id: Option<&str>,
+    params: Option<&str>,
+    continuation: Option<&str>,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<CommentPage> {
+    if let Some(tok) = continuation.filter(|s| !s.is_empty()) {
+        return fetch_comments(http, tok, cfg, session).await;
+    }
+    let bid = browse_id.unwrap_or("FEpost_detail");
+    let mut body = json!({ "browseId": bid });
+    if let Some(p) = params.filter(|s| !s.is_empty()) {
+        body["params"] = json!(p);
+    }
+    let v = post_web(http, "browse", body, cfg, session).await?;
+    let mut inline = parse_comments_page(&v);
+    if !inline.comments.is_empty() {
+        return Ok(inline);
+    }
+    let tok = inline
+        .next_token
+        .take()
+        .or_else(|| find_comment_continuation_in_browse(&v));
+    if let Some(tok) = tok {
+        let mut page = fetch_comments(http, &tok, cfg, session).await?;
+        if page.create_params.is_none() {
+            page.create_params = inline
+                .create_params
+                .or_else(|| find_nested_str(&v, "createCommentParams").map(str::to_owned));
+        }
+        return Ok(page);
+    }
+    Ok(CommentPage {
+        comments: Vec::new(),
+        next_token: None,
+        sort_options: inline.sort_options,
+        create_params: inline
+            .create_params
+            .or_else(|| find_nested_str(&v, "createCommentParams").map(str::to_owned)),
+        custom_emojis: inline.custom_emojis,
+    })
+}
+
+pub(super) fn find_any_continuation_token(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            if let Some(tok) = map
+                .get("continuationCommand")
+                .and_then(|c| c.get("token"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    map.get("nextContinuationData")
+                        .and_then(|c| c.get("continuation"))
+                        .and_then(Value::as_str)
+                })
+                .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_owned());
+            }
+            map.values().find_map(find_any_continuation_token)
+        }
+        Value::Array(arr) => arr.iter().find_map(find_any_continuation_token),
+        _ => None,
+    }
+}
+
+pub(super) fn find_comment_continuation_in_browse(v: &Value) -> Option<String> {
+    fn walk_tagged(val: &Value, in_comments: bool) -> Option<String> {
+        match val {
+            Value::Object(map) => {
+                let sec_hit = map
+                    .get("sectionIdentifier")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.to_ascii_lowercase().contains("comment"))
+                    || map
+                        .get("targetId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.to_ascii_lowercase().contains("comment"));
+                let under_comments = in_comments || sec_hit;
+                if under_comments {
+                    if let Some(tok) = map
+                        .get("continuationCommand")
+                        .and_then(|c| c.get("token"))
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            map.get("nextContinuationData")
+                                .and_then(|c| c.get("continuation"))
+                                .and_then(Value::as_str)
+                        })
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(tok.to_owned());
+                    }
+                }
+                map.values().find_map(|child| walk_tagged(child, under_comments))
+            }
+            Value::Array(arr) => arr.iter().find_map(|child| walk_tagged(child, in_comments)),
+            _ => None,
+        }
+    }
+    if let Some(tok) = walk_tagged(v, false) {
+        return Some(tok);
+    }
+
+    // Fallback: post-detail browse responses sometimes omit `sectionIdentifier` /
+    // `targetId` on the comment `itemSectionRenderer` or place the continuation
+    // inside `onResponseReceivedEndpoints` / `sectionListRenderer.contents`.
+    fn walk_post_detail_fallback(val: &Value) -> Option<String> {
+        match val {
+            Value::Object(map) => {
+                if let Some(sec) = map.get("itemSectionRenderer").and_then(Value::as_object) {
+                    let has_post = sec
+                        .get("contents")
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| {
+                            arr.iter().any(|c| {
+                                c.get("backstagePostThreadRenderer").is_some()
+                                    || c.get("backstagePostRenderer").is_some()
+                            })
+                        });
+                    let skip_id = sec
+                        .get("sectionIdentifier")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.contains("related") || s.contains("chip"));
+                    if !has_post && !skip_id {
+                        if let Some(tok) = find_any_continuation_token(val) {
+                            return Some(tok);
+                        }
+                    }
+                }
+                if let Some(cont_item) = map.get("continuationItemRenderer") {
+                    if let Some(tok) = find_any_continuation_token(cont_item) {
+                        return Some(tok);
+                    }
+                }
+                map.values().find_map(walk_post_detail_fallback)
+            }
+            Value::Array(arr) => arr.iter().find_map(walk_post_detail_fallback),
+            _ => None,
+        }
+    }
+    walk_post_detail_fallback(v)
+}
+
+pub(super) fn collect_community_posts(
+    v: &Value,
+    default_author: &str,
+    default_avatar: Option<&str>,
+) -> Vec<CommunityPost> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    fn walk(
+        v: &Value,
+        default_author: &str,
+        default_avatar: Option<&str>,
+        out: &mut Vec<CommunityPost>,
+        seen: &mut HashSet<String>,
+    ) {
+        match v {
+            Value::Object(map) => {
+                if let Some(pr) = map
+                    .get("backstagePostRenderer")
+                    .or_else(|| map.get("postRenderer"))
+                {
+                    if let Some(post) = parse_community_post(pr, default_author, default_avatar) {
+                        if seen.insert(post.id.clone()) {
+                            out.push(post);
+                        }
+                    }
+                }
+                for val in map.values() {
+                    walk(val, default_author, default_avatar, out, seen);
+                }
+            }
+            Value::Array(arr) => {
+                for val in arr {
+                    walk(val, default_author, default_avatar, out, seen);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(v, default_author, default_avatar, &mut out, &mut seen);
+    out
+}
