@@ -1246,6 +1246,55 @@ impl YtApp {
             if settings_pill_btn(ui, "Clear watch history", Some(icon::TRASH_2)).clicked() {
                 self.history_clear_confirm = true;
             }
+            if synced {
+                let (rrect, rresp) =
+                    ui.allocate_exact_size(Vec2::new(82.0, 30.0), Sense::click());
+                let rhov = ui
+                    .ctx()
+                    .animate_bool_with_time(rresp.id, rresp.hovered(), 0.12);
+                if rresp.hovered() && !self.remote_history_loading {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    rrect,
+                    15.0,
+                    theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, rhov),
+                );
+                if self.remote_history_loading {
+                    ui.painter().text(
+                        rrect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Loading...",
+                        theme::medium(11.5),
+                        theme::TEXT_DIM,
+                    );
+                } else {
+                    theme::draw_refresh_icon(
+                        ui.painter(),
+                        pos2(rrect.left() + 17.0, rrect.center().y),
+                        13.5,
+                        theme::TEXT,
+                    );
+                    ui.painter().text(
+                        pos2(rrect.left() + 30.0, rrect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "Reload",
+                        theme::medium(12.0),
+                        theme::TEXT,
+                    );
+                }
+                if !self.remote_history_loading
+                    && rresp.on_hover_text("Reload watch history from YouTube").clicked()
+                {
+                    let q = (!self.history_search_active.trim().is_empty())
+                        .then(|| self.history_search_active.trim().to_owned());
+                    self.remote_history_loading = true;
+                    let _ = self.backend.tx.send(Request::LoadHistory {
+                        query: q,
+                        continuation: None,
+                    });
+                }
+            }
         });
 
         if self.history_paused {

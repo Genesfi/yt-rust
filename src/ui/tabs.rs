@@ -1048,7 +1048,12 @@ impl YtApp {
         self.stable_playback_since = None;
         self.last_abr_progress_pos = 0.0;
 
-        let start_at = if data.is_live || is_shorts {
+        let force_zero = std::mem::take(&mut self.force_start_from_zero);
+        let start_at = if data.is_live || is_shorts || force_zero {
+            if force_zero {
+                self.pending_resume = None;
+                self.resume_positions.remove(&data.id);
+            }
             None
         } else {
             let valid_resume = |s: f64| -> bool {
@@ -1454,6 +1459,10 @@ impl YtApp {
         self.active_watch_id = Some(video_id.to_owned());
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
+        if self.autoplay_played_ids.len() >= 200 {
+            self.autoplay_played_ids.clear();
+        }
+        self.autoplay_played_ids.insert(video_id.to_owned());
         self.watch_loading = true;
         self.watch_loading_since = Some(Instant::now());
         self.used_ytdlp = false;

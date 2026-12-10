@@ -695,6 +695,9 @@ pub struct PlaybackCursor {
     pos_ms: AtomicU64,
     paused: AtomicBool,
     generation: AtomicU64,
+    completed_gen: AtomicU64,
+    completed_pos_ms: AtomicU64,
+    notify: tokio::sync::Notify,
 }
 
 impl PlaybackCursor {
@@ -703,6 +706,9 @@ impl PlaybackCursor {
             pos_ms: AtomicU64::new(0),
             paused: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            completed_gen: AtomicU64::new(0),
+            completed_pos_ms: AtomicU64::new(0),
+            notify: tokio::sync::Notify::new(),
         }
     }
 
@@ -712,12 +718,31 @@ impl PlaybackCursor {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
+    /// Marks the active video as finished at `duration_secs` and wakes the watchtime loop
+    /// so YouTube receives `final=1` with the full duration immediately at EOF.
+    pub fn mark_completed(&self, duration_secs: f64) {
+        let play_gen = self.generation.load(Ordering::Acquire);
+        self.completed_pos_ms
+            .store((duration_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
+        self.completed_gen.store(play_gen, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
     pub fn stop(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.notify.notify_waiters();
     }
 
     fn pos_secs(&self) -> f64 {
         self.pos_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
+    fn completed_pos_for(&self, play_gen: u64) -> Option<f64> {
+        if self.completed_gen.load(Ordering::Acquire) == play_gen {
+            Some(self.completed_pos_ms.load(Ordering::Relaxed) as f64 / 1000.0)
+        } else {
+            None
+        }
     }
 }
 
@@ -3111,8 +3136,9 @@ impl Backend {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
-                                let play_gen = cursor_bg.generation.fetch_add(1, Ordering::Relaxed) + 1;
+                                let play_gen = cursor_bg.generation.fetch_add(1, Ordering::AcqRel) + 1;
                                 cursor_bg.update(0.0, false);
+                                cursor_bg.notify.notify_waiters();
                                 let cur_clone = cursor_bg.clone();
                                 tokio::spawn(async move {
                                     let sb_http = http.clone();
@@ -5030,9 +5056,16 @@ async fn report_history_loop(
     let mut at = from;
 
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let gone = cursor.generation.load(Ordering::Relaxed) != generation;
-        if !gone && !cursor.paused.load(Ordering::Relaxed) {
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+            _ = cursor.notify.notified() => {}
+        }
+        let completed_pos = cursor.completed_pos_for(generation);
+        let gone = cursor.generation.load(Ordering::Acquire) != generation
+            || completed_pos.is_some();
+        if let Some(done_pos) = completed_pos {
+            at = at.max(done_pos);
+        } else if !gone && !cursor.paused.load(Ordering::Relaxed) {
             let now = cursor.pos_secs();
             if now < at || now > at + 5.0 {
                 from = now;

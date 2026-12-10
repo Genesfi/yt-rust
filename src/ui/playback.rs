@@ -1831,8 +1831,12 @@ impl YtApp {
             return;
         };
         let pos = self.playback.time_pos;
-        let pct = (pos / self.playback.duration).clamp(0.01, 1.0) as f32;
-        let finished = pos >= self.playback.duration * 0.94;
+        let finished = self.playback.eof || pos >= self.playback.duration * 0.94;
+        let pct = if finished {
+            1.0
+        } else {
+            (pos / self.playback.duration).clamp(0.01, 1.0) as f32
+        };
         if finished {
             self.resume_positions.remove(&w);
         } else {
@@ -1974,16 +1978,22 @@ impl YtApp {
         }
         let was_eof = self.playback.eof;
         self.poll_active_stream_health(false);
+        let eof_reached_now = self.playback.eof && !was_eof;
         if !self.watch_loading {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollFlushDisk);
-            self.backend
-                .cursor
-                .update(self.playback.time_pos, self.playback.paused);
-            if sync_resume_due {
+            if eof_reached_now {
+                let final_pos = self.playback.duration.max(self.playback.time_pos);
+                self.backend.cursor.mark_completed(final_pos);
+            } else {
+                self.backend
+                    .cursor
+                    .update(self.playback.time_pos, self.playback.paused);
+            }
+            if sync_resume_due || eof_reached_now {
                 self.update_resume_from_active();
                 self.last_resume_sync_at = Instant::now();
             }
-            if self.last_watch_saved_at.elapsed() >= Duration::from_secs(4) {
+            if eof_reached_now || self.last_watch_saved_at.elapsed() >= Duration::from_secs(4) {
                 self.flush_last_watched_now();
             }
         }
@@ -2172,19 +2182,41 @@ impl YtApp {
                 self.persist_queue();
                 Some(next)
             } else {
-                self.watch
-                    .as_ref()
-                    .and_then(|w| {
-                        w.related
+                let mut picked = self.watch.as_ref().and_then(|w| {
+                    w.related
+                        .iter()
+                        .find(|it| {
+                            !it.is_short()
+                                && it.id != w.id
+                                && !self.autoplay_played_ids.contains(&it.id)
+                                && !self.is_video_hidden(it, true)
+                        })
+                        .cloned()
+                });
+                if picked.is_none() {
+                    if let Some(w) = &self.watch {
+                        picked = w
+                            .related
                             .iter()
-                            .find(|it| !it.is_short() && !self.is_video_hidden(it, true))
-                    })
-                    .cloned()
+                            .find(|it| {
+                                !it.is_short()
+                                    && it.id != w.id
+                                    && !self.is_video_hidden(it, true)
+                            })
+                            .cloned();
+                        if picked.is_some() {
+                            self.autoplay_played_ids.clear();
+                            self.autoplay_played_ids.insert(w.id.clone());
+                        }
+                    }
+                }
+                picked
             };
             if let Some(next) = next_opt {
                 let stay_in_pip = self.page != Page::Watch || self.watch_scrolled_into_pip;
                 let saved_page = self.page;
                 let saved_pip = self.watch_scrolled_into_pip;
+                self.force_start_from_zero = true;
                 self.open_video(next);
                 if stay_in_pip {
                     self.page = saved_page;

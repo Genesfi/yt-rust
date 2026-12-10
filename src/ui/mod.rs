@@ -239,6 +239,8 @@ pub struct YtApp {
     pub(super) save_queue_privacy: PlaylistPrivacy,
     pub(super) resume_positions: HashMap<String, f64>,
     pub(super) pending_resume: Option<(String, f64, Option<f32>)>,
+    pub(super) force_start_from_zero: bool,
+    pub(super) autoplay_played_ids: HashSet<String>,
 
     pub(super) watch_loading: bool,
     pub(super) watch: Option<WatchData>,
@@ -1103,6 +1105,8 @@ impl YtApp {
             save_queue_privacy: PlaylistPrivacy::Private,
             resume_positions,
             pending_resume: None,
+            force_start_from_zero: false,
+            autoplay_played_ids: HashSet::new(),
             watch_loading: false,
             watch: None,
             selected_format_idx: None,
@@ -2101,16 +2105,28 @@ impl YtApp {
             }
         }
         self.stop_hover_preview();
-        if !self.incognito_mode {
+        let already_finished = item.watched_percent.is_some_and(|p| p >= 0.94);
+        if already_finished {
+            self.resume_positions.remove(&item.id);
+            self.force_start_from_zero = true;
+        } else if !self.incognito_mode {
             if let Some(s) = item.resume_secs.filter(|&s| s > 2.0) {
                 self.resume_positions.insert(item.id.clone(), s);
             }
         }
-        self.pending_resume = Some((
-            item.id.clone(),
-            item.resume_secs.unwrap_or(0.0),
-            item.watched_percent,
-        ));
+        self.pending_resume = if already_finished {
+            None
+        } else {
+            Some((
+                item.id.clone(),
+                item.resume_secs.unwrap_or(0.0),
+                item.watched_percent,
+            ))
+        };
+        if self.autoplay_played_ids.len() >= 200 {
+            self.autoplay_played_ids.clear();
+        }
+        self.autoplay_played_ids.insert(item.id.clone());
         self.record_history(item.clone());
         self.open_video_id(&item.id);
     }
@@ -2712,11 +2728,7 @@ impl YtApp {
             }
             NavEntry::History => {
                 self.page = Page::History;
-                if self.signed_in
-                    && self.sync_history
-                    && self.remote_history.is_empty()
-                    && !self.remote_history_loading
-                {
+                if self.signed_in && self.sync_history && !self.remote_history_loading {
                     self.remote_history_loading = true;
                     let query = (!self.history_search_active.trim().is_empty())
                         .then(|| self.history_search_active.trim().to_owned());
