@@ -3002,7 +3002,7 @@ pub(super) fn paint_smooth_ambient_glow(
         .map(|t| (t.elapsed().as_secs_f32() / 1.4).clamp(0.0, 1.0))
         .unwrap_or(1.0);
     let animated = !paused;
-    if animated || fade_t < 1.0 {
+    if fade_t < 1.0 {
         ctx.request_repaint_after(Duration::from_millis(50));
     }
     let time = if animated {
@@ -3129,9 +3129,7 @@ pub(super) fn paint_video_ambilight_glow(
     opacity_setting: f32,
     paused: bool,
 ) {
-    if !paused {
-        ctx.request_repaint_after(Duration::from_millis(33));
-    }
+    let _ = paused;
     let strength = (opacity_setting.clamp(0.05, 0.70) * 1.60).clamp(0.24, 0.92);
     let peak_alpha = 112.0 * strength;
     let spread_x = (rect.width() * 0.28).clamp(130.0, 250.0);

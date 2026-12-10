@@ -47,6 +47,28 @@ pub fn ip_family_of_url(url: &str) -> Option<IpFamily> {
     }
 }
 
+fn shared_v4_client() -> Option<&'static reqwest::Client> {
+    static V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    V4.get_or_init(|| {
+        reqwest::Client::builder()
+            .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+fn shared_v6_client() -> Option<&'static reqwest::Client> {
+    static V6: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    V6.get_or_init(|| {
+        reqwest::Client::builder()
+            .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
 #[derive(Clone)]
 struct HttpPool {
     any: reqwest::Client,
@@ -56,14 +78,8 @@ struct HttpPool {
 
 impl HttpPool {
     fn new(base: reqwest::Client) -> Self {
-        let v4 = reqwest::Client::builder()
-            .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-            .build()
-            .unwrap_or_else(|_| base.clone());
-        let v6 = reqwest::Client::builder()
-            .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
-            .build()
-            .unwrap_or_else(|_| base.clone());
+        let v4 = shared_v4_client().cloned().unwrap_or_else(|| base.clone());
+        let v6 = shared_v6_client().cloned().unwrap_or_else(|| base.clone());
         Self { any: base, v4, v6 }
     }
 
@@ -79,27 +95,9 @@ impl HttpPool {
 /// Returns a `reqwest::Client` bound to the same IP family (`IPv4` or `IPv6`) encoded in a
 /// `googlevideo.com` URL (`?ip=...` or `/ip/.../`), avoiding HTTP 403 on dual-stack ISPs.
 pub fn client_for_url<'a>(fallback: &'a reqwest::Client, url: &str) -> &'a reqwest::Client {
-    static V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    static V6: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
     match ip_family_of_url(url) {
-        Some(IpFamily::V4) => V4
-            .get_or_init(|| {
-                reqwest::Client::builder()
-                    .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-                    .build()
-                    .ok()
-            })
-            .as_ref()
-            .unwrap_or(fallback),
-        Some(IpFamily::V6) => V6
-            .get_or_init(|| {
-                reqwest::Client::builder()
-                    .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
-                    .build()
-                    .ok()
-            })
-            .as_ref()
-            .unwrap_or(fallback),
+        Some(IpFamily::V4) => shared_v4_client().unwrap_or(fallback),
+        Some(IpFamily::V6) => shared_v6_client().unwrap_or(fallback),
         None => fallback,
     }
 }

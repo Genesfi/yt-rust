@@ -15,6 +15,7 @@ pub const AMB_GRID_H: usize = 10;
 #[derive(Clone, Debug)]
 pub struct LiveAmbientSnapshot {
     pub grid: [[u8; 3]; AMB_GRID_W * AMB_GRID_H],
+    pub generation: u64,
 }
 
 pub type GlProcAddrFn = Arc<dyn Fn(&CStr) -> *const c_void + Send + Sync>;
@@ -293,6 +294,21 @@ struct GlSurface {
     h: i32,
 }
 
+struct RoundedBlitShader {
+    program: glow::Program,
+    vao: glow::VertexArray,
+    u_tex: Option<glow::UniformLocation>,
+    u_size: Option<glow::UniformLocation>,
+    u_top_r: Option<glow::UniformLocation>,
+    u_bot_r: Option<glow::UniformLocation>,
+}
+
+enum RoundedShaderState {
+    Uninitialized,
+    Ready(RoundedBlitShader),
+    Failed,
+}
+
 struct RenderWakeSignal {
     dirty: Arc<AtomicBool>,
     enabled: Arc<AtomicBool>,
@@ -305,9 +321,11 @@ struct RenderContextHolder {
     vt: Arc<MpvVtable>,
     render_ctx: *mut MpvRenderContext,
     surface: Option<GlSurface>,
+    rounded_shader: RoundedShaderState,
     amb_surface: Option<GlSurface>,
     amb_enabled: Arc<AtomicBool>,
     amb_last_sample: Option<Instant>,
+    amb_generation: u64,
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
     presented_frames: Arc<AtomicU64>,
@@ -820,12 +838,19 @@ impl MpvPlayer {
                 // Disable FFmpeg direct-rendering and OpenGL PBO upload which can crash libmpv/drivers on codec or format changes.
                 set_opt("vd-lavc-dr", "no");
                 set_opt("opengl-pbo", "no");
+                // Lightweight GPU scaling & 8-bit intermediate FBOs cut GPU shader load and VRAM substantially.
+                set_opt("scale", "bilinear");
+                set_opt("cscale", "bilinear");
+                set_opt("dscale", "bilinear");
+                set_opt("dither-depth", "no");
+                set_opt("fbo-format", "rgba8");
                 set_opt("screenshot-format", "png");
                 if is_preview {
                     set_opt("vd-lavc-threads", "2");
-                    set_opt("demuxer-max-bytes", "6MiB");
-                    set_opt("demuxer-max-back-bytes", "1MiB");
-                    set_opt("demuxer-readahead-secs", "8");
+                    set_opt("demuxer-max-bytes", "4MiB");
+                    set_opt("demuxer-max-back-bytes", "512KiB");
+                    set_opt("demuxer-readahead-secs", "6");
+                    set_opt("demuxer-donate-buffer", "no");
                     set_opt("cache-pause-wait", "0.5");
                     set_opt("loop-file", "inf");
                     set_opt("mute", "yes");
@@ -836,25 +861,14 @@ impl MpvPlayer {
                     set_opt("demuxer-readahead-secs", "10");
                     set_opt("demuxer-donate-buffer", "no");
                     set_opt("cache-pause-wait", "0.25");
-                    let cache_dir = data_dir.join("playback-cache");
-                    if std::fs::create_dir_all(&cache_dir).is_ok() {
-                        if let Some(cstr) = cache_dir.to_str() {
-                            set_opt("demuxer-cache-dir", cstr);
-                        }
-                    }
                 } else {
                     // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM.
                     set_opt("vd-lavc-threads", "4");
-                    set_opt("demuxer-max-bytes", "24MiB");
-                    set_opt("demuxer-max-back-bytes", "12MiB");
-                    set_opt("demuxer-readahead-secs", "45");
+                    set_opt("demuxer-max-bytes", "14MiB");
+                    set_opt("demuxer-max-back-bytes", "4MiB");
+                    set_opt("demuxer-readahead-secs", "30");
+                    set_opt("demuxer-donate-buffer", "no");
                     set_opt("cache-pause-wait", "0.55");
-                    let cache_dir = data_dir.join("playback-cache");
-                    if std::fs::create_dir_all(&cache_dir).is_ok() {
-                        if let Some(cstr) = cache_dir.to_str() {
-                            set_opt("demuxer-cache-dir", cstr);
-                        }
-                    }
                 }
             }
             set_opt("network-timeout", "15");
@@ -1048,9 +1062,11 @@ impl MpvPlayer {
                     vt,
                     render_ctx,
                     surface: None,
+                    rounded_shader: RoundedShaderState::Uninitialized,
                     amb_surface: None,
                     amb_enabled: amb_enabled.clone(),
                     amb_last_sample: None,
+                    amb_generation: 0,
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
                     amb_snap: amb_snap.clone(),
                     presented_frames: presented_frames.clone(),
@@ -1150,7 +1166,7 @@ impl MpvPlayer {
         } else {
             self.set_property_str(
                 "demuxer-readahead-secs",
-                if self.audio_only { "30" } else { "45" },
+                if self.audio_only { "25" } else { "30" },
             );
             self.set_property_str(
                 "cache-pause-wait",
@@ -1490,6 +1506,13 @@ impl MpvPlayer {
                     if let (Some(gl), Some(surf)) = (gl, ctx.surface.take()) {
                         gl.delete_framebuffer(surf.fbo);
                         gl.delete_texture(surf.tex);
+                    }
+                    if let (Some(gl), RoundedShaderState::Ready(sh)) = (
+                        gl,
+                        std::mem::replace(&mut ctx.rounded_shader, RoundedShaderState::Failed),
+                    ) {
+                        gl.delete_program(sh.program);
+                        gl.delete_vertex_array(sh.vao);
                     }
                     if let (Some(gl), Some(amb)) = (gl, ctx.amb_surface.take()) {
                         gl.delete_framebuffer(amb.fbo);
@@ -1967,11 +1990,9 @@ fn spawn_mpv_event_thread(
                             }
                             ("demuxer-cache-duration", MPV_FORMAT_DOUBLE) => {
                                 g.raw_cache_duration = unsafe { *(prop.data as *const c_double) };
-                                should_wake = true;
                             }
                             ("demuxer-cache-time", MPV_FORMAT_DOUBLE) => {
                                 g.raw_cache_time = unsafe { *(prop.data as *const c_double) };
-                                should_wake = true;
                             }
                             ("cache-speed", MPV_FORMAT_DOUBLE) => {
                                 let bps = unsafe { *(prop.data as *const c_double) };
@@ -2240,13 +2261,14 @@ fn render_into_egui(
         }
 
         // Hardware-downsample the rendered video frame into a tiny 16x10 FBO for Video Ambilight.
-        // Skip synchronous gl.read_pixels on FBO resize frames so window dragging never stalls GPU/UI.
-        if !needs_alloc
-            && ctx.amb_enabled.load(Ordering::Relaxed)
-            && ctx
-                .amb_last_sample
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(30))
-        {
+        // Only read back when a new video frame was rendered (or on the very first sample) at ~15 Hz
+        // so paused/static frames never trigger synchronous gl.read_pixels GPU pipeline stalls.
+        let amb_due = ctx.amb_last_sample.is_none()
+            || (has_new_frame
+                && ctx
+                    .amb_last_sample
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(66)));
+        if !needs_alloc && ctx.amb_enabled.load(Ordering::Relaxed) && amb_due {
             if ctx.amb_surface.is_none() {
                 if let (Ok(fbo), Ok(tex)) = (gl.create_framebuffer(), gl.create_texture()) {
                     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -2316,8 +2338,10 @@ fn render_into_egui(
                     glow::PixelPackData::Slice(Some(&mut raw)),
                 );
                 let first = ctx.amb_last_sample.is_none();
-                let mix = if first { 1.0 } else { 0.24 };
-                let snap = update_smooth_amb_grid(&mut ctx.amb_smooth, &raw, mix);
+                let mix = if first { 1.0 } else { 0.34 };
+                ctx.amb_generation = ctx.amb_generation.wrapping_add(1).max(1);
+                let mut snap = update_smooth_amb_grid(&mut ctx.amb_smooth, &raw, mix);
+                snap.generation = ctx.amb_generation;
                 if let Ok(mut g) = ctx.amb_snap.lock() {
                     *g = Some(snap);
                 }
@@ -2326,7 +2350,7 @@ fn render_into_egui(
         }
 
         // Restore egui's exact clip scissor (mpv_render_context_render alters glScissor!)
-        // and blit the rendered offscreen texture into the widget's viewport rect.
+        // and present the rendered offscreen texture into the widget's viewport rect.
         let clip_min_x = (info.pixels_per_point * info.clip_rect.min.x).round() as i32;
         let clip_min_y = (info.pixels_per_point * info.clip_rect.min.y).round() as i32;
         let clip_max_x = (info.pixels_per_point * info.clip_rect.max.x).round() as i32;
@@ -2339,7 +2363,6 @@ fn render_into_egui(
         let clip_h = ((scr_h - clip_min_y).clamp(0, scr_h) - clip_y).max(0);
 
         gl.enable(glow::SCISSOR_TEST);
-        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(surf.fbo));
         let draw_target = std::num::NonZeroU32::new(prev_draw_fbo).map(glow::NativeFramebuffer);
         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw_target);
 
@@ -2348,59 +2371,215 @@ fn render_into_egui(
         let bot_r =
             ((bottom_radius.max(0.0) * info.pixels_per_point).round() as i32).clamp(0, max_r);
 
-        let blit_with_scissor = |sx: i32, sy: i32, sw: i32, sh: i32| {
-            let x0 = sx.max(clip_x);
-            let y0 = sy.max(clip_y);
-            let x1 = (sx + sw).min(clip_x + clip_w);
-            let y1 = (sy + sh).min(clip_y + clip_h);
-            if x1 > x0 && y1 > y0 {
-                gl.scissor(x0, y0, x1 - x0, y1 - y0);
-                gl.blit_framebuffer(
-                    0,
-                    0,
-                    w,
-                    h,
-                    vp.left_px,
-                    vp.from_bottom_px,
-                    vp.left_px + vp.width_px,
-                    vp.from_bottom_px + vp.height_px,
-                    glow::COLOR_BUFFER_BIT,
-                    glow::LINEAR,
-                );
+        let mut drew_rounded_shader = false;
+        if (top_r > 0 || bot_r > 0) && clip_w > 0 && clip_h > 0 {
+            if matches!(ctx.rounded_shader, RoundedShaderState::Uninitialized) {
+                ctx.rounded_shader = match compile_rounded_blit_shader(gl) {
+                    Some(sh) => RoundedShaderState::Ready(sh),
+                    None => RoundedShaderState::Failed,
+                };
             }
-        };
+            if let RoundedShaderState::Ready(sh) = &ctx.rounded_shader {
+                // Single-pass SDF rounded-corner quad replaces 30-50+ scanline glBlitFramebuffer calls.
+                let prev_prog = gl.get_parameter_i32(glow::CURRENT_PROGRAM) as u32;
+                let prev_vao = gl.get_parameter_i32(glow::VERTEX_ARRAY_BINDING) as u32;
+                let prev_active_tex = gl.get_parameter_i32(glow::ACTIVE_TEXTURE) as u32;
+                let prev_blend = gl.is_enabled(glow::BLEND);
+                let mut prev_vp = [0i32; 4];
+                gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
 
-        if top_r == 0 && bot_r == 0 {
-            blit_with_scissor(clip_x, clip_y, clip_w, clip_h);
-        } else {
-            let mid_y = vp.from_bottom_px + bot_r;
-            let mid_h = (vp.height_px - top_r - bot_r).max(0);
-            if mid_h > 0 {
-                blit_with_scissor(vp.left_px, mid_y, vp.width_px, mid_h);
-            }
-            for dy in 0..bot_r {
-                let d = bot_r as f32 - (dy as f32 + 0.5);
-                let span = ((bot_r as f32).powi(2) - d * d).max(0.0).sqrt();
-                let inset = ((bot_r as f32) - span).ceil() as i32;
-                let row_w = (vp.width_px - inset * 2).max(0);
-                if row_w > 0 {
-                    blit_with_scissor(vp.left_px + inset, vp.from_bottom_px + dy, row_w, 1);
+                gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
+                gl.scissor(clip_x, clip_y, clip_w, clip_h);
+                gl.disable(glow::DEPTH_TEST);
+                gl.disable(glow::CULL_FACE);
+                gl.color_mask(true, true, true, true);
+                gl.enable(glow::BLEND);
+                gl.blend_func_separate(
+                    glow::ONE,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                    glow::ONE,
+                    glow::ONE_MINUS_SRC_ALPHA,
+                );
+                gl.use_program(Some(sh.program));
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(surf.tex));
+                if let Some(loc) = &sh.u_tex {
+                    gl.uniform_1_i32(Some(loc), 0);
                 }
-            }
-            for dy in 0..top_r {
-                let d = top_r as f32 - (dy as f32 + 0.5);
-                let span = ((top_r as f32).powi(2) - d * d).max(0.0).sqrt();
-                let inset = ((top_r as f32) - span).ceil() as i32;
-                let row_w = (vp.width_px - inset * 2).max(0);
-                if row_w > 0 {
-                    let y = vp.from_bottom_px + vp.height_px - 1 - dy;
-                    blit_with_scissor(vp.left_px + inset, y, row_w, 1);
+                if let Some(loc) = &sh.u_size {
+                    gl.uniform_2_f32(Some(loc), vp.width_px as f32, vp.height_px as f32);
                 }
+                if let Some(loc) = &sh.u_top_r {
+                    gl.uniform_1_f32(Some(loc), top_r as f32);
+                }
+                if let Some(loc) = &sh.u_bot_r {
+                    gl.uniform_1_f32(Some(loc), bot_r as f32);
+                }
+                gl.bind_vertex_array(Some(sh.vao));
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+
+                gl.bind_vertex_array(std::num::NonZeroU32::new(prev_vao).map(glow::NativeVertexArray));
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                gl.active_texture(prev_active_tex);
+                gl.use_program(std::num::NonZeroU32::new(prev_prog).map(glow::NativeProgram));
+                if !prev_blend {
+                    gl.disable(glow::BLEND);
+                }
+                gl.viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+                drew_rounded_shader = true;
             }
-            gl.scissor(clip_x, clip_y, clip_w, clip_h);
+        }
+
+        if !drew_rounded_shader {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(surf.fbo));
+            let blit_with_scissor = |sx: i32, sy: i32, sw: i32, sh: i32| {
+                let x0 = sx.max(clip_x);
+                let y0 = sy.max(clip_y);
+                let x1 = (sx + sw).min(clip_x + clip_w);
+                let y1 = (sy + sh).min(clip_y + clip_h);
+                if x1 > x0 && y1 > y0 {
+                    gl.scissor(x0, y0, x1 - x0, y1 - y0);
+                    gl.blit_framebuffer(
+                        0,
+                        0,
+                        w,
+                        h,
+                        vp.left_px,
+                        vp.from_bottom_px,
+                        vp.left_px + vp.width_px,
+                        vp.from_bottom_px + vp.height_px,
+                        glow::COLOR_BUFFER_BIT,
+                        glow::LINEAR,
+                    );
+                }
+            };
+
+            if top_r == 0 && bot_r == 0 {
+                blit_with_scissor(clip_x, clip_y, clip_w, clip_h);
+            } else {
+                let mid_y = vp.from_bottom_px + bot_r;
+                let mid_h = (vp.height_px - top_r - bot_r).max(0);
+                if mid_h > 0 {
+                    blit_with_scissor(vp.left_px, mid_y, vp.width_px, mid_h);
+                }
+                for dy in 0..bot_r {
+                    let d = bot_r as f32 - (dy as f32 + 0.5);
+                    let span = ((bot_r as f32).powi(2) - d * d).max(0.0).sqrt();
+                    let inset = ((bot_r as f32) - span).ceil() as i32;
+                    let row_w = (vp.width_px - inset * 2).max(0);
+                    if row_w > 0 {
+                        blit_with_scissor(vp.left_px + inset, vp.from_bottom_px + dy, row_w, 1);
+                    }
+                }
+                for dy in 0..top_r {
+                    let d = top_r as f32 - (dy as f32 + 0.5);
+                    let span = ((top_r as f32).powi(2) - d * d).max(0.0).sqrt();
+                    let inset = ((top_r as f32) - span).ceil() as i32;
+                    let row_w = (vp.width_px - inset * 2).max(0);
+                    if row_w > 0 {
+                        let y = vp.from_bottom_px + vp.height_px - 1 - dy;
+                        blit_with_scissor(vp.left_px + inset, y, row_w, 1);
+                    }
+                }
+                gl.scissor(clip_x, clip_y, clip_w, clip_h);
+            }
         }
         let read_target = std::num::NonZeroU32::new(prev_read_fbo).map(glow::NativeFramebuffer);
         gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read_target);
+    }
+}
+
+unsafe fn compile_rounded_blit_shader(gl: &glow::Context) -> Option<RoundedBlitShader> {
+    let ver = gl.version();
+    let header = if ver.is_embedded {
+        "#version 300 es\nprecision mediump float;\n"
+    } else if ver.major > 3 || (ver.major == 3 && ver.minor >= 3) {
+        "#version 330 core\n"
+    } else {
+        return None;
+    };
+
+    let vs_src = format!(
+        "{header}\
+         out vec2 v_uv;\n\
+         void main() {{\n\
+             vec2 pos = vec2(float((gl_VertexID & 1) * 2 - 1), float(((gl_VertexID >> 1) & 1) * 2 - 1));\n\
+             v_uv = pos * 0.5 + 0.5;\n\
+             gl_Position = vec4(pos, 0.0, 1.0);\n\
+         }}\n"
+    );
+    let fs_src = format!(
+        "{header}\
+         uniform sampler2D u_tex;\n\
+         uniform vec2 u_size;\n\
+         uniform float u_top_r;\n\
+         uniform float u_bot_r;\n\
+         in vec2 v_uv;\n\
+         out vec4 frag_color;\n\
+         void main() {{\n\
+             vec2 p = (v_uv - 0.5) * u_size;\n\
+             float r = (p.y > 0.0) ? u_top_r : u_bot_r;\n\
+             vec2 half_size = u_size * 0.5;\n\
+             vec2 q = abs(p) - (half_size - vec2(r));\n\
+             float dist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n\
+             float alpha = 1.0 - smoothstep(-0.5, 0.5, dist);\n\
+             if (alpha <= 0.001) discard;\n\
+             vec3 rgb = texture(u_tex, v_uv).rgb;\n\
+             frag_color = vec4(rgb * alpha, alpha);\n\
+         }}\n"
+    );
+
+    unsafe {
+        let program = gl.create_program().ok()?;
+        let vs = gl.create_shader(glow::VERTEX_SHADER).ok()?;
+        let fs = gl.create_shader(glow::FRAGMENT_SHADER).ok()?;
+        gl.shader_source(vs, &vs_src);
+        gl.compile_shader(vs);
+        if !gl.get_shader_compile_status(vs) {
+            log::warn!("mpv rounded VS compile failed: {}", gl.get_shader_info_log(vs));
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            gl.delete_program(program);
+            return None;
+        }
+        gl.shader_source(fs, &fs_src);
+        gl.compile_shader(fs);
+        if !gl.get_shader_compile_status(fs) {
+            log::warn!("mpv rounded FS compile failed: {}", gl.get_shader_info_log(fs));
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            gl.delete_program(program);
+            return None;
+        }
+        gl.attach_shader(program, vs);
+        gl.attach_shader(program, fs);
+        gl.link_program(program);
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+        if !gl.get_program_link_status(program) {
+            log::warn!(
+                "mpv rounded shader link failed: {}",
+                gl.get_program_info_log(program)
+            );
+            gl.delete_program(program);
+            return None;
+        }
+        let Ok(vao) = gl.create_vertex_array() else {
+            gl.delete_program(program);
+            return None;
+        };
+        let u_tex = gl.get_uniform_location(program, "u_tex");
+        let u_size = gl.get_uniform_location(program, "u_size");
+        let u_top_r = gl.get_uniform_location(program, "u_top_r");
+        let u_bot_r = gl.get_uniform_location(program, "u_bot_r");
+        Some(RoundedBlitShader {
+            program,
+            vao,
+            u_tex,
+            u_size,
+            u_top_r,
+            u_bot_r,
+        })
     }
 }
 
@@ -2578,7 +2757,10 @@ pub fn update_smooth_amb_grid(
         }
     }
 
-    LiveAmbientSnapshot { grid }
+    LiveAmbientSnapshot {
+        grid,
+        generation: 0,
+    }
 }
 
 #[cfg(test)]

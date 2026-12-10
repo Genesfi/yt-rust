@@ -455,6 +455,7 @@ pub struct YtApp {
     pub(super) ambient_tex_tiled: Option<(String, egui::TextureHandle)>,
     pub(super) ambient_prev_soft: Option<egui::TextureHandle>,
     pub(super) live_amb_tex: Option<egui::TextureHandle>,
+    pub(super) live_amb_gen: u64,
     pub(super) ambient_palette: [[u8; 3]; 4],
     pub(super) ambient_prev_palette: [[u8; 3]; 4],
     pub(super) ambient_changed_at: Option<Instant>,
@@ -485,6 +486,7 @@ pub struct YtApp {
 
     pub(super) last_watched: Option<LastWatched>,
     pub(super) last_watch_saved_at: Instant,
+    pub(super) last_resume_sync_at: Instant,
 
     pub(super) last_pointer_move: Instant,
     pub(super) last_pointer_pos: Option<egui::Pos2>,
@@ -1315,6 +1317,7 @@ impl YtApp {
             ambient_tex_tiled: None,
             ambient_prev_soft: None,
             live_amb_tex: None,
+            live_amb_gen: 0,
             ambient_palette: [[96, 128, 210], [180, 92, 130], [72, 118, 178], [148, 86, 148]],
             ambient_prev_palette: [[96, 128, 210], [180, 92, 130], [72, 118, 178], [148, 86, 148]],
             ambient_changed_at: None,
@@ -1344,6 +1347,7 @@ impl YtApp {
             show_description: false,
             last_watched,
             last_watch_saved_at: Instant::now(),
+            last_resume_sync_at: Instant::now() - Duration::from_secs(5),
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
             player_menu: PlayerMenu::None,
@@ -2886,20 +2890,23 @@ impl YtApp {
             None
         };
         if let Some(snap) = &live_snap {
-            let mut rgb = Vec::with_capacity(AMB_GRID_W * AMB_GRID_H * 3);
-            for px in snap.grid {
-                rgb.extend_from_slice(&px);
-            }
-            let img = egui::ColorImage::from_rgb([AMB_GRID_W, AMB_GRID_H], &rgb);
-            match &mut self.live_amb_tex {
-                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                None => {
-                    self.live_amb_tex = Some(ctx.load_texture(
-                        "live_video_ambilight",
-                        img,
-                        egui::TextureOptions::LINEAR,
-                    ));
+            if self.live_amb_tex.is_none() || snap.generation != self.live_amb_gen {
+                let mut rgb = Vec::with_capacity(AMB_GRID_W * AMB_GRID_H * 3);
+                for px in snap.grid {
+                    rgb.extend_from_slice(&px);
                 }
+                let img = egui::ColorImage::from_rgb([AMB_GRID_W, AMB_GRID_H], &rgb);
+                match &mut self.live_amb_tex {
+                    Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                    None => {
+                        self.live_amb_tex = Some(ctx.load_texture(
+                            "live_video_ambilight",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                self.live_amb_gen = snap.generation;
             }
         }
 
@@ -2928,17 +2935,21 @@ impl YtApp {
             let fade = self
                 .ambient_changed_at
                 .map_or(1.0, |at| (at.elapsed().as_secs_f32() / 0.8).clamp(0.0, 1.0));
-            let t = ctx.input(|i| i.time) as f32;
-            let animated_watch = self.page == Page::Watch && self.ambient_glow && !self.playback.paused;
+            let animated_watch =
+                self.page == Page::Watch && self.ambient_glow && !self.playback.paused;
+            let t = if animated_watch {
+                ctx.input(|i| i.time) as f32
+            } else {
+                0.0
+            };
             if fade < 1.0 {
                 ctx.request_repaint_after(Duration::from_millis(33));
             } else {
                 self.ambient_prev_soft = None;
-                if matches!(
-                    self.ambient_mode,
-                    AmbientMode::SoftBlur | AmbientMode::VideoAmbilight
-                ) {
-                    ctx.request_repaint_after(Duration::from_millis(if animated_watch { 33 } else { 90 }));
+                // Video playback already wakes egui via libmpv; avoid continuous 90ms idle repaints
+                // when paused or browsing feeds. Only animate SoftBlur gently in Audio-Only Watch.
+                if animated_watch && self.audio_only_mode && self.ambient_mode == AmbientMode::SoftBlur {
+                    ctx.request_repaint_after(Duration::from_millis(100));
                 }
             }
             let drift_u = (t * 0.16).sin() * 0.025;

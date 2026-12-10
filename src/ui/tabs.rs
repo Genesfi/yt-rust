@@ -196,7 +196,7 @@ impl YtApp {
     }
 
     pub(super) const MAX_PLAYER_TABS: usize = 8;
-    pub(super) const MAX_WARM_BG_VIDEO_TABS: usize = 2;
+    pub(super) const MAX_WARM_BG_VIDEO_TABS: usize = 1;
 
     /// Keeps video tracks attached on up to `MAX_WARM_BG_VIDEO_TABS` unpaused, unmuted
     /// background tabs so switching tabs never triggers `vid=no -> vid=auto` keyframe seeks

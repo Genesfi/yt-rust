@@ -1939,6 +1939,7 @@ impl YtApp {
         }
 
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollBgTabs);
+        let sync_resume_due = self.last_resume_sync_at.elapsed() >= Duration::from_millis(1500);
         let bg_count = self.bg_player_tabs.len();
         let mut any_bg_playing = false;
         for idx in 0..bg_count {
@@ -1946,7 +1947,9 @@ impl YtApp {
             if bg.watch.is_some() && bg.mpv.is_some() {
                 self.swap_active_with(&mut bg);
                 self.poll_active_stream_health(true);
-                self.update_resume_from_active();
+                if sync_resume_due {
+                    self.update_resume_from_active();
+                }
                 if !self.playback.paused {
                     any_bg_playing = true;
                 }
@@ -1960,8 +1963,11 @@ impl YtApp {
         self.sync_background_tab_video_decoders();
 
         if self.watch.is_none() || self.mpv.is_none() {
+            if sync_resume_due {
+                self.last_resume_sync_at = Instant::now();
+            }
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollOsMedia);
-        if let Some(om) = &mut self.os_media {
+            if let Some(om) = &mut self.os_media {
                 om.sync_playback(false, true, 0.0);
             }
             return;
@@ -1973,7 +1979,10 @@ impl YtApp {
             self.backend
                 .cursor
                 .update(self.playback.time_pos, self.playback.paused);
-            self.update_resume_from_active();
+            if sync_resume_due {
+                self.update_resume_from_active();
+                self.last_resume_sync_at = Instant::now();
+            }
             if self.last_watch_saved_at.elapsed() >= Duration::from_secs(4) {
                 self.flush_last_watched_now();
             }

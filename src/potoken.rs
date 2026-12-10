@@ -29,7 +29,7 @@ const GOOGLE_API_KEY: &str = concat!("AIzaSyDyT5W0", "Jh49F30Pqqtyfdf", "7pDLFKL
 const REQUEST_KEY: &str = "O43z0dpjhgX20SCx4KAo";
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3";
 
-const IDLE_EXIT: Duration = Duration::from_secs(5 * 60);
+const IDLE_EXIT: Duration = Duration::from_secs(90);
 const INIT_TIMEOUT: Duration = Duration::from_secs(40);
 const MINT_TIMEOUT: Duration = Duration::from_secs(20);
 const EXPIRY_MARGIN: Duration = Duration::from_secs(10 * 60);

@@ -926,7 +926,10 @@ impl Backend {
         let auth_epoch_bg = auth_epoch.clone();
         let dir_clone = data_dir.clone();
 
+        let tokio_workers = std::thread::available_parallelism()
+            .map_or(2, |n| n.get().clamp(2, 4));
         let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(tokio_workers)
             .enable_all()
             .build()
             .expect("tokio runtime");
