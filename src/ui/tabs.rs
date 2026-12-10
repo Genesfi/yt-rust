@@ -12,9 +12,6 @@ use crate::ui::{YtApp, format_duration};
 
 impl YtApp {
     pub(super) fn swap_active_with(&mut self, slot: &mut PlayerSlot) {
-        if self.autocut.is_transitioning() {
-            self.cancel_autocut_transition(true);
-        }
         std::mem::swap(&mut self.mpv, &mut slot.mpv);
         std::mem::swap(&mut self.watch, &mut slot.watch);
         std::mem::swap(&mut self.active_watch_id, &mut slot.active_watch_id);
@@ -269,6 +266,9 @@ impl YtApp {
         else {
             return;
         };
+        if self.autocut.is_transitioning() {
+            self.cancel_autocut_transition(true);
+        }
         let mut slot = self.bg_player_tabs.remove(remove_idx);
         self.swap_active_with(&mut slot);
         // Re-enable video decode on the newly active tab (if it was disabled)
@@ -301,6 +301,9 @@ impl YtApp {
         if self.total_player_tabs() >= Self::MAX_PLAYER_TABS {
             self.toast(format!("Maximum {} player tabs reached", Self::MAX_PLAYER_TABS));
             return false;
+        }
+        if self.autocut.is_transitioning() {
+            self.cancel_autocut_transition(true);
         }
         let mut slot = Box::new(PlayerSlot::new(1.0));
         self.swap_active_with(&mut slot);
@@ -463,6 +466,9 @@ impl YtApp {
                 self.page = self.prev_page;
             }
         } else if tab_idx == self.active_player_tab {
+            if self.autocut.is_transitioning() {
+                self.cancel_autocut_transition(true);
+            }
             let next_bg_idx = if self.active_player_tab > 0 {
                 (self.active_player_tab - 1).min(self.bg_player_tabs.len() - 1)
             } else {

@@ -164,7 +164,8 @@ impl YtApp {
             self.autocut.phase,
             AutoCutPhase::Idle | AutoCutPhase::SpeedUp { .. } | AutoCutPhase::FadeOut { .. }
         ) {
-            let jumped = (pos - self.autocut.last_observed_pos).abs() > 1.75;
+            let jumped = self.autocut.last_observed_pos > 0.5
+                && (pos - self.autocut.last_observed_pos).abs() > 1.75;
             if jumped {
                 if self.autocut.is_transitioning() {
                     self.cancel_autocut_transition(true);
