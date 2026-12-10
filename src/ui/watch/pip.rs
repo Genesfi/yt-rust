@@ -917,6 +917,7 @@ impl YtApp {
         if clear_queue_now {
             let was_open = self.pip_queue_open;
             self.queue.clear();
+            self.queue_history.clear();
             self.active_mix_id = None;
             self.active_mix_title.clear();
             self.active_mix_continuation = None;
@@ -951,13 +952,11 @@ impl YtApp {
                 self.persist_queue();
             }
         } else if let Some(pi) = play_queue_idx {
-            if pi < self.queue.len() {
-                let next = self.queue.remove(pi);
-                self.persist_queue();
+            if let Some(target_tab) = previewing_bg_tab {
+                self.switch_player_tab_to(target_tab);
+            }
+            if let Some(next) = self.advance_queue_at(pi) {
                 self.maybe_refill_mix_queue();
-                if let Some(target_tab) = previewing_bg_tab {
-                    self.switch_player_tab_to(target_tab);
-                }
                 self.open_video(next);
             }
         } else if play_next_now && !self.queue.is_empty() {

@@ -1170,10 +1170,65 @@ impl YtApp {
         });
     }
 
+    fn current_watch_as_queue_item(&self) -> Option<VideoItem> {
+        let w = self.watch.as_ref()?;
+        let dur_text = if self.playback.duration > 1.0 {
+            format_duration(self.playback.duration)
+        } else {
+            String::new()
+        };
+        let thumb_url = if !w.id.starts_with("local:") {
+            format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", w.id)
+        } else {
+            String::new()
+        };
+        Some(VideoItem {
+            id: w.id.clone(),
+            title: w.title.clone(),
+            channel: w.channel.clone(),
+            channel_id: w.channel_id.clone(),
+            channel_avatar_url: w.channel_avatar_url.clone(),
+            duration_text: dur_text,
+            thumbnail_url: thumb_url,
+            is_live: w.is_live,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn advance_queue_at(&mut self, idx: usize) -> Option<VideoItem> {
+        if idx >= self.queue.len() {
+            return None;
+        }
+        if let Some(cur) = self.current_watch_as_queue_item() {
+            self.queue_history.retain(|x| x.id != cur.id);
+            self.queue_history.push(cur);
+            if self.queue_history.len() > 40 {
+                let drop_n = self.queue_history.len() - 40;
+                self.queue_history.drain(0..drop_n);
+            }
+        }
+        let next = self.queue.remove(idx);
+        self.persist_queue();
+        Some(next)
+    }
+
+    pub(super) fn play_from_queue_history(&mut self, hist_idx: usize) {
+        if hist_idx >= self.queue_history.len() {
+            return;
+        }
+        let target = self.queue_history.remove(hist_idx);
+        if let Some(cur) = self.current_watch_as_queue_item() {
+            if cur.id != target.id {
+                self.queue.retain(|x| x.id != cur.id);
+                self.queue.insert(0, cur);
+                self.persist_queue();
+            }
+        }
+        self.open_video(target);
+    }
+
     pub(super) fn play_next_video(&mut self) {
-        if !self.queue.is_empty() {
-            let next = self.queue.remove(0);
-            self.persist_queue();
+        if let Some(next) = self.advance_queue_at(0) {
             self.maybe_refill_mix_queue();
             self.open_video(next);
         } else if let Some(next) = self
@@ -2183,9 +2238,7 @@ impl YtApp {
                 .watch_started_at
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            let next_opt = if !self.queue.is_empty() {
-                let next = self.queue.remove(0);
-                self.persist_queue();
+            let next_opt = if let Some(next) = self.advance_queue_at(0) {
                 Some(next)
             } else {
                 let mut picked = self.watch.as_ref().and_then(|w| {

@@ -1421,9 +1421,7 @@ impl YtApp {
                         .clicked()
                     {
                         any_interacted = true;
-                        if !self.queue.is_empty() {
-                            let v = self.queue.remove(0);
-                            self.persist_queue();
+                        if let Some(v) = self.advance_queue_at(0) {
                             self.open_video(v);
                         } else {
                             self.open_video(next_vid);

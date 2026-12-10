@@ -1414,7 +1414,9 @@ impl YtApp {
         self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
-        if !(self.right_tab == RightTab::Queue && !self.queue.is_empty()) {
+        if !(self.right_tab == RightTab::Queue
+            && (!self.queue.is_empty() || !self.queue_history.is_empty()))
+        {
             self.right_tab = RightTab::UpNext;
         }
         self.watch = Some(WatchData {
@@ -1570,7 +1572,9 @@ impl YtApp {
         self.related_base_continuation = None;
         self.up_next_active_chip = usize::MAX;
         self.up_next_loading = false;
-        if !(self.right_tab == RightTab::Queue && !self.queue.is_empty()) {
+        if !(self.right_tab == RightTab::Queue
+            && (!self.queue.is_empty() || !self.queue_history.is_empty()))
+        {
             self.right_tab = RightTab::UpNext;
         }
         let _ = self.backend.tx.send(Request::Watch {

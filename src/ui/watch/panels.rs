@@ -374,7 +374,7 @@ impl YtApp {
         };
         let is_live = w.is_live;
         let has_chat = w.live_chat_token.is_some() || !self.live_chat.is_empty();
-        let has_queue = !self.queue.is_empty();
+        let has_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
         let has_transcript = !w.id.starts_with("local:")
             && (w.transcript_params.is_some() || !w.captions.is_empty());
         let mut load_transcript = false;
@@ -431,7 +431,11 @@ impl YtApp {
                 if has_queue
                     && draw_panel_tab(
                         ui,
-                        &format!("Queue ({})", self.queue.len()),
+                        &if self.queue.is_empty() {
+                            "Queue".to_owned()
+                        } else {
+                            format!("Queue ({})", self.queue.len())
+                        },
                         self.right_tab == RightTab::Queue,
                     )
                 {
@@ -472,6 +476,9 @@ impl YtApp {
         let Some(w) = self.watch.as_ref() else {
             return;
         };
+        let now_id = w.id.clone();
+        let now_title = w.title.clone();
+        let now_channel = w.channel.clone();
 
         if has_queue && self.right_tab == RightTab::Queue {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedQueue);
@@ -564,6 +571,7 @@ impl YtApp {
             );
             if clear_queue {
                 self.queue.clear();
+                self.queue_history.clear();
                 self.active_mix_id = None;
                 self.active_mix_title.clear();
                 self.active_mix_continuation = None;
@@ -646,6 +654,17 @@ impl YtApp {
                                 if !title.is_empty() {
                                     let mut seen = std::collections::HashSet::new();
                                     let mut video_ids = Vec::new();
+                                    for item in &self.queue_history {
+                                        if !item.id.starts_with("local:")
+                                            && seen.insert(item.id.clone())
+                                        {
+                                            video_ids.push(item.id.clone());
+                                        }
+                                    }
+                                    if !now_id.starts_with("local:") && seen.insert(now_id.clone())
+                                    {
+                                        video_ids.push(now_id.clone());
+                                    }
                                     for item in &self.queue {
                                         if !item.id.starts_with("local:")
                                             && seen.insert(item.id.clone())
@@ -700,7 +719,25 @@ impl YtApp {
                     });
             }
             ui.add_space(6.0);
+            let now_dur_text = if self.playback.duration > 1.0 {
+                format_duration(self.playback.duration)
+            } else {
+                String::new()
+            };
+            let now_thumb_url = if !now_id.starts_with("local:") {
+                format!("https://i.ytimg.com/vi/{now_id}/mqdefault.jpg")
+            } else {
+                String::new()
+            };
+            let now_watched = if self.playback.duration > 1.0 {
+                Some((self.playback.time_pos / self.playback.duration).clamp(0.0, 1.0) as f32)
+            } else {
+                None
+            };
+
+            let q_history = self.queue_history.clone();
             let q_items = self.queue.clone();
+            let mut play_hist_idx = None;
             let mut play_idx = None;
             let mut remove_idx = None;
             let mut move_top_idx = None;
@@ -715,6 +752,141 @@ impl YtApp {
             });
             let q_da = crate::ui::cards::read_dearrow_overlay(ctx);
             ScrollArea::vertical().id_salt("queue_scroll").show(ui, |ui| {
+                for (hi, hitem) in q_history.iter().enumerate() {
+                    let (hrect, hresp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 82.0),
+                        Sense::click(),
+                    );
+                    if hresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(hrect, 8.0, theme::SURFACE);
+                    }
+                    let (htitle, _) = q_da.title(&hitem.id, &hitem.title);
+                    let hthumb = q_da.thumbnail(&hitem.id, &hitem.thumbnail_url);
+                    let inner = hrect.shrink(6.0);
+                    let num_w = 18.0;
+                    let remove_w = 28.0;
+                    let thumb_sz = Vec2::new(124.0, 70.0);
+                    ui.painter().text(
+                        pos2(inner.left() + num_w * 0.5, inner.center().y),
+                        Align2::CENTER_CENTER,
+                        format!("{}", hi + 1),
+                        theme::semibold(11.5),
+                        theme::TEXT_FAINT,
+                    );
+                    let thumb_x = inner.left() + num_w + 4.0;
+                    let thumb_rect =
+                        Rect::from_min_size(pos2(thumb_x, inner.top()), thumb_sz);
+                    let mut thumb_ui = ui.new_child(egui::UiBuilder::new().max_rect(thumb_rect));
+                    draw_thumbnail(
+                        &mut thumb_ui,
+                        hthumb,
+                        &hitem.duration_text,
+                        thumb_sz,
+                        6.0,
+                        hitem.watched_percent,
+                    );
+                    let text_left = thumb_x + thumb_sz.x + 8.0;
+                    let text_right = (inner.right() - remove_w - 4.0).max(text_left + 40.0);
+                    let text_rect = Rect::from_min_max(
+                        pos2(text_left, inner.top()),
+                        pos2(text_right, inner.bottom()),
+                    );
+                    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
+                    text_ui.set_clip_rect(text_ui.clip_rect().intersect(text_rect));
+                    let clamped =
+                        clamp_two_lines(&text_ui, htitle, theme::medium(12.5), text_rect.width());
+                    text_ui.add(
+                        egui::Label::new(
+                            RichText::new(clamped)
+                                .font(theme::medium(12.5))
+                                .color(theme::TEXT_DIM),
+                        )
+                        .wrap(),
+                    );
+                    text_ui.add(
+                        egui::Label::new(
+                            RichText::new(&hitem.channel)
+                                .font(theme::regular(11.5))
+                                .color(theme::TEXT_FAINT),
+                        )
+                        .truncate(),
+                    );
+                    if hresp.clicked() {
+                        play_hist_idx = Some(hi);
+                    }
+                    ui.add_space(4.0);
+                }
+
+                // Currently playing row (same flat list style as PiP queue)
+                {
+                    let (act_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 82.0),
+                        Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        act_rect,
+                        8.0,
+                        Color32::from_rgba_unmultiplied(64, 52, 42, 160),
+                    );
+                    let (now_title_da, _) = q_da.title(&now_id, &now_title);
+                    let now_thumb_da = q_da.thumbnail(&now_id, &now_thumb_url);
+                    let inner = act_rect.shrink(6.0);
+                    let num_w = 18.0;
+                    let remove_w = 28.0;
+                    let thumb_sz = Vec2::new(124.0, 70.0);
+                    theme::draw_icon_centered(
+                        ui.painter(),
+                        pos2(inner.left() + num_w * 0.5, inner.center().y),
+                        if self.playback.paused {
+                            icon::PAUSE
+                        } else {
+                            icon::PLAY
+                        },
+                        11.0,
+                        theme::TEXT,
+                    );
+                    let thumb_x = inner.left() + num_w + 4.0;
+                    let thumb_rect =
+                        Rect::from_min_size(pos2(thumb_x, inner.top()), thumb_sz);
+                    let mut thumb_ui = ui.new_child(egui::UiBuilder::new().max_rect(thumb_rect));
+                    draw_thumbnail(
+                        &mut thumb_ui,
+                        now_thumb_da,
+                        &now_dur_text,
+                        thumb_sz,
+                        6.0,
+                        now_watched,
+                    );
+                    let text_left = thumb_x + thumb_sz.x + 8.0;
+                    let text_right = (inner.right() - remove_w - 4.0).max(text_left + 40.0);
+                    let text_rect = Rect::from_min_max(
+                        pos2(text_left, inner.top()),
+                        pos2(text_right, inner.bottom()),
+                    );
+                    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
+                    text_ui.set_clip_rect(text_ui.clip_rect().intersect(text_rect));
+                    let clamped =
+                        clamp_two_lines(&text_ui, now_title_da, theme::semibold(12.5), text_rect.width());
+                    text_ui.add(
+                        egui::Label::new(
+                            RichText::new(clamped)
+                                .font(theme::semibold(12.5))
+                                .color(Color32::WHITE),
+                        )
+                        .wrap(),
+                    );
+                    text_ui.add(
+                        egui::Label::new(
+                            RichText::new(&now_channel)
+                                .font(theme::regular(11.5))
+                                .color(theme::TEXT_DIM),
+                        )
+                        .truncate(),
+                    );
+                    ui.add_space(4.0);
+                }
+
                 for (qi, item) in q_items.iter().enumerate() {
                     let (row_rect, row_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
@@ -954,23 +1126,25 @@ impl YtApp {
                     self.persist_queue();
                 }
             }
-            if let Some(i) = remove_idx {
+            if let Some(hi) = play_hist_idx {
+                self.play_from_queue_history(hi);
+            } else if let Some(i) = remove_idx {
                 self.queue.remove(i);
                 self.queue_drag_idx = None;
                 self.queue_drag_origin = None;
                 self.queue_drag_active = false;
                 self.persist_queue();
-                if self.queue.is_empty() {
+                if self.queue.is_empty() && self.queue_history.is_empty() {
                     self.right_tab = RightTab::UpNext;
                 }
             } else if let Some(i) = play_idx {
-                let next = self.queue.remove(i);
                 self.queue_drag_idx = None;
                 self.queue_drag_origin = None;
                 self.queue_drag_active = false;
-                self.persist_queue();
-                self.maybe_refill_mix_queue();
-                self.open_video(next);
+                if let Some(next) = self.advance_queue_at(i) {
+                    self.maybe_refill_mix_queue();
+                    self.open_video(next);
+                }
             }
             return;
         }
