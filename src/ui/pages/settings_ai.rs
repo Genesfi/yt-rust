@@ -253,7 +253,7 @@ impl YtApp {
                                     (
                                         "OpenRouter",
                                         "https://openrouter.ai/api/v1",
-                                        "google/gemini-4-hydrogen",
+                                        "openrouter/free",
                                     ),
                                     (
                                         "Groq",

@@ -870,6 +870,7 @@ async fn call_openai_compatible(
     let body = json!({
         "model": model.trim(),
         "temperature": 0.15,
+        "max_tokens": 4096,
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user }
