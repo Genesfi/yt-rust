@@ -806,9 +806,8 @@ impl MpvPlayer {
             #[cfg(windows)]
             {
                 set_opt("ao", "wasapi,null");
-                // Keep WASAPI buffer lean (100ms vs 200ms default) so audio output switching
-                // and pause/seek respond noticeably faster without crackling.
-                set_opt("audio-buffer", "0.1");
+                // Use mpv's 200ms WASAPI buffer so backward seeks and A-V resyncs don't underrun audio.
+                set_opt("audio-buffer", "0.2");
             }
             set_opt("audio-fallback-to-null", "yes");
             set_opt("ytdl", "no");
@@ -869,7 +868,7 @@ impl MpvPlayer {
                     // while keeping enough threads to decode long GOPs quickly on seeks.
                     set_opt("vd-lavc-threads", "6");
                     set_opt("demuxer-max-bytes", "24MiB");
-                    set_opt("demuxer-max-back-bytes", "8MiB");
+                    set_opt("demuxer-max-back-bytes", "16MiB");
                     set_opt("demuxer-readahead-secs", "30");
                     set_opt("demuxer-donate-buffer", "yes");
                     set_opt("cache-pause-wait", "1.0");
