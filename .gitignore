@@ -9,3 +9,7 @@ session.json
 player_sts.txt
 .DS_Store
 Thumbs.db
+
+# AppImage build artifacts
+*.AppImage
+/AppDir/

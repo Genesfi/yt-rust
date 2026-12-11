@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.yt_rust.YtRust</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>YT-Rust</name>
+  <summary>Lightweight native YouTube desktop client</summary>
+  <description>
+    <p>
+      A fast, lightweight native YouTube desktop client built in Rust with egui and libmpv.
+    </p>
+    <p>
+      Features include multi-tab playback, Shorts, live chat, PiP, downloads via yt-dlp,
+      SponsorBlock integration, and more.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/Genesfi/yt-rust</url>
+  <developer_name>yt-rust contributors</developer_name>
+  <launchable type="desktop-id">yt-rust.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <releases>
+    <release version="0.3.4" date="2026-12-11"/>
+  </releases>
+  <provides>
+    <binary>yt-rust</binary>
+  </provides>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-cartoon">none</content_attribute>
+  </content_rating>
+</component>
