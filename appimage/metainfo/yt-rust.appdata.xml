@@ -22,7 +22,7 @@
     <category>Video</category>
   </categories>
   <releases>
-    <release version="0.3.3" date="2026-12-11"/>
+    <release version="0.3.4" date="2026-12-11"/>
   </releases>
   <provides>
     <binary>yt-rust</binary>

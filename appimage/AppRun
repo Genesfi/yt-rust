@@ -4,7 +4,6 @@
 
 SELF=$(readlink -f "$0")
 HERE=$(dirname "$SELF")
-export LD_LIBRARY_PATH="${HERE}/usr/lib/:${LD_LIBRARY_PATH}"
 
 # Check if running from AppImage (extracted to temp dir)
 IS_APPIMAGE=false

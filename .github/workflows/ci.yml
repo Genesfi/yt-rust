@@ -58,7 +58,7 @@ jobs:
             target: x86_64-apple-darwin
             asset_suffix: macos-x86_64
           - label: Linux x64
-            os: ubuntu-latest
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset_suffix: linux-x86_64
     runs-on: ${{ matrix.os }}
@@ -116,10 +116,19 @@ jobs:
           [ -f LICENSE ] && cp LICENSE dist/LICENSE || true
           tar -czf "$ARCHIVE" -C dist .
           echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        id: pkg_appimage
+        run: |
+          APPIMAGE_FILE="yt-rust-${{ steps.ver.outputs.version }}-${{ matrix.asset_suffix }}.AppImage"
+          appimage/build.sh "target/${{ matrix.target }}/release/yt-rust" "$APPIMAGE_FILE"
+          echo "file=$APPIMAGE_FILE" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: yt-rust-${{ matrix.asset_suffix }}
-          path: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
+          path: |
+            ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
+            ${{ steps.pkg_appimage.outputs.file }}
       - name: Generate release notes
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -154,7 +163,7 @@ jobs:
             echo "### Quick Start"
             echo "- **Windows (x64)**: Extract \`yt-rust-*-windows-x86_64.zip\` and run \`yt-rust.exe\`. If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
             echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), extract the \`.tar.gz\`, then run \`./yt-rust\` (if Gatekeeper blocks an unsigned binary, run \`xattr -cr yt-rust\`)."
-            echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu, or \`mpv\` on Arch/Fedora), extract the \`.tar.gz\`, then run \`./yt-rust\`."
+            echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu, or \`mpv\` on Arch/Fedora), extract the \`.tar.gz\`, then run \`./yt-rust\`. Or download the \`.AppImage\`, \`chmod +x\` it and run it (\`libmpv\`, GTK 3 and WebKitGTK 4.1 are still required)."
             echo ""
             echo "---"
             echo ""
@@ -226,4 +235,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: release_notes.md
-          files: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
+          files: |
+            ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
+            ${{ steps.pkg_appimage.outputs.file }}
