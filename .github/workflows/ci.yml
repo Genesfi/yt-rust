@@ -39,7 +39,7 @@ jobs:
 
   release:
     name: Build Release (${{ matrix.label }})
-    needs: test
+    needs: [test, test-linux]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
@@ -57,6 +57,10 @@ jobs:
             os: macos-latest
             target: x86_64-apple-darwin
             asset_suffix: macos-x86_64
+          - label: Linux x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset_suffix: linux-x86_64
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -65,6 +69,12 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -94,9 +104,9 @@ jobs:
           Compress-Archive -Path dist/* -DestinationPath $archive -Force
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         id: pkg_win
-      - name: Package macOS release archive
-        if: runner.os == 'macOS'
-        id: pkg_mac
+      - name: Package Unix release archive
+        if: runner.os != 'Windows'
+        id: pkg_unix
         run: |
           ARCHIVE="yt-rust-${{ steps.ver.outputs.version }}-${{ matrix.asset_suffix }}.tar.gz"
           mkdir -p dist
@@ -109,7 +119,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: yt-rust-${{ matrix.asset_suffix }}
-          path: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_mac.outputs.archive }}
+          path: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
       - name: Generate release notes
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -154,6 +164,7 @@ jobs:
             echo "### Quick Start"
             echo "- **Windows (x64)**: Extract \`yt-rust-*-windows-x86_64.zip\` and run \`yt-rust.exe\`. If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
             echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), extract the \`.tar.gz\`, then run \`./yt-rust\` (if Gatekeeper blocks an unsigned binary, run \`xattr -cr yt-rust\`)."
+            echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu, or \`mpv\` on Arch/Fedora), extract the \`.tar.gz\`, then run \`./yt-rust\`."
             echo ""
             echo "---"
             echo ""
@@ -188,4 +199,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body_path: release_notes.md
-          files: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_mac.outputs.archive }}
+          files: ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}

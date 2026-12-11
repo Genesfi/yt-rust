@@ -91,8 +91,8 @@ Each checklist item below is scoped so **1 PR = 1 self-contained change** (see [
 
 ### Cross-Platform Track — Linux & macOS *(Parallel — Contributor-Led)*
 - [x] **Linux Compilation & `ubuntu-latest` CI** `[Linux]` — Gated Windows-only modules behind `#[cfg(windows)]` / `#[cfg(target_os = "linux")]` and added an `ubuntu-latest` build + test job in `.github/workflows/ci.yml` (PR #2).
-- [ ] **Linux System `libmpv` Discovery** `[Linux]` `[good first issue]` — Locate system `libmpv.so.2` / `libmpv.so` across standard Linux library paths in `src/mpv.rs`.
-- [ ] **Linux MPRIS & Secret Service Keyring** `[Linux]` — Enable Linux MPRIS media controls (`souvlaki` or `zbus`) in `src/os_media.rs` and verify Google session persistence via `keyring` (`sync-secret-service`).
+- [x] **Linux System `libmpv` Discovery** `[Linux]` `[good first issue]` — Locate system `libmpv.so.2` / `libmpv.so` across `LD_LIBRARY_PATH` and standard Linux library paths in `src/mpv.rs`.
+- [x] **Linux MPRIS & Secret Service Keyring** `[Linux]` — Enabled Linux MPRIS media controls (`mpris-server` / D-Bus) in `src/os_media.rs`, `keyring` (`sync-secret-service`) + owner-only Unix credential fallback (`0600`) in `src/auth.rs`, and `ubuntu-latest` release packaging in `.github/workflows/ci.yml` (PR #4, #5, #6).
 - [ ] **macOS Polish & Release Packaging** `[macOS]` — Add macOS Now Playing / media key support, verify Homebrew/bundled `libmpv` lookup, and package `.app` / `.dmg` release artifacts in `.github/workflows/ci.yml`.
 
 ### Phase 12 — Core Stabilization, Modularization & Existing-Feature Polish *(Current Focus)*
