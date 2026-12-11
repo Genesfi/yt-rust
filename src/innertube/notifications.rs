@@ -991,7 +991,7 @@ pub async fn modify_channel_notification_preference(
 ) -> anyhow::Result<()> {
     post_web(
         http,
-        "notification/modify_channel_notification_preference",
+        "notification/modify_channel_preference",
         json!({ "params": params }),
         cfg,
         Some(session),

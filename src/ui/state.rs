@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
 use crate::model::{
-    CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
+    ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
     SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
@@ -55,6 +55,27 @@ pub(crate) enum SubsFilter {
     All,
     Unwatched,
     Live,
+}
+
+/// Pending create / rename / delete dialog for local subscription folders.
+#[derive(Clone)]
+pub(crate) enum ChannelGroupModal {
+    Create {
+        name: String,
+        member: Option<ChannelGroupMember>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Manage {
+        id: String,
+        search: String,
+    },
+    Delete {
+        id: String,
+        name: String,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]

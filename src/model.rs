@@ -1890,6 +1890,134 @@ impl BlockedChannel {
     }
 }
 
+/// Maximum characters allowed in a local subscription folder name.
+pub const CHANNEL_GROUP_NAME_MAX: usize = 40;
+/// Maximum number of local subscription folders.
+pub const CHANNEL_GROUPS_MAX: usize = 32;
+
+/// A channel assigned to a local subscription folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGroupMember {
+    pub channel_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+/// Local user-defined subscription folder (e.g. *Tech*, *Music*, *Gaming*).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub channels: Vec<ChannelGroupMember>,
+}
+
+impl ChannelGroup {
+    pub fn contains_channel(&self, channel_id: &str) -> bool {
+        let cid = channel_id.trim();
+        !cid.is_empty()
+            && self
+                .channels
+                .iter()
+                .any(|m| m.channel_id.eq_ignore_ascii_case(cid))
+    }
+
+    /// True when a feed item belongs to a channel in this folder (by channel ID,
+    /// falling back to a case-insensitive channel name match when the ID is missing).
+    pub fn matches_video(&self, item: &VideoItem) -> bool {
+        if let Some(cid) = item.channel_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if self.contains_channel(cid) {
+                return true;
+            }
+        }
+        let name = item.channel.trim();
+        !name.is_empty()
+            && self
+                .channels
+                .iter()
+                .any(|m| !m.name.trim().is_empty() && m.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// Adds the channel if absent, removes it if present. Returns `true` when it was added.
+    pub fn toggle_channel(&mut self, member: ChannelGroupMember) -> bool {
+        let cid = member.channel_id.trim().to_owned();
+        if cid.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self
+            .channels
+            .iter()
+            .position(|m| m.channel_id.eq_ignore_ascii_case(&cid))
+        {
+            self.channels.remove(pos);
+            false
+        } else {
+            self.channels.push(ChannelGroupMember {
+                channel_id: cid,
+                ..member
+            });
+            true
+        }
+    }
+}
+
+/// Normalizes a user-entered folder name (trim, collapse whitespace, cap length).
+pub fn sanitize_channel_group_name(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    Some(collapsed.chars().take(CHANNEL_GROUP_NAME_MAX).collect())
+}
+
+/// Returns a folder ID that is unique among `existing`.
+pub fn new_channel_group_id(existing: &[ChannelGroup]) -> String {
+    let mut n = existing.len() + 1;
+    loop {
+        let id = format!("grp{n}");
+        if !existing.iter().any(|g| g.id == id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// Validates persisted folders: drops empty/duplicate IDs and names, dedupes members.
+pub fn normalize_channel_groups(groups: Vec<ChannelGroup>) -> Vec<ChannelGroup> {
+    let mut out: Vec<ChannelGroup> = Vec::new();
+    for mut g in groups {
+        let Some(name) = sanitize_channel_group_name(&g.name) else {
+            continue;
+        };
+        g.name = name;
+        if g.id.trim().is_empty() || out.iter().any(|o| o.id == g.id) {
+            g.id = new_channel_group_id(&out);
+        }
+        if out.iter().any(|o| o.name.eq_ignore_ascii_case(&g.name)) {
+            continue;
+        }
+        let mut members: Vec<ChannelGroupMember> = Vec::new();
+        for m in g.channels {
+            let cid = m.channel_id.trim();
+            if cid.is_empty() || members.iter().any(|x| x.channel_id.eq_ignore_ascii_case(cid)) {
+                continue;
+            }
+            members.push(ChannelGroupMember {
+                channel_id: cid.to_owned(),
+                ..m
+            });
+        }
+        g.channels = members;
+        out.push(g);
+        if out.len() >= CHANNEL_GROUPS_MAX {
+            break;
+        }
+    }
+    out
+}
+
 /// Parses comma- or newline-separated keyword tokens into deduplicated lowercase terms.
 pub fn parse_filter_keywords(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -2095,5 +2223,94 @@ mod tests {
             &[],
             &name_only_blocked
         ));
+    }
+
+    #[test]
+    fn channel_groups_toggle_match_and_normalize() {
+        use super::{
+            ChannelGroup, ChannelGroupMember, VideoItem, new_channel_group_id,
+            normalize_channel_groups, sanitize_channel_group_name,
+        };
+
+        assert_eq!(sanitize_channel_group_name("   "), None);
+        assert_eq!(
+            sanitize_channel_group_name("  Tech   \n News ").as_deref(),
+            Some("Tech News")
+        );
+        assert_eq!(
+            sanitize_channel_group_name(&"x".repeat(80)).map(|s| s.chars().count()),
+            Some(super::CHANNEL_GROUP_NAME_MAX)
+        );
+
+        let mut g = ChannelGroup {
+            id: "grp1".to_owned(),
+            name: "Tech".to_owned(),
+            channels: Vec::new(),
+        };
+        let member = ChannelGroupMember {
+            channel_id: " UCabc ".to_owned(),
+            name: "RustLab".to_owned(),
+            avatar_url: None,
+        };
+        assert!(g.toggle_channel(member.clone()));
+        assert!(g.contains_channel("ucabc"));
+        assert_eq!(g.channels[0].channel_id, "UCabc");
+
+        let by_id = VideoItem {
+            channel: "Renamed".to_owned(),
+            channel_id: Some("UCabc".to_owned()),
+            ..Default::default()
+        };
+        let by_name = VideoItem {
+            channel: "rustlab".to_owned(),
+            ..Default::default()
+        };
+        let other = VideoItem {
+            channel: "Other".to_owned(),
+            channel_id: Some("UCzzz".to_owned()),
+            ..Default::default()
+        };
+        assert!(g.matches_video(&by_id));
+        assert!(g.matches_video(&by_name));
+        assert!(!g.matches_video(&other));
+
+        assert!(!g.toggle_channel(member));
+        assert!(g.channels.is_empty());
+
+        assert_eq!(new_channel_group_id(&[g.clone()]), "grp2");
+
+        let dup_member = ChannelGroupMember {
+            channel_id: "UC1".to_owned(),
+            name: String::new(),
+            avatar_url: None,
+        };
+        let raw = vec![
+            ChannelGroup {
+                id: "grp1".to_owned(),
+                name: " Music ".to_owned(),
+                channels: vec![dup_member.clone(), dup_member.clone()],
+            },
+            ChannelGroup {
+                id: "grp1".to_owned(),
+                name: "Gaming".to_owned(),
+                channels: Vec::new(),
+            },
+            ChannelGroup {
+                id: "grp9".to_owned(),
+                name: "music".to_owned(),
+                channels: Vec::new(),
+            },
+            ChannelGroup {
+                id: "grp10".to_owned(),
+                name: "   ".to_owned(),
+                channels: Vec::new(),
+            },
+        ];
+        let norm = normalize_channel_groups(raw);
+        assert_eq!(norm.len(), 2);
+        assert_eq!(norm[0].name, "Music");
+        assert_eq!(norm[0].channels.len(), 1);
+        assert_eq!(norm[1].name, "Gaming");
+        assert_ne!(norm[1].id, "grp1");
     }
 }

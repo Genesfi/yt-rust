@@ -4,6 +4,7 @@ mod playlists;
 mod search;
 mod settings;
 mod settings_ai;
+mod subs_groups;
 
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, RichText, ScrollArea,
@@ -723,12 +724,20 @@ impl YtApp {
             });
         });
         ui.add_space(10.0);
+        self.draw_subs_group_bar(ui);
+        ui.add_space(10.0);
 
+        let group = self
+            .subs_group
+            .as_deref()
+            .and_then(|id| self.channel_group(id))
+            .cloned();
         let items: Vec<VideoItem> = self
             .subs_items
             .iter()
             .filter(|it| {
                 !self.is_video_hidden(it, true)
+                    && group.as_ref().is_none_or(|g| g.matches_video(it))
                     && match self.subs_filter {
                         SubsFilter::All => true,
                         SubsFilter::Unwatched => !it.watched_percent.is_some_and(|p| p >= 0.85),
@@ -739,6 +748,38 @@ impl YtApp {
             .collect();
         let loading = self.subs_loading;
         let cont = self.subs_continuation.clone();
+        self.subs_group_autoload_tick(items.len());
+        if let Some(g) = group.as_ref().filter(|g| g.channels.is_empty()) {
+            let mut open_manage = false;
+            Frame::new()
+                .fill(theme::SURFACE)
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(12)
+                .inner_margin(Margin::symmetric(16, 14))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "\"{}\" is empty. Add subscribed channels to filter this feed.",
+                                g.name
+                            ))
+                            .font(theme::regular(13.5))
+                            .color(theme::TEXT_DIM),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if settings_pill_btn(ui, "Add channels", Some(icon::LIST_PLUS)).clicked()
+                            {
+                                open_manage = true;
+                            }
+                        });
+                    });
+                });
+            if open_manage {
+                self.open_manage_channel_group(g.id.clone());
+            }
+            return;
+        }
         if items.is_empty() && !self.subs_items.is_empty() && !loading {
             Frame::new()
                 .fill(theme::SURFACE)
@@ -747,10 +788,12 @@ impl YtApp {
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let empty_msg = match self.subs_filter {
-                            SubsFilter::Live => "No live streams in loaded subscriptions.",
-                            SubsFilter::Unwatched => "All loaded subscription videos have been watched.",
-                            SubsFilter::All => "No subscription videos loaded yet.",
+                        let empty_msg = match (self.subs_filter, group.is_some()) {
+                            (_, true) if cont.is_some() => "No recent uploads from this folder in loaded subscriptions yet. Scroll or load more to search further back.",
+                            (_, true) => "No uploads from this folder in your subscriptions feed.",
+                            (SubsFilter::Live, _) => "No live streams in loaded subscriptions.",
+                            (SubsFilter::Unwatched, _) => "All loaded subscription videos have been watched.",
+                            (SubsFilter::All, _) => "No subscription videos loaded yet.",
                         };
                         ui.label(
                             RichText::new(empty_msg)
@@ -760,6 +803,7 @@ impl YtApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Show all").clicked() {
                                 self.subs_filter = SubsFilter::All;
+                                self.subs_group = None;
                             }
                         });
                     });
@@ -1038,7 +1082,7 @@ impl YtApp {
                         }
 
                         ui.add_space(14.0);
-                        let right_reserve = 148.0;
+                        let right_reserve = 190.0;
                         let info_w = (inner.width() - 56.0 - 14.0 - right_reserve).max(120.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(info_w, row_h - 16.0),
@@ -1108,6 +1152,20 @@ impl YtApp {
                         );
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let member = crate::model::ChannelGroupMember {
+                                channel_id: ch.id.clone(),
+                                name: ch.title.clone(),
+                                avatar_url: ch.avatar_url.clone(),
+                            };
+                            let folder_resp = ui
+                                .push_id(("all_subs_folder", &ch.id), |ui| {
+                                    self.draw_folder_button(ui, member, true)
+                                })
+                                .inner;
+                            if ui.rect_contains_pointer(folder_resp.rect.expand(4.0)) {
+                                sub_zone_hovered = true;
+                            }
+                            ui.add_space(8.0);
                             let sub_resp = ui
                                 .push_id(("all_subs_bell", &ch.id), |ui| {
                                     super::cards::draw_subscribe_bell_button(

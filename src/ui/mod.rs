@@ -25,7 +25,7 @@ use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
-    AmbientMode, AspectMode, BlockedChannel, ChannelInfo, ChannelNotificationParams, CommentItem,
+    AmbientMode, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo, ChannelNotificationParams, CommentItem,
     CommunityPost, EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
     LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistOption,
     PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
@@ -52,7 +52,7 @@ use playback::{
     should_upgrade_to_target, sleep_fade_gain,
 };
 use state::{
-    ActiveDownload, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
+    ActiveDownload, ChannelGroupModal, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
     PlayerMenu, PlayerSlot, RightTab, SettingsTab, ShortsOutgoing, SleepTimer, SubsFilter,
     WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
@@ -176,6 +176,11 @@ pub struct YtApp {
     pub(super) subs_continuation: Option<String>,
     pub(super) subs_loading: bool,
     pub(super) subs_filter: SubsFilter,
+    pub(super) channel_groups: Vec<ChannelGroup>,
+    pub(super) subs_group: Option<String>,
+    pub(super) subs_group_autoload: u32,
+    pub(super) subs_group_members_open: bool,
+    pub(super) channel_group_modal: Option<ChannelGroupModal>,
 
     pub(super) all_subs_channels: Vec<SubscribedChannel>,
     pub(super) all_subs_sort_options: Vec<SubscriptionSortOption>,
@@ -575,6 +580,7 @@ impl YtApp {
         let mut hide_shorts = false;
         let mut title_filter_keywords: Vec<String> = Vec::new();
         let mut blocked_channels: Vec<BlockedChannel> = Vec::new();
+        let mut channel_groups = load_channel_groups_file(backend.data_dir());
         let mut autoplay_next = true;
         let mut default_audio_only = false;
         let mut auto_resume_on_start = false;
@@ -843,6 +849,13 @@ impl YtApp {
                     blocked_channels = parsed;
                 }
             }
+            if channel_groups.is_empty() {
+                if let Some(cg) = storage.get_string("channel_groups") {
+                    if let Ok(parsed) = serde_json::from_str::<Vec<ChannelGroup>>(&cg) {
+                        channel_groups = crate::model::normalize_channel_groups(parsed);
+                    }
+                }
+            }
             if let Some(so) = storage.get_string("sign_out_save_account") {
                 sign_out_save_account = so != "0";
             }
@@ -1070,6 +1083,11 @@ impl YtApp {
             subs_continuation: None,
             subs_loading: false,
             subs_filter: SubsFilter::All,
+            channel_groups,
+            subs_group: None,
+            subs_group_autoload: 0,
+            subs_group_members_open: false,
+            channel_group_modal: None,
             all_subs_channels: Vec::new(),
             all_subs_sort_options: Vec::new(),
             all_subs_sort: SubscriptionsSort::MostRelevant,
@@ -1571,6 +1589,7 @@ impl YtApp {
             || msg.starts_with("Search failed:")
             || msg.starts_with("Playlist load failed:")
             || msg.starts_with("Comments load failed:")
+            || msg.starts_with("Notification update failed:")
             || msg.starts_with("Post comments failed:")
             || msg.starts_with("Mix queue load failed:")
             || msg.starts_with("Sign in to ")
@@ -1796,6 +1815,10 @@ impl YtApp {
 
     pub(super) fn persist_live_poll_votes(&self) {
         save_live_poll_votes_file(&self.backend.data_dir, &self.live_poll_votes);
+    }
+
+    pub(super) fn persist_channel_groups(&self) {
+        save_channel_groups_file(&self.backend.data_dir, &self.channel_groups);
     }
 
     pub(super) fn record_live_poll_vote(&mut self, video_id: &str, poll: &LiveChatPoll) {
@@ -3353,6 +3376,9 @@ impl eframe::App for YtApp {
         if let Ok(bc) = serde_json::to_string(&self.blocked_channels) {
             storage.set_string("blocked_channels", bc);
         }
+        if let Ok(cg) = serde_json::to_string(&self.channel_groups) {
+            storage.set_string("channel_groups", cg);
+        }
         storage.set_string(
             "sign_out_save_account",
             if self.sign_out_save_account { "1" } else { "0" }.into(),
@@ -3789,6 +3815,7 @@ impl eframe::App for YtApp {
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::Modals);
         self.draw_playlist_picker_modal(&ctx);
         self.draw_playlist_crud_modals(&ctx);
+        self.draw_channel_group_modals(&ctx);
         self.draw_sign_out_modal(&ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::ToastAndNav);
         self.draw_toast_snackbar(&ctx);
@@ -4292,6 +4319,30 @@ fn save_live_poll_votes_file(data_dir: &std::path::Path, votes: &[SavedLivePollV
         return;
     }
     if let Ok(json) = serde_json::to_string(votes) {
+        enqueue_persist_write(dest, Some(json));
+    }
+}
+
+fn channel_groups_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("channel_groups.json")
+}
+
+fn load_channel_groups_file(data_dir: &std::path::Path) -> Vec<ChannelGroup> {
+    let Ok(raw) = std::fs::read_to_string(channel_groups_path(data_dir)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<ChannelGroup>>(&raw)
+        .map(crate::model::normalize_channel_groups)
+        .unwrap_or_default()
+}
+
+fn save_channel_groups_file(data_dir: &std::path::Path, groups: &[ChannelGroup]) {
+    let dest = channel_groups_path(data_dir);
+    if groups.is_empty() {
+        enqueue_persist_write(dest, None);
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(groups) {
         enqueue_persist_write(dest, Some(json));
     }
 }

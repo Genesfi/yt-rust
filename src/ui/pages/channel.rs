@@ -147,11 +147,19 @@ impl YtApp {
                             ui.horizontal(|ui| {
                                 crate::ui::cards::draw_subscribe_bell_button(
                                     ui,
-                                    cid,
+                                    cid.clone(),
                                     info.is_subscribed,
                                     &info.notifications,
                                     &self.backend.tx,
                                 );
+                                if info.is_subscribed {
+                                    let member = crate::model::ChannelGroupMember {
+                                        channel_id: cid.clone(),
+                                        name: info.name.clone(),
+                                        avatar_url: info.avatar_url.clone(),
+                                    };
+                                    self.draw_folder_button(ui, member, false);
+                                }
                                 if self
                                     .channel_items
                                     .iter()

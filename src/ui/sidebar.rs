@@ -117,7 +117,7 @@ impl YtApp {
                             self.page == Page::Subscriptions,
                             expand_t,
                         ) {
-                            self.open_subscriptions_feed();
+                            self.open_subscriptions_group(None);
                         }
 
                         if sidebar_item(
@@ -192,7 +192,14 @@ impl YtApp {
                                 self.subs_list_open,
                                 0.20,
                             );
-                            if subs_anim > 0.01 && self.signed_in && !self.guide_channels.is_empty()
+                            let n_folders = if self.signed_in {
+                                self.channel_groups.len()
+                            } else {
+                                0
+                            };
+                            if subs_anim > 0.01
+                                && self.signed_in
+                                && (!self.guide_channels.is_empty() || n_folders > 0)
                             {
                                 let eased = theme::ease_out_cubic(subs_anim);
                                 let list_alpha = sec_alpha * eased;
@@ -202,8 +209,14 @@ impl YtApp {
                                     7.min(self.guide_channels.len())
                                 };
                                 let has_more = self.guide_channels.len() > 7;
-                                let full_h =
-                                    limit as f32 * 38.0 + if has_more { 42.0 } else { 0.0 };
+                                let folders_h = if n_folders > 0 {
+                                    n_folders as f32 * 38.0 + 8.0
+                                } else {
+                                    0.0
+                                };
+                                let full_h = folders_h
+                                    + limit as f32 * 38.0
+                                    + if has_more { 42.0 } else { 0.0 };
                                 let cur_h = full_h * eased;
                                 let (acc_rect, _) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), cur_h),
@@ -215,6 +228,28 @@ impl YtApp {
                                 acc_ui.set_clip_rect(acc_clip);
                                 acc_ui.spacing_mut().item_spacing.y = 4.0;
                                 acc_ui.add_space(2.0);
+
+                                if n_folders > 0 {
+                                    let folders: Vec<(String, String, usize)> = self
+                                        .channel_groups
+                                        .iter()
+                                        .map(|g| (g.id.clone(), g.name.clone(), g.channels.len()))
+                                        .collect();
+                                    for (gid, name, count) in folders {
+                                        let active = self.page == Page::Subscriptions
+                                            && self.subs_group.as_deref() == Some(gid.as_str());
+                                        if sidebar_folder_row(
+                                            &mut acc_ui,
+                                            &name,
+                                            count,
+                                            active,
+                                            list_alpha,
+                                        ) {
+                                            self.open_subscriptions_group(Some(gid));
+                                        }
+                                    }
+                                    acc_ui.add_space(4.0);
+                                }
 
                                 let chans: Vec<_> = self.guide_channels[..limit].to_vec();
                                 for ch in chans {
@@ -1063,6 +1098,67 @@ fn sidebar_channel_row(
         );
     }
     resp.clicked()
+}
+
+fn sidebar_folder_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    count: usize,
+    active: bool,
+    alpha: f32,
+) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if active {
+        theme::CHIP
+    } else if hover_t > 0.01 {
+        Color32::from_rgb(28, 28, 30).gamma_multiply(hover_t)
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, 9.0, fill.gamma_multiply(alpha));
+    }
+    theme::draw_icon_centered(
+        ui.painter(),
+        pos2(rect.left() + 20.0, rect.center().y),
+        icon::FOLDER_OPEN,
+        15.0,
+        if active { theme::YT_BLUE } else { theme::TEXT_DIM }.gamma_multiply(alpha),
+    );
+    let count_txt = count.to_string();
+    let count_w = ui
+        .painter()
+        .layout_no_wrap(count_txt.clone(), theme::medium(11.5), theme::TEXT_DIM)
+        .size()
+        .x;
+    let max_text_w = (rect.width() - 58.0 - count_w).max(24.0);
+    let display = truncate_text(ui, name, theme::regular(12.8), max_text_w);
+    ui.painter().text(
+        pos2(rect.left() + 40.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        display,
+        if active {
+            theme::semibold(12.8)
+        } else {
+            theme::regular(12.8)
+        },
+        if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha),
+    );
+    ui.painter().text(
+        pos2(rect.right() - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        count_txt,
+        theme::medium(11.5),
+        theme::TEXT_DIM.gamma_multiply(alpha),
+    );
+    resp.on_hover_text(format!("{name} folder feed")).clicked()
 }
 
 fn sidebar_item(
