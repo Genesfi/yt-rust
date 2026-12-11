@@ -1,0 +1,156 @@
+#!/bin/bash
+# AppRun script for yt-rust AppImage
+# Handles first-run desktop integration prompt
+
+SELF=$(readlink -f "$0")
+HERE=$(dirname "$SELF")
+export LD_LIBRARY_PATH="${HERE}/usr/lib/:${LD_LIBRARY_PATH}"
+
+# Check if running from AppImage (extracted to temp dir)
+IS_APPIMAGE=false
+if [[ "$HERE" == /tmp/.mount_* ]] || [[ "$SELF" == *.AppImage ]]; then
+    IS_APPIMAGE=true
+fi
+
+# Check if desktop integration is needed
+DESKTOP_FILE="$HOME/.local/share/applications/yt-rust.desktop"
+INTEGRATION_MARKER="$HOME/.config/yt-rust/.appimage-integrated"
+
+if [[ "$IS_APPIMAGE" == true ]] && [[ ! -f "$INTEGRATION_MARKER" ]]; then
+    # First run from AppImage - offer integration
+    
+    # Check if we have a display (not running in terminal-only mode)
+    if [[ -n "$DISPLAY" ]] || [[ -n "$WAYLAND_DISPLAY" ]]; then
+        # Try to show a simple dialog
+        if command -v zenity &> /dev/null; then
+            DIALOG_CMD="zenity"
+        elif command -v kdialog &> /dev/null; then
+            DIALOG_CMD="kdialog"
+        elif command -v yad &> /dev/null; then
+            DIALOG_CMD="yad"
+        else
+            DIALOG_CMD=""
+        fi
+        
+        if [[ -n "$DIALOG_CMD" ]]; then
+            # Show integration prompt
+            if [[ "$DIALOG_CMD" == "zenity" ]]; then
+                zenity --question \
+                    --title="YT-Rust Desktop Integration" \
+                    --text="Would you like to add YT-Rust to your application menu?\n\nThis will create a desktop entry so you can launch YT-Rust from your application menu." \
+                    --width=400
+            elif [[ "$DIALOG_CMD" == "kdialog" ]]; then
+                kdialog --yesno "Would you like to add YT-Rust to your application menu?\n\nThis will create a desktop entry so you can launch YT-Rust from your application menu." \
+                    --title "YT-Rust Desktop Integration"
+            else
+                yad --question \
+                    --title="YT-Rust Desktop Integration" \
+                    --text="Would you like to add YT-Rust to your application menu?\n\nThis will create a desktop entry so you can launch YT-Rust from your application menu."
+            fi
+            
+            RESPONSE=$?
+            
+            if [[ $RESPONSE -eq 0 ]]; then
+                # User said yes - install integration
+                
+                # Create directories
+                mkdir -p "$HOME/.local/share/applications"
+                mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+                mkdir -p "$HOME/.config/yt-rust"
+                
+                # Copy desktop file
+                cp "$HERE/yt-rust.desktop" "$DESKTOP_FILE"
+                
+                # Copy icon
+                cp "$HERE/yt-rust.png" "$HOME/.local/share/icons/hicolor/256x256/apps/yt-rust.png"
+                
+                # Update desktop database
+                if command -v update-desktop-database &> /dev/null; then
+                    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+                fi
+                
+                # Update icon cache
+                if command -v gtk-update-icon-cache &> /dev/null; then
+                    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+                fi
+                
+                # Create marker file
+                touch "$INTEGRATION_MARKER"
+                
+                # Show success message
+                if [[ "$DIALOG_CMD" == "zenity" ]]; then
+                    zenity --info \
+                        --title="YT-Rust" \
+                        --text="Desktop integration installed!\n\nYT-Rust has been added to your application menu.\n\nYou may need to log out and back in for it to appear." \
+                        --width=400
+                elif [[ "$DIALOG_CMD" == "kdialog" ]]; then
+                    kdialog --msgbox "Desktop integration installed!\n\nYT-Rust has been added to your application menu.\n\nYou may need to log out and back in for it to appear." \
+                        --title "YT-Rust"
+                else
+                    yad --info \
+                        --title="YT-Rust" \
+                        --text="Desktop integration installed!\n\nYT-Rust has been added to your application menu.\n\nYou may need to log out and back in for it to appear."
+                fi
+            else
+                # User said no - mark as skipped so we don't ask again
+                mkdir -p "$HOME/.config/yt-rust"
+                touch "$INTEGRATION_MARKER"
+            fi
+        else
+            # No dialog tool available - show text prompt
+            echo ""
+            echo "═══════════════════════════════════════════════════════"
+            echo "  YT-Rust Desktop Integration"
+            echo "═══════════════════════════════════════════════════════"
+            echo ""
+            echo "Would you like to add YT-Rust to your application menu?"
+            echo "This will create a desktop entry so you can launch YT-Rust"
+            echo "from your application menu."
+            echo ""
+            read -p "Install desktop integration? [y/N] " -n 1 -r REPLY
+            echo ""
+            
+            if [[ $REPLY =~ ^[Yy]$ ]]; then
+                # Install integration
+                mkdir -p "$HOME/.local/share/applications"
+                mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+                mkdir -p "$HOME/.config/yt-rust"
+                
+                cp "$HERE/yt-rust.desktop" "$DESKTOP_FILE"
+                cp "$HERE/yt-rust.png" "$HOME/.local/share/icons/hicolor/256x256/apps/yt-rust.png"
+                
+                if command -v update-desktop-database &> /dev/null; then
+                    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+                fi
+                
+                if command -v gtk-update-icon-cache &> /dev/null; then
+                    gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+                fi
+                
+                touch "$INTEGRATION_MARKER"
+                
+                echo ""
+                echo "✓ Desktop integration installed!"
+                echo "  YT-Rust has been added to your application menu."
+                echo ""
+            else
+                mkdir -p "$HOME/.config/yt-rust"
+                touch "$INTEGRATION_MARKER"
+                echo ""
+                echo "Skipping desktop integration."
+                echo ""
+            fi
+        fi
+    else
+        # No display available - just mark as integrated to avoid asking again
+        mkdir -p "$HOME/.config/yt-rust"
+        touch "$INTEGRATION_MARKER"
+    fi
+fi
+
+if [[ -n "$APPIMAGE" && -f "$DESKTOP_FILE" ]]; then
+    sed -i "s|^Exec=.*|Exec=\"$APPIMAGE\" %U|" "$DESKTOP_FILE"
+fi
+
+# Launch the actual application
+exec "$HERE/usr/bin/yt-rust" "$@"

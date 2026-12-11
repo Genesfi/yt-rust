@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=YT-Rust
+GenericName=YouTube Client
+Comment=Lightweight native YouTube desktop client
+Exec=yt-rust %U
+Icon=yt-rust
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=youtube;video;media;player;
+StartupWMClass=yt-rust

@@ -9,3 +9,17 @@ session.json
 player_sts.txt
 .DS_Store
 Thumbs.db
+
+# AppImage build artifacts
+/linuxdeploy-*.AppImage
+/appimagetool-*.AppImage
+/AppDir/
+/icons-temp/
+/youtube-logo.svg
+/test-icon.png
+/.cargo-home/
+
+# Build scripts (keep in repo, but exclude from PR if not needed)
+# build-appimage.sh
+# build-appimage-local.sh
+# install-appimage-deps.sh
