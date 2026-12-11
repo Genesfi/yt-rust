@@ -1465,10 +1465,15 @@ impl YtApp {
             && self.playback.time_pos > 1.0
             && self.playback.time_pos + 10.0 < self.playback.duration
             && proxy_failed;
+        let recent_seek = self
+            .mpv
+            .as_ref()
+            .is_some_and(|m| m.recently_seeked(Duration::from_secs(3)));
         let live_eof_drop = is_live
             && self.playback.eof
             && !was_eof
             && !self.playback.paused
+            && !recent_seek
             && self.live_rejoin_attempts < 3;
 
         if !self.watch_loading
@@ -2518,6 +2523,19 @@ pub(super) fn is_genuine_frame_stall(
     }
     // Real stall advances near real-time playback speed; larger leaps are seek jumps.
     advanced_secs <= elapsed_secs * (speed.max(1.0) * 1.8) + 1.5
+}
+
+/// Clamps a live-stream seekbar target away from both the unbuffered live tip
+/// and the sliding-window start boundary (`0.0`) so FFmpeg's HLS demuxer does
+/// not land on a just-evicted segment and trigger an EOF reload back to Live.
+pub(super) fn clamp_live_seekbar_target(target: f64, dur: f64) -> f64 {
+    if dur > 14.0 {
+        target.clamp(4.0, dur - 10.0)
+    } else if dur > 10.0 {
+        target.clamp(0.0, dur - 10.0)
+    } else {
+        target.max(0.0)
+    }
 }
 
 pub(super) fn clamped_live_seek_target(pos: f64, dur: f64, delta: f64) -> Option<f64> {

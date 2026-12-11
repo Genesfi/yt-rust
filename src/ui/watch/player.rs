@@ -1337,9 +1337,9 @@ impl YtApp {
             }
             if bar_resp.drag_stopped() || bar_resp.clicked() {
                 if let Some(target) = self.seeking_pos.take() {
-                    let seek_to = if is_live && dur > 10.0 && target >= (dur - 10.0) {
-                        (dur - 10.0).max(0.0)
-                    } else if !is_live && dur > 2.0 && target >= (dur - 0.25) {
+                    let seek_to = if is_live {
+                        crate::ui::playback::clamp_live_seekbar_target(target, dur)
+                    } else if dur > 2.0 && target >= (dur - 0.25) {
                         (dur - 0.25).max(0.0)
                     } else {
                         target
@@ -1347,6 +1347,8 @@ impl YtApp {
                     if let Some(mpv) = &self.mpv {
                         if is_live && dur > 10.0 && seek_to >= (dur - 12.0) {
                             mpv.seek_live_edge(seek_to);
+                        } else if is_live {
+                            mpv.seek_abs_keyframe(seek_to);
                         } else {
                             mpv.seek_abs(seek_to);
                         }

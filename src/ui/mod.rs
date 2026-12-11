@@ -4905,6 +4905,13 @@ mod ui_tests {
         assert_eq!(super::clamped_live_seek_target(114.0, 120.0, 5.0), None);
         assert_eq!(super::clamped_live_seek_target(118.0, 120.0, 10.0), None);
 
+        // Live seekbar clamping (keeps 4s start margin & 10s live-edge margin)
+        assert_eq!(super::playback::clamp_live_seekbar_target(0.0, 60.0), 4.0);
+        assert_eq!(super::playback::clamp_live_seekbar_target(25.0, 60.0), 25.0);
+        assert_eq!(super::playback::clamp_live_seekbar_target(58.0, 60.0), 50.0);
+        assert_eq!(super::playback::clamp_live_seekbar_target(0.0, 12.0), 0.0);
+        assert_eq!(super::playback::clamp_live_seekbar_target(11.0, 12.0), 2.0);
+
         // Frozen-decoder detector ignores recent seeks and forward seek leaps
         assert!(super::is_genuine_frame_stall(5.5, 5.0, 1.0, false));
         assert!(!super::is_genuine_frame_stall(5.5, 5.0, 1.0, true));
