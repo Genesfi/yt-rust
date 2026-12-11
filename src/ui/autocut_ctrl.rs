@@ -260,7 +260,11 @@ impl YtApp {
         }
 
         if let Some((bs, be)) = self.autocut.bypass_segment {
-            if pos < bs - 0.5 || pos > be + 0.5 {
+            let settling = self
+                .mpv
+                .as_ref()
+                .is_some_and(|m| m.recently_seeked(Duration::from_millis(900)));
+            if !settling && (pos < bs - 0.5 || pos > be + 0.5) {
                 self.autocut.bypass_segment = None;
             }
         }
@@ -298,7 +302,7 @@ impl YtApp {
                         mpv.set_volume(self.volume * gain);
                     }
                     if frac >= 1.0 {
-                        mpv.seek_abs(target);
+                        mpv.seek_abs_keyframe(target);
                         self.autocut.last_cut_target = target;
                         self.autocut.phase = AutoCutPhase::Seeking {
                             seg_start,
@@ -323,9 +327,12 @@ impl YtApp {
                 self.autocut.volume_gain = 0.0;
                 self.autocut.visual_dim = 1.0;
                 let elapsed = seeked_at.elapsed();
-                let landed = (pos - target).abs() <= 1.35
+                let moved_from_start =
+                    (pos - seg_start).abs() > 0.6 || (target - seg_start) <= 1.0;
+                let landed = moved_from_start
+                    && (pos - target).abs() <= 4.0
                     && !self.playback.buffering
-                    && elapsed >= Duration::from_millis(45);
+                    && elapsed >= Duration::from_millis(60);
                 let timed_out = elapsed >= Duration::from_millis(1600);
                 if landed || timed_out {
                     if landed {

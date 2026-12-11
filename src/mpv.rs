@@ -45,6 +45,7 @@ const OBSERVED_PROPS: &[(&str, c_int)] = &[
     ("duration", MPV_FORMAT_DOUBLE),
     ("pause", MPV_FORMAT_FLAG),
     ("paused-for-cache", MPV_FORMAT_FLAG),
+    ("seeking", MPV_FORMAT_FLAG),
     ("eof-reached", MPV_FORMAT_FLAG),
     ("idle-active", MPV_FORMAT_FLAG),
     ("core-idle", MPV_FORMAT_FLAG),
@@ -273,6 +274,7 @@ pub struct PlaybackState {
     pub duration: f64,
     pub paused: bool,
     pub buffering: bool,
+    pub seeking: bool,
     pub eof: bool,
     pub idle: bool,
     pub video_w: i64,
@@ -411,6 +413,7 @@ impl ObservedState {
         self.state.eof = false;
         self.state.idle = false;
         self.state.buffering = false;
+        self.state.seeking = false;
         self.state.video_w = 0;
         self.state.video_h = 0;
         self.state.fps = 0.0;
@@ -862,13 +865,14 @@ impl MpvPlayer {
                     set_opt("demuxer-donate-buffer", "no");
                     set_opt("cache-pause-wait", "0.25");
                 } else {
-                    // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM.
-                    set_opt("vd-lavc-threads", "4");
-                    set_opt("demuxer-max-bytes", "14MiB");
-                    set_opt("demuxer-max-back-bytes", "4MiB");
+                    // Cap software decoder threads so VP9/AV1 frame queues don't allocate 12-16+ full YUV frames in RAM,
+                    // while keeping enough threads to decode long GOPs quickly on seeks.
+                    set_opt("vd-lavc-threads", "6");
+                    set_opt("demuxer-max-bytes", "24MiB");
+                    set_opt("demuxer-max-back-bytes", "8MiB");
                     set_opt("demuxer-readahead-secs", "30");
-                    set_opt("demuxer-donate-buffer", "no");
-                    set_opt("cache-pause-wait", "0.55");
+                    set_opt("demuxer-donate-buffer", "yes");
+                    set_opt("cache-pause-wait", "1.0");
                 }
             }
             set_opt("network-timeout", "15");
@@ -1170,7 +1174,7 @@ impl MpvPlayer {
             );
             self.set_property_str(
                 "cache-pause-wait",
-                if self.audio_only { "0.45" } else { "0.55" },
+                if self.audio_only { "0.45" } else { "1.0" },
             );
             self.set_property_str("demuxer-lavf-o", "");
         }
@@ -1367,6 +1371,16 @@ impl MpvPlayer {
         }
         let s = format!("{:.3}", secs.max(0.0));
         self.command(&["seek", &s, "absolute"]);
+    }
+
+    /// Keyframe-aligned absolute seek for Auto-Cut / AI Cut jumps so `hr-seek=yes`
+    /// never stalls video decoding across a long GOP while audio already plays ahead.
+    pub fn seek_abs_keyframe(&self, secs: f64) {
+        if let Ok(mut g) = self.last_seek_at.lock() {
+            *g = Some(Instant::now());
+        }
+        let s = format!("{:.3}", secs.max(0.0));
+        self.command(&["seek", &s, "absolute+keyframes"]);
     }
 
     /// Keyframe-aligned seek used when jumping to the live edge so `hr-seek=yes`
@@ -1950,6 +1964,10 @@ fn spawn_mpv_event_thread(
                             }
                             ("paused-for-cache", MPV_FORMAT_FLAG) => {
                                 g.state.buffering = unsafe { *(prop.data as *const c_int) } != 0;
+                                should_wake = true;
+                            }
+                            ("seeking", MPV_FORMAT_FLAG) => {
+                                g.state.seeking = unsafe { *(prop.data as *const c_int) } != 0;
                                 should_wake = true;
                             }
                             ("eof-reached", MPV_FORMAT_FLAG) => {

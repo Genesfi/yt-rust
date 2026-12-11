@@ -495,6 +495,26 @@ impl YtApp {
         } else {
             true
         };
+        let seek_buf_id = egui::Id::unique("mpv_seeking_since");
+        let show_seeking_spinner = if is_shorts || self.playback.buffering || !self.playback.seeking
+        {
+            ctx.data_mut(|d| d.remove::<Instant>(seek_buf_id));
+            false
+        } else {
+            let since = ctx.data_mut(|d| {
+                let s = d
+                    .get_temp::<Instant>(seek_buf_id)
+                    .unwrap_or_else(Instant::now);
+                d.insert_temp(seek_buf_id, s);
+                s
+            });
+            if since.elapsed() >= Duration::from_millis(450) {
+                true
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(120));
+                false
+            }
+        };
         if has_stream_err && !is_sliding_short {
             let err_msg = self.last_error.clone().unwrap_or_default();
             let show_tv_btn = !is_shorts && !self.tv_auth_linked && !self.tv_link_pending;
@@ -508,7 +528,11 @@ impl YtApp {
                 }
                 StreamOverlayAction::None => {}
             }
-        } else if (self.watch_loading || is_recovering || show_buffering_spinner || is_initial_wait)
+        } else if (self.watch_loading
+            || is_recovering
+            || show_buffering_spinner
+            || show_seeking_spinner
+            || is_initial_wait)
             && !is_sliding_short
         {
             ctx.request_repaint();
@@ -519,6 +543,8 @@ impl YtApp {
                     "Resolving stream...".to_owned()
                 } else if is_recovering {
                     "Reloading stream...".to_owned()
+                } else if show_seeking_spinner && !self.playback.buffering {
+                    "Loading...".to_owned()
                 } else if self.playback.cache_duration > 0.05 {
                     format!("Buffering · {:.1}s", self.playback.cache_duration)
                 } else {

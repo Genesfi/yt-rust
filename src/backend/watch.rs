@@ -123,7 +123,11 @@ pub(super) fn apply_ytdlp_streams(
             return (proxied, None, hint_idx);
         }
     }
-    let fmt_idx = pick_format_index(&data.video_formats, quality.max_height());
+    let fmt_idx = pick_format_index_for_duration(
+        &data.video_formats,
+        quality.max_height(),
+        data.duration_secs,
+    );
     let (v_url, a_url) = if let Some(idx) = fmt_idx {
         let fmt = &data.video_formats[idx];
         let v = wrap_yt(&fmt.url, fmt.content_length);
@@ -656,7 +660,9 @@ pub(super) fn select_and_wrap_watch_height(
             return Some((proxied, None, hint_idx, hls, None));
         }
     }
-    if let Some(idx) = pick_format_index(&data.video_formats, max_height) {
+    if let Some(idx) =
+        pick_format_index_for_duration(&data.video_formats, max_height, data.duration_secs)
+    {
         let fmt = &data.video_formats[idx];
         let raw_v = fmt.url.clone();
         let raw_a = if fmt.has_audio {
@@ -1833,4 +1839,23 @@ pub fn pick_format_index(formats: &[VideoFormat], max_height: u32) -> Option<usi
         .position(|f| f.quality_class() <= max_height && !f.has_audio)
         .or_else(|| formats.iter().position(|f| f.quality_class() <= max_height))
         .or_else(|| Some(formats.len() - 1))
+}
+
+/// On long VODs (>= 30 min), prefer VP9 (WebM, single `Cues` index) over H.264 fMP4
+/// at the same top resolution so FFmpeg doesn't scan hundreds of `moof`/`sidx` boxes on seeks.
+pub fn pick_format_index_for_duration(
+    formats: &[VideoFormat],
+    max_height: u32,
+    duration_secs: f64,
+) -> Option<usize> {
+    let base_idx = pick_format_index(formats, max_height)?;
+    if duration_secs >= 1800.0 {
+        let target_h = formats[base_idx].quality_class();
+        if let Some(vp9_idx) = formats.iter().position(|f| {
+            !f.has_audio && f.quality_class() == target_h && f.codec_family() == "VP9"
+        }) {
+            return Some(vp9_idx);
+        }
+    }
+    Some(base_idx)
 }
