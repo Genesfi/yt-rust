@@ -136,29 +136,19 @@ jobs:
             LOG_ARGS=("-n" "30" "${TAG}")
           fi
 
-          FEAT_LINES=""
-          PLAYBACK_LINES=""
-          FIX_LINES=""
-          INFRA_LINES=""
-
-          shopt -s nocasematch
-          re_infra='^- (CI|Docs|Linux):'
-          re_fix='^- (fix\(|Fix |Memory:)|(fix |deadlock|prevent |cull |offload|guard clamp|lock-free|avoid |remove stray|shorten )'
-          re_play='^- (Playback|Video|Audio)'
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            [[ "$line" == "- Release: bump version "* || "$line" == "- chore: bump version "* ]] && continue
-
-            if [[ "$line" =~ $re_infra ]]; then
-              INFRA_LINES+="${line}"$'\n'
-            elif [[ "$line" =~ $re_fix ]]; then
-              FIX_LINES+="${line}"$'\n'
-            elif [[ "$line" =~ $re_play ]]; then
-              PLAYBACK_LINES+="${line}"$'\n'
-            else
-              FEAT_LINES+="${line}"$'\n'
-            fi
-          done < <(git log "${LOG_ARGS[@]}" --no-merges --pretty=format:"- %s (\`%h\`)" 2>/dev/null || true)
+          # Prefer curated release notes in RELEASE_NOTES.md if a section for this tag exists.
+          CURATED=""
+          if [ -f RELEASE_NOTES.md ]; then
+            CURATED=$(awk -v tag="$TAG" -v ver="${TAG#v}" '
+              BEGIN { cap=0 }
+              /^## / {
+                h=$0; sub(/^##[ \t]+/, "", h)
+                if (h == tag || h == ver || index(h, tag " ") == 1 || index(h, ver " ") == 1) { cap=1; next }
+                else if (cap) { exit }
+              }
+              cap { print }
+            ' RELEASE_NOTES.md)
+          fi
 
           {
             echo "### Quick Start"
@@ -168,28 +158,65 @@ jobs:
             echo ""
             echo "---"
             echo ""
-            echo "### What's New"
-            echo ""
-            if [ -n "$FEAT_LINES" ]; then
-              echo "#### Features, UI & Privacy"
-              printf '%s\n' "$FEAT_LINES"
+
+            if [ -n "${CURATED//[[:space:]]/}" ]; then
+              printf '%s\n\n' "$CURATED"
+            else
+              FEAT_LINES=""
+              FIX_LINES=""
+              LINUX_LINES=""
+
+              shopt -s nocasematch
+              re_linux='^- Linux:'
+              re_skip='^- (Release|chore): bump version |^- CI:|^- Refactor:'
+              re_fix='(fix|prevent|avoid|guard|deadlock|stall|crash|blank|silent|broken|flicker|stutter|race|permission|404|403)'
+              while IFS= read -r line; do
+                [ -z "$line" ] && continue
+                [[ "$line" =~ $re_skip ]] && continue
+                if [[ "$line" =~ $re_linux ]]; then
+                  LINUX_LINES+="${line}"$'\n'
+                elif [[ "$line" =~ $re_fix ]]; then
+                  FIX_LINES+="${line}"$'\n'
+                else
+                  FEAT_LINES+="${line}"$'\n'
+                fi
+              done < <(git log "${LOG_ARGS[@]}" --no-merges --pretty=format:"- %s" 2>/dev/null || true)
+
+              if [ -n "$FEAT_LINES" ]; then
+                echo "### New Features & Improvements"
+                printf '%s\n' "$FEAT_LINES"
+              fi
+              if [ -n "$FIX_LINES" ]; then
+                echo "### Bug Fixes"
+                printf '%s\n' "$FIX_LINES"
+              fi
+              if [ -n "$LINUX_LINES" ]; then
+                echo "### Linux & Cross-Platform"
+                printf '%s\n' "$LINUX_LINES"
+              fi
+              if [ -z "$FEAT_LINES$FIX_LINES$LINUX_LINES" ]; then
+                echo "### What's New"
+                echo "- Maintenance and release updates"
+                echo ""
+              fi
+
+              # Credit external contributors from merged PRs.
+              REPO_OWNER="${GITHUB_REPOSITORY%%/*}"
+              CONTRIB_LINES=$(git log "${LOG_ARGS[@]}" --merges --pretty=format:"%s" 2>/dev/null \
+                | sed -nE 's/^Merge pull request #([0-9]+) from ([^/]+)\/.*$/\2 #\1/p' \
+                | awk -v owner="$REPO_OWNER" '
+                  tolower($1) != tolower(owner) {
+                    prs[$1] = (prs[$1] == "" ? $2 : prs[$1] ", " $2)
+                  }
+                  END {
+                    for (u in prs) printf "- @%s (%s)\n", u, prs[u]
+                  }' | sort)
+              if [ -n "$CONTRIB_LINES" ]; then
+                echo "### Thanks to Contributors"
+                printf '%s\n\n' "$CONTRIB_LINES"
+              fi
             fi
-            if [ -n "$PLAYBACK_LINES" ]; then
-              echo "#### Playback, Audio & Streaming"
-              printf '%s\n' "$PLAYBACK_LINES"
-            fi
-            if [ -n "$FIX_LINES" ]; then
-              echo "#### Fixes, Memory & Performance"
-              printf '%s\n' "$FIX_LINES"
-            fi
-            if [ -n "$INFRA_LINES" ]; then
-              echo "#### Linux, CI & Docs"
-              printf '%s\n' "$INFRA_LINES"
-            fi
-            if [ -z "$FEAT_LINES$PLAYBACK_LINES$FIX_LINES$INFRA_LINES" ]; then
-              echo "- Maintenance and release updates"
-              echo ""
-            fi
+
             if [ -n "$PREV_TAG" ]; then
               echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
             fi

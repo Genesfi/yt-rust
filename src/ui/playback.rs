@@ -1030,13 +1030,17 @@ impl YtApp {
             self.stream_recovering = Some(w.id.clone());
             self.stream_recovering_since = Some(Instant::now());
             self.watch_started_at = None;
+            let bypass_anon = self.is_stream_error_active()
+                && !self.used_ytdlp
+                && !self.stream_source.contains("WEB")
+                && !self.stream_source.contains("TVHTML5");
             let _ = self.backend.tx.send(Request::RecoverStream {
                 video_id: w.id,
                 quality: self.preferred_quality,
                 preferred_height,
                 preferred_audio_id,
                 resume_secs,
-                bypass_anon: false,
+                bypass_anon,
             });
             self.toast("Reloading stream...");
         } else if let Some(vid_id) = self.active_watch_id.clone() {

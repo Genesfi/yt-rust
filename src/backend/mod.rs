@@ -2973,6 +2973,9 @@ impl Backend {
                                     let jsc_cli = jsc.clone();
                                     let po_mode =
                                         PoTokenMode::from_u8(po_token_mode.load(Ordering::Relaxed));
+                                    if bypass_anon {
+                                        watch::mark_anon_bot_blocked();
+                                    }
                                     match resolve_watch_inner(
                                         &http,
                                         &data_dir,
@@ -2986,9 +2989,7 @@ impl Backend {
                                         &jsc_cli,
                                         po_mode,
                                         0,
-                                        // Only bypass anonymous clients on an actual 403 on an anon stream,
-                                        // not on transient Tab 2 init stalls or live rejoins.
-                                        bypass_anon && sess_clone.is_some(),
+                                        bypass_anon,
                                         true,
                                         Some((&resp_tx, &wake)),
                                     )

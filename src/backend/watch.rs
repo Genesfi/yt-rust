@@ -1519,7 +1519,7 @@ pub(super) async fn resolve_watch_inner(
 
     // Try fast anonymous InnerTube (VisionOS / AndroidVR / iOS) first whenever the IP hasn't
     // recently been bot-blocked — it resolves direct 1080p/4K adaptive streams in ~0.3-0.5s.
-    let skip_anon = force_skip_anon || (session.is_some() && anon_recently_bot_blocked());
+    let skip_anon = force_skip_anon || anon_recently_bot_blocked();
     if po_mode != PoTokenMode::On && !skip_anon {
         let mut watch_res = innertube::watch(yt_http, video_id, cfg, session).await;
         if let Err(ref e) = watch_res {

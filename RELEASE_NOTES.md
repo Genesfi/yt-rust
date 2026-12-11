@@ -8,6 +8,7 @@
 - **UI & Visual Polish**: YT-rs topbar branding, single-pass rounded video shader, ambient repaint gating, real-time `libmpv` download & extraction progress, upcoming premiere local time formatting, History **Reload** button, and calm network recovery notices.
 
 ### Bug Fixes
+- **Logged-Out 403 Stream Fallback**: Automatically fall back from anonymous `VisionOS` streams to `TVHTML5+jsc` / `WEB+jsc` (+ PO Token) on `HTTP 403` and manual **Reload** even when signed out.
 - **Channel Notifications**: Fixed the InnerTube endpoint (`notification/modify_channel_preference`) so switching bell levels (*All* / *Personalized* / *None*) works without 404 errors, and kept notification errors out of the playback banner.
 - **Playback & Queue**: Fixed tab-switch audio mute, preserved timestamp and HLS routing when leaving Audio-Only mode, fixed multi-tab Auto-Cut background polling canceling fade-out transitions, kept queue list across **Next** with a **Now Playing** row, flushed watchtime at EOF, and prevented Autoplay repeats.
 - **Memory**: Reduced baseline RAM footprint across video rendering and feed/player state.
