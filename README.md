@@ -24,35 +24,33 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 
 ### Highlights
 
-| Home Feed, Multi-Tab & Floating PiP | Vertical YouTube Shorts Reel |
+| Transcript, Auto-Cut & AI Cut | Audio-Only Mode & Spectrum Visualizer |
 | :---: | :---: |
-| ![Home Feed, Multi-Tab and Floating PiP](assets/screenshots/home-shorts-tabs.jpg) | ![Vertical YouTube Shorts Reel](assets/screenshots/shorts-reel.jpg) |
+| ![Transcript, Auto-Cut and AI Cut](assets/screenshots/transcript-ai-cut.jpg) | ![Audio-Only Mode and Radial Ring Visualizer](assets/screenshots/audio-visualizer.jpg) |
 
-| Appearance, Live Ambilight & PiP | Sticky Channel Tabs & Video Grid |
+| Playlist Detail 2-Column Hero | Vertical YouTube Shorts Reel & Comments |
 | :---: | :---: |
-| ![Appearance Settings and Live Video Ambilight](assets/screenshots/settings-appearance.jpg) | ![Sticky Channel Tabs and Grid](assets/screenshots/channel-sticky-pip.jpg) |
+| ![Playlist Detail 2-Column Hero Layout](assets/screenshots/playlists-hero.jpg) | ![Vertical YouTube Shorts Reel and Comments](assets/screenshots/shorts-reel.jpg) |
 
-### Live Chat, Player Settings & Mini-Player Queue
+### Player Settings & Live Chat
 
 <p align="center">
-  <img src="assets/screenshots/live-chat.jpg" alt="Interactive Live Chat, Member Badges and Emoji Picker" height="360" />
+  <img src="assets/screenshots/player-settings.jpg" alt="Player Settings Popover" height="360" />
   &nbsp;&nbsp;
-  <img src="assets/screenshots/player-settings.png" alt="Player Settings Popover" height="360" />
-  &nbsp;&nbsp;
-  <img src="assets/screenshots/mini-player-queue.jpg" alt="Mini-Player Hover Controls and Queue" height="360" />
+  <img src="assets/screenshots/live-chat.jpg" alt="Interactive Live Chat and Custom Emoji Picker" height="360" />
 </p>
 
 <details>
-<summary><strong>More screenshots</strong> (Multi-Tab Player, Expanded Sidebar, Search Filters &amp; Comments)</summary>
+<summary><strong>More screenshots</strong> (Home &amp; Mini-Player, Settings Appearance, Health &amp; Diagnostics &amp; Floating PiP)</summary>
 <br />
 
-| Multi-Tab Watch Player & Controls | Expanded Sidebar & Subscriptions |
+| Home Feed, Multi-Tab & In-App Mini-Player | Borderless Windows Floating PiP |
 | :---: | :---: |
-| ![Multi-Tab Watch Player](assets/screenshots/two-tab-watch.jpg) | ![Watch Page with Expanded Sidebar](assets/screenshots/watch-sidebar.jpg) |
+| ![Home Feed, Multi-Tab and Mini-Player](assets/screenshots/home-mini-player.jpg) | ![Borderless Windows Floating PiP](assets/screenshots/windows-floating-pip.jpg) |
 
-| Search Filters, Channels & Shorts Shelf | Comments Sort, Post & Replies |
+| Appearance & Ambilight Settings | Health & Diagnostics Panel |
 | :---: | :---: |
-| ![Search Filters, Channels and Shorts Shelf](assets/screenshots/search-filters-shorts.jpg) | ![Comments Sort and Replies](assets/screenshots/comments-replies.png) |
+| ![Appearance Settings](assets/screenshots/settings-appearance.jpg) | ![Health and Diagnostics Panel](assets/screenshots/settings-diagnostics.jpg) |
 
 </details>
 
