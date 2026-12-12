@@ -1682,14 +1682,27 @@ impl YtApp {
                         avail_for_feed_and_picker.max(120.0)
                     };
                     let metrics_id = ui.make_persistent_id(("live_chat_feed_metrics", &w.id));
+                    let jump_id = ui.make_persistent_id(("live_chat_jump_bottom", &w.id));
                     let prev_metrics = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(metrics_id));
+                    let jump_to_bottom = ctx.data_mut(|d| {
+                        let v = d.get_temp::<bool>(jump_id).unwrap_or(false);
+                        if v {
+                            d.remove::<bool>(jump_id);
+                        }
+                        v
+                    });
                     let mut sa = ScrollArea::vertical()
                         .id_salt("live_chat_scroll")
                         .stick_to_bottom(true)
                         .auto_shrink([false, false])
                         .min_scrolled_height(feed_h)
                         .max_height(feed_h);
-                    if let Some((prev_h, prev_off, prev_content_h)) = prev_metrics {
+                    if jump_to_bottom {
+                        let bottom_off = prev_metrics
+                            .map(|(_, _, ch)| (ch - feed_h).max(0.0))
+                            .unwrap_or(0.0);
+                        sa = sa.vertical_scroll_offset(bottom_off);
+                    } else if let Some((prev_h, prev_off, prev_content_h)) = prev_metrics {
                         if (feed_h - prev_h).abs() > 0.5 {
                             let max_off = (prev_content_h - feed_h).max(0.0);
                             let adj_off = (prev_off + (prev_h - feed_h)).clamp(0.0, max_off);
@@ -1825,16 +1838,89 @@ impl YtApp {
                                 ui.add_space(5.0);
                             }
                         });
+                    let max_off =
+                        (chat_scroll_out.content_size.y - chat_scroll_out.inner_rect.height())
+                            .max(0.0);
+                    let cur_off = chat_scroll_out.state.clamped_offset().y;
                     ctx.data_mut(|d| {
                         d.insert_temp(
                             metrics_id,
-                            (
-                                feed_h,
-                                chat_scroll_out.state.clamped_offset().y,
-                                chat_scroll_out.content_size.y,
-                            ),
+                            (feed_h, cur_off, chat_scroll_out.content_size.y),
                         );
                     });
+
+                    let scrolled_up = !self.live_chat.is_empty() && (max_off - cur_off) > 24.0;
+                    let float_t = ctx.animate_bool_with_time(
+                        egui::Id::unique(("live_chat_jump_latest_anim", &w.id)),
+                        scrolled_up,
+                        0.16,
+                    );
+                    if float_t > 0.02 {
+                        let pill_w = 126.0_f32.min((chat_scroll_out.inner_rect.width() - 16.0).max(80.0));
+                        let pill_h = 28.0;
+                        let slide_y = (1.0 - float_t) * 8.0;
+                        let pill_rect = Rect::from_min_size(
+                            pos2(
+                                chat_scroll_out.inner_rect.center().x - pill_w * 0.5,
+                                chat_scroll_out.inner_rect.bottom() - pill_h - 10.0 + slide_y,
+                            ),
+                            Vec2::new(pill_w, pill_h),
+                        );
+                        let resp = ui.interact(
+                            pill_rect,
+                            egui::Id::unique(("live_chat_jump_latest_btn", &w.id)),
+                            Sense::click(),
+                        );
+                        let hov = ctx.animate_bool_with_time(
+                            egui::Id::unique(("live_chat_jump_latest_hov", &w.id)),
+                            resp.hovered(),
+                            0.12,
+                        );
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let bg_a = ((228.0 + 22.0 * hov) * float_t).round() as u8;
+                        ui.painter().rect_filled(
+                            pill_rect.expand(1.5),
+                            15.5,
+                            Color32::from_black_alpha((95.0 * float_t).round() as u8),
+                        );
+                        ui.painter().rect_filled(
+                            pill_rect,
+                            14.0,
+                            Color32::from_rgba_unmultiplied(38, 38, 42, bg_a),
+                        );
+                        ui.painter().rect_stroke(
+                            pill_rect,
+                            14.0,
+                            Stroke::new(
+                                1.0,
+                                Color32::from_white_alpha(
+                                    ((34.0 + 36.0 * hov) * float_t).round() as u8,
+                                ),
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        let fg = theme::TEXT.gamma_multiply(float_t);
+                        theme::draw_icon_centered(
+                            ui.painter(),
+                            pos2(pill_rect.left() + 18.0, pill_rect.center().y),
+                            icon::CHEVRON_DOWN,
+                            13.0,
+                            fg,
+                        );
+                        ui.painter().text(
+                            pos2(pill_rect.left() + 31.0, pill_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Jump to latest",
+                            theme::semibold(12.0),
+                            fg,
+                        );
+                        if resp.on_hover_text("Scroll to latest chat messages").clicked() {
+                            ctx.data_mut(|d| d.insert_temp(jump_id, true));
+                            ctx.request_repaint();
+                        }
+                    }
 
                     // 3. Categorized Emoji Picker + Multiline Auto-Growing Composer (or Restricted Banner)
                     if !self.live_chat_is_replay && self.signed_in {
