@@ -2816,29 +2816,47 @@ impl Backend {
                                 let hover_gen = hover_gen.clone();
                                 tokio::spawn(async move {
                                     {
-                                        let cache = hover_cache.lock().await;
-                                        if let Some((v_url, a_url, dur, is_live, cached_h, at)) =
-                                            cache.get(&video_id)
-                                        {
-                                            if *cached_h == max_height
-                                                && at.elapsed()
-                                                    < std::time::Duration::from_secs(5 * 60)
-                                            {
-                                                if hover_gen.load(Ordering::Relaxed) == my_gen {
-                                                    let _ = resp_tx.send(
-                                                        Response::HoverPreviewReady {
-                                                            video_id,
-                                                            video_url: v_url.clone(),
-                                                            audio_url: a_url.clone(),
-                                                            duration_secs: *dur,
-                                                            is_live: *is_live,
-                                                        },
-                                                    );
-                                                    wake();
+                                        let mut cache = hover_cache.lock().await;
+                                        let hit = cache.get(&video_id).and_then(
+                                            |(v_url, a_url, dur, is_live, cached_h, at)| {
+                                                let alive = proxy_clone.as_ref().is_none_or(|p| {
+                                                    p.has_url(v_url)
+                                                        && a_url
+                                                            .as_ref()
+                                                            .is_none_or(|a| p.has_url(a))
+                                                });
+                                                if alive
+                                                    && *cached_h == max_height
+                                                    && at.elapsed()
+                                                        < std::time::Duration::from_secs(5 * 60)
+                                                {
+                                                    Some((
+                                                        v_url.clone(),
+                                                        a_url.clone(),
+                                                        *dur,
+                                                        *is_live,
+                                                    ))
+                                                } else {
+                                                    None
                                                 }
-                                                return;
+                                            },
+                                        );
+                                        if let Some((v_url, a_url, dur, is_live)) = hit {
+                                            if hover_gen.load(Ordering::Relaxed) == my_gen {
+                                                let _ = resp_tx.send(
+                                                    Response::HoverPreviewReady {
+                                                        video_id,
+                                                        video_url: v_url,
+                                                        audio_url: a_url,
+                                                        duration_secs: dur,
+                                                        is_live,
+                                                    },
+                                                );
+                                                wake();
                                             }
+                                            return;
                                         }
+                                        cache.remove(&video_id);
                                     }
                                     if hover_gen.load(Ordering::Relaxed) != my_gen {
                                         return;

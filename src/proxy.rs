@@ -698,6 +698,13 @@ impl StreamProxy {
             .ok()
     }
 
+    pub fn has_url(&self, url: &str) -> bool {
+        let Some(id) = self.session_id_from_url(url) else {
+            return true;
+        };
+        self.state.lock().unwrap().sessions.contains_key(&id)
+    }
+
     pub fn cancel_url(&self, url: &str) {
         let Some(id) = self.session_id_from_url(url) else {
             return;
