@@ -208,6 +208,10 @@ impl YtApp {
                                 }
 
                                 ui.add_space(10.0);
+                                if self.update_downloading {
+                                    self.draw_update_progress_bar(ui);
+                                    ui.add_space(8.0);
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                                     if info.is_newer {
@@ -217,7 +221,7 @@ impl YtApp {
                                             let label = if self.update_downloading {
                                                 "Downloading..."
                                             } else {
-                                                "Download Update"
+                                                "Download & Install"
                                             };
                                             if settings_pill_btn(
                                                 ui,
@@ -228,12 +232,14 @@ impl YtApp {
                                                 && !self.update_downloading
                                             {
                                                 self.update_downloading = true;
+                                                self.update_download_progress = Some((0, info.asset_size));
                                                 let dest_dir = self.effective_download_dir();
                                                 let _ = self.backend.tx.send(
                                                     Request::DownloadUpdate {
                                                         url,
                                                         dest_dir,
                                                         file_name: fname,
+                                                        total_hint: info.asset_size,
                                                     },
                                                 );
                                             }
@@ -248,17 +254,7 @@ impl YtApp {
                                         )
                                         .clicked()
                                         {
-                                            match crate::updater::install_downloaded_update(&path) {
-                                                Ok(()) => {
-                                                    self.quitting_from_tray = true;
-                                                    ui.ctx().send_viewport_cmd(
-                                                        egui::ViewportCommand::Close,
-                                                    );
-                                                }
-                                                Err(e) => {
-                                                    self.toast(format!("Auto-install failed: {e}"));
-                                                }
-                                            }
+                                            self.trigger_install_and_restart(&path, ui.ctx());
                                         }
                                         if settings_pill_btn(
                                             ui,
@@ -287,6 +283,272 @@ impl YtApp {
             },
         );
         true
+    }
+
+    fn draw_update_progress_bar(&self, ui: &mut egui::Ui) {
+        let (dl, tot) = self.update_download_progress.unwrap_or((0, 0));
+        let frac = if tot > 0 {
+            (dl as f32 / tot as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let label = if tot > 0 {
+            format!(
+                "Downloading update: {} / {} ({:.0}%)",
+                format_bytes(dl),
+                format_bytes(tot),
+                frac * 100.0
+            )
+        } else {
+            format!("Downloading update: {}...", format_bytes(dl))
+        };
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(label)
+                    .font(theme::medium(12.0))
+                    .color(theme::YT_BLUE),
+            );
+        });
+        ui.add_space(4.0);
+        let (bar_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(bar_rect, 3.0, Color32::from_white_alpha(24));
+        if frac > 0.0 {
+            let fill_rect = egui::Rect::from_min_size(
+                bar_rect.min,
+                Vec2::new(bar_rect.width() * frac, bar_rect.height()),
+            );
+            ui.painter().rect_filled(fill_rect, 3.0, theme::YT_BLUE);
+        }
+    }
+
+    fn trigger_install_and_restart(&mut self, path: &std::path::Path, ctx: &egui::Context) {
+        self.install_update_on_exit = false;
+        match crate::updater::install_downloaded_update(path) {
+            Ok(()) => {
+                self.quitting_from_tray = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => {
+                self.toast(format!("Auto-install failed: {e}"));
+            }
+        }
+    }
+
+    pub(in crate::ui) fn draw_update_modals(&mut self, ctx: &egui::Context) {
+        if self.update_restart_prompt_open {
+            if let Some(path) = self.update_downloaded_path.clone() {
+                let mut restart_now = false;
+                let mut later = false;
+                let mut open = true;
+                let ver_label = self
+                    .update_info
+                    .as_ref()
+                    .map(|i| i.tag_name.as_str())
+                    .unwrap_or("Update");
+                egui::Window::new("Update Ready to Install")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .fixed_size(Vec2::new(410.0, 170.0))
+                    .frame(
+                        Frame::new()
+                            .fill(theme::SURFACE)
+                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .corner_radius(14)
+                            .inner_margin(Margin::same(18)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.label(
+                            RichText::new(format!("{ver_label} downloaded"))
+                                .font(theme::semibold(15.0))
+                                .color(Color32::WHITE),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Restart yt-rust now to apply the update and relaunch automatically.",
+                            )
+                            .font(theme::regular(12.5))
+                            .color(theme::TEXT_DIM),
+                        );
+                        ui.add_space(16.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Restart Now")
+                                            .font(theme::semibold(12.5))
+                                            .color(Color32::BLACK),
+                                    )
+                                    .fill(theme::YT_BLUE)
+                                    .corner_radius(16)
+                                    .min_size(Vec2::new(112.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                restart_now = true;
+                            }
+                            if settings_pill_btn(ui, "Restart Later", None).clicked() {
+                                later = true;
+                            }
+                        });
+                    });
+                if restart_now {
+                    self.update_restart_prompt_open = false;
+                    self.trigger_install_and_restart(&path, ctx);
+                } else if later || !open {
+                    self.update_restart_prompt_open = false;
+                    self.install_update_on_exit = true;
+                    self.toast("Update will be installed automatically when you close yt-rust");
+                }
+            } else {
+                self.update_restart_prompt_open = false;
+            }
+            return;
+        }
+
+        if !self.update_prompt_open {
+            return;
+        }
+        let Some(info) = self.update_info.clone() else {
+            self.update_prompt_open = false;
+            return;
+        };
+        if !info.is_newer {
+            self.update_prompt_open = false;
+            return;
+        }
+
+        let mut open = true;
+        let mut update_now = false;
+        let mut skip_ver = false;
+        let mut later = false;
+
+        egui::Window::new("Update Available")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .fixed_size(Vec2::new(480.0, 320.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::SURFACE)
+                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(14)
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "yt-rust {} is available (current: v{})",
+                        info.tag_name,
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .font(theme::semibold(15.0))
+                    .color(Color32::WHITE),
+                );
+                if !info.published_at.is_empty() {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(format!("Released {}", info.published_at))
+                            .font(theme::regular(12.0))
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                ui.add_space(10.0);
+                if !info.body.trim().is_empty() {
+                    Frame::new()
+                        .fill(Color32::from_rgb(20, 20, 24))
+                        .stroke(Stroke::new(1.0, theme::card_stroke()))
+                        .corner_radius(10)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ScrollArea::vertical()
+                                .id_salt("modal_update_notes_scroll")
+                                .max_height(155.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    draw_release_notes_markdown(ui, &info.body);
+                                });
+                        });
+                    ui.add_space(10.0);
+                }
+
+                if self.update_downloading {
+                    self.draw_update_progress_bar(ui);
+                    ui.add_space(8.0);
+                }
+
+                ui.horizontal(|ui| {
+                    if !self.update_downloading
+                        && settings_pill_btn(ui, "Skip This Version", None).clicked()
+                    {
+                        skip_ver = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if info.asset_url.is_some() && !self.update_downloading {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Update Now")
+                                            .font(theme::semibold(12.5))
+                                            .color(Color32::BLACK),
+                                    )
+                                    .fill(theme::YT_BLUE)
+                                    .corner_radius(16)
+                                    .min_size(Vec2::new(108.0, 32.0)),
+                                )
+                                .clicked()
+                            {
+                                update_now = true;
+                            }
+                        } else if !self.update_downloading
+                            && settings_pill_btn(ui, "Open Release Page", Some(icon::LINK)).clicked()
+                        {
+                            ctx.open_url(egui::OpenUrl::new_tab(&info.html_url));
+                        }
+                        if settings_pill_btn(
+                            ui,
+                            if self.update_downloading {
+                                "Hide"
+                            } else {
+                                "Remind Me Later"
+                            },
+                            None,
+                        )
+                        .clicked()
+                        {
+                            later = true;
+                        }
+                    });
+                });
+            });
+
+        if update_now {
+            if let (Some(url), Some(fname)) = (info.asset_url, info.asset_name) {
+                self.update_downloading = true;
+                self.update_download_progress = Some((0, info.asset_size));
+                let dest_dir = self.effective_download_dir();
+                let _ = self.backend.tx.send(Request::DownloadUpdate {
+                    url,
+                    dest_dir,
+                    file_name: fname,
+                    total_hint: info.asset_size,
+                });
+            }
+        } else if skip_ver {
+            self.skipped_update_version = info.tag_name;
+            self.update_prompt_open = false;
+        } else if later || !open {
+            self.update_prompt_open = false;
+        }
     }
 }
 

@@ -1728,7 +1728,11 @@ impl YtApp {
                             self.update_error = None;
                             self.update_info = Some(info);
                             if newer {
-                                self.toast(format!("Update available: {tag} (Settings -> About & Updates)"));
+                                if self.skipped_update_version != tag {
+                                    self.update_prompt_open = true;
+                                } else {
+                                    self.toast(format!("Update available: {tag} (Settings -> About & Updates)"));
+                                }
                             }
                         }
                         Err(e) => {
@@ -1736,8 +1740,12 @@ impl YtApp {
                         }
                     }
                 }
+                Response::UpdateDownloadProgress { downloaded, total } => {
+                    self.update_download_progress = Some((downloaded, total));
+                }
                 Response::UpdateDownloaded(res) => {
                     self.update_downloading = false;
+                    self.update_download_progress = None;
                     match res {
                         Ok(path) => {
                             let fname = path
@@ -1746,6 +1754,11 @@ impl YtApp {
                                 .unwrap_or("update");
                             self.toast(format!("Downloaded {fname}"));
                             self.update_downloaded_path = Some(path);
+                            self.update_prompt_open = false;
+                            #[cfg(windows)]
+                            {
+                                self.update_restart_prompt_open = true;
+                            }
                         }
                         Err(e) => {
                             self.toast(format!("Update download failed: {e}"));

@@ -3764,10 +3764,24 @@ impl Backend {
                                 url,
                                 dest_dir,
                                 file_name,
+                                total_hint,
                             } => {
                                 tokio::spawn(async move {
+                                    let tx_prog = resp_tx.clone();
+                                    let wake_prog = wake.clone();
                                     let res = crate::updater::download_release_asset(
-                                        &http, &url, &dest_dir, &file_name,
+                                        &http,
+                                        &url,
+                                        &dest_dir,
+                                        &file_name,
+                                        total_hint,
+                                        move |downloaded, total| {
+                                            let _ = tx_prog.send(Response::UpdateDownloadProgress {
+                                                downloaded,
+                                                total,
+                                            });
+                                            wake_prog();
+                                        },
                                     )
                                     .await;
                                     let _ = resp_tx.send(Response::UpdateDownloaded(res));

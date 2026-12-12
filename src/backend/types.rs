@@ -274,6 +274,7 @@ pub enum Request {
         url: String,
         dest_dir: PathBuf,
         file_name: String,
+        total_hint: u64,
     },
     ResolveChannelAvatars {
         channel_ids: Vec<String>,
@@ -668,6 +669,10 @@ pub enum Response {
     },
     DiagnosticsReady(crate::diag::DiagnosticsSnapshot),
     UpdateCheckResult(Result<crate::updater::UpdateInfo, String>),
+    UpdateDownloadProgress {
+        downloaded: u64,
+        total: u64,
+    },
     UpdateDownloaded(Result<PathBuf, String>),
     TempCachesCleared {
         freed_bytes: u64,

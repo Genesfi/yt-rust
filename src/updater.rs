@@ -127,17 +127,24 @@ pub async fn check_latest_release(http: &reqwest::Client) -> Result<UpdateInfo, 
     })
 }
 
-pub async fn download_release_asset(
+pub async fn download_release_asset<F>(
     http: &reqwest::Client,
     url: &str,
     dest_dir: &Path,
     file_name: &str,
-) -> Result<PathBuf, String> {
+    total_hint: u64,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: Fn(u64, u64),
+{
+    use std::io::Write;
+
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Failed to create download dir: {e}"))?;
     let dest = dest_dir.join(file_name);
 
-    let resp = http
+    let mut resp = http
         .get(url)
         .header(
             reqwest::header::USER_AGENT,
@@ -151,22 +158,48 @@ pub async fn download_release_asset(
         return Err(format!("Download returned HTTP {}", resp.status()));
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading download stream: {e}"))?;
+    let total = resp.content_length().unwrap_or(total_hint);
+    let mut file = std::fs::File::create(&dest)
+        .map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
+    let mut downloaded = 0u64;
+    let mut last_reported = 0u64;
+    on_progress(0, total);
 
-    std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed reading download stream: {e}"))?
+    {
+        file.write_all(&chunk)
+            .map_err(|e| format!("Failed writing {}: {e}", dest.display()))?;
+        downloaded += chunk.len() as u64;
+        if downloaded.saturating_sub(last_reported) >= 64 * 1024 || downloaded == total {
+            last_reported = downloaded;
+            on_progress(downloaded, total);
+        }
+    }
+    file.flush()
+        .map_err(|e| format!("Failed flushing {}: {e}", dest.display()))?;
+    on_progress(downloaded, total.max(downloaded));
     Ok(dest)
 }
 
-/// Extracts a downloaded portable release and stages an in-place swap + relaunch
+/// Extracts a downloaded portable release and stages an in-place swap (with optional relaunch)
 /// after the current process exits.
 #[cfg(windows)]
 pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
+    install_downloaded_update_inner(downloaded_path, true)
+}
+
+#[cfg(windows)]
+pub fn install_downloaded_update_on_exit(downloaded_path: &Path) -> Result<(), String> {
+    install_downloaded_update_inner(downloaded_path, false)
+}
+
+#[cfg(windows)]
+fn install_downloaded_update_inner(downloaded_path: &Path, relaunch: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
 
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate current exe: {e}"))?;
@@ -217,15 +250,25 @@ pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
         return Err("Update archive does not contain yt-rust.exe".to_owned());
     }
 
-    let target_escaped = current_exe.display().to_string().replace('\'', "''");
-    let new_exe_escaped = new_exe.display().to_string().replace('\'', "''");
-    let script = format!(
-        "for ($i=0; $i -lt 25; $i++) {{ try {{ Copy-Item -LiteralPath '{new_exe_escaped}' -Destination '{target_escaped}' -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 400 }} }}; Remove-Item -LiteralPath '{stage_escaped}' -Recurse -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{target_escaped}'"
+    let cmd_path = stage_dir.join("apply_update.cmd");
+    let relaunch_line = if relaunch {
+        "start \"\" \"%DST%\"\r\n"
+    } else {
+        ""
+    };
+    let bat = format!(
+        "@echo off\r\nsetlocal\r\nset \"SRC={}\"\r\nset \"DST={}\"\r\nset \"STAGE={}\"\r\nset /a tries=0\r\n:waitloop\r\nping -n 2 127.0.0.1 >nul\r\ncopy /y \"%SRC%\" \"%DST%\" >nul 2>&1\r\nif errorlevel 1 (\r\n  set /a tries+=1\r\n  if %tries% lss 25 goto waitloop\r\n  exit /b 1\r\n)\r\n{}rmdir /s /q \"%STAGE%\" >nul 2>&1\r\n",
+        new_exe.display(),
+        current_exe.display(),
+        stage_dir.display(),
+        relaunch_line,
     );
+    std::fs::write(&cmd_path, bat)
+        .map_err(|e| format!("Failed to write updater script: {e}"))?;
 
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+    std::process::Command::new("cmd")
+        .args(["/C", &cmd_path.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed to launch updater helper: {e}"))?;
 
@@ -235,6 +278,11 @@ pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn install_downloaded_update(_downloaded_path: &Path) -> Result<(), String> {
     Err("Auto-install is currently supported on Windows portable builds; please extract the downloaded archive manually.".to_owned())
+}
+
+#[cfg(not(windows))]
+pub fn install_downloaded_update_on_exit(_downloaded_path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]

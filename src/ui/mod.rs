@@ -497,7 +497,12 @@ pub struct YtApp {
     pub(super) update_checking: bool,
     pub(super) update_error: Option<String>,
     pub(super) update_downloading: bool,
+    pub(super) update_download_progress: Option<(u64, u64)>,
     pub(super) update_downloaded_path: Option<PathBuf>,
+    pub(super) update_prompt_open: bool,
+    pub(super) update_restart_prompt_open: bool,
+    pub(super) install_update_on_exit: bool,
+    pub(super) skipped_update_version: String,
     pub(super) check_updates_on_startup: bool,
     pub(super) notif_filter: NotifFilter,
     pub(super) history_filter: HistoryFilter,
@@ -650,6 +655,7 @@ impl YtApp {
         let mut win_pip_last_size: Option<[f32; 2]> = None;
 
         let mut check_updates_on_startup = true;
+        let mut skipped_update_version = String::new();
         if let Some(storage) = cc.storage {
             if let Some(v) = storage.get_string("volume").and_then(|s| s.parse().ok()) {
                 volume = v;
@@ -960,6 +966,9 @@ impl YtApp {
             }
             if let Some(cu) = storage.get_string("check_updates_on_startup") {
                 check_updates_on_startup = cu != "0";
+            }
+            if let Some(sk) = storage.get_string("skipped_update_version") {
+                skipped_update_version = sk;
             }
         }
 
@@ -1415,7 +1424,12 @@ impl YtApp {
             update_checking: false,
             update_error: None,
             update_downloading: false,
+            update_download_progress: None,
             update_downloaded_path: None,
+            update_prompt_open: false,
+            update_restart_prompt_open: false,
+            install_update_on_exit: false,
+            skipped_update_version,
             check_updates_on_startup,
             notif_filter: NotifFilter::All,
             history_filter: HistoryFilter::All,
@@ -3532,9 +3546,18 @@ impl eframe::App for YtApp {
             "check_updates_on_startup",
             if self.check_updates_on_startup { "1" } else { "0" }.into(),
         );
+        storage.set_string(
+            "skipped_update_version",
+            self.skipped_update_version.clone(),
+        );
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        if self.install_update_on_exit {
+            if let Some(path) = &self.update_downloaded_path {
+                let _ = crate::updater::install_downloaded_update_on_exit(path);
+            }
+        }
         self.flush_last_watched_inner(true);
         self.persist_queue();
         self.backend.cursor.stop();
@@ -3966,6 +3989,7 @@ impl eframe::App for YtApp {
         self.draw_playlist_crud_modals(&ctx);
         self.draw_channel_group_modals(&ctx);
         self.draw_sign_out_modal(&ctx);
+        self.draw_update_modals(&ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::ToastAndNav);
         self.draw_toast_snackbar(&ctx);
         self.record_nav_transition();
