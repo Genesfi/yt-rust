@@ -151,6 +151,7 @@ pub struct YtApp {
     pub(super) playlist_loading: bool,
     pub(super) playlist_is_editable: bool,
     pub(super) playlist_sort: PlaylistSortMode,
+    pub(super) playlist_sort_desc: bool,
     pub(super) playlist_search_query: String,
     pub(super) playlist_meta_edit_open: bool,
     pub(super) playlist_edit_title: String,
@@ -1078,6 +1079,7 @@ impl YtApp {
             playlist_loading: false,
             playlist_is_editable: false,
             playlist_sort: PlaylistSortMode::Manual,
+            playlist_sort_desc: false,
             playlist_search_query: String::new(),
             playlist_meta_edit_open: false,
             playlist_edit_title: String::new(),
@@ -2135,6 +2137,7 @@ impl YtApp {
         self.playlist_loading = true;
         self.playlist_is_editable = false;
         self.playlist_sort = PlaylistSortMode::Manual;
+        self.playlist_sort_desc = false;
         self.playlist_search_query.clear();
         self.playlist_meta_edit_open = false;
         self.playlist_edit_title.clear();

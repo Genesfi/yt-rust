@@ -852,7 +852,8 @@ impl YtApp {
         let editable = self.playlist_is_editable && self.signed_in;
         let can_delete = editable && browse_id != "VLWL" && browse_id != "VLLL" && !browse_id.is_empty();
         let filter_active = !self.playlist_search_query.trim().is_empty();
-        let sorted_indices = sort_playlist_indices(&items, self.playlist_sort);
+        let sorted_indices =
+            sort_playlist_indices(&items, self.playlist_sort, self.playlist_sort_desc);
         let visible_pairs: Vec<(usize, VideoItem)> = sorted_indices
             .into_iter()
             .filter_map(|orig_idx| {
@@ -866,7 +867,10 @@ impl YtApp {
             .collect();
         let visible_items: Vec<VideoItem> = visible_pairs.iter().map(|(_, v)| v.clone()).collect();
         let has_videos = visible_items.iter().any(|it| it.playlist_browse_id.is_none());
-        let can_reorder = editable && self.playlist_sort == PlaylistSortMode::Manual && !filter_active;
+        let can_reorder = editable
+            && self.playlist_sort == PlaylistSortMode::Manual
+            && !self.playlist_sort_desc
+            && !filter_active;
 
         let cover_url = self
             .active_playlist_cover_url
@@ -880,7 +884,10 @@ impl YtApp {
             String::new()
         };
         let owner_cid = self.active_playlist_owner_id.clone();
-        let pl_cont = if filter_active || self.playlist_sort != PlaylistSortMode::Manual {
+        let pl_cont = if filter_active
+            || self.playlist_sort != PlaylistSortMode::Manual
+            || self.playlist_sort_desc
+        {
             None
         } else {
             self.active_playlist_id.clone().zip(cont.clone())
@@ -1415,14 +1422,45 @@ impl YtApp {
                     for mode in PlaylistSortMode::ALL {
                         let active = app.playlist_sort == mode;
                         if crate::ui::cards::draw_menu_option_row(ui, mode.label(), active, true) {
-                            app.playlist_sort = mode;
+                            if app.playlist_sort == mode {
+                                app.playlist_sort_desc = !app.playlist_sort_desc;
+                            } else {
+                                app.playlist_sort = mode;
+                                app.playlist_sort_desc = false;
+                            }
                             ui.close();
                         }
                     }
                 });
 
+                let dir_icon = if app.playlist_sort_desc {
+                    icon::CHEVRON_DOWN
+                } else {
+                    icon::CHEVRON_UP
+                };
+                let dir_btn = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!(
+                                "{}  {}",
+                                dir_icon,
+                                app.playlist_sort.direction_label(app.playlist_sort_desc)
+                            ))
+                            .font(theme::medium(12.0))
+                            .color(theme::TEXT),
+                        )
+                        .fill(theme::CHIP)
+                        .corner_radius(16)
+                        .min_size(Vec2::new(84.0, 30.0)),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Toggle sort order");
+                if dir_btn.clicked() {
+                    app.playlist_sort_desc = !app.playlist_sort_desc;
+                }
+
                 if !items.is_empty() {
-                    let filter_w = (ui.available_width() - 160.0).clamp(150.0, 280.0);
+                    let filter_w = (ui.available_width() - 260.0).clamp(140.0, 260.0);
                     ui.add_sized(
                         Vec2::new(filter_w, 28.0),
                         egui::TextEdit::singleline(&mut app.playlist_search_query)
@@ -2293,18 +2331,43 @@ pub(super) fn parse_compact_views(views: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn sort_playlist_indices(items: &[VideoItem], sort: PlaylistSortMode) -> Vec<usize> {
+pub(super) fn sort_playlist_indices(
+    items: &[VideoItem],
+    sort: PlaylistSortMode,
+    desc: bool,
+) -> Vec<usize> {
     let mut indices: Vec<usize> = (0..items.len()).collect();
     match sort {
-        PlaylistSortMode::Manual => {}
+        PlaylistSortMode::Manual => {
+            if desc {
+                indices.reverse();
+            }
+        }
         PlaylistSortMode::DateAdded => {
-            indices.reverse();
+            if !desc {
+                indices.reverse();
+            }
+        }
+        PlaylistSortMode::Name => {
+            indices.sort_by(|&a, &b| {
+                let cmp = items[a]
+                    .title
+                    .to_ascii_lowercase()
+                    .cmp(&items[b].title.to_ascii_lowercase())
+                    .then_with(|| a.cmp(&b));
+                if desc { cmp.reverse() } else { cmp }
+            });
         }
         PlaylistSortMode::Popular => {
             indices.sort_by(|&a, &b| {
-                parse_compact_views(&items[b].views_text)
-                    .cmp(&parse_compact_views(&items[a].views_text))
-                    .then_with(|| a.cmp(&b))
+                let cmp = if desc {
+                    parse_compact_views(&items[a].views_text)
+                        .cmp(&parse_compact_views(&items[b].views_text))
+                } else {
+                    parse_compact_views(&items[b].views_text)
+                        .cmp(&parse_compact_views(&items[a].views_text))
+                };
+                cmp.then_with(|| a.cmp(&b))
             });
         }
     }

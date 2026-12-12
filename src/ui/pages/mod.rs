@@ -1692,8 +1692,13 @@ mod settings_tests {
                 ..Default::default()
             },
         ];
-        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Manual), vec![0, 1, 2]);
-        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::DateAdded), vec![2, 1, 0]);
-        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Popular), vec![1, 2, 0]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Manual, false), vec![0, 1, 2]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Manual, true), vec![2, 1, 0]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::DateAdded, false), vec![2, 1, 0]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::DateAdded, true), vec![0, 1, 2]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Name, false), vec![0, 1, 2]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Name, true), vec![2, 1, 0]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Popular, false), vec![1, 2, 0]);
+        assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Popular, true), vec![0, 2, 1]);
     }
 }

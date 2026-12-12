@@ -416,17 +416,32 @@ pub enum PlaylistSortMode {
     #[default]
     Manual,
     DateAdded,
+    Name,
     Popular,
 }
 
 impl PlaylistSortMode {
-    pub const ALL: [Self; 3] = [Self::Manual, Self::DateAdded, Self::Popular];
+    pub const ALL: [Self; 4] = [Self::Manual, Self::DateAdded, Self::Name, Self::Popular];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Manual => "Manual",
             Self::DateAdded => "Date added",
+            Self::Name => "Name",
             Self::Popular => "Popular",
+        }
+    }
+
+    pub fn direction_label(self, desc: bool) -> &'static str {
+        match (self, desc) {
+            (Self::Manual, false) => "Default",
+            (Self::Manual, true) => "Reversed",
+            (Self::DateAdded, false) => "Older",
+            (Self::DateAdded, true) => "Newer",
+            (Self::Name, false) => "A-Z",
+            (Self::Name, true) => "Z-A",
+            (Self::Popular, false) => "High-Low",
+            (Self::Popular, true) => "Low-High",
         }
     }
 }
