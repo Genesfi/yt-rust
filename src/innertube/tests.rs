@@ -2626,3 +2626,46 @@ https://cdn.example/v720.m3u8
         assert_eq!(hls_audio[1].label, "English (US)");
         assert_eq!(hls_audio[1].id, "234");
     }
+
+    #[test]
+    fn parses_channel_podcasts_lockup_items() {
+        let v = serde_json::json!({
+            "contents": [
+                {
+                    "lockupViewModel": {
+                        "contentType": "LOCKUP_CONTENT_TYPE_PODCAST",
+                        "contentId": "PL_PODCAST_1",
+                        "contentImage": {
+                            "collectionThumbnailViewModel": {
+                                "primaryThumbnail": {
+                                    "thumbnailViewModel": {
+                                        "image": { "sources": [{ "url": "https://i.ytimg.com/vi/pod1/hqdefault.jpg" }] }
+                                    }
+                                }
+                            }
+                        },
+                        "metadata": {
+                            "lockupMetadataViewModel": {
+                                "title": { "content": "TnM Weekly Podcast" },
+                                "metadata": {
+                                    "contentMetadataViewModel": {
+                                        "metadataRows": [
+                                            { "metadataParts": [{ "text": { "content": "24 episodes" } }] }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        });
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        super::channel::collect_videos_with_channel_items(&v, &mut items, &mut seen, "TnM", "UCtest");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "TnM Weekly Podcast");
+        assert_eq!(items[0].duration_text, "Podcast");
+        assert_eq!(items[0].views_text, "24 episodes");
+        assert_eq!(items[0].playlist_browse_id.as_deref(), Some("VLPL_PODCAST_1"));
+    }

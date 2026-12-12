@@ -338,9 +338,19 @@ pub(super) fn collect_videos_with_channel_items(
                     }
                 } else if let Some(lm) = map.get("lockupViewModel") {
                     let ctype = lm["contentType"].as_str().unwrap_or_default();
-                    if ctype.contains("PLAYLIST") {
+                    if ctype.contains("PLAYLIST")
+                        || ctype.contains("PODCAST")
+                        || ctype.contains("ALBUM")
+                    {
+                        let on_tap = &lm["rendererContext"]["commandContext"]["onTap"]
+                            ["innertubeCommand"];
+                        let pid_opt = lm["contentId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| on_tap["browseEndpoint"]["browseId"].as_str())
+                            .or_else(|| on_tap["watchEndpoint"]["playlistId"].as_str());
                         if let (Some(pid), Some(title)) = (
-                            lm["contentId"].as_str(),
+                            pid_opt,
                             lm["metadata"]["lockupMetadataViewModel"]["title"]["content"].as_str(),
                         ) {
                             let bid = if pid.starts_with("VL") {
@@ -349,6 +359,24 @@ pub(super) fn collect_videos_with_channel_items(
                                 format!("VL{pid}")
                             };
                             if seen.insert(bid.clone()) {
+                                let is_podcast = ctype.contains("PODCAST");
+                                let badge_label = if is_podcast { "Podcast" } else { "Playlist" };
+                                let count_from_meta = lm["metadata"]["lockupMetadataViewModel"]
+                                    ["metadata"]["contentMetadataViewModel"]["metadataRows"]
+                                    .as_array()
+                                    .and_then(|rows| {
+                                        rows.iter()
+                                            .filter_map(|r| r["metadataParts"].as_array())
+                                            .flat_map(|parts| parts.iter())
+                                            .filter_map(|p| p["text"]["content"].as_str())
+                                            .find(|t| {
+                                                let lo = t.to_ascii_lowercase();
+                                                lo.contains("episode")
+                                                    || lo.contains("video")
+                                                    || lo.contains("podcast")
+                                            })
+                                            .map(str::to_owned)
+                                    });
                                 let thumb = lm["contentImage"]["collectionThumbnailViewModel"]
                                     ["primaryThumbnail"]["thumbnailViewModel"]["image"]["sources"]
                                     .as_array()
@@ -366,9 +394,10 @@ pub(super) fn collect_videos_with_channel_items(
                                     channel: channel_name.to_owned(),
                                     channel_id: Some(channel_id.to_owned()),
                                     channel_avatar_url: None,
-                                    views_text: "Playlist".to_owned(),
+                                    views_text: count_from_meta
+                                        .unwrap_or_else(|| badge_label.to_owned()),
                                     published_text: String::new(),
-                                    duration_text: "Playlist".to_owned(),
+                                    duration_text: badge_label.to_owned(),
                                     thumbnail_url: thumb,
                                     is_live: false,
                                     watched_percent: None,
