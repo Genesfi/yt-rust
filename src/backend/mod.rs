@@ -3735,6 +3735,27 @@ impl Backend {
                                     }
                                 });
                             }
+                            Request::CheckForUpdates => {
+                                tokio::spawn(async move {
+                                    let res = crate::updater::check_latest_release(&http).await;
+                                    let _ = resp_tx.send(Response::UpdateCheckResult(res));
+                                    wake();
+                                });
+                            }
+                            Request::DownloadUpdate {
+                                url,
+                                dest_dir,
+                                file_name,
+                            } => {
+                                tokio::spawn(async move {
+                                    let res = crate::updater::download_release_asset(
+                                        &http, &url, &dest_dir, &file_name,
+                                    )
+                                    .await;
+                                    let _ = resp_tx.send(Response::UpdateDownloaded(res));
+                                    wake();
+                                });
+                            }
                             Request::ClearTempCaches => {
                                 tokio::spawn(async move {
                                     let dd = data_dir.clone();

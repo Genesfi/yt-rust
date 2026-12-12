@@ -3,6 +3,7 @@ mod downloads;
 mod playlists;
 mod search;
 mod settings;
+mod settings_about;
 mod settings_ai;
 mod settings_backup;
 mod subs_groups;

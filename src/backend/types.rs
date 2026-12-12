@@ -269,6 +269,12 @@ pub enum Request {
     UpdateStreamTools,
     RunDiagnostics,
     ClearTempCaches,
+    CheckForUpdates,
+    DownloadUpdate {
+        url: String,
+        dest_dir: PathBuf,
+        file_name: String,
+    },
     ResolveChannelAvatars {
         channel_ids: Vec<String>,
     },
@@ -661,6 +667,8 @@ pub enum Response {
         ok: bool,
     },
     DiagnosticsReady(crate::diag::DiagnosticsSnapshot),
+    UpdateCheckResult(Result<crate::updater::UpdateInfo, String>),
+    UpdateDownloaded(Result<PathBuf, String>),
     TempCachesCleared {
         freed_bytes: u64,
         usage: crate::diag::CacheUsage,

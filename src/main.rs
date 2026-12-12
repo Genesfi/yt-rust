@@ -19,6 +19,7 @@ mod proxy;
 mod sponsorblock;
 mod theme;
 mod ui;
+mod updater;
 mod win_shell;
 mod ytdlp;
 

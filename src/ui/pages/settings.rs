@@ -539,6 +539,7 @@ impl YtApp {
                 SettingsTab::Data => self.draw_settings_data_group(ui, group_name, &words),
                 SettingsTab::Shortcuts => self.draw_settings_shortcuts_group(ui, group_name, &words),
                 SettingsTab::Diagnostics => self.draw_settings_diagnostics_group(ui, group_name, &words),
+                SettingsTab::About => self.draw_settings_about_group(ui, group_name, &words),
             };
             if rendered {
                 shown_groups += 1;
@@ -3022,7 +3023,7 @@ impl YtApp {
     }
 }
 
-fn open_path_in_os(path: &std::path::Path) {
+pub(super) fn open_path_in_os(path: &std::path::Path) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(path).spawn();
     #[cfg(target_os = "macos")]
@@ -3044,13 +3045,14 @@ fn settings_tab_icon(tab: SettingsTab) -> char {
         SettingsTab::Account => icon::CIRCLE_USER,
         SettingsTab::Playback => icon::PLAY,
         SettingsTab::Ai => icon::SPARKLES,
-        SettingsTab::Appearance => icon::SPARKLES,
+        SettingsTab::Appearance => icon::LIBRARY,
         SettingsTab::Engine => icon::SETTINGS,
         SettingsTab::Connections => icon::LINK,
         SettingsTab::Privacy => icon::HISTORY,
         SettingsTab::Data => icon::FOLDER_OPEN,
         SettingsTab::Shortcuts => icon::COMPASS,
         SettingsTab::Diagnostics => icon::RADIO,
+        SettingsTab::About => icon::DOWNLOAD,
     }
 }
 

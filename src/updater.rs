@@ -1,0 +1,254 @@
+//! In-app GitHub Releases update checker and asset downloader.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const REPO_URL: &str = "https://github.com/Genesfi/yt-rust";
+pub const RELEASES_URL: &str = "https://github.com/Genesfi/yt-rust/releases";
+pub const ISSUES_URL: &str = "https://github.com/Genesfi/yt-rust/issues";
+const LATEST_API_URL: &str = "https://api.github.com/repos/Genesfi/yt-rust/releases/latest";
+
+#[derive(Clone, Debug)]
+pub struct UpdateInfo {
+    pub tag_name: String,
+    pub is_newer: bool,
+    pub html_url: String,
+    pub published_at: String,
+    pub body: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: u64,
+}
+
+#[derive(Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    published_at: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+/// Parses a semver-like string (`"v0.4.0"`, `"0.3.4-rc1"`) into `(major, minor, patch)`.
+pub fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let clean = raw.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Returns `true` if `latest` is strictly newer than `current`.
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
+fn pick_platform_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+
+    let preferred_substrs: &[&str] = match (os, arch) {
+        ("windows", "x86_64") => &["windows-x86_64.zip", "windows"],
+        ("windows", _) => &["windows"],
+        ("linux", "x86_64") => &[".AppImage", "linux-x86_64.tar.gz", "linux"],
+        ("linux", _) => &["linux"],
+        ("macos", "aarch64") => &["macos-aarch64", "macos-arm64", "macos"],
+        ("macos", _) => &["macos-x86_64", "macos"],
+        _ => &[],
+    };
+
+    for pat in preferred_substrs {
+        if let Some(a) = assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().contains(&pat.to_ascii_lowercase()))
+        {
+            return Some(a);
+        }
+    }
+    None
+}
+
+pub async fn check_latest_release(http: &reqwest::Client) -> Result<UpdateInfo, String> {
+    let resp = http
+        .get(LATEST_API_URL)
+        .header(
+            reqwest::header::USER_AGENT,
+            format!("yt-rust/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Network error: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API returned HTTP {}", resp.status()));
+    }
+
+    let rel: GhRelease = resp
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
+
+    let current = env!("CARGO_PKG_VERSION");
+    let is_newer = is_newer_version(current, &rel.tag_name);
+    let asset = pick_platform_asset(&rel.assets);
+
+    Ok(UpdateInfo {
+        tag_name: rel.tag_name.clone(),
+        is_newer,
+        html_url: rel.html_url,
+        published_at: rel
+            .published_at
+            .split('T')
+            .next()
+            .unwrap_or(&rel.published_at)
+            .to_owned(),
+        body: rel.body,
+        asset_name: asset.map(|a| a.name.clone()),
+        asset_url: asset.map(|a| a.browser_download_url.clone()),
+        asset_size: asset.map_or(0, |a| a.size),
+    })
+}
+
+pub async fn download_release_asset(
+    http: &reqwest::Client,
+    url: &str,
+    dest_dir: &Path,
+    file_name: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed to create download dir: {e}"))?;
+    let dest = dest_dir.join(file_name);
+
+    let resp = http
+        .get(url)
+        .header(
+            reqwest::header::USER_AGENT,
+            format!("yt-rust/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Download returned HTTP {}", resp.status()));
+    }
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading download stream: {e}"))?;
+
+    std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+    Ok(dest)
+}
+
+/// Extracts a downloaded portable release and stages an in-place swap + relaunch
+/// after the current process exits.
+#[cfg(windows)]
+pub fn install_downloaded_update(downloaded_path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate current exe: {e}"))?;
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Cannot determine executable directory".to_owned())?;
+
+    // Quick writability check (e.g. if installed in Program Files without admin).
+    let probe = exe_dir.join(".yt-rust-write-probe");
+    std::fs::write(&probe, b"ok").map_err(|e| {
+        format!(
+            "Cannot write to {} ({e}). Use \"Open Downloaded Folder\" to update manually.",
+            exe_dir.display()
+        )
+    })?;
+    let _ = std::fs::remove_file(&probe);
+
+    let ext = downloaded_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if !ext.eq_ignore_ascii_case("zip") {
+        return Err("Auto-install currently supports .zip archives on Windows".to_owned());
+    }
+
+    let stage_dir = std::env::temp_dir().join("yt-rust-update-stage");
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    std::fs::create_dir_all(&stage_dir)
+        .map_err(|e| format!("Failed to create staging directory: {e}"))?;
+
+    let zip_escaped = downloaded_path.display().to_string().replace('\'', "''");
+    let stage_escaped = stage_dir.display().to_string().replace('\'', "''");
+    let expand_cmd = format!(
+        "Expand-Archive -LiteralPath '{zip_escaped}' -DestinationPath '{stage_escaped}' -Force"
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &expand_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to run PowerShell Expand-Archive: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("Failed to extract update archive: {}", stderr.trim()));
+    }
+
+    let new_exe = stage_dir.join("yt-rust.exe");
+    if !new_exe.is_file() {
+        return Err("Update archive does not contain yt-rust.exe".to_owned());
+    }
+
+    let target_escaped = current_exe.display().to_string().replace('\'', "''");
+    let new_exe_escaped = new_exe.display().to_string().replace('\'', "''");
+    let script = format!(
+        "for ($i=0; $i -lt 25; $i++) {{ try {{ Copy-Item -LiteralPath '{new_exe_escaped}' -Destination '{target_escaped}' -Force -ErrorAction Stop; break }} catch {{ Start-Sleep -Milliseconds 400 }} }}; Remove-Item -LiteralPath '{stage_escaped}' -Recurse -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{target_escaped}'"
+    );
+
+    std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .map_err(|e| format!("Failed to launch updater helper: {e}"))?;
+
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn install_downloaded_update(_downloaded_path: &Path) -> Result<(), String> {
+    Err("Auto-install is currently supported on Windows portable builds; please extract the downloaded archive manually.".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_semver_versions_correctly() {
+        assert_eq!(parse_semver("v0.3.4"), Some((0, 3, 4)));
+        assert_eq!(parse_semver("0.4.0-rc1"), Some((0, 4, 0)));
+        assert!(is_newer_version("0.3.4", "v0.3.5"));
+        assert!(is_newer_version("0.3.4", "v0.4.0"));
+        assert!(is_newer_version("0.3.4", "1.0.0"));
+        assert!(!is_newer_version("0.3.4", "v0.3.4"));
+        assert!(!is_newer_version("0.3.4", "v0.3.3"));
+    }
+}

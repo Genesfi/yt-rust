@@ -112,7 +112,7 @@ Each checklist item below is scoped so **1 PR = 1 self-contained change** (see [
 - [ ] **Multi-Language UI (`i18n`) & Theme Presets** `[UI]` `[good first issue]` — JSON-based UI localization (starting with English & Bahasa Indonesia) plus OLED Pure Black, Light Mode, and custom accent color presets (`src/theme.rs`, `src/ui/pages/settings.rs`).
 - [ ] **Download Queue & Batch Playlist Downloads** `[Downloads]` — Multi-item `yt-dlp` download queue with pause/cancel/retry controls, full-playlist batch downloads, and `--embed-subs` / `--embed-thumbnail` toggles (`src/ytdlp.rs`, `src/ui/pages/downloads.rs`).
 - [ ] **Custom Multi-Band EQ Sliders, Volume Boost (200%) & Video Bookmarks** `[Playback]` `[UI]` — Interactive multi-band EQ sliders alongside presets, safe gain boost for quiet videos, and timestamped local video bookmarks/notes (`src/mpv.rs`, `src/ui/watch/popovers.rs`).
-- [ ] **In-App Update Checker & Native Installers** `[Release]` — GitHub Releases version checker inside Settings with one-click portable update, plus optional native installers (Inno Setup / AppImage / DMG) in CI (`src/ui/pages/settings.rs`, `.github/workflows/ci.yml`).
+- [ ] **In-App Update Checker & Native Installers** `[Release]` — *(In-App Update Checker & About tab complete in `src/updater.rs`, `src/ui/pages/settings_about.rs`)*; optional native installers (Inno Setup / DMG) in `.github/workflows/ci.yml`.
 
 ---
 

@@ -492,6 +492,12 @@ pub struct YtApp {
     pub(super) import_replace_existing: bool,
     pub(super) import_folder_name: String,
     pub(super) batch_subscribe_progress: Option<(usize, usize, usize, usize)>,
+    pub(super) update_info: Option<crate::updater::UpdateInfo>,
+    pub(super) update_checking: bool,
+    pub(super) update_error: Option<String>,
+    pub(super) update_downloading: bool,
+    pub(super) update_downloaded_path: Option<PathBuf>,
+    pub(super) check_updates_on_startup: bool,
     pub(super) notif_filter: NotifFilter,
     pub(super) history_filter: HistoryFilter,
     pub(super) sub_font_size: u32,
@@ -642,6 +648,7 @@ impl YtApp {
         let mut win_pip_last_pos: Option<(i32, i32)> = None;
         let mut win_pip_last_size: Option<[f32; 2]> = None;
 
+        let mut check_updates_on_startup = true;
         if let Some(storage) = cc.storage {
             if let Some(v) = storage.get_string("volume").and_then(|s| s.parse().ok()) {
                 volume = v;
@@ -949,6 +956,9 @@ impl YtApp {
                         }
                     }
                 }
+            }
+            if let Some(cu) = storage.get_string("check_updates_on_startup") {
+                check_updates_on_startup = cu != "0";
             }
         }
 
@@ -1399,6 +1409,12 @@ impl YtApp {
             import_replace_existing: false,
             import_folder_name: "Imported".to_owned(),
             batch_subscribe_progress: None,
+            update_info: None,
+            update_checking: false,
+            update_error: None,
+            update_downloading: false,
+            update_downloaded_path: None,
+            check_updates_on_startup,
             notif_filter: NotifFilter::All,
             history_filter: HistoryFilter::All,
             sub_font_size,
@@ -1450,6 +1466,10 @@ impl YtApp {
         if app.always_on_top {
             cc.egui_ctx
                 .send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        }
+        if app.check_updates_on_startup {
+            app.update_checking = true;
+            let _ = app.backend.tx.send(Request::CheckForUpdates);
         }
         if let Some(mpv) = &app.mpv {
             app.configure_mpv_player(mpv);
@@ -3398,6 +3418,10 @@ impl eframe::App for YtApp {
         storage.set_string(
             "sign_out_save_account",
             if self.sign_out_save_account { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "check_updates_on_startup",
+            if self.check_updates_on_startup { "1" } else { "0" }.into(),
         );
     }
 
