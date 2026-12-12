@@ -1999,6 +1999,68 @@ impl Backend {
                                     wake();
                                 });
                             }
+                            Request::BatchSubscribe { channel_ids } => {
+                                let Some(s) = session.clone() else {
+                                    let _ = resp_tx.send(Response::Error(
+                                        "Sign in to subscribe to imported channels".into(),
+                                    ));
+                                    wake();
+                                    continue;
+                                };
+                                let cfg_clone = cfg.clone();
+                                tokio::spawn(async move {
+                                    let total = channel_ids.len();
+                                    let mut subscribed = 0usize;
+                                    let mut failed = 0usize;
+                                    for (idx, cid) in channel_ids.into_iter().enumerate() {
+                                        match innertube::set_subscribe(
+                                            &http,
+                                            &cid,
+                                            true,
+                                            &cfg_clone,
+                                            &s,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                subscribed += 1;
+                                                let _ = resp_tx.send(Response::SubscribeUpdated {
+                                                    channel_id: cid,
+                                                    subscribed: true,
+                                                });
+                                            }
+                                            Err(_) => {
+                                                failed += 1;
+                                            }
+                                        }
+                                        let done = idx + 1;
+                                        let finished = done == total;
+                                        if finished || done % 5 == 0 {
+                                            let _ = resp_tx.send(Response::BatchSubscribeProgress {
+                                                done,
+                                                total,
+                                                subscribed,
+                                                failed,
+                                                finished,
+                                            });
+                                            wake();
+                                        }
+                                        if !finished {
+                                            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+                                        }
+                                    }
+                                    if total == 0 {
+                                        let _ = resp_tx.send(Response::BatchSubscribeProgress {
+                                            done: 0,
+                                            total: 0,
+                                            subscribed: 0,
+                                            failed: 0,
+                                            finished: true,
+                                        });
+                                        wake();
+                                    }
+                                });
+                            }
                             Request::LoadNotifications => {
                                 let Some(s) = session.clone() else {
                                     let _ = resp_tx.send(Response::Error(

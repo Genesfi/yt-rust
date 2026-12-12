@@ -4,6 +4,7 @@ mod playlists;
 mod search;
 mod settings;
 mod settings_ai;
+mod settings_backup;
 mod subs_groups;
 
 use egui::{

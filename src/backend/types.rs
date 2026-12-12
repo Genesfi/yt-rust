@@ -228,6 +228,9 @@ pub enum Request {
         channel_id: String,
         subscribe: bool,
     },
+    BatchSubscribe {
+        channel_ids: Vec<String>,
+    },
     LoadNotifications,
     MarkNotificationsSeen {
         params: String,
@@ -583,6 +586,13 @@ pub enum Response {
     SubscribeUpdated {
         channel_id: String,
         subscribed: bool,
+    },
+    BatchSubscribeProgress {
+        done: usize,
+        total: usize,
+        subscribed: usize,
+        failed: usize,
+        finished: bool,
     },
     NotificationsCountLoaded(u32),
     NotificationsLoaded {

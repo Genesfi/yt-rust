@@ -147,12 +147,13 @@ pub(crate) enum SettingsTab {
     Engine,
     Connections,
     Privacy,
+    Data,
     Shortcuts,
     Diagnostics,
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Account,
         Self::Playback,
         Self::Ai,
@@ -160,6 +161,7 @@ impl SettingsTab {
         Self::Engine,
         Self::Connections,
         Self::Privacy,
+        Self::Data,
         Self::Shortcuts,
         Self::Diagnostics,
     ];
@@ -173,6 +175,7 @@ impl SettingsTab {
             Self::Engine => "Downloads & Engine",
             Self::Connections => "Connections",
             Self::Privacy => "Filters & Privacy",
+            Self::Data => "Backup & Data",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Diagnostics => "Health & Diagnostics",
         }

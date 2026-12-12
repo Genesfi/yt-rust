@@ -5,6 +5,7 @@ mod auth;
 mod audio_viz;
 mod autocut;
 mod backend;
+mod backup;
 mod diag;
 mod images;
 mod innertube;

@@ -2,7 +2,7 @@
 
 # yt-rust
 
-**A fast, lightweight native Windows desktop YouTube client built in Rust**  
+**A fast, lightweight native desktop YouTube client built in Rust**  
 Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates.io/crates/egui) OpenGL, hardware-accelerated [`libmpv`](https://mpv.io/), and Windows-native shell & DWM integration.
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)

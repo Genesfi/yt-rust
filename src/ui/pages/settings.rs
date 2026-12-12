@@ -536,6 +536,7 @@ impl YtApp {
                 SettingsTab::Engine => self.draw_settings_engine_group(ui, group_name, &words),
                 SettingsTab::Connections => self.draw_settings_connections_group(ui, group_name, &words),
                 SettingsTab::Privacy => self.draw_settings_privacy_group(ui, group_name, &words),
+                SettingsTab::Data => self.draw_settings_data_group(ui, group_name, &words),
                 SettingsTab::Shortcuts => self.draw_settings_shortcuts_group(ui, group_name, &words),
                 SettingsTab::Diagnostics => self.draw_settings_diagnostics_group(ui, group_name, &words),
             };
@@ -3047,6 +3048,7 @@ fn settings_tab_icon(tab: SettingsTab) -> char {
         SettingsTab::Engine => icon::SETTINGS,
         SettingsTab::Connections => icon::LINK,
         SettingsTab::Privacy => icon::HISTORY,
+        SettingsTab::Data => icon::FOLDER_OPEN,
         SettingsTab::Shortcuts => icon::COMPASS,
         SettingsTab::Diagnostics => icon::RADIO,
     }
@@ -3067,7 +3069,7 @@ fn settings_group_icon(title: &str) -> char {
     }
 }
 
-fn settings_group_frame(
+pub(super) fn settings_group_frame(
     ui: &mut egui::Ui,
     title: &str,
     subtitle: Option<&str>,
@@ -3175,7 +3177,7 @@ pub(super) fn settings_divider(ui: &mut egui::Ui) {
     ui.add_space(10.0);
 }
 
-fn settings_row(
+pub(super) fn settings_row(
     ui: &mut egui::Ui,
     title: &str,
     desc: Option<&str>,
@@ -3375,7 +3377,7 @@ fn paint_dropdown_trigger(ui: &mut egui::Ui, width: f32, selected_label: &str) -
     resp
 }
 
-fn settings_dropdown<T: PartialEq + Copy>(
+pub(super) fn settings_dropdown<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     id_salt: &str,
     width: f32,

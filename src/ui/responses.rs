@@ -1252,6 +1252,33 @@ impl YtApp {
                     }
                     self.toast("Updated playlist details");
                 }
+                Response::BatchSubscribeProgress {
+                    done,
+                    total,
+                    subscribed,
+                    failed,
+                    finished,
+                } => {
+                    if finished {
+                        self.batch_subscribe_progress = None;
+                        if failed > 0 {
+                            self.toast(format!(
+                                "Subscribed to {subscribed}/{total} channels ({failed} failed)"
+                            ));
+                        } else {
+                            self.toast(format!("Subscribed to {subscribed} imported channels"));
+                        }
+                        if self.signed_in {
+                            let _ = self.backend.tx.send(Request::LoadSubscribedChannels {
+                                params: None,
+                                continuation: None,
+                                append: false,
+                            });
+                        }
+                    } else {
+                        self.batch_subscribe_progress = Some((done, total, subscribed, failed));
+                    }
+                }
                 Response::SubscribeUpdated {
                     channel_id,
                     subscribed,
