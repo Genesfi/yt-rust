@@ -170,4 +170,13 @@ Contributions are welcome! Whether improving InnerTube resilience, polishing UI/
   - [**Inter**](https://rsms.me/inter/) (SIL Open Font License 1.1) — `assets/fonts/LICENSE-inter.txt`
   - [**Lucide**](https://lucide.dev/) (ISC License) — `assets/fonts/LICENSE-lucide.txt`
 
-> **Disclaimer:** `yt-rust` is an independent, unofficial open-source client and is not affiliated with, endorsed by, or sponsored by YouTube or Google LLC.
+## Disclaimer & Legal Notice
+
+> [!IMPORTANT]
+> **`yt-rust` is an independent, unofficial open-source desktop client and is not affiliated with, endorsed by, or sponsored by YouTube or Google LLC.** All trademarks, service marks, and brand names (including "YouTube" and "Google") are the property of their respective owners.
+
+- **No Hosted or Distributed Media:** `yt-rust` does not host, store, mirror, redistribute, or provide access to any copyrighted video, audio, or media files. It functions solely as a local desktop viewer and playback frontend that fetches publicly available streams directly from the user's own network connection.
+- **No DRM or Paywall Bypass:** This project does not circumvent DRM (such as Widevine or PlayReady), paid subscriptions, or private access controls.
+- **User Responsibility:** Users are solely responsible for ensuring their use of `yt-rust`—including optional local playback or personal offline archival features powered by external tools such as `yt-dlp`—complies with applicable local copyright laws and third-party Terms of Service.
+- **Copyright & DMCA Inquiries:** As `yt-rust` contains no copyrighted media content and only provides open-source client software under `GPL-3.0-or-later`, any copyright or DMCA-related inquiries regarding this repository can be submitted via [GitHub Issues](https://github.com/Genesfi/yt-rust/issues) for prompt review.
+- **Contributor & Maintainer Guidelines:** All contributions must be original work or permissively/GPL-compatible licensed code. Pull requests containing copyrighted media, proprietary keys/secrets, or DRM/paywall-bypass mechanisms are strictly prohibited and will be rejected. The software is provided `"AS IS"` without warranty of any kind under `GPL-3.0-or-later`, and maintainers/contributors are not liable for how third parties use or distribute the software.
