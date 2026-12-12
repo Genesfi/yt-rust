@@ -1744,7 +1744,7 @@ impl YtApp {
                                             && crate::ui::cards::draw_menu_action_row(
                                                 ui,
                                                 icon::PLAY,
-                                                "Open in 2nd Player Tab",
+                                                "Open in new tab",
                                                 false,
                                             )
                                         {

@@ -194,6 +194,16 @@ impl YtApp {
         );
         std::mem::swap(&mut self.up_next_active_chip, &mut slot.up_next_active_chip);
         std::mem::swap(&mut self.up_next_loading, &mut slot.up_next_loading);
+        std::mem::swap(&mut self.queue, &mut slot.queue);
+        std::mem::swap(&mut self.queue_history, &mut slot.queue_history);
+        std::mem::swap(&mut self.active_mix_id, &mut slot.active_mix_id);
+        std::mem::swap(&mut self.active_mix_title, &mut slot.active_mix_title);
+        std::mem::swap(
+            &mut self.active_mix_continuation,
+            &mut slot.active_mix_continuation,
+        );
+        std::mem::swap(&mut self.active_mix_loading, &mut slot.active_mix_loading);
+        std::mem::swap(&mut self.pip_queue_open, &mut slot.pip_queue_open);
     }
 
     pub(super) const MAX_PLAYER_TABS: usize = 8;

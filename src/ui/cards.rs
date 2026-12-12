@@ -38,6 +38,64 @@ pub(super) fn hover_output_id() -> egui::Id {
     egui::Id::unique("hover_preview_bridge_output")
 }
 
+pub(super) fn has_active_watch_id() -> egui::Id {
+    egui::Id::unique("has_active_watch_flag")
+}
+
+pub(super) fn is_watch_active(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(has_active_watch_id()).unwrap_or(false))
+}
+
+/// Draws a small YouTube-style "Add to queue" icon button in the top-right corner of a thumbnail.
+/// Returns `(hovered_or_clicked, clicked)`.
+pub(super) fn draw_thumbnail_queue_btn(
+    ui: &mut egui::Ui,
+    thumb_rect: Rect,
+    item: &VideoItem,
+    alpha: f32,
+    shift_left_for_mute: bool,
+    compact: bool,
+) -> (bool, bool) {
+    let sz = if compact { 24.0 } else { 28.0 };
+    let pad = if compact { 6.0 } else { 8.0 };
+    let right_off = if shift_left_for_mute {
+        pad + 28.0 + 6.0
+    } else {
+        pad
+    };
+    let btn_rect = Rect::from_min_size(
+        pos2(thumb_rect.right() - right_off - sz, thumb_rect.top() + pad),
+        Vec2::splat(sz),
+    );
+    let resp = ui
+        .interact(
+            btn_rect,
+            ui.scope_id().with(("thumb_add_queue", &item.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let bg_a = ((if resp.hovered() { 225.0 } else { 175.0 }) * alpha).round() as u8;
+    ui.painter()
+        .rect_filled(btn_rect, 6.0, Color32::from_black_alpha(bg_a));
+    ui.painter().rect_stroke(
+        btn_rect,
+        6.0,
+        Stroke::new(1.0, Color32::from_white_alpha((40.0 * alpha).round() as u8)),
+        egui::StrokeKind::Inside,
+    );
+    theme::draw_icon_centered(
+        ui.painter(),
+        btn_rect.center(),
+        icon::LIST_PLUS,
+        if compact { 13.0 } else { 15.0 },
+        Color32::from_white_alpha((245.0 * alpha).round() as u8),
+    );
+    let resp = resp.on_hover_text("Add to queue");
+    let hot = resp.hovered() || resp.clicked();
+    let clicked = resp.clicked();
+    (hot, clicked)
+}
+
 #[derive(Clone, Default)]
 pub(super) struct DeArrowCardOverlay {
     pub active: bool,
@@ -1659,7 +1717,24 @@ fn draw_video_card_row(
                     },
                     is_preview_loading,
                 );
-                if is_preview_active && hover_in.has_frame {
+                let has_mute_btn = is_preview_active && hover_in.has_frame;
+                if hover_t > 0.05 && is_watch_active(ui.ctx()) {
+                    let (q_hot, q_clicked) = draw_thumbnail_queue_btn(
+                        ui,
+                        thumb_rect,
+                        item,
+                        hover_t,
+                        has_mute_btn,
+                        false,
+                    );
+                    if q_hot {
+                        child_clicked_override = true;
+                    }
+                    if q_clicked {
+                        *action = Some(GridAction::AddQueue(item.clone()));
+                    }
+                }
+                if has_mute_btn {
                     let mute_rect = Rect::from_min_size(
                         pos2(thumb_rect.right() - 36.0, thumb_rect.top() + 8.0),
                         Vec2::splat(28.0),
@@ -2378,7 +2453,7 @@ pub(super) fn draw_video_context_menu(
     }
     if !item.is_short()
         && item.playlist_browse_id.is_none()
-        && draw_menu_action_row(ui, icon::PLAY, "Open in 2nd Player Tab", false)
+        && draw_menu_action_row(ui, icon::PLAY, "Open in new tab", false)
     {
         *action = Some(GridAction::OpenInSecondTab(item.clone()));
         ui.close();
@@ -2531,8 +2606,8 @@ pub(super) fn draw_thumbnail(
     size: Vec2,
     radius: f32,
     watched_percent: Option<f32>,
-) {
-    draw_thumbnail_with_hover(ui, url, duration, size, radius, watched_percent, 0.0, None, false);
+) -> Rect {
+    draw_thumbnail_with_hover(ui, url, duration, size, radius, watched_percent, 0.0, None, false)
 }
 
 #[allow(clippy::too_many_arguments)]

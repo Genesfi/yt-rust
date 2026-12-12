@@ -1220,14 +1220,18 @@ impl YtApp {
         if hist_idx >= self.queue_history.len() {
             return;
         }
-        let target = self.queue_history.remove(hist_idx);
+        let mut tail: Vec<VideoItem> = self.queue_history.drain(hist_idx..).collect();
+        let target = tail.remove(0);
         if let Some(cur) = self.current_watch_as_queue_item() {
             if cur.id != target.id {
-                self.queue.retain(|x| x.id != cur.id);
-                self.queue.insert(0, cur);
-                self.persist_queue();
+                tail.push(cur);
             }
         }
+        for item in tail.into_iter().rev() {
+            self.queue.retain(|x| x.id != item.id);
+            self.queue.insert(0, item);
+        }
+        self.persist_queue();
         self.open_video(target);
     }
 

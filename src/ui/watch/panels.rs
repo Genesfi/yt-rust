@@ -2427,10 +2427,11 @@ impl YtApp {
                 }
                 let (rel_title, is_da_title) = da.title(&item.id, &item.title);
                 let rel_thumb = da.thumbnail(&item.id, &item.thumbnail_url);
+                let row_hovered = row_resp.hovered() || ui.rect_contains_pointer(row_rect);
                 let hover_t = ui
                     .ctx()
-                    .animate_bool_with_time(row_resp.id, row_resp.hovered(), 0.12);
-                if row_resp.hovered() {
+                    .animate_bool_with_time(row_resp.id, row_hovered, 0.12);
+                if row_hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if hover_t > 0.01 {
@@ -2446,7 +2447,7 @@ impl YtApp {
                 child.set_clip_rect(rclip);
                 child.horizontal(|ui| {
                     let thumb_size = Vec2::new(152.0, 86.0);
-                    draw_thumbnail(
+                    let thumb_rect = draw_thumbnail(
                         ui,
                         rel_thumb,
                         &item.duration_text,
@@ -2454,6 +2455,19 @@ impl YtApp {
                         8.0,
                         item.watched_percent,
                     );
+                    if hover_t > 0.05 {
+                        let (_, q_clicked) = crate::ui::cards::draw_thumbnail_queue_btn(
+                            ui,
+                            thumb_rect,
+                            item,
+                            hover_t,
+                            false,
+                            true,
+                        );
+                        if q_clicked {
+                            right_action = Some(GridAction::AddQueue(item.clone()));
+                        }
+                    }
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         let text_w = (inner.width() - 166.0).max(60.0);

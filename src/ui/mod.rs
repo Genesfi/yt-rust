@@ -1734,6 +1734,12 @@ impl YtApp {
             }
         }
         self.active_player_tab = 0;
+        self.queue = lw.queue;
+        self.queue_history = lw.queue_history;
+        if !self.queue.is_empty() || !self.queue_history.is_empty() {
+            self.right_tab = RightTab::Queue;
+        }
+        self.persist_queue();
 
         let local_path = lw.id.strip_prefix("local_path:").map(PathBuf::from);
         if let Some(path) = local_path {
@@ -1754,8 +1760,20 @@ impl YtApp {
             self.open_video_id(&lw.id);
         }
 
-        if let Some(bg_lw) = lw.second_tab {
+        let mut extra_list = if !lw.extra_tabs.is_empty() {
+            lw.extra_tabs
+        } else if let Some(bg_lw) = lw.second_tab {
+            vec![*bg_lw]
+        } else {
+            Vec::new()
+        };
+        for bg_lw in extra_list.drain(..) {
             let mut slot = Box::new(PlayerSlot::new(self.speed));
+            slot.queue = bg_lw.queue;
+            slot.queue_history = bg_lw.queue_history;
+            if !slot.queue.is_empty() || !slot.queue_history.is_empty() {
+                slot.right_tab = RightTab::Queue;
+            }
             slot.ensure_mpv(
                 &self.backend.data_dir,
                 &self.get_proc_address,
@@ -1837,8 +1855,8 @@ impl YtApp {
                     sync_history: false,
                 });
             }
-            self.active_player_tab = 0;
         }
+        self.active_player_tab = 0;
 
         if !self.queue.is_empty() {
             self.right_tab = RightTab::Queue;
@@ -1897,13 +1915,25 @@ impl YtApp {
     }
 
     fn flush_last_watched_now(&mut self) {
+        self.flush_last_watched_inner(false);
+    }
+
+    fn flush_last_watched_inner(&mut self, sync_write: bool) {
         if self.incognito_mode {
             return;
         }
-        fn build_lw(w: &WatchData, playback: &PlaybackState) -> Option<LastWatched> {
+        let has_multiple_tabs = !self.bg_player_tabs.is_empty();
+        fn build_lw(
+            w: &WatchData,
+            playback: &PlaybackState,
+            queue: &[VideoItem],
+            queue_history: &[VideoItem],
+            keep_finished: bool,
+        ) -> Option<LastWatched> {
             let pos = playback.time_pos.max(0.0);
             let dur = playback.duration.max(w.duration_secs).max(0.0);
-            if !w.is_live && dur > 15.0 && pos >= dur * 0.94 {
+            let finished = !w.is_live && dur > 15.0 && pos >= dur * 0.94;
+            if finished && !keep_finished {
                 return None;
             }
             let id = if w.id.starts_with("local:") {
@@ -1920,39 +1950,105 @@ impl YtApp {
                 } else {
                     format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", w.id)
                 },
-                position_secs: if w.is_live { 0.0 } else { pos },
+                position_secs: if w.is_live || finished { 0.0 } else { pos },
                 duration_secs: dur,
                 second_tab: None,
+                extra_tabs: Vec::new(),
                 active_tab: 0,
+                queue: queue.to_vec(),
+                queue_history: queue_history.to_vec(),
+            })
+        }
+        fn build_lw_loading(
+            active_watch_id: Option<&str>,
+            queue: &[VideoItem],
+            queue_history: &[VideoItem],
+        ) -> Option<LastWatched> {
+            let vid = active_watch_id?.trim();
+            if vid.is_empty() || vid.starts_with("local:") {
+                return None;
+            }
+            Some(LastWatched {
+                id: vid.to_owned(),
+                title: String::new(),
+                channel: String::new(),
+                thumbnail_url: format!("https://i.ytimg.com/vi/{vid}/mqdefault.jpg"),
+                position_secs: 0.0,
+                duration_secs: 0.0,
+                second_tab: None,
+                extra_tabs: Vec::new(),
+                active_tab: 0,
+                queue: queue.to_vec(),
+                queue_history: queue_history.to_vec(),
             })
         }
 
         let active_lw = self
             .watch
             .as_ref()
-            .and_then(|w| build_lw(w, &self.playback));
-        let bg_lw = self
+            .and_then(|w| {
+                build_lw(
+                    w,
+                    &self.playback,
+                    &self.queue,
+                    &self.queue_history,
+                    has_multiple_tabs,
+                )
+            })
+            .or_else(|| {
+                build_lw_loading(
+                    self.active_watch_id.as_deref(),
+                    &self.queue,
+                    &self.queue_history,
+                )
+            });
+
+        let mut bg_lws: Vec<LastWatched> = self
             .bg_player_tabs
             .iter()
-            .find_map(|bg| bg.watch.as_ref().and_then(|w| build_lw(w, &bg.playback)));
+            .filter_map(|bg| {
+                bg.watch
+                    .as_ref()
+                    .and_then(|w| build_lw(w, &bg.playback, &bg.queue, &bg.queue_history, true))
+                    .or_else(|| {
+                        build_lw_loading(
+                            bg.active_watch_id.as_deref(),
+                            &bg.queue,
+                            &bg.queue_history,
+                        )
+                    })
+            })
+            .collect();
 
-        let Some(mut primary) = active_lw.or(bg_lw.clone()) else {
+        let mut primary = if let Some(act) = active_lw {
+            act
+        } else if !bg_lws.is_empty() {
+            bg_lws.remove(0)
+        } else {
             if self.watch.is_some() {
                 self.clear_last_watched();
             }
             return;
         };
-        if self.watch.is_some() {
-            primary.second_tab = bg_lw.filter(|b| b.id != primary.id).map(Box::new);
-            primary.active_tab = if primary.second_tab.is_some() {
-                self.active_player_tab as u8
-            } else {
-                0
-            };
+
+        if let Some(first_bg) = bg_lws.first() {
+            primary.second_tab = Some(Box::new(first_bg.clone()));
         }
+        primary.extra_tabs = bg_lws;
+        primary.active_tab = if !primary.extra_tabs.is_empty() {
+            self.active_player_tab as u8
+        } else {
+            0
+        };
 
         self.last_watched = Some(primary.clone());
-        save_last_watched_file(&self.backend.data_dir, &primary);
+        if sync_write {
+            if let Ok(json) = serde_json::to_string(&primary) {
+                let _ = std::fs::write(last_watched_path(&self.backend.data_dir), json);
+            }
+        } else {
+            save_last_watched_file(&self.backend.data_dir, &primary);
+        }
         self.last_watch_saved_at = Instant::now();
     }
 
@@ -2537,17 +2633,27 @@ impl YtApp {
             }
             GridAction::OpenChannel { channel_id, name } => self.open_channel(channel_id, name),
             GridAction::PlayNext(it) => {
-                self.queue.retain(|x| x.id != it.id);
                 let title = it.title.clone();
-                self.queue.insert(0, it);
-                self.persist_queue();
+                let is_active_tab_watch = self.watch.is_some()
+                    || !self.bg_player_tabs.iter().any(|b| b.watch.is_some());
+                let q = self.target_queue_mut();
+                q.retain(|x| x.id != it.id);
+                q.insert(0, it);
+                if is_active_tab_watch {
+                    self.persist_queue();
+                }
                 self.toast(format!("Playing next: {title}"));
             }
             GridAction::AddQueue(it) => {
-                if !self.queue.iter().any(|x| x.id == it.id) {
-                    let title = it.title.clone();
-                    self.queue.push(it);
-                    self.persist_queue();
+                let title = it.title.clone();
+                let is_active_tab_watch = self.watch.is_some()
+                    || !self.bg_player_tabs.iter().any(|b| b.watch.is_some());
+                let q = self.target_queue_mut();
+                if !q.iter().any(|x| x.id == it.id) {
+                    q.push(it);
+                    if is_active_tab_watch {
+                        self.persist_queue();
+                    }
                     self.toast(format!("Queued: {title}"));
                 } else {
                     self.toast("Already in Queue");
@@ -3426,7 +3532,7 @@ impl eframe::App for YtApp {
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
-        self.flush_last_watched_now();
+        self.flush_last_watched_inner(true);
         self.persist_queue();
         self.backend.cursor.stop();
         if let Some(mpv) = &self.mpv {
@@ -4011,10 +4117,22 @@ impl YtApp {
         } else {
             cards::DeArrowCardOverlay::default()
         };
+        let has_active_watch =
+            self.watch.is_some() || self.bg_player_tabs.iter().any(|b| b.watch.is_some());
         ctx.data_mut(|d| {
             d.insert_temp(cards::dearrow_overlay_id(), overlay);
             d.insert_temp(cards::dearrow_misses_id(), Vec::<String>::new());
+            d.insert_temp(cards::has_active_watch_id(), has_active_watch);
         });
+    }
+
+    fn target_queue_mut(&mut self) -> &mut Vec<VideoItem> {
+        if self.watch.is_none() {
+            if let Some(bg) = self.bg_player_tabs.iter_mut().find(|b| b.watch.is_some()) {
+                return &mut bg.queue;
+            }
+        }
+        &mut self.queue
     }
 
     fn end_dearrow_card_frame(&mut self, ctx: &egui::Context) {

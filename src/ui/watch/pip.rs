@@ -109,12 +109,15 @@ impl YtApp {
             area = area.current_pos(p);
         }
 
-        let has_queue = !self.queue.is_empty();
+        let has_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
         if !has_queue {
             self.pip_queue_open = false;
         }
-        let visible_q_rows = 1 + self.queue.iter().filter(|q| q.id != cur_id).count();
-        let queue_scroll_h = ((visible_q_rows as f32) * 49.0 + 4.0).clamp(54.0, 210.0);
+        let remaining_q_count = self.queue.iter().filter(|q| q.id != cur_id).count();
+        let hist_q_count = self.queue_history.len();
+        let visible_q_rows = hist_q_count + 1 + remaining_q_count;
+        let queue_scroll_h = ((visible_q_rows as f32) * 50.0 + 8.0).clamp(54.0, 210.0);
+        let mut play_hist_idx: Option<usize> = None;
         let mut play_queue_idx: Option<usize> = None;
         let mut remove_queue_idx: Option<usize> = None;
         let mut clear_queue_now = false;
@@ -540,7 +543,11 @@ impl YtApp {
                                 let btns_w = if has_queue { 72.0 } else { 36.0 };
                                 let text_w = (inner_w - btns_w - 8.0).max(120.0);
                                 let sub_line = if has_queue {
-                                    format!("Queue · 1 / {}", self.queue.len() + 1)
+                                    format!(
+                                        "Queue · {} / {}",
+                                        hist_q_count + 1,
+                                        hist_q_count + 1 + remaining_q_count
+                                    )
                                 } else if is_live {
                                     format!("LIVE · {channel}")
                                 } else if dur > 0.5 {
@@ -684,11 +691,91 @@ impl YtApp {
                                     ui.add_space(4.0);
                                     ScrollArea::vertical()
                                         .id_salt("mini_pip_queue_scroll")
+                                        .auto_shrink([false, false])
                                         .min_scrolled_height(queue_scroll_h)
                                         .max_height(queue_scroll_h)
                                         .show(ui, |ui| {
+                                            // Previously played queue items (click to go back)
+                                            let row_w = (ui.available_width() - 12.0).max(160.0);
+                                            let text_col_w = (row_w - 134.0).max(70.0);
+                                            for (hi, hitem) in self.queue_history.iter().enumerate() {
+                                                let (hrect, hresp) = ui.allocate_exact_size(
+                                                    Vec2::new(row_w, 46.0),
+                                                    Sense::click(),
+                                                );
+                                                let h_hov = hresp.hovered()
+                                                    || ui.rect_contains_pointer(hrect);
+                                                if h_hov {
+                                                    ui.ctx()
+                                                        .set_cursor_icon(CursorIcon::PointingHand);
+                                                    ui.painter()
+                                                        .rect_filled(hrect, 6.0, theme::CHIP);
+                                                }
+                                                let (h_title, _) = self.dearrow_effective_title(
+                                                    &hitem.id,
+                                                    &hitem.title,
+                                                );
+                                                let h_thumb = self.dearrow_effective_thumbnail(
+                                                    &hitem.id,
+                                                    &hitem.thumbnail_url,
+                                                    false,
+                                                );
+                                                let mut hui = ui.new_child(
+                                                    egui::UiBuilder::new()
+                                                        .max_rect(hrect.shrink(4.0)),
+                                                );
+                                                hui.horizontal_centered(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    let (num_slot, _) = ui.allocate_exact_size(
+                                                        Vec2::new(14.0, 38.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().text(
+                                                        num_slot.center(),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        format!("{}", hi + 1),
+                                                        theme::medium(10.0),
+                                                        theme::TEXT_FAINT,
+                                                    );
+                                                    draw_thumbnail(
+                                                        ui,
+                                                        h_thumb,
+                                                        &hitem.duration_text,
+                                                        Vec2::new(68.0, 38.0),
+                                                        5.0,
+                                                        hitem.watched_percent,
+                                                    );
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(text_col_w, 34.0),
+                                                        Layout::top_down(Align::LEFT),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(h_title)
+                                                                        .font(theme::medium(11.5))
+                                                                        .color(theme::TEXT_DIM),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(&hitem.channel)
+                                                                        .font(theme::regular(10.5))
+                                                                        .color(theme::TEXT_FAINT),
+                                                                )
+                                                                .truncate(),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                                if hresp.clicked() {
+                                                    play_hist_idx = Some(hi);
+                                                }
+                                                ui.add_space(3.0);
+                                            }
+
                                             // Active playing row
-                                            let row_w = ui.available_width();
                                             let (act_rect, _) = ui.allocate_exact_size(
                                                 Vec2::new(row_w, 46.0),
                                                 Sense::hover(),
@@ -729,7 +816,7 @@ impl YtApp {
                                                     None,
                                                 );
                                                 ui.allocate_ui_with_layout(
-                                                    Vec2::new((row_w - 104.0).max(80.0), 34.0),
+                                                    Vec2::new(text_col_w, 34.0),
                                                     Layout::top_down(Align::LEFT),
                                                     |ui| {
                                                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -780,7 +867,10 @@ impl YtApp {
                                                 let mut rm_clicked = false;
                                                 qui.horizontal_centered(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                                    ui.add_space(14.0);
+                                                    let _ = ui.allocate_exact_size(
+                                                        Vec2::new(14.0, 38.0),
+                                                        Sense::hover(),
+                                                    );
                                                     let q_thumb = self.dearrow_effective_thumbnail(
                                                         &qitem.id,
                                                         &qitem.thumbnail_url,
@@ -799,7 +889,7 @@ impl YtApp {
                                                         qitem.watched_percent,
                                                     );
                                                     ui.allocate_ui_with_layout(
-                                                        Vec2::new((row_w - 134.0).max(70.0), 34.0),
+                                                        Vec2::new(text_col_w, 34.0),
                                                         Layout::top_down(Align::LEFT),
                                                         |ui| {
                                                             ui.spacing_mut().item_spacing.y = 2.0;
@@ -951,6 +1041,11 @@ impl YtApp {
                 }
                 self.persist_queue();
             }
+        } else if let Some(hi) = play_hist_idx {
+            if let Some(target_tab) = previewing_bg_tab {
+                self.switch_player_tab_to(target_tab);
+            }
+            self.play_from_queue_history(hi);
         } else if let Some(pi) = play_queue_idx {
             if let Some(target_tab) = previewing_bg_tab {
                 self.switch_player_tab_to(target_tab);

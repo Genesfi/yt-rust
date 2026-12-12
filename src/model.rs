@@ -1832,7 +1832,13 @@ pub struct LastWatched {
     #[serde(default)]
     pub second_tab: Option<Box<LastWatched>>,
     #[serde(default)]
+    pub extra_tabs: Vec<LastWatched>,
+    #[serde(default)]
     pub active_tab: u8,
+    #[serde(default)]
+    pub queue: Vec<VideoItem>,
+    #[serde(default)]
+    pub queue_history: Vec<VideoItem>,
 }
 
 /// Locally blocked channel entry persisted in user settings.

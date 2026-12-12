@@ -321,6 +321,13 @@ pub(crate) struct PlayerSlot {
     pub related_base_continuation: Option<String>,
     pub up_next_active_chip: usize,
     pub up_next_loading: bool,
+    pub queue: Vec<VideoItem>,
+    pub queue_history: Vec<VideoItem>,
+    pub active_mix_id: Option<String>,
+    pub active_mix_title: String,
+    pub active_mix_continuation: Option<String>,
+    pub active_mix_loading: bool,
+    pub pip_queue_open: bool,
 }
 
 impl PlayerSlot {
@@ -424,6 +431,13 @@ impl PlayerSlot {
             related_base_continuation: None,
             up_next_active_chip: 0,
             up_next_loading: false,
+            queue: Vec::new(),
+            queue_history: Vec::new(),
+            active_mix_id: None,
+            active_mix_title: String::new(),
+            active_mix_continuation: None,
+            active_mix_loading: false,
+            pip_queue_open: false,
         }
     }
 
