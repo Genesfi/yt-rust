@@ -1053,7 +1053,7 @@ impl YtApp {
                     ui.painter().text(
                         idx_pos,
                         Align2::CENTER_CENTER,
-                        format!("{}", qi + 1),
+                        format!("{}", q_history.len() + qi + 2),
                         theme::semibold(11.5),
                         if qi == 0 {
                             theme::yt_blue()

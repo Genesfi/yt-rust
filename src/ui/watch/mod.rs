@@ -376,19 +376,26 @@ impl YtApp {
                     self.draw_video_surface(ui, ctx, Vec2::new(content_w, video_h), false, false);
                 }
                 ui.add_space(12.0);
-                if self.theater_mode && content_w >= 860.0 {
-                    let gap = 18.0_f32;
-                    let default_right_w = (content_w * 0.30).clamp(320.0, 410.0);
-                    let max_right_w = (content_w - 460.0 - gap).clamp(300.0, 520.0);
+                if content_w >= 620.0 {
+                    let roomy = content_w >= 860.0;
+                    let gap = if roomy { 18.0_f32 } else { 14.0_f32 };
+                    let min_left_w = if roomy { 460.0 } else { 340.0 };
+                    let min_right_w = if roomy { 300.0 } else { 250.0 };
+                    let default_right_w = if roomy {
+                        (content_w * 0.30).clamp(320.0, 410.0)
+                    } else {
+                        (content_w * 0.36).clamp(250.0, 310.0)
+                    };
+                    let max_right_w = (content_w - min_left_w - gap).clamp(min_right_w, 520.0);
                     let right_w = self
                         .watch_right_panel_w
                         .unwrap_or(default_right_w)
-                        .clamp(300.0, max_right_w);
-                    let left_w = (content_w - right_w - gap).max(460.0);
+                        .clamp(min_right_w, max_right_w);
+                    let left_w = (content_w - right_w - gap).max(min_left_w);
                     let right_h = if self.right_tab == RightTab::UpNext {
                         0.0
                     } else {
-                        (ctx.content_rect().height() - 120.0).clamp(480.0, 860.0)
+                        (ctx.content_rect().height() - 120.0).clamp(420.0, 860.0)
                     };
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
