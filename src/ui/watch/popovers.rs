@@ -441,7 +441,7 @@ impl YtApp {
                                     ui.label(
                                         RichText::new(ab_desc)
                                             .font(theme::medium(11.5))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                 });
                                 ui.add_space(6.0);
@@ -479,7 +479,7 @@ impl YtApp {
                                     ui.label(
                                         RichText::new("Frame step")
                                             .font(theme::medium(11.5))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.add_space(8.0);
@@ -524,7 +524,7 @@ impl YtApp {
                                             ui.label(
                                                 RichText::new("Primary subtitle (bottom)")
                                                     .font(theme::medium(11.5))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             );
                                             ui.add_space(3.0);
                                             if popover_option_row(
@@ -559,7 +559,7 @@ impl YtApp {
                                                 ui.label(
                                                     RichText::new("Primary auto-translate (tlang=)")
                                                         .font(theme::medium(11.0))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 );
                                                 ui.add_space(3.0);
                                                 let langs = build_tlang_options(&w.translation_languages);
@@ -589,7 +589,7 @@ impl YtApp {
                                             ui.label(
                                                 RichText::new("Secondary subtitle (top / dual)")
                                                     .font(theme::medium(11.5))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             );
                                             ui.add_space(3.0);
                                             if popover_option_row(
@@ -623,7 +623,7 @@ impl YtApp {
                                                 ui.label(
                                                     RichText::new("Secondary auto-translate (tlang=)")
                                                         .font(theme::medium(11.0))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 );
                                                 ui.add_space(3.0);
                                                 let langs = build_tlang_options(&w.translation_languages);
@@ -658,7 +658,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new(format!("Primary size ({}px)", self.sub_font_size))
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(
@@ -674,7 +674,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new(format!("Primary backdrop ({pct}%)"))
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(egui::Slider::new(&mut pct, 0..=100).show_value(false))
@@ -699,7 +699,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new(format!("Secondary size ({}px)", self.sec_sub_font_size))
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(
@@ -715,7 +715,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new(format!("Secondary backdrop ({sec_pct}%)"))
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(egui::Slider::new(&mut sec_pct, 0..=100).show_value(false))
@@ -758,7 +758,7 @@ impl YtApp {
                                     ui.add_space(6.0);
                                     Frame::new()
                                         .fill(Color32::from_rgba_unmultiplied(62, 166, 255, 24))
-                                        .stroke(Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.45)))
+                                        .stroke(Stroke::new(1.0, theme::yt_blue().gamma_multiply(0.45)))
                                         .corner_radius(8)
                                         .inner_margin(Margin::symmetric(10, 6))
                                         .show(ui, |ui| {
@@ -771,7 +771,7 @@ impl YtApp {
                                                 ui.label(
                                                     RichText::new(format!("Active · {rem}{fade_tag}"))
                                                         .font(theme::medium(12.0))
-                                                        .color(theme::YT_BLUE),
+                                                        .color(theme::yt_blue()),
                                                 );
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
@@ -861,13 +861,13 @@ impl YtApp {
                                     ui.label(
                                         RichText::new("Custom timer")
                                             .font(theme::medium(11.5))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
                                             RichText::new("Scroll, drag, or click to type")
                                                 .font(theme::regular(10.5))
-                                                .color(theme::TEXT_DIM.gamma_multiply(0.8)),
+                                                .color(theme::text_dim().gamma_multiply(0.8)),
                                         );
                                     });
                                 });
@@ -986,7 +986,7 @@ impl YtApp {
                                                             Align2::CENTER_CENTER,
                                                             ":",
                                                             egui::FontId::proportional(24.0),
-                                                            theme::TEXT_DIM,
+                                                            theme::text_dim(),
                                                         );
                                                     }
                                                     let changed = draw_timer_segment_box(
@@ -1041,7 +1041,7 @@ impl YtApp {
                                             Align2::CENTER_CENTER,
                                             *unit,
                                             theme::regular(10.5),
-                                            theme::TEXT_DIM.gamma_multiply(0.75),
+                                            theme::text_dim().gamma_multiply(0.75),
                                         );
                                     }
                                     ui.add_space(side_pad);
@@ -1074,11 +1074,11 @@ impl YtApp {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }
                                 let btn_fill = if total_secs == 0 {
-                                    theme::CHIP
+                                    theme::chip()
                                 } else if btn_resp.hovered() {
                                     Color32::from_rgb(92, 182, 255)
                                 } else {
-                                    theme::YT_BLUE
+                                    theme::yt_blue()
                                 };
                                 ui.painter().rect_filled(btn_rect, 8.0, btn_fill);
                                 ui.painter().text(
@@ -1089,7 +1089,7 @@ impl YtApp {
                                     if total_secs > 0 {
                                         Color32::from_rgb(15, 15, 15)
                                     } else {
-                                        theme::TEXT_DIM
+                                        theme::text_dim()
                                     },
                                 );
                                 if btn_resp.clicked() && total_secs > 0 {
@@ -1170,7 +1170,7 @@ fn popover_close_btn(ui: &mut egui::Ui) -> bool {
         if resp.hovered() {
             Color32::WHITE
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         },
     );
     resp.clicked()
@@ -1186,7 +1186,7 @@ fn popover_option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let fill = if selected {
-        theme::YT_BLUE.gamma_multiply(0.16)
+        theme::yt_blue().gamma_multiply(0.16)
     } else if hover_t > 0.01 {
         Color32::from_white_alpha((20.0 * hover_t) as u8)
     } else {
@@ -1201,13 +1201,13 @@ fn popover_option_row(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
             pos2(rect.left() + 14.0, rect.center().y),
             icon::CHECK,
             13.0,
-            theme::YT_BLUE,
+            theme::yt_blue(),
         );
     }
     let text_col = if selected {
         Color32::WHITE
     } else {
-        theme::TEXT
+        theme::text()
     };
     ui.painter().text(
         pos2(rect.left() + 28.0, rect.center().y),
@@ -1244,7 +1244,7 @@ fn popover_toggle_row(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
         Align2::LEFT_CENTER,
         label,
         theme::medium(12.0),
-        if on { Color32::WHITE } else { theme::TEXT },
+        if on { Color32::WHITE } else { theme::text() },
     );
 
     let on_t = ui
@@ -1252,7 +1252,7 @@ fn popover_toggle_row(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
         .animate_bool_with_time(resp.id.with("sw"), on, 0.14);
     let sw_rect = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), vec2(32.0, 18.0));
     let track_col = if on {
-        theme::YT_BLUE
+        theme::yt_blue()
     } else {
         Color32::from_white_alpha(38)
     };
@@ -1402,11 +1402,11 @@ fn popover_yt_menu_row(
         if accent {
             Color32::WHITE
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         },
     );
     let cy = rect.center().y;
-    let stroke = Stroke::new(1.5, theme::TEXT_DIM);
+    let stroke = Stroke::new(1.5, theme::text_dim());
     ui.painter()
         .line_segment([pos2(chevron_x - 3.0, cy - 3.8), pos2(chevron_x + 1.2, cy)], stroke);
     ui.painter()
@@ -1505,7 +1505,7 @@ fn popover_quality_row(
             if b == "4K" {
                 Color32::from_rgb(255, 220, 120)
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             },
         );
     }
@@ -1557,7 +1557,7 @@ fn timer_arrow_button(ui: &mut egui::Ui, id_salt: (&str, usize), width: f32, up:
     let col = if resp.hovered() {
         Color32::WHITE
     } else {
-        theme::TEXT_DIM
+        theme::text_dim()
     };
     let c = rect.center();
     let dy = if up { -2.5 } else { 2.5 };
@@ -1644,7 +1644,7 @@ fn draw_timer_segment_box(
     }
     if editing {
         ui.painter()
-            .rect_stroke(rect, 7.0, Stroke::new(1.5, theme::YT_BLUE), egui::StrokeKind::Inside);
+            .rect_stroke(rect, 7.0, Stroke::new(1.5, theme::yt_blue()), egui::StrokeKind::Inside);
     }
 
     let text_col = if editing || resp.hovered() || resp.dragged() {
@@ -1678,7 +1678,7 @@ pub(super) fn popover_pill_button(
     } else if resp.hovered() {
         Color32::from_rgb(56, 56, 64)
     } else {
-        theme::CHIP
+        theme::chip()
     };
     ui.painter().rect_filled(rect, 7.0, fill);
     let col = if active {
@@ -1686,7 +1686,7 @@ pub(super) fn popover_pill_button(
     } else if danger {
         theme::YT_RED
     } else {
-        theme::TEXT
+        theme::text()
     };
     ui.painter().text(
         rect.center(),
@@ -1706,14 +1706,14 @@ fn tlang_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
                 .color(if active {
                     Color32::from_rgb(15, 15, 15)
                 } else {
-                    theme::TEXT
+                    theme::text()
                 }),
         )
         .min_size(vec2(0.0, 22.0))
         .fill(if active {
             Color32::from_rgb(241, 241, 241)
         } else {
-            theme::CHIP
+            theme::chip()
         })
         .corner_radius(6),
     );

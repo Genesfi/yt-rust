@@ -127,7 +127,7 @@ impl YtApp {
                         ui.label(
                             RichText::new(&info.name)
                                 .font(theme::bold(22.0))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         );
                         let sub_line = match (info.handle.is_empty(), info.subscribers_text.is_empty()) {
                             (false, false) => format!("{} · {}", info.handle, info.subscribers_text),
@@ -139,7 +139,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new(sub_line)
                                     .font(theme::regular(13.0))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                         }
                         ui.add_space(4.0);
@@ -171,9 +171,9 @@ impl YtApp {
                                             egui::Button::new(
                                                 RichText::new(format!("{}  Play All", icon::PLAY))
                                                     .font(theme::medium(12.5))
-                                                    .color(theme::TEXT),
+                                                    .color(theme::text()),
                                             )
-                                            .fill(theme::CHIP)
+                                            .fill(theme::chip())
                                             .corner_radius(18),
                                         )
                                         .clicked()
@@ -191,23 +191,23 @@ impl YtApp {
                                         sh_rect,
                                         15.0,
                                         if sh_resp.hovered() {
-                                            theme::CHIP_HOVER
+                                            theme::chip_hover()
                                         } else {
-                                            theme::CHIP
+                                            theme::chip()
                                         },
                                     );
                                     theme::draw_shuffle_icon(
                                         ui.painter(),
                                         pos2(sh_rect.left() + 17.0, sh_rect.center().y),
                                         14.0,
-                                        theme::TEXT,
+                                        theme::text(),
                                     );
                                     ui.painter().text(
                                         pos2(sh_rect.left() + 30.0, sh_rect.center().y),
                                         egui::Align2::LEFT_CENTER,
                                         "Shuffle",
                                         theme::medium(12.5),
-                                        theme::TEXT,
+                                        theme::text(),
                                     );
                                     if sh_resp.clicked() {
                                         self.play_all(&items_snap, true, None);
@@ -247,7 +247,7 @@ impl YtApp {
                                 Color32::from_rgb(15, 15, 15),
                             )
                         } else {
-                            (theme::CHIP, theme::TEXT)
+                            (theme::chip(), theme::text())
                         };
                         let resp = ui.add(
                             egui::Button::new(
@@ -364,7 +364,7 @@ impl YtApp {
         } else if theme::is_translucent() {
             Color32::from_rgba_unmultiplied(16, 16, 20, 232)
         } else {
-            theme::BG
+            theme::bg()
         };
         let bg_shape_idx = ui.painter().add(egui::Shape::Noop);
         let pre_blocker_rect = Rect::from_min_max(
@@ -411,7 +411,7 @@ impl YtApp {
                                         .color(if is_active {
                                             Color32::WHITE
                                         } else {
-                                            theme::TEXT_DIM
+                                            theme::text_dim()
                                         }),
                                 )
                                 .fill(Color32::TRANSPARENT),
@@ -535,7 +535,7 @@ impl YtApp {
         let sep_right = if cur_scroll_y > 0.5 { full_right } else { page_rect.right() };
         ui.painter().line_segment(
             [pos2(sep_left, bar_bottom_y), pos2(sep_right, bar_bottom_y)],
-            Stroke::new(1.0, theme::BORDER),
+            Stroke::new(1.0, theme::border()),
         );
 
         sticky.header_h = measured_header_h;
@@ -672,7 +672,7 @@ impl YtApp {
             ui.label(
                 RichText::new("No community posts found on this channel.")
                     .font(theme::regular(13.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             return false;
         }
@@ -688,7 +688,7 @@ impl YtApp {
                 for post in posts {
                     let is_expanded = self.expanded_post_id.as_deref() == Some(post.id.as_str());
                     Frame::new()
-                        .fill(theme::SURFACE)
+                        .fill(theme::surface())
                         .stroke(Stroke::new(1.0, theme::card_stroke()))
                         .corner_radius(12)
                         .inner_margin(Margin::same(14))
@@ -706,13 +706,13 @@ impl YtApp {
                                 ui.label(
                                     RichText::new(&post.author)
                                         .font(theme::semibold(13.5))
-                                        .color(Color32::WHITE),
+                                        .color(theme::text()),
                                 );
                                 if !post.published_text.is_empty() {
                                     ui.label(
                                         RichText::new(&post.published_text)
                                             .font(theme::regular(12.0))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                 }
                                 if post.is_members_only {
@@ -726,7 +726,7 @@ impl YtApp {
                                     egui::Label::new(
                                         RichText::new(&post.content)
                                             .font(theme::regular(13.5))
-                                            .color(theme::TEXT),
+                                            .color(theme::text()),
                                     )
                                     .wrap(),
                                 );
@@ -776,9 +776,9 @@ impl YtApp {
                                     vrect,
                                     10.0,
                                     if vresp.hovered() {
-                                        theme::CHIP_HOVER
+                                        theme::chip_hover()
                                     } else {
-                                        theme::CHIP
+                                        theme::chip()
                                     },
                                 );
                                 let mut vchild = ui.new_child(
@@ -800,7 +800,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(&vid.title)
                                                     .font(theme::semibold(13.0))
-                                                    .color(Color32::WHITE),
+                                                    .color(theme::text()),
                                             )
                                             .wrap(),
                                         );
@@ -808,7 +808,7 @@ impl YtApp {
                                             ui.label(
                                                 RichText::new(&vid.channel)
                                                     .font(theme::regular(12.0))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             );
                                         }
                                         let meta =
@@ -821,7 +821,7 @@ impl YtApp {
                                             ui.label(
                                                 RichText::new(meta)
                                                     .font(theme::regular(11.5))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             );
                                         }
                                     });
@@ -844,16 +844,16 @@ impl YtApp {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
                                     let bg = if ch.selected {
-                                        theme::YT_BLUE.gamma_multiply(0.18)
+                                        theme::yt_blue().gamma_multiply(0.18)
                                     } else if presp.hovered() {
-                                        theme::CHIP_HOVER
+                                        theme::chip_hover()
                                     } else {
-                                        theme::CHIP
+                                        theme::chip()
                                     };
                                     let border = if ch.selected {
-                                        theme::YT_BLUE
+                                        theme::yt_blue()
                                     } else {
-                                        theme::BORDER
+                                        theme::border()
                                     };
                                     ui.painter().rect(
                                         prect,
@@ -872,7 +872,7 @@ impl YtApp {
                                             ui.painter().rect_filled(
                                                 fill_rect,
                                                 8.0,
-                                                theme::YT_BLUE.gamma_multiply(if ch.selected {
+                                                theme::yt_blue().gamma_multiply(if ch.selected {
                                                     0.34
                                                 } else {
                                                     0.16
@@ -899,9 +899,9 @@ impl YtApp {
                                             &ch.num_votes_text,
                                             theme::semibold(12.0),
                                             if ch.selected {
-                                                theme::YT_BLUE
+                                                theme::yt_blue()
                                             } else {
-                                                theme::TEXT_DIM
+                                                theme::text_dim()
                                             },
                                         );
                                     }
@@ -915,7 +915,7 @@ impl YtApp {
                                     ui.label(
                                         RichText::new(&post.poll_total_votes)
                                             .font(theme::regular(11.5))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                 }
                             }
@@ -930,9 +930,9 @@ impl YtApp {
                                         post.like_params.is_some()
                                     };
                                 let like_col = if post.is_liked {
-                                    theme::YT_BLUE
+                                    theme::yt_blue()
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::text_dim()
                                 };
                                 let (lrect, lresp) = ui.allocate_exact_size(
                                     Vec2::new(26.0, 26.0),
@@ -979,14 +979,14 @@ impl YtApp {
                                     format!("Comments ({})", post.comments_text)
                                 };
                                 let fill = if is_expanded {
-                                    theme::YT_BLUE.gamma_multiply(0.22)
+                                    theme::yt_blue().gamma_multiply(0.22)
                                 } else {
-                                    theme::CHIP
+                                    theme::chip()
                                 };
                                 let text_col = if is_expanded {
-                                    theme::YT_BLUE
+                                    theme::yt_blue()
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 };
                                 let (crect, cresp) =
                                     ui.allocate_exact_size(Vec2::new(136.0, 28.0), Sense::click());

@@ -26,7 +26,7 @@ impl YtApp {
             ui.label(
                 RichText::new("Playlists")
                     .font(theme::bold(22.0))
-                    .color(Color32::WHITE),
+                    .color(theme::text()),
             );
             ui.add_space(6.0);
             if !self.guide_playlists.is_empty() {
@@ -38,7 +38,7 @@ impl YtApp {
                 ui.label(
                     RichText::new(count_lbl)
                         .font(theme::medium(14.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
             if self.signed_in {
@@ -77,7 +77,7 @@ impl YtApp {
                             Color32::from_white_alpha((26.0 * rhov) as u8),
                         );
                     }
-                    theme::draw_refresh_icon(ui.painter(), rrect.center(), 14.5, theme::TEXT);
+                    theme::draw_refresh_icon(ui.painter(), rrect.center(), 14.5, theme::text());
                     if rresp.on_hover_text("Refresh playlists").clicked() {
                         let _ = self.backend.tx.send(Request::RefreshGuide);
                         self.toast("Refreshing playlists...");
@@ -95,7 +95,7 @@ impl YtApp {
                 let (fill, text_col) = if selected {
                     (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
                 } else {
-                    (theme::CHIP, theme::TEXT)
+                    (theme::chip(), theme::text())
                 };
                 if ui
                     .add(
@@ -121,7 +121,7 @@ impl YtApp {
                         RichText::new(format!("{}  Watch Later", icon::LIBRARY))
                             .font(theme::medium(12.5)),
                     )
-                    .fill(theme::CHIP)
+                    .fill(theme::chip())
                     .corner_radius(16),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -140,7 +140,7 @@ impl YtApp {
                             RichText::new(format!("{}  Liked Videos", icon::HEART))
                                 .font(theme::medium(12.5)),
                         )
-                        .fill(theme::CHIP)
+                        .fill(theme::chip())
                         .corner_radius(16),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -167,7 +167,7 @@ impl YtApp {
             ui.label(
                 RichText::new("Sign in with Google to see your YouTube playlists.")
                     .font(theme::regular(13.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             return;
         }
@@ -175,7 +175,7 @@ impl YtApp {
             ui.label(
                 RichText::new("No playlists found yet. Click \"+ New playlist\" to create one.")
                     .font(theme::regular(13.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             return;
         }
@@ -183,7 +183,7 @@ impl YtApp {
             ui.label(
                 RichText::new("No playlists match the current filter.")
                     .font(theme::regular(13.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             return;
         }
@@ -276,7 +276,7 @@ impl YtApp {
                                         trect.center(),
                                         icon::LIST_MUSIC,
                                         30.0,
-                                        theme::TEXT_DIM,
+                                        theme::text_dim(),
                                     );
                                 }
                                 let badge_label = if !pl.video_count_text.is_empty() {
@@ -326,7 +326,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(&pl.title)
                                                     .font(theme::semibold(13.8))
-                                                    .color(Color32::WHITE),
+                                                    .color(theme::text()),
                                             )
                                             .truncate(),
                                         );
@@ -350,7 +350,7 @@ impl YtApp {
                                                 egui::Label::new(
                                                     RichText::new(meta_parts.join(" · "))
                                                         .font(theme::regular(11.8))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 )
                                                 .truncate(),
                                             );
@@ -358,7 +358,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new("View full playlist")
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT_FAINT),
+                                                .color(theme::text_faint()),
                                         );
                                     });
 
@@ -384,7 +384,7 @@ impl YtApp {
                                                 );
                                             }
                                             let icon_col = theme::lerp_color(
-                                                theme::TEXT_FAINT,
+                                                theme::text_faint(),
                                                 Color32::WHITE,
                                                 hover_t.max(mhov).clamp(0.0, 1.0),
                                             );
@@ -564,8 +564,8 @@ impl YtApp {
                 .fixed_size(Vec2::new(380.0, 260.0))
                 .frame(
                     Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(14)
                         .inner_margin(Margin::same(16)),
                 )
@@ -573,7 +573,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Title")
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     let title_resp = ui.add_sized(
@@ -585,7 +585,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Description (optional)")
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     ui.add(
@@ -599,7 +599,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Visibility:")
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         for vis in PlaylistPrivacy::ALL {
                             let selected = self.playlist_create_privacy == vis;
@@ -609,9 +609,9 @@ impl YtApp {
                                     RichText::new(vis.label())
                                         .font(theme::semibold(12.0))
                                         .color(if selected {
-                                            theme::YT_BLUE
+                                            theme::yt_blue()
                                         } else {
-                                            theme::TEXT_DIM
+                                            theme::text_dim()
                                         }),
                                 )
                                 .clicked()
@@ -629,7 +629,7 @@ impl YtApp {
                                         .font(theme::semibold(13.0))
                                         .color(Color32::from_rgb(15, 15, 15)),
                                 )
-                                .fill(theme::YT_BLUE)
+                                .fill(theme::yt_blue())
                                 .corner_radius(16)
                                 .min_size(Vec2::new(82.0, 32.0)),
                             )
@@ -675,8 +675,8 @@ impl YtApp {
                 .fixed_size(Vec2::new(380.0, 260.0))
                 .frame(
                     Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(14)
                         .inner_margin(Margin::same(16)),
                 )
@@ -684,7 +684,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Title")
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     let title_resp = ui.add_sized(
@@ -695,7 +695,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Description (optional)")
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     ui.add(
@@ -709,7 +709,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Visibility:")
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         for vis in PlaylistPrivacy::ALL {
                             let selected = privacy == vis;
@@ -719,9 +719,9 @@ impl YtApp {
                                     RichText::new(vis.label())
                                         .font(theme::semibold(12.0))
                                         .color(if selected {
-                                            theme::YT_BLUE
+                                            theme::yt_blue()
                                         } else {
-                                            theme::TEXT_DIM
+                                            theme::text_dim()
                                         }),
                                 )
                                 .clicked()
@@ -739,7 +739,7 @@ impl YtApp {
                                         .font(theme::semibold(13.0))
                                         .color(Color32::from_rgb(15, 15, 15)),
                                 )
-                                .fill(theme::YT_BLUE)
+                                .fill(theme::yt_blue())
                                 .corner_radius(16)
                                 .min_size(Vec2::new(78.0, 32.0)),
                             )
@@ -789,8 +789,8 @@ impl YtApp {
                 .fixed_size(Vec2::new(360.0, 140.0))
                 .frame(
                     Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(14)
                         .inner_margin(Margin::same(16)),
                 )
@@ -800,13 +800,13 @@ impl YtApp {
                             "Are you sure you want to permanently delete \"{title}\"?"
                         ))
                         .font(theme::regular(13.5))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                     );
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("Deleting playlists is a permanent action and cannot be undone.")
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -815,7 +815,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Delete")
                                         .font(theme::semibold(13.0))
-                                        .color(Color32::WHITE),
+                                        .color(theme::text()),
                                 )
                                 .fill(Color32::from_rgb(204, 38, 48))
                                 .corner_radius(16)
@@ -976,7 +976,7 @@ impl YtApp {
                     trect.center(),
                     icon::LIST_MUSIC,
                     36.0,
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                 );
             }
             if has_videos {
@@ -1006,7 +1006,7 @@ impl YtApp {
                 egui::Label::new(
                     RichText::new(&heading)
                         .font(theme::bold(20.0))
-                        .color(Color32::WHITE),
+                        .color(theme::text()),
                 )
                 .wrap(),
             );
@@ -1017,7 +1017,7 @@ impl YtApp {
                     egui::Label::new(
                         RichText::new(&owner_label)
                             .font(theme::semibold(13.0))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     )
                     .truncate()
                     .sense(Sense::click()),
@@ -1056,7 +1056,7 @@ impl YtApp {
                     egui::Label::new(
                         RichText::new(meta_parts.join(" · "))
                             .font(theme::regular(12.2))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     )
                     .wrap(),
                 );
@@ -1068,7 +1068,7 @@ impl YtApp {
                     egui::Label::new(
                         RichText::new(&app.active_playlist_description)
                             .font(theme::regular(12.2))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     )
                     .wrap(),
                 );
@@ -1152,10 +1152,10 @@ impl YtApp {
                                     if active { "Close" } else { "Edit" }
                                 ))
                                 .font(theme::medium(12.0))
-                                .color(if active { theme::YT_BLUE } else { Color32::WHITE }),
+                                .color(if active { theme::yt_blue() } else { Color32::WHITE }),
                             )
                             .fill(if active {
-                                theme::YT_BLUE.gamma_multiply(0.22)
+                                theme::yt_blue().gamma_multiply(0.22)
                             } else {
                                 Color32::from_white_alpha(22)
                             })
@@ -1181,7 +1181,7 @@ impl YtApp {
                         egui::Button::new(
                             RichText::new(format!("{} Share", icon::LINK))
                                 .font(theme::medium(12.0))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         )
                         .fill(Color32::from_white_alpha(22))
                         .corner_radius(16)
@@ -1200,7 +1200,7 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new(format!("{} Download", icon::DOWNLOAD))
                                     .font(theme::medium(12.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             )
                             .fill(Color32::from_white_alpha(22))
                             .corner_radius(16)
@@ -1292,7 +1292,7 @@ impl YtApp {
                 inner_ui.label(
                     RichText::new("Title")
                         .font(theme::medium(12.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 inner_ui.add_space(3.0);
                 inner_ui.add_sized(
@@ -1304,7 +1304,7 @@ impl YtApp {
                 inner_ui.label(
                     RichText::new("Description")
                         .font(theme::medium(12.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 inner_ui.add_space(3.0);
                 inner_ui.add(
@@ -1323,9 +1323,9 @@ impl YtApp {
                                 RichText::new(vis.label())
                                     .font(theme::semibold(11.8))
                                     .color(if selected {
-                                        theme::YT_BLUE
+                                        theme::yt_blue()
                                     } else {
-                                        theme::TEXT_DIM
+                                        theme::text_dim()
                                     }),
                             )
                             .clicked()
@@ -1343,7 +1343,7 @@ impl YtApp {
                                     .font(theme::semibold(12.5))
                                     .color(Color32::from_rgb(15, 15, 15)),
                             )
-                            .fill(theme::YT_BLUE)
+                            .fill(theme::yt_blue())
                             .corner_radius(16),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -1408,9 +1408,9 @@ impl YtApp {
                                 icon::CHEVRON_DOWN
                             ))
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                         )
-                        .fill(theme::CHIP)
+                        .fill(theme::chip())
                         .corner_radius(16)
                         .min_size(Vec2::new(112.0, 30.0)),
                     )
@@ -1447,9 +1447,9 @@ impl YtApp {
                                 app.playlist_sort.direction_label(app.playlist_sort_desc)
                             ))
                             .font(theme::medium(12.0))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                         )
-                        .fill(theme::CHIP)
+                        .fill(theme::chip())
                         .corner_radius(16)
                         .min_size(Vec2::new(84.0, 30.0)),
                     )
@@ -1481,7 +1481,7 @@ impl YtApp {
                 ui.label(
                     RichText::new("This playlist has no videos yet.")
                         .font(theme::regular(14.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 return;
             }
@@ -1492,7 +1492,7 @@ impl YtApp {
                         app.playlist_search_query.trim()
                     ))
                     .font(theme::regular(13.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
                 );
                 return;
             }
@@ -1557,7 +1557,7 @@ impl YtApp {
                             };
                             ui.painter().line_segment(
                                 [pos2(row_rect.left() + 8.0, y), pos2(row_rect.right() - 8.0, y)],
-                                Stroke::new(2.5, theme::YT_BLUE),
+                                Stroke::new(2.5, theme::yt_blue()),
                             );
                         }
 
@@ -1593,7 +1593,7 @@ impl YtApp {
                                 let bar_col = if is_dragged || hresp.hovered() {
                                     Color32::WHITE
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::text_dim()
                                 };
                                 let cx = hrect.center().x;
                                 let cy = hrect.center().y;
@@ -1628,7 +1628,7 @@ impl YtApp {
                                     egui::Align2::CENTER_CENTER,
                                     format!("{}", vis_idx + 1),
                                     theme::medium(12.2),
-                                    theme::TEXT_DIM,
+                                    theme::text_dim(),
                                 );
                             }
 
@@ -1659,7 +1659,7 @@ impl YtApp {
                                         egui::Label::new(
                                             RichText::new(title_clamped)
                                                 .font(theme::semibold(13.5))
-                                                .color(Color32::WHITE),
+                                                .color(theme::text()),
                                         )
                                         .wrap(),
                                     );
@@ -1679,7 +1679,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(sub_parts.join(" · "))
                                                     .font(theme::regular(12.0))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             )
                                             .truncate()
                                             .sense(Sense::click()),
@@ -1724,7 +1724,7 @@ impl YtApp {
                                     let icon_col = if hovered || mhov > 0.01 {
                                         Color32::WHITE
                                     } else {
-                                        theme::TEXT_FAINT
+                                        theme::text_faint()
                                     };
                                     theme::draw_icon_centered(
                                         ui.painter(),
@@ -1899,7 +1899,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Load more").font(theme::medium(13.0)),
                                 )
-                                .fill(theme::CHIP)
+                                .fill(theme::chip())
                                 .corner_radius(18),
                             )
                             .clicked()
@@ -1966,7 +1966,7 @@ impl YtApp {
                             .show(ctx, |ui| {
                                 Frame::new()
                                     .fill(Color32::from_rgba_unmultiplied(36, 39, 48, 246))
-                                    .stroke(Stroke::new(1.5, theme::YT_BLUE))
+                                    .stroke(Stroke::new(1.5, theme::yt_blue()))
                                     .corner_radius(11)
                                     .shadow(egui::epaint::Shadow {
                                         offset: [0, 12],
@@ -2037,7 +2037,7 @@ impl YtApp {
                                                             egui::Label::new(
                                                                 RichText::new(title_clamped)
                                                                     .font(theme::semibold(13.5))
-                                                                    .color(Color32::WHITE),
+                                                                    .color(theme::text()),
                                                             )
                                                             .wrap(),
                                                         );
@@ -2058,7 +2058,7 @@ impl YtApp {
                                                                         sub_parts.join(" · "),
                                                                     )
                                                                     .font(theme::regular(12.0))
-                                                                    .color(theme::TEXT_DIM),
+                                                                    .color(theme::text_dim()),
                                                                 )
                                                                 .truncate(),
                                                             );

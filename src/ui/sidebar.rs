@@ -657,7 +657,7 @@ impl YtApp {
                         ),
                         egui::StrokeKind::Inside,
                     );
-                    let fg = theme::TEXT.gamma_multiply(float_t);
+                    let fg = theme::text().gamma_multiply(float_t);
                     theme::draw_icon_centered(
                         ui.painter(),
                         pos2(pill_rect.left() + 18.0, pill_rect.center().y),
@@ -828,23 +828,23 @@ fn sidebar_section_header(
     }
 
     if active {
-        ui.painter().rect_filled(main_rect, 8.0, theme::CHIP);
+        ui.painter().rect_filled(main_rect, 8.0, theme::chip());
     } else if main_hov > 0.01 {
         ui.painter().rect_filled(
             main_rect,
             8.0,
-            Color32::from_rgb(28, 28, 30).gamma_multiply(main_hov * alpha),
+            theme::chip_hover().gamma_multiply(0.65).gamma_multiply(main_hov * alpha),
         );
     }
     if chev_hov > 0.01 {
         ui.painter().circle_filled(
             chev_rect.center(),
             12.0,
-            Color32::from_white_alpha((24.0 * chev_hov * alpha) as u8),
+            theme::hover_overlay((24.0 * chev_hov * alpha) as u8),
         );
     }
 
-    let text_col = if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha);
+    let text_col = if active { theme::text() } else { theme::text() }.gamma_multiply(alpha);
     ui.painter().text(
         pos2(main_rect.left() + 10.0, main_rect.center().y),
         Align2::LEFT_CENTER,
@@ -863,7 +863,7 @@ fn sidebar_section_header(
         chev_rect.center(),
         chev_ico,
         14.0,
-        theme::TEXT_DIM.gamma_multiply(alpha),
+        theme::text_dim().gamma_multiply(alpha),
     );
 
     let open_clicked = main_resp.on_hover_text(header_tip).clicked();
@@ -897,9 +897,9 @@ fn sidebar_expandable_item(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let fill = if active {
-        theme::CHIP.gamma_multiply(alpha)
+        theme::chip().gamma_multiply(alpha)
     } else if hover_t > 0.01 {
-        Color32::from_rgb(28, 28, 30).gamma_multiply(hover_t * alpha)
+        theme::chip_hover().gamma_multiply(0.65).gamma_multiply(hover_t * alpha)
     } else {
         Color32::TRANSPARENT
     };
@@ -910,10 +910,10 @@ fn sidebar_expandable_item(
         ui.painter().circle_filled(
             chev_rect.center(),
             12.0,
-            Color32::from_white_alpha((24.0 * chev_hov * alpha) as u8),
+            theme::hover_overlay((24.0 * chev_hov * alpha) as u8),
         );
     }
-    let col = if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha);
+    let col = if active { theme::text() } else { theme::text() }.gamma_multiply(alpha);
     theme::draw_icon_centered(
         ui.painter(),
         pos2(rect.left() + 22.0, rect.center().y),
@@ -942,7 +942,7 @@ fn sidebar_expandable_item(
         chev_rect.center(),
         chev,
         13.0,
-        theme::TEXT_DIM.gamma_multiply(alpha),
+        theme::text_dim().gamma_multiply(alpha),
     );
     (
         main_resp.on_hover_text("Open Playlists library").clicked(),
@@ -974,9 +974,9 @@ fn sidebar_playlist_item(
     }
 
     let bg = if active {
-        theme::CHIP.gamma_multiply(alpha)
+        theme::chip().gamma_multiply(alpha)
     } else if hover_t > 0.01 {
-        Color32::from_rgb(28, 28, 30).gamma_multiply(hover_t * alpha)
+        theme::chip_hover().gamma_multiply(0.65).gamma_multiply(hover_t * alpha)
     } else {
         Color32::TRANSPARENT
     };
@@ -984,7 +984,7 @@ fn sidebar_playlist_item(
         ui.painter().rect_filled(rect, 10.0, bg);
     }
 
-    let text_col = if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha);
+    let text_col = if active { theme::text() } else { theme::text() }.gamma_multiply(alpha);
     if let Some(thumb) = thumbnail_url.filter(|u| !u.is_empty()) {
         if alpha > 0.15 {
             let thumb_rect = Rect::from_min_size(
@@ -996,7 +996,7 @@ fn sidebar_playlist_item(
                 ui.painter().rect_filled(
                     thumb_rect,
                     4.0,
-                    theme::BG.gamma_multiply(1.0 - alpha),
+                    theme::bg().gamma_multiply(1.0 - alpha),
                 );
             }
         }
@@ -1047,9 +1047,9 @@ fn sidebar_channel_row(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let fill = if active {
-        theme::CHIP
+        theme::chip()
     } else if hover_t > 0.01 {
-        Color32::from_rgb(28, 28, 30).gamma_multiply(hover_t)
+        theme::chip_hover().gamma_multiply(0.65).gamma_multiply(hover_t)
     } else {
         Color32::TRANSPARENT
     };
@@ -1086,7 +1086,7 @@ fn sidebar_channel_row(
         } else {
             theme::regular(12.8)
         },
-        if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha),
+        if active { theme::text() } else { theme::text() }.gamma_multiply(alpha),
     );
     if is_live {
         theme::draw_icon_centered(
@@ -1116,9 +1116,9 @@ fn sidebar_folder_row(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let fill = if active {
-        theme::CHIP
+        theme::chip()
     } else if hover_t > 0.01 {
-        Color32::from_rgb(28, 28, 30).gamma_multiply(hover_t)
+        theme::chip_hover().gamma_multiply(0.65).gamma_multiply(hover_t)
     } else {
         Color32::TRANSPARENT
     };
@@ -1130,12 +1130,12 @@ fn sidebar_folder_row(
         pos2(rect.left() + 20.0, rect.center().y),
         icon::FOLDER_OPEN,
         15.0,
-        if active { theme::YT_BLUE } else { theme::TEXT_DIM }.gamma_multiply(alpha),
+        if active { theme::yt_blue() } else { theme::text_dim() }.gamma_multiply(alpha),
     );
     let count_txt = count.to_string();
     let count_w = ui
         .painter()
-        .layout_no_wrap(count_txt.clone(), theme::medium(11.5), theme::TEXT_DIM)
+        .layout_no_wrap(count_txt.clone(), theme::medium(11.5), theme::text_dim())
         .size()
         .x;
     let max_text_w = (rect.width() - 58.0 - count_w).max(24.0);
@@ -1149,14 +1149,14 @@ fn sidebar_folder_row(
         } else {
             theme::regular(12.8)
         },
-        if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha),
+        if active { theme::text() } else { theme::text() }.gamma_multiply(alpha),
     );
     ui.painter().text(
         pos2(rect.right() - 10.0, rect.center().y),
         Align2::RIGHT_CENTER,
         count_txt,
         theme::medium(11.5),
-        theme::TEXT_DIM.gamma_multiply(alpha),
+        theme::text_dim().gamma_multiply(alpha),
     );
     resp.on_hover_text(format!("{name} folder feed")).clicked()
 }
@@ -1206,9 +1206,9 @@ fn sidebar_item_painted(
     }
 
     let fill = if active {
-        theme::CHIP.gamma_multiply(alpha)
+        theme::chip().gamma_multiply(alpha)
     } else if hover_t > 0.01 {
-        Color32::from_rgb(28, 28, 30).gamma_multiply(hover_t * alpha)
+        theme::chip_hover().gamma_multiply(0.65).gamma_multiply(hover_t * alpha)
     } else {
         Color32::TRANSPARENT
     };
@@ -1216,7 +1216,7 @@ fn sidebar_item_painted(
         ui.painter().rect_filled(rect, 10.0, fill);
     }
 
-    let col = if active { Color32::WHITE } else { theme::TEXT }.gamma_multiply(alpha);
+    let col = if active { theme::text() } else { theme::text() }.gamma_multiply(alpha);
 
     // Smoothly interpolate icon position from mini centered-top to expanded left-aligned
     let mini_x = rect.center().x;
@@ -1275,7 +1275,7 @@ fn truncate_text(ui: &egui::Ui, text: &str, font: egui::FontId, max_w: f32) -> S
     while display.chars().count() > 3
         && ui
             .painter()
-            .layout_no_wrap(display.clone(), font.clone(), theme::TEXT)
+            .layout_no_wrap(display.clone(), font.clone(), theme::text())
             .size()
             .x
             > max_w

@@ -73,7 +73,7 @@ impl YtApp {
         ui.label(
             RichText::new("Settings")
                 .font(theme::bold(if vertical { 22.0 } else { 24.0 }))
-                .color(Color32::WHITE),
+                .color(theme::text()),
         );
         ui.add_space(10.0);
 
@@ -103,7 +103,7 @@ impl YtApp {
             pos2(srect.left() + 16.0, srect.center().y),
             icon::SEARCH,
             13.5,
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         let clearable = !self.settings_query.is_empty();
         let inner = Rect::from_min_max(
@@ -124,7 +124,7 @@ impl YtApp {
                 .hint_text(
                     RichText::new("Search settings")
                         .font(theme::regular(12.5))
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::text_faint()),
                 )
                 .font(theme::regular(12.5))
                 .frame(Frame::NONE)
@@ -151,7 +151,7 @@ impl YtApp {
                 x_rect.center(),
                 icon::X,
                 12.5,
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             if x_resp.clicked() {
                 self.settings_query.clear();
@@ -176,13 +176,13 @@ impl YtApp {
                 ] {
                     let active = self.settings_search_in_group == in_group;
                     let fill = if active {
-                        theme::YT_BLUE.gamma_multiply(0.24)
+                        theme::yt_blue().gamma_multiply(0.24)
                     } else if theme::is_translucent() {
                         Color32::from_rgba_unmultiplied(255, 255, 255, 14)
                     } else {
-                        theme::CHIP
+                        theme::chip()
                     };
-                    let col = if active { Color32::WHITE } else { theme::TEXT_DIM };
+                    let col = if active { theme::text() } else { theme::text_dim() };
                     let btn = egui::Button::new(
                         RichText::new(lbl).font(theme::medium(11.5)).color(col),
                     )
@@ -190,7 +190,7 @@ impl YtApp {
                     .stroke(Stroke::new(
                         1.0,
                         if active {
-                            theme::YT_BLUE.gamma_multiply(0.65)
+                            theme::yt_blue().gamma_multiply(0.65)
                         } else {
                             theme::card_stroke()
                         },
@@ -240,14 +240,14 @@ impl YtApp {
                         pos2(rect.left() + 3.0, rect.center().y - 9.0 * sel_t),
                         Vec2::new(3.0, 18.0 * sel_t),
                     );
-                    ui.painter().rect_filled(accent, 1.5, theme::YT_BLUE);
+                    ui.painter().rect_filled(accent, 1.5, theme::yt_blue());
                 }
                 let ico_col = if selected {
-                    theme::YT_BLUE
+                    theme::yt_blue()
                 } else if resp.hovered() {
-                    Color32::WHITE
+                    theme::text()
                 } else {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 };
                 theme::draw_icon_centered(
                     ui.painter(),
@@ -257,9 +257,9 @@ impl YtApp {
                     ico_col,
                 );
                 let text_col = if selected || resp.hovered() {
-                    Color32::WHITE
+                    theme::text()
                 } else {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 };
                 ui.painter().text(
                     pos2(rect.left() + 38.0, rect.center().y),
@@ -330,12 +330,12 @@ impl YtApp {
                 }
                 let col = if enabled {
                     if resp.hovered() {
-                        Color32::WHITE
+                        theme::text()
                     } else {
-                        theme::TEXT_DIM
+                        theme::text_dim()
                     }
                 } else {
-                    theme::TEXT_FAINT.gamma_multiply(0.55)
+                    theme::text_faint().gamma_multiply(0.55)
                 };
                 theme::draw_icon_centered(ui.painter(), rect.center(), ico, 14.0, col);
                 if enabled {
@@ -377,11 +377,11 @@ impl YtApp {
                                             || self.settings_search_in_group)
                                             && self.settings_tab == tab;
                                         let fill = if selected {
-                                            theme::YT_BLUE.gamma_multiply(0.22)
+                                            theme::yt_blue().gamma_multiply(0.22)
                                         } else if theme::is_translucent() {
                                             Color32::from_rgba_unmultiplied(255, 255, 255, 14)
                                         } else {
-                                            theme::CHIP
+                                            theme::chip()
                                         };
                                         let lbl = format!(
                                             "{}  {}",
@@ -396,16 +396,16 @@ impl YtApp {
                                                     theme::medium(12.0)
                                                 })
                                                 .color(if selected {
-                                                    Color32::WHITE
+                                                    theme::text()
                                                 } else {
-                                                    theme::TEXT_DIM
+                                                    theme::text_dim()
                                                 }),
                                         )
                                         .fill(fill)
                                         .stroke(Stroke::new(
                                             1.0,
                                             if selected {
-                                                theme::YT_BLUE.gamma_multiply(0.65)
+                                                theme::yt_blue().gamma_multiply(0.65)
                                             } else {
                                                 theme::card_stroke()
                                             },
@@ -563,7 +563,7 @@ impl YtApp {
                             }
                         ))
                         .font(theme::regular(13.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if settings_pill_btn(ui, "Clear search", Some(icon::X)).clicked() {
@@ -699,7 +699,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Cleared")
                                 .font(theme::medium(12.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     }
                 });
@@ -717,7 +717,7 @@ impl YtApp {
                                             truncate_label(&acct.name, 22)
                                         ))
                                         .font(theme::medium(11.5))
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                     )
                                     .fill(Color32::from_white_alpha(14))
                                     .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
@@ -1210,6 +1210,11 @@ impl YtApp {
         group: &str,
         words: &[String],
     ) -> bool {
+        let m_theme = settings_match(
+            words,
+            group,
+            "Theme appearance dark light follow system windows mode",
+        );
         let backdrop_supported = crate::win_shell::windows_backdrop_supported();
         let m_mat = backdrop_supported
             && settings_match(words, group, "Window material theme acrylic mica solid dark glass");
@@ -1236,7 +1241,8 @@ impl YtApp {
         let m_close_tray = settings_match(words, group, "Close button system tray");
         let m_min_tray = settings_match(words, group, "Minimize button system tray");
 
-        if !m_mat
+        if !m_theme
+            && !m_mat
             && !m_amb
             && !m_amb_op
             && !m_glow
@@ -1259,7 +1265,33 @@ impl YtApp {
             &mut reset_clicked,
             |ui| {
             let mut count = 0usize;
+            if m_theme {
+                count += 1;
+                let prev = self.theme_mode;
+                settings_row(
+                    ui,
+                    "Theme",
+                    Some("Choose Dark, Light, or Follow System to match Windows 11 appearance."),
+                    |ui| {
+                        settings_dropdown(
+                            ui,
+                            "settings_theme_mode",
+                            164.0,
+                            &mut self.theme_mode,
+                            crate::model::ThemeMode::ALL,
+                            crate::model::ThemeMode::label,
+                        );
+                    },
+                );
+                if self.theme_mode != prev {
+                    crate::theme::sync_active_theme(ui.ctx(), self.theme_mode);
+                    self.toast(format!("Theme: {}", self.theme_mode.label()));
+                }
+            }
             if m_mat {
+                if count > 0 {
+                    settings_divider(ui);
+                }
                 count += 1;
                 let prev = self.window_material;
                 settings_row(
@@ -1518,6 +1550,8 @@ impl YtApp {
         });
         if reset_clicked {
             let ctx = ui.ctx().clone();
+            self.theme_mode = crate::model::ThemeMode::System;
+            crate::theme::sync_active_theme(&ctx, self.theme_mode);
             self.window_material = WindowMaterial::None;
             self.ambient_mode = AmbientMode::SoftBlur;
             self.ambient_opacity = 0.28;
@@ -1576,13 +1610,13 @@ impl YtApp {
                 ui.label(
                     RichText::new("Download folder")
                         .font(theme::medium(13.5))
-                        .color(Color32::WHITE),
+                        .color(theme::text()),
                 );
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new("Leave empty to use the default app downloads directory.")
                         .font(theme::regular(12.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -1609,7 +1643,7 @@ impl YtApp {
                                     .hint_text(
                                         RichText::new(default_dir.display().to_string())
                                             .font(theme::regular(12.5))
-                                            .color(theme::TEXT_FAINT),
+                                            .color(theme::text_faint()),
                                     ),
                             );
                         });
@@ -1688,7 +1722,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new(compact_lbl)
                                     .font(theme::medium(12.0))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                         });
                     } else if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
@@ -1725,7 +1759,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("Updating...")
                                         .font(theme::regular(12.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             });
                         } else if settings_pill_btn(
@@ -1848,13 +1882,13 @@ impl YtApp {
                                     ui.label(
                                         RichText::new("Category rules")
                                             .font(theme::semibold(12.5))
-                                            .color(theme::TEXT),
+                                            .color(theme::text()),
                                     );
                                     ui.add_space(6.0);
                                     ui.label(
                                         RichText::new("Colors match seekbar markers")
                                             .font(theme::regular(11.0))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1923,15 +1957,15 @@ impl YtApp {
                                                     RichText::new(cat.label())
                                                         .font(theme::medium(12.5))
                                                         .color(if cur == SponsorAction::Off {
-                                                            theme::TEXT_DIM
+                                                            theme::text_dim()
                                                         } else {
-                                                            theme::TEXT
+                                                            theme::text()
                                                         }),
                                                 );
                                                 ui.label(
                                                     RichText::new(cat.description())
                                                         .font(theme::regular(11.0))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 );
                                             });
                                         });
@@ -1978,7 +2012,7 @@ impl YtApp {
                                                         let txt_col = if active {
                                                             Color32::WHITE
                                                         } else {
-                                                            theme::TEXT_DIM
+                                                            theme::text_dim()
                                                         };
                                                         let btn = ui
                                                             .add(
@@ -2108,7 +2142,7 @@ impl YtApp {
                                             egui::Button::new(
                                                 RichText::new(format!("{name}  ×"))
                                                     .font(theme::medium(11.5))
-                                                    .color(theme::TEXT),
+                                                    .color(theme::text()),
                                             )
                                             .fill(Color32::from_white_alpha(14))
                                             .stroke(Stroke::new(
@@ -2445,7 +2479,7 @@ impl YtApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let resp = Frame::new()
-                                    .fill(theme::SURFACE)
+                                    .fill(theme::surface())
                                     .stroke(Stroke::new(1.0, theme::card_stroke()))
                                     .corner_radius(8)
                                     .inner_margin(Margin::symmetric(8, 5))
@@ -2504,7 +2538,7 @@ impl YtApp {
                                         egui::Button::new(
                                             RichText::new(format!("{kw}  ×"))
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT),
+                                                .color(theme::text()),
                                         )
                                         .fill(Color32::from_white_alpha(14))
                                         .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
@@ -2544,7 +2578,7 @@ impl YtApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let resp = Frame::new()
-                                    .fill(theme::SURFACE)
+                                    .fill(theme::surface())
                                     .stroke(Stroke::new(1.0, theme::card_stroke()))
                                     .corner_radius(8)
                                     .inner_margin(Margin::symmetric(8, 5))
@@ -2591,7 +2625,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("No blocked channels yet — right-click or open ⋮ on any card -> \"Block channel locally\".")
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     } else {
                         let mut remove_idx: Option<usize> = None;
@@ -2608,7 +2642,7 @@ impl YtApp {
                                         egui::Button::new(
                                             RichText::new(label)
                                                 .font(theme::medium(11.5))
-                                                .color(theme::TEXT),
+                                                .color(theme::text()),
                                         )
                                         .fill(Color32::from_white_alpha(14))
                                         .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
@@ -2688,21 +2722,21 @@ impl YtApp {
                                 .color(if listening {
                                     Color32::WHITE
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 }),
                         )
                         .min_size(Vec2::new(118.0, 30.0))
                         .fill(if listening {
-                            theme::YT_BLUE
+                            theme::yt_blue()
                         } else if theme::is_translucent() {
                             Color32::from_rgba_unmultiplied(255, 255, 255, 20)
                         } else {
-                            theme::CHIP
+                            theme::chip()
                         })
                         .stroke(Stroke::new(
                             1.0,
                             if listening {
-                                theme::YT_BLUE
+                                theme::yt_blue()
                             } else {
                                 theme::card_stroke()
                             },
@@ -2777,7 +2811,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Running component & connectivity checks...")
                                 .font(theme::regular(13.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
                     return;
@@ -2900,14 +2934,14 @@ impl YtApp {
                                 ui.label(
                                     RichText::new(*label)
                                         .font(theme::medium(12.5))
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.add(
                                         egui::Label::new(
                                             RichText::new(value)
                                                 .font(theme::medium(12.0))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         )
                                         .truncate(),
                                     );
@@ -3003,7 +3037,7 @@ impl YtApp {
                                         egui::Label::new(
                                             RichText::new(text)
                                                 .font(egui::FontId::monospace(11.0))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         )
                                         .wrap()
                                         .selectable(true),
@@ -3105,14 +3139,14 @@ pub(super) fn settings_group_frame_ex(
                 ui.painter().rect_filled(
                     badge_rect,
                     8.0,
-                    theme::YT_BLUE.gamma_multiply(0.16),
+                    theme::yt_blue().gamma_multiply(0.16),
                 );
                 theme::draw_icon_centered(
                     ui.painter(),
                     badge_rect.center(),
                     settings_group_icon(title),
                     15.0,
-                    theme::YT_BLUE,
+                    theme::yt_blue(),
                 );
                 ui.add_space(6.0);
                 ui.allocate_ui_with_layout(
@@ -3124,7 +3158,7 @@ pub(super) fn settings_group_frame_ex(
                             egui::Label::new(
                                 RichText::new(title)
                                     .font(theme::semibold(15.5))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             )
                             .wrap(),
                         );
@@ -3133,7 +3167,7 @@ pub(super) fn settings_group_frame_ex(
                                 egui::Label::new(
                                     RichText::new(sub)
                                         .font(theme::regular(12.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 )
                                 .wrap(),
                             );
@@ -3147,7 +3181,7 @@ pub(super) fn settings_group_frame_ex(
                                 egui::Button::new(
                                     RichText::new(act_lbl)
                                         .font(theme::medium(11.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 )
                                 .fill(Color32::from_white_alpha(10))
                                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
@@ -3214,7 +3248,7 @@ pub(super) fn settings_row_ex(
                 egui::Label::new(
                     RichText::new(title)
                         .font(theme::medium(13.5))
-                        .color(Color32::WHITE),
+                        .color(theme::text()),
                 )
                 .wrap(),
             );
@@ -3224,7 +3258,7 @@ pub(super) fn settings_row_ex(
                     egui::Label::new(
                         RichText::new(d)
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     )
                     .wrap(),
                 );
@@ -3248,7 +3282,7 @@ pub(super) fn settings_row_ex(
                     egui::Label::new(
                         RichText::new(title)
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     )
                     .wrap(),
                 );
@@ -3258,7 +3292,7 @@ pub(super) fn settings_row_ex(
                         egui::Label::new(
                             RichText::new(d)
                                 .font(theme::regular(12.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -3288,9 +3322,9 @@ pub(super) fn settings_toggle(ui: &mut egui::Ui, value: &mut bool, id_salt: &str
     let off_col = if theme::is_translucent() {
         Color32::from_white_alpha(38)
     } else {
-        theme::CHIP_HOVER
+        theme::chip_hover()
     };
-    let on_col = theme::YT_BLUE;
+    let on_col = theme::yt_blue();
     let fill = Color32::from_rgb(
         (off_col.r() as f32 + (on_col.r() as f32 - off_col.r() as f32) * t).round() as u8,
         (off_col.g() as f32 + (on_col.g() as f32 - off_col.g() as f32) * t).round() as u8,
@@ -3311,10 +3345,10 @@ pub(super) fn settings_pill_btn(ui: &mut egui::Ui, label: &str, ico: Option<char
     let fill = if theme::is_translucent() {
         Color32::from_rgba_unmultiplied(255, 255, 255, 20)
     } else {
-        theme::CHIP
+        theme::chip()
     };
     ui.add(
-        egui::Button::new(RichText::new(text).font(theme::medium(12.5)).color(Color32::WHITE))
+        egui::Button::new(RichText::new(text).font(theme::medium(12.5)).color(theme::text()))
             .fill(fill)
             .stroke(Stroke::new(1.0, theme::card_stroke()))
             .corner_radius(16)
@@ -3328,20 +3362,20 @@ fn paint_dropdown_trigger(ui: &mut egui::Ui, width: f32, selected_label: &str) -
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let fill = if resp.is_pointer_button_down_on() {
-        Color32::from_white_alpha(28)
+        theme::hover_overlay(28)
     } else if resp.hovered() {
         if theme::is_translucent() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+            theme::hover_overlay(28)
         } else {
-            theme::CHIP_HOVER
+            theme::chip_hover()
         }
     } else if theme::is_translucent() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+        theme::hover_overlay(16)
     } else {
-        theme::CHIP
+        theme::chip()
     };
     let stroke_col = if resp.hovered() {
-        Color32::from_white_alpha(48)
+        theme::hover_overlay(48)
     } else {
         theme::card_stroke()
     };
@@ -3355,7 +3389,7 @@ fn paint_dropdown_trigger(ui: &mut egui::Ui, width: f32, selected_label: &str) -
     let mut job = egui::text::LayoutJob::simple_singleline(
         selected_label.to_owned(),
         theme::medium(12.5),
-        Color32::WHITE,
+        theme::text(),
     );
     job.wrap = egui::text::TextWrapping {
         max_width: (rect.width() - 36.0).max(40.0),
@@ -3367,14 +3401,14 @@ fn paint_dropdown_trigger(ui: &mut egui::Ui, width: f32, selected_label: &str) -
     ui.painter().galley(
         pos2(rect.left() + 12.0, rect.center().y - galley.size().y * 0.5),
         galley,
-        Color32::WHITE,
+        theme::text(),
     );
     theme::draw_icon_centered(
         ui.painter(),
         pos2(rect.right() - 15.0, rect.center().y),
         icon::CHEVRON_DOWN,
         12.5,
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     resp
 }
@@ -3498,13 +3532,13 @@ fn settings_slider_u32(
             let track_bg = if theme::is_translucent() {
                 Color32::from_white_alpha(34)
             } else {
-                theme::CHIP_HOVER
+                theme::chip_hover()
             };
             ui.painter().rect_filled(track_rect, 2.5, track_bg);
 
             let thumb_x = bar_left + frac * bar_w;
             let fill_rect = Rect::from_min_max(pos2(bar_left, cy - 2.5), pos2(thumb_x, cy + 2.5));
-            ui.painter().rect_filled(fill_rect, 2.5, theme::YT_BLUE);
+            ui.painter().rect_filled(fill_rect, 2.5, theme::yt_blue());
 
             let active_t = ui.ctx().animate_bool_with_time(
                 egui::Id::unique(("settings_slider_thumb", id_salt)),
@@ -3515,7 +3549,7 @@ fn settings_slider_u32(
                 ui.painter().circle_filled(
                     pos2(thumb_x, cy),
                     10.5 * active_t,
-                    theme::YT_BLUE.gamma_multiply(0.24 * active_t),
+                    theme::yt_blue().gamma_multiply(0.24 * active_t),
                 );
             }
             let thumb_r = 6.5 + 1.2 * active_t;
@@ -3538,7 +3572,7 @@ fn settings_slider_u32(
                 egui::Align2::CENTER_CENTER,
                 format!("{}{suffix}", *value),
                 theme::medium(11.5),
-                theme::TEXT,
+                theme::text(),
             );
         },
     );
@@ -3566,9 +3600,9 @@ fn settings_status_badge(ui: &mut egui::Ui, label: &str, level: crate::diag::Hea
             Color32::from_rgb(255, 152, 152),
         ),
         crate::diag::HealthLevel::Info => (
-            theme::YT_BLUE,
-            theme::YT_BLUE.gamma_multiply(0.16),
-            theme::YT_BLUE.gamma_multiply(0.45),
+            theme::yt_blue(),
+            theme::yt_blue().gamma_multiply(0.16),
+            theme::yt_blue().gamma_multiply(0.45),
             Color32::WHITE,
         ),
     };
@@ -3596,7 +3630,7 @@ fn sb_preset_chip(ui: &mut egui::Ui, label: &str) -> bool {
         egui::Button::new(
             RichText::new(label)
                 .font(theme::medium(11.0))
-                .color(theme::TEXT),
+                .color(theme::text()),
         )
         .fill(Color32::from_white_alpha(12))
         .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))

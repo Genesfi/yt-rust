@@ -1276,7 +1276,7 @@ mod imp {
         icon_play: Hicon,
         icon_pause: Hicon,
         icon_next: Hicon,
-        last_material: Option<(crate::model::WindowMaterial, bool)>,
+        last_material: Option<(crate::model::WindowMaterial, bool, bool)>,
     }
 
     impl WinShell {
@@ -1557,12 +1557,13 @@ mod imp {
             &mut self,
             material: crate::model::WindowMaterial,
             pip_mode: bool,
+            dark_mode: bool,
         ) {
             use crate::model::WindowMaterial;
-            if self.last_material == Some((material, pip_mode)) {
+            if self.last_material == Some((material, pip_mode, dark_mode)) {
                 return;
             }
-            self.last_material = Some((material, pip_mode));
+            self.last_material = Some((material, pip_mode, dark_mode));
             if !windows_backdrop_supported() {
                 return;
             }
@@ -1584,7 +1585,7 @@ mod imp {
                     WindowMaterial::MicaAlt => DWMSBT_TABBEDWINDOW,
                 }
             };
-            let dark: i32 = 1;
+            let dark: i32 = if dark_mode { 1 } else { 0 };
             let margins = if active {
                 Margins {
                     left: -1,
@@ -1689,6 +1690,7 @@ mod imp {
             &mut self,
             _material: crate::model::WindowMaterial,
             _pip_mode: bool,
+            _dark_mode: bool,
         ) {
         }
     }

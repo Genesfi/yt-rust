@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use egui::{Key, ViewportCommand};
 
 use crate::model::KeyBinding;
+use crate::theme;
 use crate::ui::state::{HudIcon, Page, PlayerMenu};
 use crate::ui::{YtApp, clamped_live_seek_target, format_duration};
 use crate::win_shell::ShellEvent;
@@ -494,7 +495,7 @@ impl YtApp {
                 self.always_on_top,
                 title,
             );
-            ws.sync_window_material(self.window_material, self.win_pip_mode);
+            ws.sync_window_material(self.window_material, self.win_pip_mode, theme::is_dark());
         }
     }
 

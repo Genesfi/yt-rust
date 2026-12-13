@@ -29,7 +29,7 @@ impl YtApp {
                 let (fill, text_col) = if selected {
                     (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
                 } else {
-                    (theme::CHIP, theme::TEXT)
+                    (theme::chip(), theme::text())
                 };
                 let resp = ui
                     .add(
@@ -60,9 +60,9 @@ impl YtApp {
                     format!("{}  Filters", icon::SETTINGS)
                 };
                 let (f_fill, f_col) = if self.search_filters_open || adv_count > 0 {
-                    (theme::CHIP_HOVER, Color32::WHITE)
+                    (theme::chip_hover(), Color32::WHITE)
                 } else {
-                    (Color32::TRANSPARENT, theme::TEXT)
+                    (Color32::TRANSPARENT, theme::text())
                 };
                 if ui
                     .add(
@@ -72,7 +72,7 @@ impl YtApp {
                                 .color(f_col),
                         )
                         .fill(f_fill)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(16),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -86,7 +86,7 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new("Reset")
                                     .font(theme::medium(12.5))
-                                    .color(theme::YT_BLUE),
+                                    .color(theme::yt_blue()),
                             )
                             .fill(Color32::TRANSPARENT),
                         )
@@ -102,8 +102,8 @@ impl YtApp {
         if self.search_filters_open {
             ui.add_space(8.0);
             Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .corner_radius(12)
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
@@ -119,7 +119,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("UPLOAD DATE")
                                         .font(theme::semibold(11.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                                 ui.add_space(4.0);
                                 for d in [
@@ -143,11 +143,11 @@ impl YtApp {
                                                     .color(if active {
                                                         Color32::WHITE
                                                     } else {
-                                                        theme::TEXT_DIM
+                                                        theme::text_dim()
                                                     }),
                                             )
                                             .fill(if active {
-                                                theme::CHIP
+                                                theme::chip()
                                             } else {
                                                 Color32::TRANSPARENT
                                             })
@@ -176,7 +176,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("TYPE")
                                         .font(theme::semibold(11.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                                 ui.add_space(4.0);
                                 for t in [
@@ -199,11 +199,11 @@ impl YtApp {
                                                     .color(if active {
                                                         Color32::WHITE
                                                     } else {
-                                                        theme::TEXT_DIM
+                                                        theme::text_dim()
                                                     }),
                                             )
                                             .fill(if active {
-                                                theme::CHIP
+                                                theme::chip()
                                             } else {
                                                 Color32::TRANSPARENT
                                             })
@@ -233,7 +233,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("DURATION")
                                         .font(theme::semibold(11.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                                 ui.add_space(4.0);
                                 for dur in [
@@ -255,11 +255,11 @@ impl YtApp {
                                                     .color(if active {
                                                         Color32::WHITE
                                                     } else {
-                                                        theme::TEXT_DIM
+                                                        theme::text_dim()
                                                     }),
                                             )
                                             .fill(if active {
-                                                theme::CHIP
+                                                theme::chip()
                                             } else {
                                                 Color32::TRANSPARENT
                                             })
@@ -288,7 +288,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("SORT BY")
                                         .font(theme::semibold(11.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                                 ui.add_space(4.0);
                                 for s in [
@@ -310,11 +310,11 @@ impl YtApp {
                                                     .color(if active {
                                                         Color32::WHITE
                                                     } else {
-                                                        theme::TEXT_DIM
+                                                        theme::text_dim()
                                                     }),
                                             )
                                             .fill(if active {
-                                                theme::CHIP
+                                                theme::chip()
                                             } else {
                                                 Color32::TRANSPARENT
                                             })
@@ -416,7 +416,7 @@ impl YtApp {
                                         egui::Label::new(
                                             RichText::new(&ch.title)
                                                 .font(theme::semibold(15.5))
-                                                .color(Color32::WHITE),
+                                                .color(theme::text()),
                                         )
                                         .truncate(),
                                     );
@@ -435,7 +435,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(meta_parts.join(" · "))
                                                     .font(theme::regular(12.2))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             )
                                             .truncate(),
                                         );
@@ -445,7 +445,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(&ch.description_snippet)
                                                     .font(theme::regular(11.8))
-                                                    .color(theme::TEXT_FAINT),
+                                                    .color(theme::text_faint()),
                                             )
                                             .truncate(),
                                         );
@@ -454,7 +454,7 @@ impl YtApp {
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let (fill, text_col, label) = if is_sub {
-                                    (theme::CHIP, theme::TEXT, "Subscribed")
+                                    (theme::chip(), theme::text(), "Subscribed")
                                 } else {
                                     (
                                         Color32::from_rgb(241, 241, 241),
@@ -501,9 +501,9 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(label)
                                             .font(theme::medium(12.5))
-                                            .color(theme::YT_BLUE),
+                                            .color(theme::yt_blue()),
                                     )
-                                    .fill(theme::CHIP)
+                                    .fill(theme::chip())
                                     .corner_radius(14),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -526,7 +526,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("No search results found.")
                             .font(theme::regular(14.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 } else if !items.is_empty() {
                     grid_action = crate::ui::cards::draw_video_grid_body_with_shorts(

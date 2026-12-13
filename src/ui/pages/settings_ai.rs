@@ -55,7 +55,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("AI Provider")
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
@@ -64,7 +64,7 @@ impl YtApp {
                                 "API keys are stored locally only and sent directly to your chosen provider.",
                             )
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -79,10 +79,10 @@ impl YtApp {
                                     .color(if active {
                                         Color32::from_rgb(18, 14, 28)
                                     } else {
-                                        theme::TEXT
+                                        theme::text()
                                     }),
                             )
-                            .fill(if active { accent } else { theme::CHIP })
+                            .fill(if active { accent } else { theme::chip() })
                             .corner_radius(8);
                             if ui.add(btn).clicked() && !active {
                                 self.ai_cut_config.provider = prov;
@@ -104,7 +104,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Google Gemini API Key")
                                     .font(theme::medium(13.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             );
                             ui.add_space(2.0);
                             ui.label(
@@ -112,7 +112,7 @@ impl YtApp {
                                     "Get a free or paid key from Google AI Studio. Gemini's 1M context handles 2-3 hour VODs in a single pass.",
                                 )
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                             );
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
@@ -148,7 +148,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Gemini Model")
                                     .font(theme::medium(13.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             );
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
@@ -195,10 +195,10 @@ impl YtApp {
                                             .color(if active {
                                                 Color32::from_rgb(18, 14, 28)
                                             } else {
-                                                theme::TEXT_DIM
+                                                theme::text_dim()
                                             }),
                                     )
-                                    .fill(if active { accent } else { theme::CHIP })
+                                    .fill(if active { accent } else { theme::chip() })
                                     .corner_radius(8);
                                     if ui.add(btn).clicked() {
                                         self.ai_cut_config.gemini_model = preset_model.to_owned();
@@ -243,7 +243,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Quick Endpoint Presets")
                                     .font(theme::medium(12.5))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                             ui.add_space(5.0);
                             ui.horizontal_wrapped(|ui| {
@@ -266,9 +266,9 @@ impl YtApp {
                                     let btn = egui::Button::new(
                                         RichText::new(name)
                                             .font(theme::medium(11.0))
-                                            .color(theme::TEXT),
+                                            .color(theme::text()),
                                     )
-                                    .fill(theme::CHIP)
+                                    .fill(theme::chip())
                                     .corner_radius(8);
                                     if ui.add(btn).clicked() {
                                         self.ai_cut_config.openai_base_url = url.to_owned();
@@ -281,7 +281,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Base URL")
                                     .font(theme::medium(13.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             );
                             ui.add_space(4.0);
                             Frame::new()
@@ -304,7 +304,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("API Key (optional for local Ollama / LM Studio)")
                                     .font(theme::medium(13.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -340,7 +340,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Model")
                                     .font(theme::medium(13.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -440,7 +440,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Custom fallback models (optional, comma-separated)")
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         ui.add_space(4.0);
                         Frame::new()
@@ -471,7 +471,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Default AI Cut Preset")
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
@@ -480,7 +480,7 @@ impl YtApp {
                                 "Choose what the AI should keep or cut when analyzing a VOD transcript.",
                             )
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -495,10 +495,10 @@ impl YtApp {
                                     .color(if active {
                                         Color32::from_rgb(18, 14, 28)
                                     } else {
-                                        theme::TEXT
+                                        theme::text()
                                     }),
                             )
-                            .fill(if active { accent } else { theme::CHIP })
+                            .fill(if active { accent } else { theme::chip() })
                             .corner_radius(8);
                             if ui.add(btn).clicked() {
                                 self.ai_cut_config.preset = preset;
@@ -510,7 +510,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Custom AI Cut Instruction")
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         ui.add_space(4.0);
                         ui.add(
@@ -529,7 +529,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Automatic Run Mode")
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
@@ -538,7 +538,7 @@ impl YtApp {
                                 "Automatically fetch transcript and run Silence + AI Cut (if configured) on VODs.",
                             )
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -553,10 +553,10 @@ impl YtApp {
                                     .color(if active {
                                         Color32::from_rgb(14, 20, 18)
                                     } else {
-                                        theme::TEXT
+                                        theme::text()
                                     }),
                             )
-                            .fill(if active { teal } else { theme::CHIP })
+                            .fill(if active { teal } else { theme::chip() })
                             .corner_radius(8);
                             if ui.add(btn).clicked() {
                                 self.autocut_config.auto_run = mode;
@@ -571,7 +571,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Silence Auto-Cut Mode")
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
@@ -580,7 +580,7 @@ impl YtApp {
                                 "Hybrid speeds through short pauses and fade-cuts long silences.",
                             )
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -595,10 +595,10 @@ impl YtApp {
                                     .color(if active {
                                         Color32::from_rgb(14, 20, 18)
                                     } else {
-                                        theme::TEXT
+                                        theme::text()
                                     }),
                             )
-                            .fill(if active { teal } else { theme::CHIP })
+                            .fill(if active { teal } else { theme::chip() })
                             .corner_radius(8);
                             if ui.add(btn).on_hover_text(mode.description()).clicked() {
                                 self.autocut_config.mode = mode;
@@ -610,7 +610,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Minimum Pause Threshold")
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
@@ -619,7 +619,7 @@ impl YtApp {
                                 "How long a silence gap must last before Auto-Cut acts on it.",
                             )
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -634,10 +634,10 @@ impl YtApp {
                                     .color(if active {
                                         Color32::from_rgb(14, 20, 18)
                                     } else {
-                                        theme::TEXT
+                                        theme::text()
                                     }),
                             )
-                            .fill(if active { teal } else { theme::CHIP })
+                            .fill(if active { teal } else { theme::chip() })
                             .corner_radius(8);
                             if ui.add(btn).clicked() {
                                 self.autocut_config.preset = preset;

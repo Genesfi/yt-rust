@@ -233,7 +233,7 @@ impl YtApp {
                         .show(&mut top_ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                theme::draw_icon(ui, icon::HEADPHONES, 13.0, theme::YT_BLUE);
+                                theme::draw_icon(ui, icon::HEADPHONES, 13.0, theme::yt_blue());
                                 ui.label(
                                     RichText::new(codec_lbl)
                                         .font(theme::semibold(11.5))
@@ -358,7 +358,7 @@ impl YtApp {
             );
             msg_ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
-                    theme::draw_icon(ui, icon::DOWNLOAD, 34.0, theme::YT_BLUE);
+                    theme::draw_icon(ui, icon::DOWNLOAD, 34.0, theme::yt_blue());
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
@@ -379,7 +379,7 @@ impl YtApp {
                             crate::mpv::libmpv_install_hint().to_owned()
                         })
                         .font(theme::regular(12.5))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     );
                     ui.add_space(12.0);
                     if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
@@ -391,7 +391,7 @@ impl YtApp {
                                 egui::ProgressBar::new(p)
                                     .desired_width(240.0)
                                     .desired_height(6.0)
-                                    .fill(theme::YT_BLUE)
+                                    .fill(theme::yt_blue())
                                     .corner_radius(3),
                             );
                             ui.add_space(6.0);
@@ -401,7 +401,7 @@ impl YtApp {
                         ui.label(
                             RichText::new(full_lbl)
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
                     } else if ui
                         .add(
@@ -410,7 +410,7 @@ impl YtApp {
                                     .font(theme::semibold(13.0))
                                     .color(Color32::from_rgb(15, 15, 15)),
                             )
-                            .fill(theme::YT_BLUE)
+                            .fill(theme::yt_blue())
                             .corner_radius(18),
                         )
                         .clicked()
@@ -1787,7 +1787,7 @@ impl YtApp {
                 sl_rect.center(),
                 17.0,
                 if sleep_active || self.player_menu == PlayerMenu::SleepTimer {
-                    theme::YT_BLUE.gamma_multiply(alpha)
+                    theme::yt_blue().gamma_multiply(alpha)
                 } else {
                     white
                 },
@@ -1800,7 +1800,7 @@ impl YtApp {
                 ui.painter().circle_filled(
                     dot_r.center(),
                     3.0,
-                    theme::YT_BLUE.gamma_multiply(alpha),
+                    theme::yt_blue().gamma_multiply(alpha),
                 );
             }
             let sleep_tip = match self.sleep_timer_remaining_label() {
@@ -2144,7 +2144,7 @@ impl YtApp {
                             egui::Label::new(
                                 RichText::new(format!("{k}:"))
                                     .font(theme::semibold(11.0))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             )
                             .truncate(),
                         );
@@ -2293,7 +2293,7 @@ impl YtApp {
                     let undo_galley = ui.painter().layout_no_wrap(
                         "Undo".to_owned(),
                         theme::semibold(12.0),
-                        theme::YT_BLUE.gamma_multiply(fade),
+                        theme::yt_blue().gamma_multiply(fade),
                     );
                     let pill_h = 32.0;
                     let pill_w = 14.0
@@ -2370,7 +2370,7 @@ impl YtApp {
                             cy - undo_galley.size().y * 0.5,
                         ),
                         undo_galley,
-                        theme::YT_BLUE.gamma_multiply(fade),
+                        theme::yt_blue().gamma_multiply(fade),
                     );
                     let pill_resp = ui.interact(
                         pill_rect,
@@ -2799,12 +2799,12 @@ pub(super) fn draw_stream_error_overlay(
             let border = if net_online == Some(false) {
                 Color32::from_rgba_unmultiplied(245, 185, 90, 95)
             } else {
-                theme::YT_BLUE.gamma_multiply(0.45)
+                theme::yt_blue().gamma_multiply(0.45)
             };
             let tcol = if net_online == Some(false) {
                 Color32::from_rgb(248, 212, 145)
             } else {
-                theme::TEXT
+                theme::text()
             };
             (
                 Color32::from_rgba_unmultiplied(20, 24, 30, 242),
@@ -2820,7 +2820,7 @@ pub(super) fn draw_stream_error_overlay(
             Color32::from_rgba_unmultiplied(24, 24, 28, 242),
             Color32::from_rgba_unmultiplied(245, 185, 90, 85),
             Color32::WHITE,
-            theme::TEXT_DIM,
+            theme::text_dim(),
             Color32::from_rgb(241, 241, 241),
             Color32::WHITE,
             Color32::from_rgb(15, 15, 15),
@@ -2830,7 +2830,7 @@ pub(super) fn draw_stream_error_overlay(
             Color32::from_rgba_unmultiplied(235, 110, 110, 80),
             Color32::WHITE,
             Color32::from_rgb(225, 188, 188),
-            theme::CHIP_HOVER,
+            theme::chip_hover(),
             Color32::from_rgb(76, 76, 80),
             Color32::WHITE,
         ),
@@ -2937,7 +2937,7 @@ pub(super) fn draw_stream_error_overlay(
                             .font(theme::semibold(12.0))
                             .color(Color32::from_rgb(15, 15, 15)),
                     )
-                    .fill(theme::YT_BLUE)
+                    .fill(theme::yt_blue())
                     .corner_radius((btn_h * 0.5) as u8)
                     .min_size(vec2(tv_btn_w, btn_h)),
                 )
@@ -3538,7 +3538,7 @@ pub(super) fn paint_audio_spectrum(
                         } else if lvl > 0.48 {
                             col_b
                         } else {
-                            theme::YT_BLUE
+                            theme::yt_blue()
                         };
                         p.rect_filled(cell_rect, 2.0, col.gamma_multiply(0.92));
                     } else {

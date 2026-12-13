@@ -32,7 +32,7 @@ use crate::model::{
     PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortsFeedMode,
     ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
     SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
-    SubtitleColorPreset, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
+    SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
     matches_blocked_channel, should_hide_video_item,
 };
 use crate::mpv::{
@@ -466,6 +466,7 @@ pub struct YtApp {
     pub(super) audio_spectrum_theme: SpectrumTheme,
     pub(super) audio_spectrum: AudioSpectrumHandle,
     pub(super) po_token_mode: PoTokenMode,
+    pub(super) theme_mode: ThemeMode,
     pub(super) window_material: WindowMaterial,
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
@@ -614,6 +615,7 @@ impl YtApp {
         let mut audio_spectrum_enabled = true;
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
         let mut po_token_mode = PoTokenMode::Auto;
+        let mut theme_mode = ThemeMode::System;
         let mut window_material = WindowMaterial::None;
         let mut ambient_mode = AmbientMode::SoftBlur;
         let mut ambient_opacity = 0.28f32;
@@ -799,6 +801,9 @@ impl YtApp {
                     "off" => PoTokenMode::Off,
                     _ => PoTokenMode::Auto,
                 };
+            }
+            if let Some(tm) = storage.get_string("theme_mode") {
+                theme_mode = ThemeMode::from_key(&tm);
             }
             if let Some(wm) = storage.get_string("window_material") {
                 window_material = WindowMaterial::from_key(&wm);
@@ -1001,6 +1006,8 @@ impl YtApp {
         });
 
         crate::ai_cut::load_or_migrate_private_keys(&backend.data_dir, &mut ai_cut_config);
+
+        theme::sync_active_theme(&cc.egui_ctx, theme_mode);
 
         let mut app = Self {
             backend,
@@ -1393,6 +1400,7 @@ impl YtApp {
             audio_spectrum_theme,
             audio_spectrum: AudioSpectrumHandle::start(),
             po_token_mode,
+            theme_mode,
             window_material,
             ambient_mode,
             ambient_opacity,
@@ -3151,14 +3159,20 @@ impl YtApp {
 
         let painter = ctx.layer_painter(egui::LayerId::background());
         if acrylic {
-            // Subtle dark wash so Windows 11 Acrylic/Mica stays readable with crisp contrast
-            painter.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(12, 12, 16, 86));
+            // Subtle wash so Windows 11 Acrylic/Mica stays readable with crisp contrast
+            let wash = if theme::is_dark() {
+                Color32::from_rgba_unmultiplied(12, 12, 16, 86)
+            } else {
+                Color32::from_rgba_unmultiplied(248, 249, 252, 40)
+            };
+            painter.rect_filled(screen, 0.0, wash);
         } else {
-            painter.rect_filled(screen, 0.0, theme::BG);
+            painter.rect_filled(screen, 0.0, theme::bg());
         }
 
         if ambient {
-            let strength = self.ambient_opacity.clamp(0.05, 0.70);
+            let light_scale = if theme::is_dark() { 1.0 } else { 0.68 };
+            let strength = self.ambient_opacity.clamp(0.05, 0.70) * light_scale;
             let fade = self
                 .ambient_changed_at
                 .map_or(1.0, |at| (at.elapsed().as_secs_f32() / 0.8).clamp(0.0, 1.0));
@@ -3250,20 +3264,32 @@ impl YtApp {
                 AmbientMode::Off => {}
             }
             let mut scrim = egui::Mesh::default();
-            let top_col = if acrylic {
-                Color32::from_black_alpha(36)
+            let (top_col, mid_col, bot_col) = if theme::is_dark() {
+                if acrylic {
+                    (
+                        Color32::from_black_alpha(36),
+                        Color32::from_black_alpha(64),
+                        Color32::from_black_alpha(110),
+                    )
+                } else {
+                    (
+                        Color32::from_rgba_unmultiplied(15, 15, 15, 68),
+                        Color32::from_rgba_unmultiplied(15, 15, 15, 150),
+                        Color32::from_rgba_unmultiplied(15, 15, 15, 228),
+                    )
+                }
+            } else if acrylic {
+                (
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 44),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 72),
+                )
             } else {
-                Color32::from_rgba_unmultiplied(15, 15, 15, 68)
-            };
-            let mid_col = if acrylic {
-                Color32::from_black_alpha(64)
-            } else {
-                Color32::from_rgba_unmultiplied(15, 15, 15, 150)
-            };
-            let bot_col = if acrylic {
-                Color32::from_black_alpha(110)
-            } else {
-                Color32::from_rgba_unmultiplied(15, 15, 15, 228)
+                (
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 125),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 165),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 205),
+                )
             };
             let mid_y = screen.top() + screen.height() * 0.48;
             scrim.colored_vertex(screen.left_top(), top_col);
@@ -3314,7 +3340,11 @@ impl eframe::App for YtApp {
         {
             return [0.0, 0.0, 0.0, 0.0];
         }
-        [15.0 / 255.0, 15.0 / 255.0, 15.0 / 255.0, 1.0]
+        if theme::is_dark() {
+            [15.0 / 255.0, 15.0 / 255.0, 15.0 / 255.0, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        }
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.persist_queue();
@@ -3441,6 +3471,7 @@ impl eframe::App for YtApp {
             PoTokenMode::Off => "off",
         };
         storage.set_string("po_token_mode", pt.into());
+        storage.set_string("theme_mode", self.theme_mode.key().into());
         storage.set_string("window_material", self.window_material.key().into());
         storage.set_string("ambient_mode", self.ambient_mode.key().into());
         storage.set_string("ambient_opacity", format!("{:.2}", self.ambient_opacity));
@@ -3602,6 +3633,7 @@ impl eframe::App for YtApp {
         let _frame_guard = crate::diag::UiFrameGuard::begin(&frame_ctx);
 
         let ctx = ui.ctx().clone();
+        theme::sync_active_theme(&ctx, self.theme_mode);
         self.schedule_retired_mpv_gl_cleanup(&ctx);
         crate::diag::set_ui_phase(crate::diag::UiPhase::DrainBackend);
         self.drain_backend(&ctx);
@@ -3710,7 +3742,7 @@ impl eframe::App for YtApp {
                                 Color32::from_rgb(33, 29, 24),
                                 Color32::from_rgba_unmultiplied(245, 185, 90, 70),
                                 Color32::from_rgb(245, 206, 140),
-                                theme::TEXT,
+                                theme::text(),
                                 Color32::from_rgb(15, 15, 15),
                             ),
                             StreamNoticeKind::Playback => (
@@ -3736,7 +3768,7 @@ impl eframe::App for YtApp {
                                             ui,
                                             "Dismiss",
                                             Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                                            theme::TEXT,
+                                            theme::text(),
                                         )
                                         .clicked()
                                         {
@@ -3763,7 +3795,7 @@ impl eframe::App for YtApp {
                                                 if banner_action_btn(
                                                     ui,
                                                     &format!("{}  Link TV Playback", theme::icon::RADIO),
-                                                    theme::YT_BLUE,
+                                                    theme::yt_blue(),
                                                     Color32::from_rgb(15, 15, 15),
                                                 )
                                                 .on_hover_text(
@@ -3795,7 +3827,7 @@ impl eframe::App for YtApp {
                         .fill(Color32::from_rgba_unmultiplied(24, 34, 48, 235))
                         .stroke(egui::Stroke::new(
                             1.0,
-                            theme::YT_BLUE.gamma_multiply(0.35),
+                            theme::yt_blue().gamma_multiply(0.35),
                         ))
                         .corner_radius(10)
                         .inner_margin(Margin::symmetric(14, 9))
@@ -3808,7 +3840,7 @@ impl eframe::App for YtApp {
                                             "Approve TV Playback in your browser at youtube.com/activate",
                                         )
                                         .font(theme::medium(12.5))
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                     );
                                     let code_opt = self.tv_link_code.clone();
                                     let url_opt = self.tv_link_url.clone();
@@ -3818,7 +3850,7 @@ impl eframe::App for YtApp {
                                             ui,
                                             "Cancel",
                                             Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                                            theme::TEXT,
+                                            theme::text(),
                                         )
                                         .clicked()
                                         {
@@ -3831,8 +3863,8 @@ impl eframe::App for YtApp {
                                             if banner_action_btn(
                                                 ui,
                                                 &format!("{}  Open page", theme::icon::LINK),
-                                                theme::CHIP,
-                                                theme::TEXT,
+                                                theme::chip(),
+                                                theme::text(),
                                             )
                                             .clicked()
                                             {
@@ -3843,7 +3875,7 @@ impl eframe::App for YtApp {
                                             if banner_action_btn(
                                                 ui,
                                                 &format!("{}  {code}", theme::icon::COPY),
-                                                theme::YT_BLUE,
+                                                theme::yt_blue(),
                                                 Color32::from_rgb(15, 15, 15),
                                             )
                                             .on_hover_text("Click to copy activation code")
@@ -3855,13 +3887,13 @@ impl eframe::App for YtApp {
                                         }
                                     });
                                 } else {
-                                    theme::draw_icon(ui, theme::icon::RADIO, 15.0, theme::YT_BLUE);
+                                    theme::draw_icon(ui, theme::icon::RADIO, 15.0, theme::yt_blue());
                                     ui.label(
                                         egui::RichText::new(
                                             "Using slow yt-dlp fallback due to YouTube bot checks. Link TV Playback once for fast native loading.",
                                         )
                                         .font(theme::regular(12.5))
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -3869,7 +3901,7 @@ impl eframe::App for YtApp {
                                             ui,
                                             "Dismiss",
                                             Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                                            theme::TEXT,
+                                            theme::text(),
                                         )
                                         .clicked()
                                         {
@@ -3878,7 +3910,7 @@ impl eframe::App for YtApp {
                                         if banner_action_btn(
                                             ui,
                                             "Link TV Playback",
-                                            theme::YT_BLUE,
+                                            theme::yt_blue(),
                                             Color32::from_rgb(15, 15, 15),
                                         )
                                         .clicked()
@@ -4028,8 +4060,8 @@ impl YtApp {
             .fixed_size(egui::Vec2::new(392.0, 176.0))
             .frame(
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(egui::Stroke::new(1.0, theme::border()))
                     .corner_radius(14)
                     .inner_margin(Margin::same(18)),
             )
@@ -4037,7 +4069,7 @@ impl YtApp {
                 ui.label(
                     egui::RichText::new(format!("Sign out of {acct_label}?"))
                         .font(theme::semibold(15.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -4045,14 +4077,14 @@ impl YtApp {
                         "You will switch back to guest mode with signed-out feeds.",
                     )
                     .font(theme::regular(12.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
                 );
                 ui.add_space(12.0);
                 ui.checkbox(
                     &mut self.sign_out_save_account,
                     egui::RichText::new("Save account for next login")
                         .font(theme::medium(13.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(3.0);
                 let hint = if self.sign_out_save_account {
@@ -4063,7 +4095,7 @@ impl YtApp {
                 ui.label(
                     egui::RichText::new(hint)
                         .font(theme::regular(11.5))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(16.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4088,9 +4120,9 @@ impl YtApp {
                             egui::Button::new(
                                 egui::RichText::new("Cancel")
                                     .font(theme::medium(13.0))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             )
-                            .fill(theme::CHIP)
+                            .fill(theme::chip())
                             .corner_radius(16)
                             .min_size(egui::Vec2::new(78.0, 32.0)),
                         )

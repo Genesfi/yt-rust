@@ -3,20 +3,109 @@ use std::sync::{Arc, LazyLock};
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
-// YouTube Dark Palette
-pub const BG: Color32 = Color32::from_rgb(15, 15, 15);
-pub const SURFACE: Color32 = Color32::from_rgb(24, 24, 24);
-pub const CHIP: Color32 = Color32::from_rgb(39, 39, 39);
-pub const CHIP_HOVER: Color32 = Color32::from_rgb(56, 56, 56);
-pub const BORDER: Color32 = Color32::from_rgb(48, 48, 48);
-pub const TEXT: Color32 = Color32::from_rgb(241, 241, 241);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(170, 170, 170);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(113, 113, 113);
 pub const YT_RED: Color32 = Color32::from_rgb(255, 0, 51);
-pub const YT_BLUE: Color32 = Color32::from_rgb(62, 166, 255);
 
+static DARK_MODE: AtomicBool = AtomicBool::new(true);
 static BACKDROP_ACRYLIC: AtomicBool = AtomicBool::new(false);
 static BACKDROP_AMBIENT: AtomicBool = AtomicBool::new(false);
+
+pub fn is_dark() -> bool {
+    DARK_MODE.load(Ordering::Relaxed)
+}
+
+pub fn set_dark_mode(dark: bool) {
+    DARK_MODE.store(dark, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn bg() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(15, 15, 15)
+    } else {
+        Color32::from_rgb(255, 255, 255)
+    }
+}
+
+#[inline]
+pub fn surface() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(24, 24, 24)
+    } else {
+        Color32::from_rgb(248, 248, 248)
+    }
+}
+
+#[inline]
+pub fn chip() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(39, 39, 39)
+    } else {
+        Color32::from_rgb(242, 242, 242)
+    }
+}
+
+#[inline]
+pub fn chip_hover() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(56, 56, 56)
+    } else {
+        Color32::from_rgb(229, 229, 229)
+    }
+}
+
+#[inline]
+pub fn border() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(48, 48, 48)
+    } else {
+        Color32::from_rgb(224, 224, 224)
+    }
+}
+
+#[inline]
+pub fn text() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(241, 241, 241)
+    } else {
+        Color32::from_rgb(15, 15, 15)
+    }
+}
+
+#[inline]
+pub fn text_dim() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(170, 170, 170)
+    } else {
+        Color32::from_rgb(96, 96, 96)
+    }
+}
+
+#[inline]
+pub fn text_faint() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(113, 113, 113)
+    } else {
+        Color32::from_rgb(144, 144, 144)
+    }
+}
+
+#[inline]
+pub fn yt_blue() -> Color32 {
+    if is_dark() {
+        Color32::from_rgb(62, 166, 255)
+    } else {
+        Color32::from_rgb(6, 95, 212)
+    }
+}
+
+#[inline]
+pub fn hover_overlay(alpha: u8) -> Color32 {
+    if is_dark() {
+        Color32::from_white_alpha(alpha)
+    } else {
+        Color32::from_black_alpha(alpha)
+    }
+}
 
 pub fn set_backdrop_flags(acrylic: bool, ambient: bool) {
     BACKDROP_ACRYLIC.store(acrylic, Ordering::Relaxed);
@@ -31,33 +120,49 @@ pub fn panel_bg() -> Color32 {
     if is_translucent() {
         Color32::TRANSPARENT
     } else {
-        BG
+        bg()
     }
 }
 
 pub fn chrome_bg() -> Color32 {
     if BACKDROP_ACRYLIC.load(Ordering::Relaxed) {
-        Color32::from_rgba_unmultiplied(16, 16, 20, 115)
+        if is_dark() {
+            Color32::from_rgba_unmultiplied(16, 16, 20, 115)
+        } else {
+            Color32::from_rgba_unmultiplied(250, 251, 253, 95)
+        }
     } else if BACKDROP_AMBIENT.load(Ordering::Relaxed) {
-        Color32::from_rgba_unmultiplied(15, 15, 19, 130)
+        if is_dark() {
+            Color32::from_rgba_unmultiplied(15, 15, 19, 130)
+        } else {
+            Color32::from_rgba_unmultiplied(248, 249, 251, 115)
+        }
     } else {
-        BG
+        bg()
     }
 }
 
 pub fn card_fill() -> Color32 {
     if is_translucent() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+        if is_dark() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 120)
+        }
     } else {
-        SURFACE
+        surface()
     }
 }
 
 pub fn card_stroke() -> Color32 {
     if is_translucent() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+        if is_dark() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 24)
+        }
     } else {
-        BORDER
+        border()
     }
 }
 
@@ -130,12 +235,14 @@ fn paint_image_with_fit(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8, 
     if tex_size.is_none() {
         let t = ui.input(|i| i.time) as f32;
         let pulse = 0.5 + 0.5 * (t * 3.2).sin();
-        let shade = (32.0 + 11.0 * pulse).round() as u8;
-        ui.painter().rect_filled(
-            rect,
-            radius as f32,
-            Color32::from_rgb(shade, shade, shade + 4),
-        );
+        let shade_col = if is_dark() {
+            let shade = (32.0 + 11.0 * pulse).round() as u8;
+            Color32::from_rgb(shade, shade, shade + 4)
+        } else {
+            let shade = (228.0 + 12.0 * pulse).round() as u8;
+            Color32::from_rgb(shade, shade, (shade + 3).min(255))
+        };
+        ui.painter().rect_filled(rect, radius as f32, shade_col);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(50));
     }
@@ -254,46 +361,118 @@ pub fn install(ctx: &egui::Context) {
 
     ctx.set_fonts(fonts);
 
-    let mut style = (*ctx.global_style()).clone();
-    style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = BG;
-    style.visuals.window_fill = Color32::from_rgb(28, 28, 30);
+    ctx.set_style_of(egui::Theme::Dark, build_style(true));
+    ctx.set_style_of(egui::Theme::Light, build_style(false));
+    sync_active_theme(ctx, crate::model::ThemeMode::System);
+}
+
+pub fn sync_active_theme(ctx: &egui::Context, mode: crate::model::ThemeMode) -> bool {
+    let pref = match mode {
+        crate::model::ThemeMode::System => egui::ThemePreference::System,
+        crate::model::ThemeMode::Dark => egui::ThemePreference::Dark,
+        crate::model::ThemeMode::Light => egui::ThemePreference::Light,
+    };
+    ctx.set_theme(pref);
+    let dark = ctx.theme() == egui::Theme::Dark;
+    set_dark_mode(dark);
+    dark
+}
+
+fn build_style(dark: bool) -> egui::Style {
+    let mut style = egui::Style::default();
+    let (
+        panel_bg,
+        window_fill,
+        window_stroke_col,
+        shadow_col,
+        extreme_bg,
+        faint_bg,
+        text_col,
+        surface_col,
+        border_col,
+        chip_col,
+        chip_hover_col,
+        active_bg,
+        active_fg,
+        blue_col,
+    ) = if dark {
+        (
+            Color32::from_rgb(15, 15, 15),
+            Color32::from_rgb(28, 28, 30),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            Color32::from_black_alpha(180),
+            Color32::from_rgb(18, 18, 18),
+            Color32::from_rgb(28, 28, 28),
+            Color32::from_rgb(241, 241, 241),
+            Color32::from_rgb(24, 24, 24),
+            Color32::from_rgb(48, 48, 48),
+            Color32::from_rgb(39, 39, 39),
+            Color32::from_rgb(56, 56, 56),
+            Color32::from_rgb(72, 72, 72),
+            Color32::WHITE,
+            Color32::from_rgb(62, 166, 255),
+        )
+    } else {
+        (
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 26),
+            Color32::from_black_alpha(48),
+            Color32::from_rgb(242, 242, 242),
+            Color32::from_rgb(245, 245, 245),
+            Color32::from_rgb(15, 15, 15),
+            Color32::from_rgb(248, 248, 248),
+            Color32::from_rgb(224, 224, 224),
+            Color32::from_rgb(242, 242, 242),
+            Color32::from_rgb(229, 229, 229),
+            Color32::from_rgb(212, 212, 212),
+            Color32::from_rgb(15, 15, 15),
+            Color32::from_rgb(6, 95, 212),
+        )
+    };
+
+    style.visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    style.visuals.panel_fill = panel_bg;
+    style.visuals.window_fill = window_fill;
     style.visuals.window_corner_radius = CornerRadius::same(12);
     style.visuals.menu_corner_radius = CornerRadius::same(12);
-    style.visuals.window_stroke =
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22));
+    style.visuals.window_stroke = Stroke::new(1.0, window_stroke_col);
     style.visuals.popup_shadow = egui::epaint::Shadow {
         offset: [0, 8],
         blur: 24,
         spread: 2,
-        color: Color32::from_black_alpha(180),
+        color: shadow_col,
     };
-    style.visuals.extreme_bg_color = Color32::from_rgb(18, 18, 18);
-    style.visuals.faint_bg_color = Color32::from_rgb(28, 28, 28);
-    style.visuals.override_text_color = Some(TEXT);
-    style.visuals.selection.bg_fill = YT_BLUE.gamma_multiply(0.3);
-    style.visuals.selection.stroke = Stroke::new(1.0, YT_BLUE);
+    style.visuals.extreme_bg_color = extreme_bg;
+    style.visuals.faint_bg_color = faint_bg;
+    style.visuals.override_text_color = Some(text_col);
+    style.visuals.selection.bg_fill = blue_col.gamma_multiply(if dark { 0.3 } else { 0.18 });
+    style.visuals.selection.stroke = Stroke::new(1.0, blue_col);
 
-    style.visuals.widgets.noninteractive.bg_fill = SURFACE;
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    style.visuals.widgets.noninteractive.bg_fill = surface_col;
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, text_col);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border_col);
     style.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
-    style.visuals.widgets.inactive.bg_fill = CHIP;
-    style.visuals.widgets.inactive.weak_bg_fill = CHIP;
-    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    style.visuals.widgets.inactive.bg_fill = chip_col;
+    style.visuals.widgets.inactive.weak_bg_fill = chip_col;
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, text_col);
     style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     style.visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    style.visuals.widgets.hovered.bg_fill = CHIP_HOVER;
-    style.visuals.widgets.hovered.weak_bg_fill = CHIP_HOVER;
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    style.visuals.widgets.hovered.bg_fill = chip_hover_col;
+    style.visuals.widgets.hovered.weak_bg_fill = chip_hover_col;
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, active_fg);
     style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     style.visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(72, 72, 72);
-    style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(72, 72, 72);
-    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    style.visuals.widgets.active.bg_fill = active_bg;
+    style.visuals.widgets.active.weak_bg_fill = active_bg;
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, active_fg);
     style.visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -313,7 +492,7 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.scroll.active_background_opacity = 0.06;
     style.spacing.scroll.interact_background_opacity = 0.14;
 
-    ctx.set_global_style(style);
+    style
 }
 
 /// Draw a YouTube-style rounded red play badge at `center`.

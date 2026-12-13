@@ -18,7 +18,7 @@ impl YtApp {
                             RichText::new(format!("{}  Open folder", icon::FOLDER_OPEN))
                                 .font(theme::medium(12.5)),
                         )
-                        .fill(theme::CHIP)
+                        .fill(theme::chip())
                         .corner_radius(18),
                     )
                     .clicked()
@@ -36,7 +36,7 @@ impl YtApp {
         ui.label(
             RichText::new(dir.display().to_string())
                 .font(theme::regular(12.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         ui.add_space(12.0);
 
@@ -44,7 +44,7 @@ impl YtApp {
             ui.label(
                 RichText::new(format!("Active Downloads ({})", self.active_downloads.len()))
                     .font(theme::semibold(15.0))
-                    .color(Color32::WHITE),
+                    .color(theme::text()),
             );
             ui.add_space(6.0);
             for dl in &self.active_downloads {
@@ -55,14 +55,14 @@ impl YtApp {
                     icon::DOWNLOAD
                 };
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(10)
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            theme::draw_icon(ui, ico, 18.0, theme::YT_BLUE);
+                            theme::draw_icon(ui, ico, 18.0, theme::yt_blue());
                             ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width((ui.available_width() - 95.0).max(140.0));
@@ -70,7 +70,7 @@ impl YtApp {
                                     egui::Label::new(
                                         RichText::new(&dl.title)
                                             .font(theme::medium(13.5))
-                                            .color(Color32::WHITE),
+                                            .color(theme::text()),
                                     )
                                     .truncate(),
                                 );
@@ -84,14 +84,14 @@ impl YtApp {
                                 ui.label(
                                     RichText::new(meta.join(" · "))
                                         .font(theme::regular(11.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(format!("{:.0}%", dl.percent * 100.0))
                                         .font(theme::semibold(13.0))
-                                        .color(theme::YT_BLUE),
+                                        .color(theme::yt_blue()),
                                 );
                             });
                         });
@@ -100,13 +100,13 @@ impl YtApp {
                             Vec2::new(ui.available_width(), 5.0),
                             Sense::hover(),
                         );
-                        ui.painter().rect_filled(bar_rect, 2.5, theme::CHIP);
+                        ui.painter().rect_filled(bar_rect, 2.5, theme::chip());
                         let fill_w = (bar_rect.width() * dl.percent.clamp(0.02, 1.0)).max(6.0);
                         let fill_rect = Rect::from_min_size(
                             bar_rect.min,
                             Vec2::new(fill_w, bar_rect.height()),
                         );
-                        ui.painter().rect_filled(fill_rect, 2.5, theme::YT_BLUE);
+                        ui.painter().rect_filled(fill_rect, 2.5, theme::yt_blue());
                     });
                 ui.add_space(6.0);
             }
@@ -137,24 +137,24 @@ impl YtApp {
 
         if entries.is_empty() && self.active_downloads.is_empty() {
             Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .corner_radius(12)
                 .inner_margin(Margin::same(20))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
-                        theme::draw_icon(ui, icon::DOWNLOAD, 30.0, theme::TEXT_DIM);
+                        theme::draw_icon(ui, icon::DOWNLOAD, 30.0, theme::text_dim());
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new("No offline downloads yet")
                                 .font(theme::semibold(15.0))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         );
                         ui.label(
                             RichText::new("Download any video or audio to watch offline directly in yt-rust.")
                                 .font(theme::regular(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
                 });
@@ -179,8 +179,8 @@ impl YtApp {
                     .to_ascii_uppercase();
                 let mb = *size_bytes as f64 / (1024.0 * 1024.0);
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(10)
                     .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
@@ -191,7 +191,7 @@ impl YtApp {
                             } else {
                                 icon::PLAY
                             };
-                            theme::draw_icon(ui, ico, 18.0, theme::YT_BLUE);
+                            theme::draw_icon(ui, ico, 18.0, theme::yt_blue());
                             ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.set_max_width((ui.available_width() - 165.0).max(120.0));
@@ -199,14 +199,14 @@ impl YtApp {
                                     egui::Label::new(
                                         RichText::new(name)
                                             .font(theme::medium(13.5))
-                                            .color(Color32::WHITE),
+                                            .color(theme::text()),
                                     )
                                     .truncate(),
                                 );
                                 ui.label(
                                     RichText::new(format!("{ext} · {mb:.1} MB"))
                                         .font(theme::regular(11.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -215,9 +215,9 @@ impl YtApp {
                                         egui::Button::new(
                                             RichText::new(icon::TRASH_2.to_string())
                                                 .font(theme::icon_font(14.0))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         )
-                                        .fill(theme::CHIP)
+                                        .fill(theme::chip())
                                         .corner_radius(16),
                                     )
                                     .on_hover_text("Delete file")

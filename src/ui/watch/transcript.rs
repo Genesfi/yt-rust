@@ -16,8 +16,8 @@ impl YtApp {
             return;
         };
         Frame::new()
-            .fill(theme::SURFACE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(12)
             .inner_margin(Margin::same(10))
             .show(ui, |ui| {
@@ -38,13 +38,13 @@ impl YtApp {
                             .color(if self.transcript_auto_scroll {
                                 Color32::from_rgb(15, 15, 15)
                             } else {
-                                theme::TEXT
+                                theme::text()
                             }),
                     )
                     .fill(if self.transcript_auto_scroll {
-                        theme::YT_BLUE
+                        theme::yt_blue()
                     } else {
-                        theme::CHIP
+                        theme::chip()
                     })
                     .corner_radius(8);
                     if ui
@@ -95,7 +95,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Copy").font(theme::medium(11.0)),
                                 )
-                                .fill(theme::CHIP)
+                                .fill(theme::chip())
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -110,7 +110,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Export .txt").font(theme::medium(11.0)),
                                 )
-                                .fill(theme::CHIP)
+                                .fill(theme::chip())
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -122,7 +122,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Export .srt").font(theme::medium(11.0)),
                                 )
-                                .fill(theme::CHIP)
+                                .fill(theme::chip())
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -135,7 +135,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Reload").font(theme::medium(11.0)),
                                 )
-                                .fill(theme::CHIP)
+                                .fill(theme::chip())
                                 .corner_radius(7),
                             )
                             .clicked()
@@ -178,13 +178,13 @@ impl YtApp {
                                 .color(if self.autocut.enabled {
                                     Color32::from_rgb(14, 20, 18)
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 }),
                         )
                         .fill(if self.autocut.enabled {
                             accent
                         } else {
-                            theme::CHIP
+                            theme::chip()
                         })
                         .corner_radius(7);
                         let hover_tip = if self.autocut.enabled {
@@ -219,7 +219,7 @@ impl YtApp {
                                 .color(if self.autocut.ai_enabled {
                                     Color32::from_rgb(18, 14, 28)
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 }),
                         )
                         .fill(if self.autocut.ai_enabled {
@@ -227,7 +227,7 @@ impl YtApp {
                         } else if self.autocut.ai_panel_open {
                             Color32::from_rgba_unmultiplied(168, 132, 255, 34)
                         } else {
-                            theme::CHIP
+                            theme::chip()
                         })
                         .corner_radius(7);
                         let ai_tip = "Use an AI API (Gemini / OpenAI-compatible) to keep storytelling and cut donations or off-topic chat";
@@ -254,13 +254,13 @@ impl YtApp {
                                 .color(if self.autocut.settings_open {
                                     accent
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::text_dim()
                                 }),
                         )
                         .fill(if self.autocut.settings_open {
                             Color32::from_rgba_unmultiplied(56, 208, 176, 26)
                         } else {
-                            theme::CHIP
+                            theme::chip()
                         })
                         .corner_radius(7);
                         let tune_resp = ui
@@ -284,10 +284,10 @@ impl YtApp {
                                 .color(if auto_active {
                                     Color32::from_rgb(14, 20, 18)
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::text_dim()
                                 }),
                         )
-                        .fill(if auto_active { accent } else { theme::CHIP })
+                        .fill(if auto_active { accent } else { theme::chip() })
                         .corner_radius(7);
                         let auto_resp = ui
                             .add(auto_btn)
@@ -333,10 +333,10 @@ impl YtApp {
                                                     .color(if active {
                                                         Color32::from_rgb(18, 14, 28)
                                                     } else {
-                                                        theme::TEXT
+                                                        theme::text()
                                                     }),
                                             )
-                                            .fill(if active { ai_accent } else { theme::CHIP })
+                                            .fill(if active { ai_accent } else { theme::chip() })
                                             .corner_radius(6),
                                         );
                                         if r.clicked() {
@@ -387,10 +387,10 @@ impl YtApp {
                                                 .color(if configured {
                                                     Color32::from_rgb(18, 14, 28)
                                                 } else {
-                                                    theme::TEXT_DIM
+                                                    theme::text_dim()
                                                 }),
                                         )
-                                        .fill(if configured { ai_accent } else { theme::CHIP })
+                                        .fill(if configured { ai_accent } else { theme::chip() })
                                         .corner_radius(7);
                                         let run_resp = ui.add_enabled(configured, run_btn);
                                         if run_resp.clicked() {
@@ -409,10 +409,10 @@ impl YtApp {
                                                 .color(if en {
                                                     Color32::from_rgb(14, 20, 18)
                                                 } else {
-                                                    theme::TEXT
+                                                    theme::text()
                                                 }),
                                             )
-                                            .fill(if en { accent } else { theme::CHIP })
+                                            .fill(if en { accent } else { theme::chip() })
                                             .corner_radius(7);
                                             if ui.add(active_btn).clicked() {
                                                 toggle_ai_cut = Some(!en);
@@ -427,9 +427,9 @@ impl YtApp {
                                         let key_btn = egui::Button::new(
                                             RichText::new(key_lbl)
                                                 .font(theme::medium(10.5))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         )
-                                        .fill(theme::CHIP)
+                                        .fill(theme::chip())
                                         .corner_radius(7);
                                         if ui
                                             .add(key_btn)
@@ -455,7 +455,7 @@ impl YtApp {
                                             "Add a Gemini or OpenAI-compatible API key in Settings -> AI & Auto-Cut.",
                                         )
                                         .font(theme::regular(10.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                     );
                                 }
 
@@ -484,7 +484,7 @@ impl YtApp {
                                             format_duration(self.autocut.ai_saved_secs)
                                         ))
                                         .font(theme::regular(10.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                     );
                                     ui.add_space(4.0);
                                     ScrollArea::vertical()
@@ -511,7 +511,7 @@ impl YtApp {
                                                                     .color(if seg.enabled {
                                                                         ai_accent
                                                                     } else {
-                                                                        theme::TEXT_FAINT
+                                                                        theme::text_faint()
                                                                     }),
                                                             )
                                                             .sense(Sense::click()),
@@ -534,9 +534,9 @@ impl YtApp {
                                                             ))
                                                             .font(theme::regular(10.5))
                                                             .color(if seg.enabled {
-                                                                theme::TEXT
+                                                                theme::text()
                                                             } else {
-                                                                theme::TEXT_FAINT
+                                                                theme::text_faint()
                                                             }),
                                                         )
                                                         .truncate(),
@@ -583,7 +583,7 @@ impl YtApp {
                         ui.add_space(6.0);
                         Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 10))
-                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .stroke(Stroke::new(1.0, theme::border()))
                             .corner_radius(8)
                             .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
@@ -593,7 +593,7 @@ impl YtApp {
                                     ui.label(
                                         RichText::new("Mode:")
                                             .font(theme::medium(11.0))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                     for mode in AutoCutMode::ALL {
                                         let active = self.autocut_config.mode == mode;
@@ -605,10 +605,10 @@ impl YtApp {
                                                         .color(if active {
                                                             Color32::from_rgb(14, 20, 18)
                                                         } else {
-                                                            theme::TEXT
+                                                            theme::text()
                                                         }),
                                                 )
-                                                .fill(if active { accent } else { theme::CHIP })
+                                                .fill(if active { accent } else { theme::chip() })
                                                 .corner_radius(6),
                                             )
                                             .on_hover_text(mode.description());
@@ -624,7 +624,7 @@ impl YtApp {
                                     ui.label(
                                         RichText::new("Pause:")
                                             .font(theme::medium(11.0))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                     for preset in AutoCutPreset::ALL {
                                         let active = self.autocut_config.preset == preset;
@@ -635,10 +635,10 @@ impl YtApp {
                                                     .color(if active {
                                                         Color32::from_rgb(14, 20, 18)
                                                     } else {
-                                                        theme::TEXT
+                                                        theme::text()
                                                     }),
                                             )
-                                            .fill(if active { accent } else { theme::CHIP })
+                                            .fill(if active { accent } else { theme::chip() })
                                             .corner_radius(6),
                                         );
                                         if r.clicked() && !active {
@@ -653,7 +653,7 @@ impl YtApp {
                                         &mut self.autocut_config.skip_non_speech_cues,
                                         RichText::new("Skip non-speech tags ([Music], [Applause], ...)")
                                             .font(theme::regular(11.0))
-                                            .color(theme::TEXT),
+                                            .color(theme::text()),
                                     )
                                     .changed()
                                 {
@@ -663,7 +663,7 @@ impl YtApp {
                                     &mut self.autocut_config.visual_fade,
                                     RichText::new("Soft visual fade dip during cut")
                                         .font(theme::regular(11.0))
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                 );
                                 ui.add_space(3.0);
                                 let seg_count = self.autocut.silence_segments.len();
@@ -696,7 +696,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new(summary)
                                         .font(theme::regular(10.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             });
                     }
@@ -719,7 +719,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Loading transcript...")
                                 .font(theme::regular(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
                     return;
@@ -728,7 +728,7 @@ impl YtApp {
                     ui.label(
                         RichText::new(err)
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     return;
                 }
@@ -736,7 +736,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("No transcript available for this video.")
                             .font(theme::regular(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     return;
                 }
@@ -936,11 +936,11 @@ impl YtApp {
                                         ui.set_width(avail_w);
                                         ui.horizontal_top(|ui| {
                                             let ts_col = if is_active {
-                                                theme::YT_BLUE
+                                                theme::yt_blue()
                                             } else if is_skipped_tag {
-                                                theme::TEXT_FAINT
+                                                theme::text_faint()
                                             } else {
-                                                theme::TEXT_DIM
+                                                theme::text_dim()
                                             };
                                             ui.label(
                                                 RichText::new(format_duration(cue.start_secs))
@@ -959,9 +959,9 @@ impl YtApp {
                                                         .color(if is_active {
                                                             Color32::WHITE
                                                         } else if is_skipped_tag {
-                                                            theme::TEXT_FAINT
+                                                            theme::text_faint()
                                                         } else {
-                                                            theme::TEXT
+                                                            theme::text()
                                                         }),
                                                 )
                                                 .wrap(),

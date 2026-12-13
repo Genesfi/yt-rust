@@ -50,7 +50,7 @@ impl YtApp {
                     let (fill, col) = if active {
                         (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
                     } else {
-                        (theme::CHIP, theme::TEXT)
+                        (theme::chip(), theme::text())
                     };
                     if ui
                         .add(
@@ -90,7 +90,7 @@ impl YtApp {
                     let (fill, col) = if active {
                         (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
                     } else {
-                        (theme::CHIP, theme::TEXT)
+                        (theme::chip(), theme::text())
                     };
                     if ui
                         .add(
@@ -188,8 +188,8 @@ impl YtApp {
             let btn_w = if picker_above { 76.0 } else { 82.0 };
             let input_w = (ui.available_width() - (btn_w + 46.0)).max(84.0);
             Frame::new()
-                .fill(Color32::from_rgb(20, 20, 24))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
@@ -246,13 +246,13 @@ impl YtApp {
                             .color(if can_post {
                                 Color32::from_rgb(15, 15, 15)
                             } else {
-                                theme::TEXT_DIM
+                                theme::text_dim()
                             }),
                     )
                     .fill(if can_post {
-                        theme::YT_BLUE
+                        theme::yt_blue()
                     } else {
-                        theme::CHIP
+                        theme::chip()
                     })
                     .corner_radius(16)
                     .min_size(Vec2::new(btn_w, 32.0)),
@@ -382,9 +382,9 @@ impl YtApp {
             let draw_panel_tab = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
                 let font = theme::semibold(12.5);
                 let text_col = if selected {
-                    Color32::WHITE
+                    theme::text()
                 } else {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 };
                 let galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_col);
                 let tab_w = (galley.size().x + 18.0).ceil();
@@ -393,18 +393,18 @@ impl YtApp {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let fill = if selected {
-                    theme::YT_BLUE.gamma_multiply(0.26)
+                    theme::yt_blue().gamma_multiply(0.22)
                 } else if resp.hovered() {
-                    Color32::from_white_alpha(22)
+                    theme::hover_overlay(22)
                 } else {
-                    Color32::from_white_alpha(10)
+                    theme::hover_overlay(10)
                 };
                 ui.painter().rect_filled(rect, 8.0, fill);
                 if selected {
                     ui.painter().rect_stroke(
                         rect,
                         8.0,
-                        Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.55)),
+                        Stroke::new(1.0, theme::yt_blue().gamma_multiply(0.55)),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -416,9 +416,9 @@ impl YtApp {
                     text_pos,
                     galley,
                     if selected || resp.hovered() {
-                        Color32::WHITE
+                        theme::text()
                     } else {
-                        theme::TEXT_DIM
+                        theme::text_dim()
                     },
                 );
                 resp.clicked()
@@ -491,7 +491,7 @@ impl YtApp {
                     ui.label(
                         RichText::new(format!("{} queued", self.queue.len()))
                             .font(theme::semibold(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -506,21 +506,21 @@ impl YtApp {
                         ui.painter().rect_filled(
                             crect,
                             8.0,
-                            theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, chov),
+                            theme::lerp_color(theme::chip(), theme::chip_hover(), chov),
                         );
                         theme::draw_icon_centered(
                             ui.painter(),
                             pos2(crect.left() + 15.0, crect.center().y),
                             icon::TRASH_2,
                             12.5,
-                            theme::TEXT,
+                            theme::text(),
                         );
                         ui.painter().text(
                             pos2(crect.left() + 26.0, crect.center().y),
                             Align2::LEFT_CENTER,
                             "Clear",
                             theme::medium(12.0),
-                            theme::TEXT,
+                            theme::text(),
                         );
                         if cresp.clicked() {
                             clear_queue = true;
@@ -536,14 +536,14 @@ impl YtApp {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
                             let sfill = if self.save_queue_open {
-                                theme::YT_BLUE.gamma_multiply(0.22)
+                                theme::yt_blue().gamma_multiply(0.22)
                             } else {
-                                theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, shov)
+                                theme::lerp_color(theme::chip(), theme::chip_hover(), shov)
                             };
                             let scol = if self.save_queue_open {
-                                theme::YT_BLUE
+                                theme::yt_blue()
                             } else {
-                                theme::TEXT
+                                theme::text()
                             };
                             ui.painter().rect_filled(srect, 8.0, sfill);
                             theme::draw_icon_centered(
@@ -577,8 +577,12 @@ impl YtApp {
                         } else {
                             "Auto-Cut"
                         };
-                        let teal = Color32::from_rgb(56, 208, 176);
-                        let acol = if auto_on { teal } else { theme::TEXT };
+                        let teal = if theme::is_dark() {
+                            Color32::from_rgb(56, 208, 176)
+                        } else {
+                            Color32::from_rgb(13, 148, 136)
+                        };
+                        let acol = if auto_on { teal } else { theme::text() };
                         let galley = ui.painter().layout_no_wrap(
                             auto_lbl.to_owned(),
                             theme::medium(11.5),
@@ -596,7 +600,7 @@ impl YtApp {
                         let afill = if auto_on {
                             teal.gamma_multiply(0.24)
                         } else {
-                            theme::lerp_color(theme::CHIP, theme::CHIP_HOVER, ahov)
+                            theme::lerp_color(theme::chip(), theme::chip_hover(), ahov)
                         };
                         ui.painter().rect_filled(arect, 8.0, afill);
                         theme::draw_icon_centered(
@@ -652,13 +656,13 @@ impl YtApp {
             if self.active_mix_id.is_some() {
                 ui.add_space(4.0);
                 Frame::new()
-                    .fill(Color32::from_rgba_unmultiplied(36, 48, 78, 130))
-                    .stroke(Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.35)))
+                    .fill(theme::yt_blue().gamma_multiply(0.14))
+                    .stroke(Stroke::new(1.0, theme::yt_blue().gamma_multiply(0.35)))
                     .corner_radius(8)
                     .inner_margin(Margin::symmetric(8, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            theme::draw_icon(ui, icon::RADIO, 13.5, theme::YT_BLUE);
+                            theme::draw_icon(ui, icon::RADIO, 13.5, theme::yt_blue());
                             ui.add_space(4.0);
                             let lbl = if self.active_mix_title.is_empty() {
                                 "Mix Radio · Auto-refill".to_owned()
@@ -669,7 +673,7 @@ impl YtApp {
                                 egui::Label::new(
                                     RichText::new(lbl)
                                         .font(theme::medium(11.5))
-                                        .color(Color32::WHITE),
+                                        .color(theme::text()),
                                 )
                                 .truncate(),
                             );
@@ -689,8 +693,8 @@ impl YtApp {
             if self.save_queue_open && self.signed_in {
                 ui.add_space(6.0);
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(10)
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
@@ -709,7 +713,7 @@ impl YtApp {
                                             .font(theme::semibold(12.0))
                                             .color(Color32::from_rgb(15, 15, 15)),
                                     )
-                                    .fill(theme::YT_BLUE)
+                                    .fill(theme::yt_blue())
                                     .corner_radius(7),
                                 )
                                 .clicked()
@@ -760,7 +764,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Visibility:")
                                     .font(theme::regular(11.0))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                             for vis in crate::model::PlaylistPrivacy::ALL {
                                 let selected = self.save_queue_privacy == vis;
@@ -770,9 +774,9 @@ impl YtApp {
                                         RichText::new(vis.label())
                                             .font(theme::semibold(11.0))
                                             .color(if selected {
-                                                theme::YT_BLUE
+                                                theme::yt_blue()
                                             } else {
-                                                theme::TEXT_DIM
+                                                theme::text_dim()
                                             }),
                                     )
                                     .clicked()
@@ -824,7 +828,7 @@ impl YtApp {
                     );
                     if hresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        ui.painter().rect_filled(hrect, 8.0, theme::SURFACE);
+                        ui.painter().rect_filled(hrect, 8.0, theme::surface());
                     }
                     let (htitle, _) = q_da.title(&hitem.id, &hitem.title);
                     let hthumb = q_da.thumbnail(&hitem.id, &hitem.thumbnail_url);
@@ -837,7 +841,7 @@ impl YtApp {
                         Align2::CENTER_CENTER,
                         format!("{}", hi + 1),
                         theme::semibold(11.5),
-                        theme::TEXT_FAINT,
+                        theme::text_faint(),
                     );
                     let thumb_x = inner.left() + num_w + 4.0;
                     let thumb_rect =
@@ -865,7 +869,7 @@ impl YtApp {
                         egui::Label::new(
                             RichText::new(clamped)
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -873,7 +877,7 @@ impl YtApp {
                         egui::Label::new(
                             RichText::new(&hitem.channel)
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_FAINT),
+                                .color(theme::text_faint()),
                         )
                         .truncate(),
                     );
@@ -892,7 +896,11 @@ impl YtApp {
                     ui.painter().rect_filled(
                         act_rect,
                         8.0,
-                        Color32::from_rgba_unmultiplied(64, 52, 42, 160),
+                        if theme::is_dark() {
+                            Color32::from_rgba_unmultiplied(64, 52, 42, 160)
+                        } else {
+                            theme::yt_blue().gamma_multiply(0.14)
+                        },
                     );
                     let (now_title_da, _) = q_da.title(&now_id, &now_title);
                     let now_thumb_da = q_da.thumbnail(&now_id, &now_thumb_url);
@@ -909,7 +917,7 @@ impl YtApp {
                             icon::PLAY
                         },
                         11.0,
-                        theme::TEXT,
+                        theme::text(),
                     );
                     let thumb_x = inner.left() + num_w + 4.0;
                     let thumb_rect =
@@ -937,7 +945,7 @@ impl YtApp {
                         egui::Label::new(
                             RichText::new(clamped)
                                 .font(theme::semibold(12.5))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         )
                         .wrap(),
                     );
@@ -945,7 +953,7 @@ impl YtApp {
                         egui::Label::new(
                             RichText::new(&now_channel)
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .truncate(),
                     );
@@ -989,9 +997,9 @@ impl YtApp {
                     }
 
                     let row_fill = if is_dragging {
-                        theme::CHIP
+                        theme::chip()
                     } else if hover_t > 0.01 {
-                        theme::SURFACE.gamma_multiply(hover_t)
+                        theme::surface().gamma_multiply(hover_t)
                     } else {
                         Color32::TRANSPARENT
                     };
@@ -1002,7 +1010,7 @@ impl YtApp {
                         ui.painter().rect_stroke(
                             row_rect,
                             10.0,
-                            Stroke::new(1.5, theme::YT_BLUE),
+                            Stroke::new(1.5, theme::yt_blue()),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -1016,9 +1024,9 @@ impl YtApp {
                         format!("{}", qi + 1),
                         theme::semibold(11.5),
                         if qi == 0 {
-                            theme::YT_BLUE
+                            theme::yt_blue()
                         } else {
-                            theme::TEXT_DIM
+                            theme::text_dim()
                         },
                     );
 
@@ -1055,7 +1063,7 @@ impl YtApp {
                         ui.painter().circle_filled(
                             x_rect.center(),
                             13.0,
-                            Color32::from_white_alpha((26.0 * x_hov) as u8),
+                            theme::hover_overlay((26.0 * x_hov) as u8),
                         );
                     }
                     theme::draw_icon_centered(
@@ -1064,9 +1072,9 @@ impl YtApp {
                         icon::X,
                         13.5,
                         if x_resp.hovered() {
-                            Color32::WHITE
+                            theme::text()
                         } else {
-                            theme::TEXT_DIM
+                            theme::text_dim()
                         },
                     );
                     let x_hovered = x_resp.hovered();
@@ -1096,7 +1104,7 @@ impl YtApp {
                         egui::Label::new(
                             RichText::new(clamped)
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         )
                         .wrap(),
                     );
@@ -1104,7 +1112,7 @@ impl YtApp {
                         egui::Label::new(
                             RichText::new(&item.channel)
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .truncate(),
                     );
@@ -1249,8 +1257,8 @@ impl YtApp {
                 520.0
             };
             Frame::new()
-                .fill(theme::SURFACE)
-                .stroke(Stroke::new(1.0, theme::BORDER))
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .corner_radius(12)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -1281,10 +1289,10 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new(lbl)
                                     .font(theme::semibold(13.0))
-                                    .color(Color32::WHITE),
+                                    .color(theme::text()),
                             )
                             .fill(if self.live_chat_view_menu_open {
-                                theme::CHIP_HOVER
+                                theme::chip_hover()
                             } else {
                                 Color32::TRANSPARENT
                             })
@@ -1342,8 +1350,8 @@ impl YtApp {
                             .order(egui::Order::Foreground)
                             .show(ctx, |ui| {
                                 Frame::new()
-                                    .fill(Color32::from_rgb(28, 28, 32))
-                                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
+                                    .fill(theme::surface())
+                                    .stroke(Stroke::new(1.0, theme::border()))
                                     .corner_radius(10)
                                     .shadow(egui::epaint::Shadow {
                                         offset: [0, 6],
@@ -1384,7 +1392,7 @@ impl YtApp {
                                                 ui.label(
                                                     RichText::new(&opt.title)
                                                         .font(theme::semibold(12.5))
-                                                        .color(Color32::WHITE),
+                                                        .color(theme::text()),
                                                 );
                                                 if opt.selected {
                                                     ui.with_layout(
@@ -1394,7 +1402,7 @@ impl YtApp {
                                                                 ui,
                                                                 icon::CHECK,
                                                                 13.0,
-                                                                theme::YT_BLUE,
+                                                                theme::yt_blue(),
                                                             );
                                                         },
                                                     );
@@ -1404,7 +1412,7 @@ impl YtApp {
                                                 text_ui.label(
                                                     RichText::new(&opt.subtitle)
                                                         .font(theme::regular(11.0))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 );
                                             }
                                             if resp.clicked() {
@@ -1440,7 +1448,7 @@ impl YtApp {
                     if let Some(ref poll) = self.live_chat_poll {
                         let any_selected = poll.choices.iter().any(|c| c.selected);
                         Frame::new()
-                            .fill(Color32::from_rgb(30, 30, 36))
+                            .fill(theme::surface())
                             .stroke(Stroke::new(1.0, Color32::from_white_alpha(24)))
                             .corner_radius(12)
                             .inner_margin(Margin::symmetric(10, 8))
@@ -1452,7 +1460,7 @@ impl YtApp {
                                     if let Some(ref av) = poll.author_avatar_url {
                                         draw_avatar(ui, Some(av.as_str()), "Poll", 20.0);
                                     } else {
-                                        theme::draw_icon(ui, icon::SPARKLES, 13.0, theme::YT_BLUE);
+                                        theme::draw_icon(ui, icon::SPARKLES, 13.0, theme::yt_blue());
                                     }
                                     let hdr_txt = if !poll.metadata_text.is_empty() {
                                         poll.metadata_text.as_str()
@@ -1464,7 +1472,7 @@ impl YtApp {
                                     ui.label(
                                         RichText::new(hdr_txt)
                                             .font(theme::medium(11.0))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                     );
                                     ui.with_layout(
                                         Layout::right_to_left(Align::Center),
@@ -1490,7 +1498,7 @@ impl YtApp {
                                                     icon::CHEVRON_UP
                                                 },
                                                 13.0,
-                                                theme::TEXT_DIM,
+                                                theme::text_dim(),
                                             );
                                             if cresp
                                                 .on_hover_text(if self.live_chat_poll_collapsed {
@@ -1512,7 +1520,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new(&poll.question)
                                                 .font(theme::semibold(13.0))
-                                                .color(Color32::WHITE),
+                                                .color(theme::text()),
                                         );
                                     }
                                     ui.add_space(7.0);
@@ -1526,14 +1534,14 @@ impl YtApp {
                                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         }
                                         let base_fill = if choice.selected {
-                                            theme::YT_BLUE.gamma_multiply(0.18)
+                                            theme::yt_blue().gamma_multiply(0.18)
                                         } else if can_vote && resp.hovered() {
                                             Color32::from_rgb(52, 52, 60)
                                         } else {
                                             Color32::from_rgb(42, 42, 48)
                                         };
                                         let border_col = if choice.selected {
-                                            theme::YT_BLUE.gamma_multiply(0.75)
+                                            theme::yt_blue().gamma_multiply(0.75)
                                         } else {
                                             Color32::from_white_alpha(26)
                                         };
@@ -1549,7 +1557,7 @@ impl YtApp {
                                                         vec2(fill_w, rect.height()),
                                                     );
                                                     let bar_col = if choice.selected {
-                                                        theme::YT_BLUE.gamma_multiply(0.32)
+                                                        theme::yt_blue().gamma_multiply(0.32)
                                                     } else {
                                                         Color32::from_white_alpha(22)
                                                     };
@@ -1578,7 +1586,7 @@ impl YtApp {
                                                     if choice.selected {
                                                         Color32::WHITE
                                                     } else {
-                                                        theme::TEXT_DIM
+                                                        theme::text_dim()
                                                     },
                                                 );
                                                 56.0
@@ -1590,7 +1598,7 @@ impl YtApp {
                                             ui.painter().circle_filled(
                                                 radio_center,
                                                 7.5,
-                                                theme::YT_BLUE,
+                                                theme::yt_blue(),
                                             );
                                             theme::draw_icon_centered(
                                                 ui.painter(),
@@ -1720,7 +1728,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new(wait_msg)
                                         .font(theme::regular(12.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             }
                             for m in &self.live_chat {
@@ -1748,7 +1756,7 @@ impl YtApp {
                                                     ui.label(
                                                         RichText::new(&m.author)
                                                             .font(theme::semibold(12.0))
-                                                            .color(Color32::WHITE),
+                                                            .color(theme::text()),
                                                     );
                                                     draw_live_chat_inline_badge(ui, m);
                                                     ui.with_layout(
@@ -1814,7 +1822,7 @@ impl YtApp {
                                                         ui.label(
                                                             RichText::new(&m.author)
                                                                 .font(theme::semibold(12.0))
-                                                                .color(Color32::WHITE),
+                                                                .color(theme::text()),
                                                         );
                                                         ui.label(
                                                             RichText::new(header)
@@ -1901,7 +1909,7 @@ impl YtApp {
                             ),
                             egui::StrokeKind::Inside,
                         );
-                        let fg = theme::TEXT.gamma_multiply(float_t);
+                        let fg = theme::text().gamma_multiply(float_t);
                         theme::draw_icon_centered(
                             ui.painter(),
                             pos2(pill_rect.left() + 18.0, pill_rect.center().y),
@@ -1947,7 +1955,7 @@ impl YtApp {
                             });
 
                             Frame::new()
-                                .fill(Color32::from_rgb(20, 20, 24))
+                                .fill(theme::surface())
                                 .stroke(Stroke::new(
                                     1.0,
                                     if over_limit {
@@ -2006,7 +2014,7 @@ impl YtApp {
                                                 } else if char_count >= 165 {
                                                     Color32::from_rgb(255, 196, 64)
                                                 } else {
-                                                    theme::TEXT_FAINT
+                                                    theme::text_faint()
                                                 };
                                                 ui.label(
                                                     RichText::new(format!("{char_count}/200"))
@@ -2039,7 +2047,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new("Enter to send")
                                                 .font(theme::regular(10.5))
-                                                .color(theme::TEXT_FAINT),
+                                                .color(theme::text_faint()),
                                         );
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
@@ -2054,13 +2062,13 @@ impl YtApp {
                                                             .color(if can_post {
                                                                 Color32::from_rgb(15, 15, 15)
                                                             } else {
-                                                                theme::TEXT_DIM
+                                                                theme::text_dim()
                                                             }),
                                                     )
                                                     .fill(if can_post {
-                                                        theme::YT_BLUE
+                                                        theme::yt_blue()
                                                     } else {
-                                                        theme::CHIP
+                                                        theme::chip()
                                                     })
                                                     .corner_radius(13)
                                                     .min_size(vec2(52.0, 24.0)),
@@ -2111,7 +2119,7 @@ impl YtApp {
                             );
                             ui.add_space(6.0);
                             Frame::new()
-                                .fill(Color32::from_rgb(20, 20, 24))
+                                .fill(theme::surface())
                                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
                                 .corner_radius(10)
                                 .inner_margin(Margin::symmetric(10, 8))
@@ -2129,9 +2137,9 @@ impl YtApp {
                                             egui::Button::new(
                                                 RichText::new("Refresh")
                                                     .font(theme::medium(11.0))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             )
-                                            .fill(theme::CHIP)
+                                            .fill(theme::chip())
                                             .corner_radius(12)
                                             .min_size(vec2(58.0, 26.0)),
                                         );
@@ -2188,7 +2196,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(&restricted)
                                                     .font(theme::regular(11.5))
-                                                    .color(theme::TEXT_DIM),
+                                                    .color(theme::text_dim()),
                                             )
                                             .wrap(),
                                         );
@@ -2212,7 +2220,7 @@ impl YtApp {
                                                 0.0,
                                                 egui::TextFormat {
                                                     font_id: theme::medium(11.5),
-                                                    color: theme::TEXT_DIM,
+                                                    color: theme::text_dim(),
                                                     ..Default::default()
                                                 },
                                             );
@@ -2227,7 +2235,7 @@ impl YtApp {
                                             ui.painter().galley(
                                                 pos2(trect.left(), ty),
                                                 galley,
-                                                theme::TEXT_DIM,
+                                                theme::text_dim(),
                                             );
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
@@ -2240,7 +2248,7 @@ impl YtApp {
                     } else if !self.live_chat_is_replay && !self.signed_in {
                         ui.add_space(6.0);
                         Frame::new()
-                            .fill(Color32::from_rgb(20, 20, 24))
+                            .fill(theme::surface())
                             .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
                             .corner_radius(10)
                             .inner_margin(Margin::symmetric(10, 7))
@@ -2249,7 +2257,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("Sign in to participate in live chat")
                                         .font(theme::medium(11.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             });
                     }
@@ -2330,12 +2338,12 @@ impl YtApp {
                                 let fill = if selected {
                                     Color32::from_rgb(241, 241, 241)
                                 } else {
-                                    theme::CHIP
+                                    theme::chip()
                                 };
                                 let text_col = if selected {
                                     Color32::from_rgb(15, 15, 15)
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 };
                                 let btn = egui::Button::new(
                                     RichText::new(title)
@@ -2398,7 +2406,7 @@ impl YtApp {
                 ui.label(
                     RichText::new("Updating recommendations...")
                         .font(theme::regular(11.5))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             });
             ui.add_space(4.0);
@@ -2438,7 +2446,7 @@ impl YtApp {
                     ui.painter().rect_filled(
                         row_rect,
                         8.0,
-                        theme::SURFACE.gamma_multiply(hover_t),
+                        theme::surface().gamma_multiply(hover_t),
                     );
                 }
                 let inner = row_rect.shrink(4.0);
@@ -2479,7 +2487,7 @@ impl YtApp {
                             egui::Label::new(
                                 RichText::new(clamped_title)
                                     .font(theme::medium(12.8))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             )
                             .wrap(),
                         );
@@ -2487,7 +2495,7 @@ impl YtApp {
                             egui::Label::new(
                                 RichText::new(&item.channel)
                                     .font(theme::regular(11.5))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             )
                             .truncate(),
                         );
@@ -2497,7 +2505,7 @@ impl YtApp {
                                 egui::Label::new(
                                     RichText::new(meta)
                                         .font(theme::regular(11.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 )
                                 .truncate(),
                             );
@@ -2534,7 +2542,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Loading more...")
                                 .font(theme::regular(12.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
                 } else {
@@ -2542,9 +2550,9 @@ impl YtApp {
                         egui::Button::new(
                             RichText::new("Show more")
                                 .font(theme::medium(12.5))
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         )
-                        .fill(theme::CHIP)
+                        .fill(theme::chip())
                         .corner_radius(16),
                     );
                     if btn_resp.hovered() {
@@ -2725,16 +2733,16 @@ fn draw_emoji_toggle_button(ui: &mut egui::Ui, open: bool, tooltip: &str) -> boo
     }
     if open || sresp.hovered() {
         ui.painter()
-            .circle_filled(srect.center(), 13.5, theme::CHIP_HOVER);
+            .circle_filled(srect.center(), 13.5, theme::chip_hover());
     }
     theme::draw_smile_icon(
         ui.painter(),
         srect.center(),
         15.5,
         if open {
-            theme::YT_BLUE
+            theme::yt_blue()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         },
     );
     sresp.on_hover_text(tooltip).clicked()
@@ -2785,7 +2793,7 @@ fn draw_inline_emote_text_edit(
         job.wrap.max_width = wrap_width;
         let normal_fmt = egui::TextFormat {
             font_id: theme::regular(12.5),
-            color: theme::TEXT,
+            color: theme::text(),
             valign: Align::Center,
             line_height: Some(21.0),
             ..Default::default()
@@ -2897,7 +2905,7 @@ fn draw_live_chat_normal_message(ui: &mut egui::Ui, m: &crate::model::LiveChatMe
     } else if m.is_member {
         Color32::from_rgb(43, 166, 64)
     } else {
-        theme::TEXT_DIM
+        theme::text_dim()
     };
     let has_inline_emoji = m
         .runs
@@ -2928,7 +2936,7 @@ fn draw_live_chat_normal_message(ui: &mut egui::Ui, m: &crate::model::LiveChatMe
                 0.0,
                 egui::TextFormat {
                     font_id: theme::regular(12.5),
-                    color: theme::TEXT,
+                    color: theme::text(),
                     ..Default::default()
                 },
             );
@@ -2937,7 +2945,7 @@ fn draw_live_chat_normal_message(ui: &mut egui::Ui, m: &crate::model::LiveChatMe
                 0.0,
                 egui::TextFormat {
                     font_id: theme::regular(12.5),
-                    color: theme::TEXT,
+                    color: theme::text(),
                     ..Default::default()
                 },
             );
@@ -2946,7 +2954,7 @@ fn draw_live_chat_normal_message(ui: &mut egui::Ui, m: &crate::model::LiveChatMe
                 vec2(body_w, galley.size().y.max(16.0)),
                 Sense::hover(),
             );
-            ui.painter().galley(rect.min, galley, theme::TEXT);
+            ui.painter().galley(rect.min, galley, theme::text());
             return;
         }
 
@@ -2991,7 +2999,7 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
             ui.label(
                 RichText::new(word)
                     .font(theme::regular(12.5))
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
         }
         return;
@@ -3003,7 +3011,7 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
                     ui.label(
                         RichText::new(word)
                             .font(theme::regular(12.5))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     );
                 }
             }
@@ -3020,7 +3028,7 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
                     ui.label(
                         RichText::new(alt)
                             .font(theme::regular(12.5))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     );
                 }
             }
@@ -3034,7 +3042,7 @@ fn draw_live_chat_message_runs(ui: &mut egui::Ui, m: &crate::model::LiveChatMess
             ui.label(
                 RichText::new(&m.text)
                     .font(theme::regular(12.5))
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
         }
         return;
@@ -3287,7 +3295,7 @@ pub(super) fn draw_rich_text(
     };
     let link_fmt = egui::TextFormat {
         font_id: theme::medium(font_size),
-        color: theme::YT_BLUE,
+        color: theme::yt_blue(),
         ..Default::default()
     };
 
@@ -3366,7 +3374,7 @@ pub(super) fn draw_rich_text(
                     pos2(hit_rect.left() + 2.0, hit_rect.bottom() - 1.5),
                     pos2(hit_rect.right() - 2.0, hit_rect.bottom() - 1.5),
                 ],
-                Stroke::new(1.0, theme::YT_BLUE),
+                Stroke::new(1.0, theme::yt_blue()),
             );
         }
         let tip = match &action {
@@ -3425,7 +3433,7 @@ fn draw_comments_thread_ui(
             ui.horizontal_top(|ui| {
                 let input_w = (ui.available_width() - 126.0).max(110.0);
                 Frame::new()
-                    .fill(Color32::from_rgb(20, 20, 24))
+                    .fill(theme::surface())
                     .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
                     .corner_radius(10)
                     .inner_margin(Margin::symmetric(8, 4))
@@ -3458,13 +3466,13 @@ fn draw_comments_thread_ui(
                                 .color(if can_post {
                                     Color32::from_rgb(15, 15, 15)
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::text_dim()
                                 }),
                         )
                         .fill(if can_post {
-                            theme::YT_BLUE
+                            theme::yt_blue()
                         } else {
-                            theme::CHIP
+                            theme::chip()
                         })
                         .corner_radius(15)
                         .min_size(Vec2::new(82.0, 30.0)),
@@ -3531,7 +3539,7 @@ fn draw_comments_thread_ui(
             ui.label(
                 RichText::new(empty_msg)
                     .font(theme::regular(13.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         }
         return None;
@@ -3563,8 +3571,8 @@ fn draw_comments_thread_ui(
         ui.horizontal_top(|ui| {
             let rw = (ui.available_width() - 174.0).max(110.0);
             Frame::new()
-                .fill(Color32::from_rgb(20, 20, 24))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                .fill(theme::surface())
+                .stroke(Stroke::new(1.0, theme::border()))
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
@@ -3594,7 +3602,7 @@ fn draw_comments_thread_ui(
                             .font(theme::semibold(12.0))
                             .color(Color32::from_rgb(15, 15, 15)),
                     )
-                    .fill(theme::YT_BLUE)
+                    .fill(theme::yt_blue())
                     .corner_radius(14),
                 )
                 .clicked()
@@ -3607,9 +3615,9 @@ fn draw_comments_thread_ui(
                     egui::Button::new(
                         RichText::new("Cancel")
                             .font(theme::medium(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     )
-                    .fill(theme::CHIP)
+                    .fill(theme::chip())
                     .corner_radius(14),
                 )
                 .clicked()
@@ -3655,12 +3663,12 @@ fn draw_comments_thread_ui(
                             ui.painter(),
                             prect.center(),
                             11.0,
-                            theme::TEXT_DIM,
+                            theme::text_dim(),
                         );
                         ui.label(
                             RichText::new("Pinned")
                                 .font(theme::medium(11.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
                 }
@@ -3670,11 +3678,11 @@ fn draw_comments_thread_ui(
                         ui.label(
                             RichText::new(&c.published)
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     }
                 });
-                if let Some(act) = draw_rich_text(ui, &c.text, 13.0, theme::TEXT, max_seek) {
+                if let Some(act) = draw_rich_text(ui, &c.text, 13.0, theme::text(), max_seek) {
                     text_action = Some(act);
                 }
                 ui.horizontal(|ui| {
@@ -3685,9 +3693,9 @@ fn draw_comments_thread_ui(
                             c.like_action_params.is_some()
                         };
                     let like_col = if c.is_liked {
-                        theme::YT_BLUE
+                        theme::yt_blue()
                     } else {
-                        theme::TEXT_DIM
+                        theme::text_dim()
                     };
                     let (lrect, lresp) = ui.allocate_exact_size(
                         vec2(22.0, 22.0),
@@ -3738,7 +3746,7 @@ fn draw_comments_thread_ui(
                                 egui::Button::new(
                                     RichText::new("Reply")
                                         .font(theme::semibold(11.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 )
                                 .fill(Color32::TRANSPARENT),
                             )
@@ -3777,7 +3785,7 @@ fn draw_comments_thread_ui(
                                         ui.label(
                                             RichText::new(&r.published)
                                                 .font(theme::regular(11.0))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                     }
                                 });
@@ -3785,7 +3793,7 @@ fn draw_comments_thread_ui(
                                     ui,
                                     &r.text,
                                     12.5,
-                                    theme::TEXT,
+                                    theme::text(),
                                     max_seek,
                                 ) {
                                     text_action = Some(act);
@@ -3798,9 +3806,9 @@ fn draw_comments_thread_ui(
                                             r.like_action_params.is_some()
                                         };
                                     let like_col = if r.is_liked {
-                                        theme::YT_BLUE
+                                        theme::yt_blue()
                                     } else {
-                                        theme::TEXT_DIM
+                                        theme::text_dim()
                                     };
                                     let (lrect, lresp) = ui.allocate_exact_size(
                                         vec2(20.0, 20.0),
@@ -3859,7 +3867,7 @@ fn draw_comments_thread_ui(
                                                 egui::Button::new(
                                                     RichText::new("Reply")
                                                         .font(theme::semibold(11.0))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 )
                                                 .fill(Color32::TRANSPARENT),
                                             )
@@ -3909,7 +3917,7 @@ fn draw_comments_thread_ui(
                             egui::Button::new(
                                 RichText::new(format!("{}  {label}", icon::CHEVRON_DOWN))
                                     .font(theme::semibold(12.0))
-                                    .color(theme::YT_BLUE),
+                                    .color(theme::yt_blue()),
                             )
                             .fill(Color32::TRANSPARENT),
                         )

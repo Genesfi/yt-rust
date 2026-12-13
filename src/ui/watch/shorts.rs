@@ -97,9 +97,9 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new(btn_label)
                                     .font(theme::medium(if narrow_header { 12.0 } else { 12.5 }))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             )
-                            .fill(theme::CHIP)
+                            .fill(theme::chip())
                             .corner_radius(16),
                         )
                         .on_hover_text(format!("Return to video: {vtitle}"))
@@ -114,10 +114,10 @@ impl YtApp {
                         egui::Button::new(
                             RichText::new(if narrow_header { "Grid" } else { "Grid View" })
                                 .font(theme::medium(12.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(16),
                     )
                     .on_hover_text("Browse Shorts in Grid View")
@@ -127,8 +127,8 @@ impl YtApp {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(16)
                         .inner_margin(Margin::same(2))
                         .show(ui, |ui| {
@@ -138,7 +138,7 @@ impl YtApp {
                                 let (fill, fg) = if selected {
                                     (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
                                 } else {
-                                    (Color32::TRANSPARENT, theme::TEXT_DIM)
+                                    (Color32::TRANSPARENT, theme::text_dim())
                                 };
                                 let tip = match mode {
                                     ShortsFeedMode::Recommended => {
@@ -506,8 +506,8 @@ impl YtApp {
                     );
                     dui.set_clip_rect(drawer_rect);
                     Frame::new()
-                        .fill(theme::SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER))
+                        .fill(theme::surface())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(14)
                         .inner_margin(Margin::same(12))
                         .show(&mut dui, |ui| {
@@ -628,8 +628,8 @@ impl YtApp {
                             );
                             sui.set_clip_rect(sheet_rect);
                             Frame::new()
-                                .fill(theme::SURFACE)
-                                .stroke(Stroke::new(1.0, theme::BORDER))
+                                .fill(theme::surface())
+                                .stroke(Stroke::new(1.0, theme::border()))
                                 .corner_radius(egui::CornerRadius {
                                     nw: 16,
                                     ne: 16,
@@ -834,21 +834,21 @@ fn shorts_rail_button(
     }
     let circle_center = pos2(rect.center().x, rect.top() + 21.0);
     let fill = if active {
-        theme::YT_BLUE.gamma_multiply(0.24)
+        theme::yt_blue().gamma_multiply(0.24)
     } else if resp.hovered() {
-        theme::CHIP_HOVER
+        theme::chip_hover()
     } else {
-        theme::CHIP
+        theme::chip()
     };
     ui.painter().circle_filled(circle_center, 21.0, fill);
-    let col = if active { theme::YT_BLUE } else { theme::TEXT };
+    let col = if active { theme::yt_blue() } else { theme::text() };
     paint_icon(ui.painter(), circle_center, col);
     ui.painter().text(
         pos2(rect.center().x, rect.top() + 52.0),
         Align2::CENTER_CENTER,
         label,
         theme::medium(11.0),
-        if active { theme::YT_BLUE } else { theme::TEXT_DIM },
+        if active { theme::yt_blue() } else { theme::text_dim() },
     );
     resp.on_hover_text(tooltip).clicked()
 }
@@ -860,9 +860,9 @@ fn shorts_nav_circle_sized(ui: &mut egui::Ui, ico: char, tooltip: &str, size: f3
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let fill = if resp.hovered() {
-        theme::CHIP_HOVER
+        theme::chip_hover()
     } else {
-        theme::CHIP
+        theme::chip()
     };
     ui.painter().circle(
         rect.center(),
@@ -870,6 +870,6 @@ fn shorts_nav_circle_sized(ui: &mut egui::Ui, ico: char, tooltip: &str, size: f3
         fill,
         Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 48 } else { 26 })),
     );
-    theme::draw_icon_centered(ui.painter(), rect.center(), ico, size * 0.43, theme::TEXT);
+    theme::draw_icon_centered(ui.painter(), rect.center(), ico, size * 0.43, theme::text());
     resp.on_hover_text(tooltip).clicked()
 }

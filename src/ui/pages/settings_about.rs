@@ -49,12 +49,12 @@ impl YtApp {
                         ui.label(
                             RichText::new(format!("yt-rust v{ver}"))
                                 .font(theme::semibold(15.0))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         );
                         ui.label(
                             RichText::new(format!("· {platform} · GPL-3.0-or-later"))
                                 .font(theme::regular(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     });
                     ui.add_space(4.0);
@@ -63,7 +63,7 @@ impl YtApp {
                             "Lightweight native desktop YouTube client in Rust with egui and libmpv.",
                         )
                         .font(theme::regular(12.5))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     );
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
@@ -86,7 +86,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Open-source project by Genesfi & contributors.")
                             .font(theme::regular(11.5))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     );
                 }
 
@@ -114,21 +114,21 @@ impl YtApp {
                         ui.label(
                             RichText::new("Updates")
                                 .font(theme::semibold(13.5))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         );
                         if self.update_checking {
                             ui.spinner();
                             ui.label(
                                 RichText::new("Checking GitHub Releases...")
                                     .font(theme::regular(12.5))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                         } else if let Some(info) = &self.update_info {
                             if info.is_newer {
                                 ui.label(
                                     RichText::new(format!("Update available: {}", info.tag_name))
                                         .font(theme::semibold(12.5))
-                                        .color(theme::YT_BLUE),
+                                        .color(theme::yt_blue()),
                                 );
                             } else {
                                 ui.label(
@@ -174,13 +174,13 @@ impl YtApp {
                                     ui.label(
                                         RichText::new(format!("Latest release: {}", info.tag_name))
                                             .font(theme::semibold(13.0))
-                                            .color(Color32::WHITE),
+                                            .color(theme::text()),
                                     );
                                     if !info.published_at.is_empty() {
                                         ui.label(
                                             RichText::new(format!("· {}", info.published_at))
                                                 .font(theme::regular(12.0))
-                                                .color(theme::TEXT_DIM),
+                                                .color(theme::text_dim()),
                                         );
                                     }
                                     if let Some(name) = &info.asset_name {
@@ -192,7 +192,7 @@ impl YtApp {
                                         ui.label(
                                             RichText::new(format!("· {name}{size_s}"))
                                                 .font(theme::regular(11.5))
-                                                .color(theme::TEXT_FAINT),
+                                                .color(theme::text_faint()),
                                         );
                                     }
                                 });
@@ -308,7 +308,7 @@ impl YtApp {
             ui.label(
                 RichText::new(label)
                     .font(theme::medium(12.0))
-                    .color(theme::YT_BLUE),
+                    .color(theme::yt_blue()),
             );
         });
         ui.add_space(4.0);
@@ -321,7 +321,7 @@ impl YtApp {
                 bar_rect.min,
                 Vec2::new(bar_rect.width() * frac, bar_rect.height()),
             );
-            ui.painter().rect_filled(fill_rect, 3.0, theme::YT_BLUE);
+            ui.painter().rect_filled(fill_rect, 3.0, theme::yt_blue());
         }
     }
 
@@ -357,8 +357,8 @@ impl YtApp {
                     .fixed_size(Vec2::new(410.0, 170.0))
                     .frame(
                         Frame::new()
-                            .fill(theme::SURFACE)
-                            .stroke(Stroke::new(1.0, theme::BORDER))
+                            .fill(theme::surface())
+                            .stroke(Stroke::new(1.0, theme::border()))
                             .corner_radius(14)
                             .inner_margin(Margin::same(18)),
                     )
@@ -366,7 +366,7 @@ impl YtApp {
                         ui.label(
                             RichText::new(format!("{ver_label} downloaded"))
                                 .font(theme::semibold(15.0))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         );
                         ui.add_space(4.0);
                         ui.label(
@@ -374,7 +374,7 @@ impl YtApp {
                                 "Restart yt-rust now to apply the update and relaunch automatically.",
                             )
                             .font(theme::regular(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         );
                         ui.add_space(16.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -386,7 +386,7 @@ impl YtApp {
                                             .font(theme::semibold(12.5))
                                             .color(Color32::BLACK),
                                     )
-                                    .fill(theme::YT_BLUE)
+                                    .fill(theme::yt_blue())
                                     .corner_radius(16)
                                     .min_size(Vec2::new(112.0, 32.0)),
                                 )
@@ -438,8 +438,8 @@ impl YtApp {
             .fixed_size(Vec2::new(480.0, 320.0))
             .frame(
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(14)
                     .inner_margin(Margin::same(18)),
             )
@@ -451,14 +451,14 @@ impl YtApp {
                         env!("CARGO_PKG_VERSION")
                     ))
                     .font(theme::semibold(15.0))
-                    .color(Color32::WHITE),
+                    .color(theme::text()),
                 );
                 if !info.published_at.is_empty() {
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new(format!("Released {}", info.published_at))
                             .font(theme::regular(12.0))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 }
                 ui.add_space(10.0);
@@ -501,7 +501,7 @@ impl YtApp {
                                             .font(theme::semibold(12.5))
                                             .color(Color32::BLACK),
                                     )
-                                    .fill(theme::YT_BLUE)
+                                    .fill(theme::yt_blue())
                                     .corner_radius(16)
                                     .min_size(Vec2::new(108.0, 32.0)),
                                 )
@@ -573,7 +573,7 @@ fn draw_release_notes_markdown(ui: &mut egui::Ui, body: &str) {
             ui.label(
                 RichText::new(heading.trim())
                     .font(theme::semibold(12.5))
-                    .color(Color32::WHITE),
+                    .color(theme::text()),
             );
             continue;
         }
@@ -586,7 +586,7 @@ fn draw_release_notes_markdown(ui: &mut egui::Ui, body: &str) {
         ui.label(
             RichText::new(cleaned)
                 .font(theme::regular(12.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
     }
 }

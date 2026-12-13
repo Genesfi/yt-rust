@@ -341,7 +341,7 @@ pub(crate) fn draw_emoji_picker_panel(
                 pos2(srect.left() + 13.0, srect.center().y),
                 icon::SEARCH,
                 11.5,
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             let clearable = !search.is_empty();
             let inner = Rect::from_min_max(
@@ -362,7 +362,7 @@ pub(crate) fn draw_emoji_picker_panel(
                     .hint_text(
                         RichText::new("Search emojis...")
                             .font(theme::regular(11.5))
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     )
                     .font(theme::regular(11.5))
                     .frame(Frame::NONE)
@@ -393,7 +393,7 @@ pub(crate) fn draw_emoji_picker_panel(
                     x_rect.center(),
                     icon::X,
                     11.0,
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                 );
                 if x_resp.clicked() {
                     search.clear();
@@ -434,13 +434,13 @@ pub(crate) fn draw_emoji_picker_panel(
                                 .color(if active {
                                     Color32::from_rgb(15, 15, 15)
                                 } else {
-                                    theme::TEXT_DIM
+                                    theme::text_dim()
                                 }),
                         )
                         .fill(if active {
                             Color32::from_rgb(241, 241, 241)
                         } else {
-                            theme::CHIP
+                            theme::chip()
                         })
                         .corner_radius(12)
                         .min_size(vec2(0.0, 24.0));
@@ -537,7 +537,7 @@ pub(crate) fn draw_emoji_picker_panel(
                         }
                         if !em.is_locked && eresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            ui.painter().rect_filled(erect, 6.0, theme::CHIP_HOVER);
+                            ui.painter().rect_filled(erect, 6.0, theme::chip_hover());
                         }
                         if let Some(u) = &em.url {
                             let mut img = egui::Image::new(u)
@@ -554,9 +554,9 @@ pub(crate) fn draw_emoji_picker_panel(
                                 &em.shortcut,
                                 theme::regular(10.5),
                                 if em.is_locked {
-                                    theme::TEXT_FAINT
+                                    theme::text_faint()
                                 } else {
-                                    theme::TEXT
+                                    theme::text()
                                 },
                             );
                         }
@@ -580,7 +580,7 @@ pub(crate) fn draw_emoji_picker_panel(
                 ui.label(
                     RichText::new(title)
                         .font(theme::semibold(10.0))
-                        .color(theme::TEXT_FAINT),
+                        .color(theme::text_faint()),
                 );
                 ui.add_space(3.0);
             };
@@ -598,7 +598,7 @@ pub(crate) fn draw_emoji_picker_panel(
                         ui.label(
                             RichText::new("No matching emojis")
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         return;
                     }
@@ -652,7 +652,7 @@ pub(crate) fn draw_emoji_picker_panel(
                                             ui.painter().rect_filled(
                                                 erect,
                                                 6.0,
-                                                theme::CHIP_HOVER,
+                                                theme::chip_hover(),
                                             );
                                         }
                                         paint_standard_emoji(ui, erect.shrink(3.0), em);
@@ -685,7 +685,7 @@ pub(crate) fn draw_emoji_picker_panel(
                                     }
                                     if eresp.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        ui.painter().rect_filled(erect, 6.0, theme::CHIP_HOVER);
+                                        ui.painter().rect_filled(erect, 6.0, theme::chip_hover());
                                     }
                                     paint_standard_emoji(ui, erect.shrink(3.0), em);
                                     let tip = em

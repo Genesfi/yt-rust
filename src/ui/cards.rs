@@ -198,8 +198,8 @@ impl YtApp {
             .fixed_size(Vec2::new(370.0, 410.0))
             .frame(
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(14)
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 8],
@@ -214,7 +214,7 @@ impl YtApp {
                     egui::Label::new(
                         RichText::new(&video.title)
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     )
                     .truncate(),
                 );
@@ -229,15 +229,15 @@ impl YtApp {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let wl_fill = if in_wl {
-                    theme::YT_BLUE.gamma_multiply(0.18)
+                    theme::yt_blue().gamma_multiply(0.18)
                 } else if wl_resp.hovered() {
-                    theme::CHIP_HOVER
+                    theme::chip_hover()
                 } else {
-                    theme::CHIP
+                    theme::chip()
                 };
                 ui.painter().rect_filled(wl_rect, 9.0, wl_fill);
                 let wl_ico = if in_wl { icon::CHECK } else { icon::LIBRARY };
-                let wl_col = if in_wl { theme::YT_BLUE } else { theme::TEXT };
+                let wl_col = if in_wl { theme::yt_blue() } else { theme::text() };
                 theme::draw_icon_centered(
                     ui.painter(),
                     pos2(wl_rect.left() + 20.0, wl_rect.center().y),
@@ -254,7 +254,7 @@ impl YtApp {
                         "Watch Later"
                     },
                     theme::medium(13.0),
-                    theme::TEXT,
+                    theme::text(),
                 );
                 if wl_resp.clicked() {
                     if self.signed_in {
@@ -286,7 +286,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Loading your YouTube playlists...")
                                     .font(theme::regular(12.5))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                         });
                         ui.add_space(6.0);
@@ -311,7 +311,7 @@ impl YtApp {
                                 ui.label(
                                     RichText::new("No matching playlists.")
                                         .font(theme::regular(12.5))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                             }
                             for (idx, opt) in non_wl {
@@ -321,11 +321,11 @@ impl YtApp {
                                     Sense::click(),
                                 );
                                 let fill = if opt.is_added {
-                                    theme::YT_BLUE.gamma_multiply(0.18)
+                                    theme::yt_blue().gamma_multiply(0.18)
                                 } else if resp.hovered() {
-                                    theme::CHIP_HOVER
+                                    theme::chip_hover()
                                 } else {
-                                    theme::CHIP
+                                    theme::chip()
                                 };
                                 ui.painter().rect_filled(rect, 8.0, fill);
 
@@ -346,7 +346,7 @@ impl YtApp {
                                         thumb_rect.center(),
                                         icon::LIST_MUSIC,
                                         13.0,
-                                        theme::TEXT_DIM,
+                                        theme::text_dim(),
                                     );
                                 }
 
@@ -361,9 +361,9 @@ impl YtApp {
                                     ico,
                                     15.0,
                                     if opt.is_added {
-                                        theme::YT_BLUE
+                                        theme::yt_blue()
                                     } else {
-                                        theme::TEXT_DIM
+                                        theme::text_dim()
                                     },
                                 );
 
@@ -382,7 +382,7 @@ impl YtApp {
                                             egui::Label::new(
                                                 RichText::new(&opt.title)
                                                     .font(theme::medium(13.0))
-                                                    .color(theme::TEXT),
+                                                    .color(theme::text()),
                                             )
                                             .truncate(),
                                         );
@@ -409,14 +409,14 @@ impl YtApp {
                     ui.label(
                         RichText::new("Create new playlist")
                             .font(theme::semibold(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Visibility:")
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         for vis in crate::model::PlaylistPrivacy::ALL {
                             let selected = self.new_playlist_privacy == vis;
@@ -426,9 +426,9 @@ impl YtApp {
                                     RichText::new(vis.label())
                                         .font(theme::semibold(11.5))
                                         .color(if selected {
-                                            theme::YT_BLUE
+                                            theme::yt_blue()
                                         } else {
-                                            theme::TEXT_DIM
+                                            theme::text_dim()
                                         }),
                                 )
                                 .clicked()
@@ -452,7 +452,7 @@ impl YtApp {
                                         .font(theme::semibold(12.5))
                                         .color(Color32::from_rgb(15, 15, 15)),
                                 )
-                                .fill(theme::YT_BLUE)
+                                .fill(theme::yt_blue())
                                 .corner_radius(8),
                             )
                             .clicked()
@@ -475,7 +475,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Sign in with Google to save to your YouTube playlists.")
                             .font(theme::regular(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                 }
             });
@@ -604,12 +604,12 @@ pub(super) fn draw_history_feed(
             } else if theme::is_translucent() {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 16)
             } else {
-                theme::CHIP
+                theme::chip()
             };
             let text_col = if active {
                 Color32::from_rgb(15, 15, 15)
             } else {
-                theme::TEXT
+                theme::text()
             };
             if ui
                 .add(
@@ -633,7 +633,7 @@ pub(super) fn draw_history_feed(
         ui.label(
             RichText::new("No watch history yet.")
                 .font(theme::regular(14.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         return None;
     }
@@ -656,7 +656,7 @@ pub(super) fn draw_history_feed(
                             ui.label(
                                 RichText::new("Videos")
                                     .font(theme::bold(17.5))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             );
                             ui.add_space(10.0);
                         }
@@ -670,7 +670,7 @@ pub(super) fn draw_history_feed(
                         ui.label(
                             RichText::new("No regular videos in watch history.")
                                 .font(theme::regular(14.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     } else {
                         draw_history_video_rows(ui, avail, &videos, &mut action);
@@ -681,7 +681,7 @@ pub(super) fn draw_history_feed(
                         ui.label(
                             RichText::new("No Shorts in watch history.")
                                 .font(theme::regular(14.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                     } else {
                         let cols = ((avail / 188.0).floor() as usize).clamp(2, 7);
@@ -716,7 +716,7 @@ pub(super) fn draw_history_feed(
                 if ui
                     .add(
                         egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
-                            .fill(theme::CHIP)
+                            .fill(theme::chip())
                             .corner_radius(18),
                     )
                     .clicked()
@@ -778,7 +778,7 @@ pub(super) fn draw_shorts_portrait_grid(
         ui.label(
             RichText::new("No Shorts found.")
                 .font(theme::regular(14.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         return None;
     }
@@ -812,7 +812,7 @@ pub(super) fn draw_shorts_portrait_grid_body(
         ui.label(
             RichText::new("No Shorts found.")
                 .font(theme::regular(14.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         return None;
     }
@@ -851,7 +851,7 @@ fn draw_shorts_portrait_rows(
             ui.label(
                 RichText::new("Loading more...")
                     .font(theme::regular(12.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
     } else if has_more && !loading {
@@ -859,7 +859,7 @@ fn draw_shorts_portrait_rows(
         if ui
             .add(
                 egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
-                    .fill(theme::CHIP)
+                    .fill(theme::chip())
                     .corner_radius(18),
             )
             .clicked()
@@ -887,7 +887,7 @@ pub(super) fn draw_video_grid_body_with_shorts(
         ui.label(
             RichText::new("No videos found.")
                 .font(theme::regular(14.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         return None;
     }
@@ -987,7 +987,7 @@ fn draw_feed_grid_body_inner(
             ui.label(
                 RichText::new("Loading more...")
                     .font(theme::regular(12.5))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
     } else if has_more && !loading {
@@ -995,7 +995,7 @@ fn draw_feed_grid_body_inner(
         if ui
             .add(
                 egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
-                    .fill(theme::CHIP)
+                    .fill(theme::chip())
                     .corner_radius(18),
             )
             .clicked()
@@ -1197,7 +1197,7 @@ fn draw_feed_grid_inner(
         ui.label(
             RichText::new("No videos found.")
                 .font(theme::regular(14.0))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
         return None;
     }
@@ -1264,7 +1264,7 @@ fn draw_grid_header_or_loading(
             ui.label(
                 RichText::new("Loading videos...")
                     .font(theme::regular(13.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         });
         return true;
@@ -1315,7 +1315,7 @@ fn draw_shorts_shelf(
             ui.label(
                 RichText::new("Shorts")
                     .font(theme::bold(19.0))
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
             if let Some(first) = shorts.first() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1324,10 +1324,10 @@ fn draw_shorts_shelf(
                             egui::Button::new(
                                 RichText::new(format!("{}  Play Shorts", icon::PLAY))
                                     .font(theme::medium(12.5))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             )
                             .min_size(Vec2::new(0.0, 32.0))
-                            .fill(theme::CHIP)
+                            .fill(theme::chip())
                             .corner_radius(16),
                         )
                         .clicked()
@@ -1465,7 +1465,11 @@ fn draw_short_portrait_card(
         ui.painter().rect_filled(
             card_rect.expand(4.0),
             14.0,
-            Color32::from_rgba_unmultiplied(40, 32, 29, (205.0 * hover_t) as u8),
+            if theme::is_dark() {
+                Color32::from_rgba_unmultiplied(40, 32, 29, (205.0 * hover_t) as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(232, 234, 238, (220.0 * hover_t) as u8)
+            },
         );
     }
 
@@ -1545,7 +1549,7 @@ fn draw_short_portrait_card(
                     egui::Label::new(
                         RichText::new(clamped)
                             .font(theme::semibold(13.0))
-                            .color(theme::TEXT),
+                            .color(theme::text()),
                     )
                     .wrap(),
                 );
@@ -1560,7 +1564,7 @@ fn draw_short_portrait_card(
                         egui::Label::new(
                             RichText::new(sub)
                                 .font(theme::regular(11.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .truncate(),
                     );
@@ -1585,7 +1589,7 @@ fn draw_short_portrait_card(
                         );
                     }
                     let icon_col = theme::lerp_color(
-                        theme::TEXT_FAINT,
+                        theme::text_faint(),
                         Color32::WHITE,
                         hover_t.max(mhov).clamp(0.0, 1.0),
                     );
@@ -1666,7 +1670,11 @@ fn draw_video_card_row(
                 ui.painter().rect_filled(
                     card_rect.expand(6.0),
                     14.0,
-                    Color32::from_rgba_unmultiplied(40, 32, 29, (215.0 * hover_t) as u8),
+                    if theme::is_dark() {
+                        Color32::from_rgba_unmultiplied(40, 32, 29, (215.0 * hover_t) as u8)
+                    } else {
+                        Color32::from_rgba_unmultiplied(232, 234, 238, (220.0 * hover_t) as u8)
+                    },
                 );
             }
 
@@ -1980,7 +1988,7 @@ fn draw_video_card_row(
                             egui::Label::new(
                                 RichText::new(display_title)
                                     .font(theme::semibold(13.8))
-                                    .color(theme::TEXT),
+                                    .color(theme::text()),
                             )
                             .wrap(),
                         )
@@ -1990,7 +1998,7 @@ fn draw_video_card_row(
                             egui::Label::new(
                                 RichText::new(&item.channel)
                                     .font(theme::regular(12.2))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             )
                             .truncate()
                             .sense(Sense::click()),
@@ -2013,7 +2021,7 @@ fn draw_video_card_row(
                                 egui::Label::new(
                                     RichText::new(meta)
                                         .font(theme::regular(12.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 )
                                 .truncate(),
                             );
@@ -2043,7 +2051,7 @@ fn draw_video_card_row(
                                 );
                             }
                             let icon_col = theme::lerp_color(
-                                theme::TEXT_FAINT,
+                                theme::text_faint(),
                                 Color32::WHITE,
                                 hover_t.max(mhov).clamp(0.0, 1.0),
                             );
@@ -2112,14 +2120,14 @@ fn draw_video_card_row(
                             } else {
                                 Color32::from_rgba_unmultiplied(62, 166, 255, 34)
                             },
-                            theme::YT_BLUE,
-                            Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.55)),
+                            theme::yt_blue(),
+                            Stroke::new(1.0, theme::yt_blue().gamma_multiply(0.55)),
                         )
                     } else {
                         (
-                            if nhov { theme::CHIP_HOVER } else { theme::CHIP },
-                            theme::TEXT,
-                            Stroke::new(1.0, Color32::from_white_alpha(18)),
+                            if nhov { theme::chip_hover() } else { theme::chip() },
+                            theme::text(),
+                            Stroke::new(1.0, theme::border()),
                         )
                     };
                     ui.painter().rect_filled(nrect, 16.0, bg);
@@ -2251,7 +2259,7 @@ pub(super) fn draw_menu_account_header(
         max_w,
         name,
         theme::semibold(13.5),
-        Color32::WHITE,
+        theme::text(),
     );
     paint_menu_label(
         ui.painter(),
@@ -2260,7 +2268,7 @@ pub(super) fn draw_menu_account_header(
         max_w,
         subtitle,
         theme::regular(11.5),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
 }
 
@@ -2299,49 +2307,57 @@ pub(super) fn draw_menu_action_row_ex(
     }
     if enabled && resp.is_pointer_button_down_on() {
         ui.painter()
-            .rect_filled(rect, 8.0, Color32::from_white_alpha(28));
+            .rect_filled(rect, 8.0, theme::hover_overlay(28));
     } else if hovered {
         let fill = if danger {
             Color32::from_rgba_unmultiplied(255, 72, 72, 34)
         } else if selected {
-            theme::YT_BLUE.gamma_multiply(0.24)
+            theme::yt_blue().gamma_multiply(0.24)
         } else {
-            Color32::from_white_alpha(18)
+            theme::hover_overlay(18)
         };
         ui.painter().rect_filled(rect, 8.0, fill);
     } else if selected {
         ui.painter()
-            .rect_filled(rect, 8.0, theme::YT_BLUE.gamma_multiply(0.14));
+            .rect_filled(rect, 8.0, theme::yt_blue().gamma_multiply(0.14));
     }
 
     let fg = if !enabled {
-        theme::TEXT_FAINT
+        theme::text_faint()
     } else if danger && hovered {
-        Color32::from_rgb(255, 118, 118)
+        if theme::is_dark() {
+            Color32::from_rgb(255, 118, 118)
+        } else {
+            Color32::from_rgb(220, 38, 38)
+        }
     } else if danger {
-        Color32::from_rgb(240, 140, 140)
+        if theme::is_dark() {
+            Color32::from_rgb(240, 140, 140)
+        } else {
+            Color32::from_rgb(200, 40, 40)
+        }
     } else if selected || hovered {
-        Color32::WHITE
+        theme::text()
     } else {
-        theme::TEXT
+        theme::text()
     };
 
     let left_icon = match ico {
         Some(ch) if ch != ' ' => Some((
             ch,
             if !enabled {
-                theme::TEXT_FAINT
+                theme::text_faint()
             } else if danger {
                 fg
             } else if selected {
-                theme::YT_BLUE
+                theme::yt_blue()
             } else if hovered {
-                Color32::WHITE
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             },
         )),
-        _ if selected => Some((icon::CHECK, if enabled { theme::YT_BLUE } else { theme::TEXT_FAINT })),
+        _ if selected => Some((icon::CHECK, if enabled { theme::yt_blue() } else { theme::text_faint() })),
         _ => None,
     };
 
@@ -2382,7 +2398,7 @@ pub(super) fn draw_menu_action_row_ex(
             pos2(rect.right() - 16.0, rect.center().y),
             icon::CHECK,
             14.0,
-            theme::YT_BLUE,
+            theme::yt_blue(),
         );
     }
 
@@ -2397,7 +2413,7 @@ pub(super) fn draw_menu_divider(ui: &mut egui::Ui) {
             pos2(rect.left() + 8.0, rect.center().y),
             pos2(rect.right() - 8.0, rect.center().y),
         ],
-        Stroke::new(1.0, Color32::from_white_alpha(18)),
+        Stroke::new(1.0, theme::border()),
     );
 }
 
@@ -2525,7 +2541,7 @@ pub(super) fn pill_button(ui: &mut egui::Ui, ico: char, label: &str) -> egui::Re
     ui.add(
         egui::Button::new(RichText::new(format!("{ico}  {label}")).font(theme::medium(12.5)))
             .min_size(Vec2::new(0.0, 34.0))
-            .fill(theme::CHIP)
+            .fill(theme::chip())
             .corner_radius(17),
     )
 }
@@ -2814,7 +2830,7 @@ pub(super) fn clamp_two_lines(
 ) -> String {
     let galley = ui
         .painter()
-        .layout(text.to_owned(), font.clone(), theme::TEXT, max_w);
+        .layout(text.to_owned(), font.clone(), theme::text(), max_w);
     if galley.rows.len() <= 2 {
         return text.to_owned();
     }
@@ -2825,7 +2841,7 @@ pub(super) fn clamp_two_lines(
     let mut out: String = text.chars().take(two_line_chars.saturating_sub(2)).collect();
     while !out.is_empty() {
         let cand = format!("{out}…");
-        let g = ui.painter().layout(cand, font.clone(), theme::TEXT, max_w);
+        let g = ui.painter().layout(cand, font.clone(), theme::text(), max_w);
         if g.rows.len() <= 2 {
             break;
         }
@@ -2896,15 +2912,15 @@ pub(super) fn draw_subscribe_bell_button(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let fill = if sresp.hovered() {
-        theme::CHIP_HOVER
+        theme::chip_hover()
     } else {
-        theme::CHIP
+        theme::chip()
     };
     ui.painter().rect_filled(srect, 17.0, fill);
     let bell_col = match notifications.level {
         NotificationLevel::All => Color32::WHITE,
-        NotificationLevel::Personalized => theme::TEXT,
-        NotificationLevel::None => theme::TEXT_DIM,
+        NotificationLevel::Personalized => theme::text(),
+        NotificationLevel::None => theme::text_dim(),
     };
     theme::draw_bell(
         ui.painter(),
@@ -2926,14 +2942,14 @@ pub(super) fn draw_subscribe_bell_button(
         Align2::LEFT_CENTER,
         label,
         theme::semibold(13.0),
-        theme::TEXT,
+        theme::text(),
     );
     theme::draw_icon_centered(
         ui.painter(),
         pos2(srect.right() - 14.0, srect.center().y),
         icon::CHEVRON_DOWN,
         12.0,
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
 
     egui::Popup::menu(&sresp).show(|ui| {

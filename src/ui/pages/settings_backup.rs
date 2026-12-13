@@ -136,7 +136,7 @@ impl YtApp {
                                 "Ready: {subs_count} subscriptions · {groups_count} folders · {wl_count} Watch Later · {hist_count} history"
                             ))
                             .font(theme::regular(11.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         );
                     });
                     ui.add_space(8.0);
@@ -178,7 +178,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Import Data & Subscriptions")
                             .font(theme::medium(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.label(
@@ -186,7 +186,7 @@ impl YtApp {
                             "Auto-detects yt-rust JSON, OPML, YouTube Takeout (subscriptions.csv, watch-history.json, Watch later.csv), FreeTube (.db / JSON), and NewPipe JSON.",
                         )
                         .font(theme::regular(12.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
@@ -216,7 +216,7 @@ impl YtApp {
                                 "Subscribing on YouTube: {done}/{total} ({subscribed} ok, {failed} failed)..."
                             ))
                             .font(theme::medium(12.0))
-                            .color(theme::YT_BLUE),
+                            .color(theme::yt_blue()),
                         );
                     }
 
@@ -246,12 +246,12 @@ impl YtApp {
                     ui.label(
                         RichText::new(&preview.file_name)
                             .font(theme::semibold(13.5))
-                            .color(Color32::WHITE),
+                            .color(theme::text()),
                     );
                     ui.label(
                         RichText::new(format!("· {}", preview.source_format.label()))
                             .font(theme::medium(12.0))
-                            .color(theme::YT_BLUE),
+                            .color(theme::yt_blue()),
                     );
                 });
                 ui.add_space(6.0);
@@ -286,7 +286,7 @@ impl YtApp {
                 ui.label(
                     RichText::new(summary)
                         .font(theme::regular(12.0))
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
 
                 for warn in &preview.warnings {
@@ -328,7 +328,7 @@ impl YtApp {
                         ui.label(
                             RichText::new("Folder name:")
                                 .font(theme::regular(12.0))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         Frame::new()
                             .fill(Color32::from_rgb(18, 18, 21))
@@ -370,7 +370,7 @@ impl YtApp {
                             ui.label(
                                 RichText::new("Sign in to also subscribe directly on YouTube.")
                                     .font(theme::regular(11.5))
-                                    .color(theme::TEXT_FAINT),
+                                    .color(theme::text_faint()),
                             );
                         }
                     });

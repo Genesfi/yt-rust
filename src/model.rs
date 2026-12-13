@@ -1203,6 +1203,41 @@ impl PoTokenMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub const ALL: [Self; 3] = [Self::System, Self::Dark, Self::Light];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "Follow System",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.key() == s.trim())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WindowMaterial {
     #[default]
     None,
@@ -1216,7 +1251,7 @@ impl WindowMaterial {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "Solid Dark",
+            Self::None => "Solid",
             Self::Acrylic => "Acrylic",
             Self::Mica => "Mica",
             Self::MicaAlt => "Mica Alt",

@@ -48,7 +48,7 @@ pub(in crate::ui) fn draw_folder_menu(
         ui.label(
             RichText::new("Add to folder")
                 .font(theme::semibold(12.5))
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
     });
     ui.add_space(2.0);
@@ -58,7 +58,7 @@ pub(in crate::ui) fn draw_folder_menu(
             ui.label(
                 RichText::new("No folders yet")
                     .font(theme::regular(12.5))
-                    .color(theme::TEXT_FAINT),
+                    .color(theme::text_faint()),
             );
         });
     }
@@ -283,11 +283,11 @@ impl YtApp {
         let resp = if compact {
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
             let fill = if resp.hovered() {
-                theme::CHIP_HOVER
+                theme::chip_hover()
             } else if in_any {
-                theme::YT_BLUE.gamma_multiply(0.16)
+                theme::yt_blue().gamma_multiply(0.16)
             } else {
-                theme::CHIP
+                theme::chip()
             };
             ui.painter().circle_filled(rect.center(), 16.0, fill);
             theme::draw_icon_centered(
@@ -295,7 +295,7 @@ impl YtApp {
                 rect.center(),
                 icon::FOLDER_OPEN,
                 14.5,
-                if in_any { theme::YT_BLUE } else { theme::TEXT },
+                if in_any { theme::yt_blue() } else { theme::text() },
             );
             resp
         } else {
@@ -308,12 +308,12 @@ impl YtApp {
                 egui::Button::new(
                     RichText::new(format!("{}  {label}", icon::FOLDER_OPEN))
                         .font(theme::medium(12.5))
-                        .color(if in_any { theme::YT_BLUE } else { theme::TEXT }),
+                        .color(if in_any { theme::yt_blue() } else { theme::text() }),
                 )
                 .fill(if in_any {
-                    theme::YT_BLUE.gamma_multiply(0.14)
+                    theme::yt_blue().gamma_multiply(0.14)
                 } else {
-                    theme::CHIP
+                    theme::chip()
                 })
                 .corner_radius(18),
             )
@@ -361,13 +361,13 @@ impl YtApp {
                 ico_rect.center(),
                 icon::FOLDER_OPEN,
                 15.0,
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             let chip = |ui: &mut egui::Ui, label: String, selected: bool| {
                 let (fill, text_col) = if selected {
                     (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
                 } else {
-                    (theme::CHIP, theme::TEXT)
+                    (theme::chip(), theme::text())
                 };
                 ui.add(
                     egui::Button::new(RichText::new(label).font(theme::medium(12.8)).color(text_col))
@@ -420,10 +420,10 @@ impl YtApp {
                         egui::Button::new(
                             RichText::new("+  New folder")
                                 .font(theme::medium(12.8))
-                                .color(theme::YT_BLUE),
+                                .color(theme::yt_blue()),
                         )
                         .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, theme::YT_BLUE.gamma_multiply(0.45)))
+                        .stroke(Stroke::new(1.0, theme::yt_blue().gamma_multiply(0.45)))
                         .corner_radius(CornerRadius::same(8)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -480,8 +480,8 @@ impl YtApp {
         let mut toggle_members = false;
         let members_open = self.subs_group_members_open && !group.channels.is_empty();
         Frame::new()
-            .fill(theme::SURFACE)
-            .stroke(Stroke::new(1.0, theme::BORDER))
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0, theme::border()))
             .corner_radius(12)
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
@@ -496,7 +496,7 @@ impl YtApp {
                             if group.channels.len() == 1 { "" } else { "s" }
                         ))
                         .font(theme::semibold(12.8))
-                        .color(Color32::WHITE),
+                        .color(theme::text()),
                     );
                     if !group.channels.is_empty() {
                         let chev = if members_open {
@@ -514,9 +514,9 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new(lbl)
                                         .font(theme::medium(12.0))
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 )
-                                .fill(theme::CHIP)
+                                .fill(theme::chip())
                                 .corner_radius(14),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -530,9 +530,9 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new(format!("{}  Manage channels", icon::LIST_PLUS))
                                     .font(theme::medium(12.0))
-                                    .color(theme::YT_BLUE),
+                                    .color(theme::yt_blue()),
                             )
-                            .fill(theme::YT_BLUE.gamma_multiply(0.14))
+                            .fill(theme::yt_blue().gamma_multiply(0.14))
                             .corner_radius(14),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -546,9 +546,9 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new("Rename")
                                     .font(theme::medium(12.0))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             )
-                            .fill(theme::CHIP)
+                            .fill(theme::chip())
                             .corner_radius(14),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
@@ -585,7 +585,7 @@ impl YtApp {
                             let font = theme::medium(12.0);
                             let text_w = ui
                                 .painter()
-                                .layout_no_wrap(label.clone(), font.clone(), theme::TEXT)
+                                .layout_no_wrap(label.clone(), font.clone(), theme::text())
                                 .size()
                                 .x
                                 .min(160.0);
@@ -599,7 +599,7 @@ impl YtApp {
                             ui.painter().rect_filled(
                                 rect,
                                 14.0,
-                                if resp.hovered() { theme::CHIP_HOVER } else { theme::CHIP },
+                                if resp.hovered() { theme::chip_hover() } else { theme::chip() },
                             );
                             let av = egui::Rect::from_center_size(
                                 pos2(rect.left() + 15.0, rect.center().y),
@@ -609,14 +609,14 @@ impl YtApp {
                             let galley = ui.painter().layout(
                                 label.clone(),
                                 font,
-                                theme::TEXT,
+                                theme::text(),
                                 text_w,
                             );
                             let row1 = galley.rows.first().map(|r| r.rect().height()).unwrap_or(14.0);
                             ui.painter().galley(
                                 pos2(av.right() + 6.0, rect.center().y - row1 * 0.5),
                                 galley,
-                                theme::TEXT,
+                                theme::text(),
                             );
                             if x_hover {
                                 ui.painter().circle_filled(
@@ -630,7 +630,7 @@ impl YtApp {
                                 x_rect.center(),
                                 icon::X,
                                 11.0,
-                                if x_hover { Color32::WHITE } else { theme::TEXT_DIM },
+                                if x_hover { Color32::WHITE } else { theme::text_dim() },
                             );
                             let resp = resp
                                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -732,8 +732,8 @@ impl YtApp {
         }
         win.frame(
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(14)
                     .inner_margin(Margin::same(16)),
             )
@@ -746,14 +746,14 @@ impl YtApp {
                                 if m.name.is_empty() { &m.channel_id } else { &m.name }
                             ))
                             .font(theme::regular(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         );
                         ui.add_space(8.0);
                     }
                     ui.label(
                         RichText::new("Folder name")
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     let te = ui.add_sized(
@@ -810,7 +810,7 @@ impl YtApp {
                     ui.label(
                         RichText::new("Folder name")
                             .font(theme::medium(12.5))
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     let te = ui.add_sized(
@@ -859,12 +859,12 @@ impl YtApp {
                         ui.label(
                             RichText::new(&group.name)
                                 .font(theme::semibold(15.0))
-                                .color(Color32::WHITE),
+                                .color(theme::text()),
                         );
                         ui.label(
                             RichText::new(format!("({} selected)", group.channels.len()))
                                 .font(theme::regular(12.5))
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         );
                         if self.all_subs_loading {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -906,7 +906,7 @@ impl YtApp {
                                         "No subscribed channels found yet."
                                     })
                                     .font(theme::regular(13.0))
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                                 );
                             });
                         });
@@ -929,7 +929,7 @@ impl YtApp {
                                     let fill = if resp.hovered() {
                                         Color32::from_white_alpha(18)
                                     } else if checked {
-                                        theme::YT_BLUE.gamma_multiply(0.14)
+                                        theme::yt_blue().gamma_multiply(0.14)
                                     } else {
                                         Color32::TRANSPARENT
                                     };
@@ -968,7 +968,7 @@ impl YtApp {
                                         } else {
                                             theme::regular(13.0)
                                         },
-                                        if checked { Color32::WHITE } else { theme::TEXT },
+                                        if checked { Color32::WHITE } else { theme::text() },
                                         text_w,
                                     );
                                     let row1 = galley
@@ -984,7 +984,7 @@ impl YtApp {
                                     ui.painter().rect_filled(
                                         check_box,
                                         5.0,
-                                        if checked { theme::YT_BLUE } else { theme::CHIP },
+                                        if checked { theme::yt_blue() } else { theme::chip() },
                                     );
                                     if checked {
                                         theme::draw_icon_centered(
@@ -998,7 +998,7 @@ impl YtApp {
                                         ui.painter().rect_stroke(
                                             check_box,
                                             5.0,
-                                            Stroke::new(1.0, theme::BORDER),
+                                            Stroke::new(1.0, theme::border()),
                                             egui::StrokeKind::Inside,
                                         );
                                     }
@@ -1052,7 +1052,7 @@ impl YtApp {
                             "Delete folder \"{name}\"? Channels stay subscribed; only the local folder is removed."
                         ))
                         .font(theme::regular(13.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                     );
                     ui.add_space(14.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1061,7 +1061,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new("Delete")
                                         .font(theme::semibold(13.0))
-                                        .color(Color32::WHITE),
+                                        .color(theme::text()),
                                 )
                                 .fill(theme::YT_RED)
                                 .corner_radius(16)
@@ -1097,7 +1097,7 @@ fn primary_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
                 .font(theme::semibold(13.0))
                 .color(Color32::from_rgb(15, 15, 15)),
         )
-        .fill(theme::YT_BLUE)
+        .fill(theme::yt_blue())
         .corner_radius(16)
         .min_size(Vec2::new(82.0, 32.0)),
     )

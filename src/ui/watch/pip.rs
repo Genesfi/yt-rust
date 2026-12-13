@@ -127,8 +127,8 @@ impl YtApp {
         let area_resp = area
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(theme::SURFACE)
-                    .stroke(Stroke::new(1.0, theme::BORDER))
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
                     .corner_radius(12)
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 8],
@@ -571,7 +571,7 @@ impl YtApp {
                                                 egui::Label::new(
                                                     RichText::new(&title)
                                                         .font(theme::semibold(12.5))
-                                                        .color(theme::TEXT),
+                                                        .color(theme::text()),
                                                 )
                                                 .truncate(),
                                             );
@@ -579,7 +579,7 @@ impl YtApp {
                                                 egui::Label::new(
                                                     RichText::new(sub_line)
                                                         .font(theme::regular(11.5))
-                                                        .color(theme::TEXT_DIM),
+                                                        .color(theme::text_dim()),
                                                 )
                                                 .truncate(),
                                             );
@@ -636,7 +636,7 @@ impl YtApp {
                                                 self.queue.len()
                                             ))
                                             .font(theme::semibold(11.5))
-                                            .color(theme::TEXT_DIM),
+                                            .color(theme::text_dim()),
                                         );
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
@@ -646,9 +646,9 @@ impl YtApp {
                                                         egui::Button::new(
                                                             RichText::new("Clear")
                                                                 .font(theme::medium(11.0))
-                                                                .color(theme::TEXT_DIM),
+                                                                .color(theme::text_dim()),
                                                         )
-                                                        .fill(theme::CHIP)
+                                                        .fill(theme::chip())
                                                         .corner_radius(10),
                                                     )
                                                     .clicked()
@@ -664,9 +664,9 @@ impl YtApp {
                                                                     icon::LIST_PLUS
                                                                 ))
                                                                 .font(theme::medium(11.0))
-                                                                .color(theme::TEXT),
+                                                                .color(theme::text()),
                                                             )
-                                                            .fill(theme::CHIP)
+                                                            .fill(theme::chip())
                                                             .corner_radius(10),
                                                         )
                                                         .clicked()
@@ -709,7 +709,7 @@ impl YtApp {
                                                     ui.ctx()
                                                         .set_cursor_icon(CursorIcon::PointingHand);
                                                     ui.painter()
-                                                        .rect_filled(hrect, 6.0, theme::CHIP);
+                                                        .rect_filled(hrect, 6.0, theme::chip());
                                                 }
                                                 let (h_title, _) = self.dearrow_effective_title(
                                                     &hitem.id,
@@ -735,7 +735,7 @@ impl YtApp {
                                                         egui::Align2::CENTER_CENTER,
                                                         format!("{}", hi + 1),
                                                         theme::medium(10.0),
-                                                        theme::TEXT_FAINT,
+                                                        theme::text_faint(),
                                                     );
                                                     draw_thumbnail(
                                                         ui,
@@ -754,7 +754,7 @@ impl YtApp {
                                                                 egui::Label::new(
                                                                     RichText::new(h_title)
                                                                         .font(theme::medium(11.5))
-                                                                        .color(theme::TEXT_DIM),
+                                                                        .color(theme::text_dim()),
                                                                 )
                                                                 .truncate(),
                                                             );
@@ -762,7 +762,7 @@ impl YtApp {
                                                                 egui::Label::new(
                                                                     RichText::new(&hitem.channel)
                                                                         .font(theme::regular(10.5))
-                                                                        .color(theme::TEXT_FAINT),
+                                                                        .color(theme::text_faint()),
                                                                 )
                                                                 .truncate(),
                                                             );
@@ -799,7 +799,7 @@ impl YtApp {
                                                     icon_slot.center(),
                                                     icon::PLAY,
                                                     10.0,
-                                                    theme::TEXT,
+                                                    theme::text(),
                                                 );
                                                 draw_thumbnail(
                                                     ui,
@@ -832,7 +832,7 @@ impl YtApp {
                                                             egui::Label::new(
                                                                 RichText::new(&channel)
                                                                     .font(theme::regular(10.5))
-                                                                    .color(theme::TEXT_DIM),
+                                                                    .color(theme::text_dim()),
                                                             )
                                                             .truncate(),
                                                         );
@@ -897,7 +897,7 @@ impl YtApp {
                                                                 egui::Label::new(
                                                                     RichText::new(q_title)
                                                                         .font(theme::medium(11.5))
-                                                                        .color(theme::TEXT),
+                                                                        .color(theme::text()),
                                                                 )
                                                                 .truncate(),
                                                             );
@@ -905,7 +905,7 @@ impl YtApp {
                                                                 egui::Label::new(
                                                                     RichText::new(&qitem.channel)
                                                                         .font(theme::regular(10.5))
-                                                                        .color(theme::TEXT_DIM),
+                                                                        .color(theme::text_dim()),
                                                                 )
                                                                 .truncate(),
                                                             );
@@ -1304,7 +1304,7 @@ impl YtApp {
                         Align2::CENTER_CENTER,
                         txt,
                         theme::medium(11.0),
-                        theme::YT_BLUE.gamma_multiply(overlay_alpha),
+                        theme::yt_blue().gamma_multiply(overlay_alpha),
                     );
                     if sresp
                         .on_hover_text("Click to turn off sleep timer")
@@ -1659,13 +1659,13 @@ pub(super) fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2, radius: f
                 ui.painter(),
                 pos2(rect.center().x, rect.center().y - 24.0),
                 28.0,
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             ui.add_space(28.0);
             ui.label(
                 RichText::new("Playing in Mini-player")
                     .font(theme::semibold(14.0))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             ui.add_space(8.0);
             if ui
