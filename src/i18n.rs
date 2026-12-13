@@ -395,7 +395,6 @@ pub fn custom_locales_dir() -> Option<PathBuf> {
     guard.custom_dir.clone()
 }
 
-#[cfg(test)]
 pub fn active_code() -> String {
     let guard = state_lock().read().unwrap_or_else(|e| e.into_inner());
     guard
@@ -493,6 +492,9 @@ pub fn locale_display_label(info: &LocaleInfo) -> String {
     }
     label
 }
+
+#[cfg(test)]
+pub(crate) static TEST_LOCALE_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -664,6 +666,7 @@ mod tests {
 
     #[test]
     fn live_switch_and_partial_custom_locale_fallback() {
+        let _guard = TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("yt_rust_i18n_test_{}", std::process::id()));
         let locales_dir = tmp.join("locales");
         let _ = std::fs::remove_dir_all(&tmp);

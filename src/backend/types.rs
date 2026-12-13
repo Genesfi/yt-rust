@@ -67,7 +67,9 @@ pub enum Request {
         set_video_id: String,
         successor_set_video_id: Option<String>,
     },
-    LoadTrending,
+    LoadExplore {
+        category: crate::model::ExploreCategory,
+    },
     LoadShorts {
         mode: ShortsFeedMode,
         auth_epoch: u64,
@@ -344,6 +346,7 @@ pub enum Request {
     FetchAiModels {
         config: crate::ai_cut::AiCutConfig,
     },
+    SetLocation(String),
 }
 
 pub enum Response {
@@ -407,7 +410,8 @@ pub enum Response {
     },
     PlaylistItemRemoved,
     PlaylistReordered,
-    TrendingLoaded {
+    ExploreLoaded {
+        category: crate::model::ExploreCategory,
         items: Vec<VideoItem>,
     },
     ShortsLoaded {
@@ -691,6 +695,7 @@ pub enum Response {
     NetworkProbe {
         online: bool,
     },
+    DetectedLocation(String),
     DropBoardStatus(bool),
     ScreenshotDone {
         sent_to_dropboard: bool,

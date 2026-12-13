@@ -439,15 +439,19 @@ impl YtApp {
                                         )
                                         .truncate(),
                                     );
-                                    let mut meta_parts = Vec::new();
+                                    let mut meta_parts: Vec<String> = Vec::new();
                                     if !ch.handle.is_empty() {
-                                        meta_parts.push(ch.handle.as_str());
+                                        meta_parts.push(ch.handle.clone());
                                     }
                                     if !ch.subscribers_text.is_empty() {
-                                        meta_parts.push(ch.subscribers_text.as_str());
+                                        meta_parts.push(crate::region::localize_yt_meta(
+                                            &ch.subscribers_text,
+                                        ));
                                     }
                                     if !ch.video_count_text.is_empty() {
-                                        meta_parts.push(ch.video_count_text.as_str());
+                                        meta_parts.push(crate::region::localize_yt_meta(
+                                            &ch.video_count_text,
+                                        ));
                                     }
                                     if !meta_parts.is_empty() {
                                         ui.add(

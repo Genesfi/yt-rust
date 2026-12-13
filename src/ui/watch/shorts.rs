@@ -394,14 +394,14 @@ impl YtApp {
                 }
 
                 let like_lbl = if w.likes_text.is_empty() {
-                    i18n::t("watch.actions.like")
+                    i18n::t("watch.actions.like").to_owned()
                 } else {
-                    w.likes_text.as_str()
+                    crate::region::localize_yt_count(&w.likes_text)
                 };
                 let liked = w.is_liked;
                 if shorts_rail_button(
                     &mut rail_ui,
-                    like_lbl,
+                    &like_lbl,
                     if liked {
                         i18n::t("watch.actions.unlike")
                     } else {
@@ -423,10 +423,11 @@ impl YtApp {
                     .dislikes_text
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| i18n::t("watch.actions.dislike"));
+                    .map(crate::region::localize_yt_count)
+                    .unwrap_or_else(|| i18n::t("watch.actions.dislike").to_owned());
                 if shorts_rail_button(
                     &mut rail_ui,
-                    dislike_lbl,
+                    &dislike_lbl,
                     if w.is_disliked {
                         i18n::t("watch.actions.remove_dislike")
                     } else {

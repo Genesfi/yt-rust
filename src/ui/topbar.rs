@@ -1454,9 +1454,13 @@ impl YtApp {
                                                         if !item.sent_time_text.is_empty() {
                                                             ui.add_space(3.0);
                                                             ui.label(
-                                                                RichText::new(&item.sent_time_text)
-                                                                    .font(theme::regular(11.5))
-                                                                    .color(theme::text_dim()),
+                                                                RichText::new(
+                                                                    crate::region::localize_yt_meta(
+                                                                        &item.sent_time_text,
+                                                                    ),
+                                                                )
+                                                                .font(theme::regular(11.5))
+                                                                .color(theme::text_dim()),
                                                             );
                                                         }
                                                     });

@@ -192,6 +192,7 @@ pub struct YtApp {
 
     pub(super) trending_items: Vec<VideoItem>,
     pub(super) trending_loading: bool,
+    pub(super) explore_category: crate::model::ExploreCategory,
 
     pub(super) shorts_items: Vec<VideoItem>,
     pub(super) shorts_loading: bool,
@@ -467,6 +468,9 @@ pub struct YtApp {
     pub(super) audio_spectrum: AudioSpectrumHandle,
     pub(super) po_token_mode: PoTokenMode,
     pub(super) language: String,
+    pub(super) youtube_location: String,
+    pub(super) detected_yt_location: String,
+    pub(super) location_search_query: String,
     pub(super) theme_mode: ThemeMode,
     pub(super) app_logo: AppLogo,
     pub(super) logo_icon_synced: bool,
@@ -620,6 +624,7 @@ impl YtApp {
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
         let mut po_token_mode = PoTokenMode::Auto;
         let mut language = String::from("auto");
+        let mut youtube_location = String::from("auto");
         let mut theme_mode = ThemeMode::System;
         let mut app_logo = AppLogo::default();
         let mut show_topbar_brand_text = true;
@@ -813,6 +818,9 @@ impl YtApp {
                 if !lang.trim().is_empty() {
                     language = lang;
                 }
+            }
+            if let Some(loc) = storage.get_string("youtube_location") {
+                youtube_location = crate::region::normalize_location_code(&loc);
             }
             if let Some(tm) = storage.get_string("theme_mode") {
                 theme_mode = ThemeMode::from_key(&tm);
@@ -1016,6 +1024,7 @@ impl YtApp {
         }
 
         let _ = backend.tx.send(Request::SetPoTokenMode(po_token_mode));
+        let _ = backend.tx.send(Request::SetLocation(youtube_location.clone()));
         let _ = backend.tx.send(Request::LoadHome {
             params: None,
             continuation: None,
@@ -1151,6 +1160,7 @@ impl YtApp {
             all_subs_loading: false,
             trending_items: Vec::new(),
             trending_loading: false,
+            explore_category: crate::model::ExploreCategory::All,
             shorts_items: Vec::new(),
             shorts_loading: false,
             channel_id: None,
@@ -1424,6 +1434,9 @@ impl YtApp {
             audio_spectrum: AudioSpectrumHandle::start(),
             po_token_mode,
             language,
+            youtube_location,
+            detected_yt_location: String::from("US"),
+            location_search_query: String::new(),
             theme_mode,
             app_logo,
             logo_icon_synced: false,
@@ -3003,7 +3016,9 @@ impl YtApp {
                 self.page = Page::Trending;
                 if self.trending_items.is_empty() && !self.trending_loading {
                     self.trending_loading = true;
-                    let _ = self.backend.tx.send(Request::LoadTrending);
+                    let _ = self.backend.tx.send(Request::LoadExplore {
+                        category: self.explore_category,
+                    });
                 }
             }
             NavEntry::Playlists => {
@@ -3588,6 +3603,7 @@ impl eframe::App for YtApp {
         };
         storage.set_string("po_token_mode", pt.into());
         storage.set_string("language", self.language.clone());
+        storage.set_string("youtube_location", self.youtube_location.clone());
         storage.set_string("theme_mode", self.theme_mode.key().into());
         storage.set_string("app_logo", self.app_logo.key().into());
         storage.set_string(
@@ -4084,17 +4100,7 @@ impl eframe::App for YtApp {
                     }
                     Page::Trending => {
                         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
-                        let items = self.filter_visible_videos(&self.trending_items, true);
-                        let loading = self.trending_loading;
-                        if let Some(act) = draw_video_grid(
-                            ui,
-                            crate::i18n::t("nav.trending"),
-                            &items,
-                            loading,
-                            false,
-                        ) {
-                            self.handle_grid_action(&ctx, act, |_| {});
-                        }
+                        self.draw_explore_page(ui, &ctx);
                     }
                     Page::Playlists => {
                         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PagePlaylists);

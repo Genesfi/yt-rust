@@ -17,6 +17,7 @@ mod mpv;
 mod os_media;
 mod potoken;
 mod proxy;
+mod region;
 mod sponsorblock;
 mod theme;
 mod ui;

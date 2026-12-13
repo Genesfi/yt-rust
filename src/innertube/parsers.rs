@@ -638,7 +638,11 @@ pub(super) fn collect_videos(v: &Value, out: &mut Vec<VideoItem>, seen: &mut Has
             if is_ad_container(map) {
                 return;
             }
-            if let Some(vr) = map.get("videoRenderer").or_else(|| map.get("compactVideoRenderer")) {
+            if let Some(vr) = map
+                .get("videoRenderer")
+                .or_else(|| map.get("compactVideoRenderer"))
+                .or_else(|| map.get("gridVideoRenderer"))
+            {
                 if let Some(item) = parse_video_renderer(vr) {
                     if seen.insert(item.id.clone()) {
                         out.push(item);
@@ -1340,10 +1344,29 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
                 }
             } else {
                 for p in filtered {
-                    if p.contains("view") || p.contains("watching") {
-                        views_text = p.to_owned();
+                    let pt = p.trim();
+                    let is_views = pt.contains("view")
+                        || pt.contains("watching")
+                        || pt.contains("waiting")
+                        || (views_text.is_empty() && {
+                            let clean: String = pt
+                                .chars()
+                                .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{FEFF}'))
+                                .collect();
+                            let last = clean.chars().last().unwrap_or(' ');
+                            let num = if matches!(last, 'K' | 'k' | 'M' | 'm' | 'B' | 'b') {
+                                &clean[..clean.len() - 1]
+                            } else {
+                                clean.as_str()
+                            };
+                            !num.is_empty()
+                                && num.chars().any(|c| c.is_ascii_digit())
+                                && num.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+                        });
+                    if is_views {
+                        views_text = pt.to_owned();
                     } else if published_text.is_empty() {
-                        published_text = p.to_owned();
+                        published_text = pt.to_owned();
                     }
                 }
             }

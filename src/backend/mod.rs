@@ -221,6 +221,10 @@ impl Backend {
                     let tv_linked = init_tv_auth(&dir_clone).await;
                     let _ = resp_tx.send(Response::TvAuthStatus { linked: tv_linked });
                     let mut cfg = innertube::fetch_web_config(&http, session.as_ref()).await;
+                    let mut detected_gl = cfg.gl.clone();
+                    let mut location_override: Option<String> = None;
+                    let _ = resp_tx.send(Response::DetectedLocation(detected_gl.clone()));
+                    wake();
 
                     if let Some(ref s) = session {
                         // Refresh account display name/avatar/channel_id in the background so
@@ -906,25 +910,32 @@ impl Backend {
                                     wake();
                                 });
                             }
-                            Request::LoadTrending => {
-                                match innertube::trending_feed(&http, &cfg, session.as_ref()).await {
-                                    Ok(FeedPage {
-                                        items,
-                                        visitor_data,
-                                        ..
-                                    }) => {
-                                        if visitor_data.is_some() {
-                                            cfg.visitor_data = visitor_data;
+                            Request::LoadExplore { category } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    match innertube::explore_feed(
+                                        &http,
+                                        category,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(FeedPage { items, .. }) => {
+                                            let _ = resp_tx.send(Response::ExploreLoaded {
+                                                category,
+                                                items,
+                                            });
                                         }
-                                        let _ = resp_tx.send(Response::TrendingLoaded { items });
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::Error(format!(
+                                                "Explore feed failed: {e:#}"
+                                            )));
+                                        }
                                     }
-                                    Err(e) => {
-                                        let _ = resp_tx.send(Response::Error(format!(
-                                            "Trending feed failed: {e:#}"
-                                        )));
-                                    }
-                                }
-                                wake();
+                                    wake();
+                                });
                             }
                             Request::LoadShorts {
                                 mode,
@@ -3275,6 +3286,13 @@ impl Backend {
                                             let mut s = Session::from_cookie(cookie);
                                             cfg = innertube::fetch_web_config(&http, Some(&s))
                                                 .await;
+                                            detected_gl = cfg.gl.clone();
+                                            if let Some(ref ov) = location_override {
+                                                cfg.gl = ov.clone();
+                                            }
+                                            let _ = resp_tx.send(Response::DetectedLocation(
+                                                detected_gl.clone(),
+                                            ));
                                             if let Some((name, avatar, channel_id)) =
                                                 innertube::fetch_account_info(&http, &cfg, &s).await
                                             {
@@ -3409,6 +3427,13 @@ impl Backend {
                                     }
                                     Some(mut s) => {
                                         cfg = innertube::fetch_web_config(&http, Some(&s)).await;
+                                        detected_gl = cfg.gl.clone();
+                                        if let Some(ref ov) = location_override {
+                                            cfg.gl = ov.clone();
+                                        }
+                                        let _ = resp_tx.send(Response::DetectedLocation(
+                                            detected_gl.clone(),
+                                        ));
                                         if let Some((acct_name, avatar, acct_cid)) =
                                             innertube::fetch_account_info(&http, &cfg, &s).await
                                         {
@@ -3577,6 +3602,13 @@ impl Backend {
                                 latest_guide_channels.lock().unwrap().clear();
                                 latest_home_items.lock().unwrap().clear();
                                 cfg = innertube::fetch_web_config(&http, None).await;
+                                detected_gl = cfg.gl.clone();
+                                if let Some(ref ov) = location_override {
+                                    cfg.gl = ov.clone();
+                                }
+                                let _ = resp_tx.send(Response::DetectedLocation(
+                                    detected_gl.clone(),
+                                ));
                                 let _ = resp_tx.send(Response::SignedOut {
                                     kept_browser_login: keep_browser_login,
                                 });
@@ -4001,6 +4033,21 @@ impl Backend {
                                 if mode == PoTokenMode::Off {
                                     potoken.close_if_running();
                                 }
+                            }
+                            Request::SetLocation(code) => {
+                                let norm = crate::region::normalize_location_code(&code);
+                                if norm == "auto" {
+                                    location_override = None;
+                                    cfg.gl = detected_gl.clone();
+                                } else {
+                                    location_override = Some(norm.clone());
+                                    cfg.gl = norm;
+                                }
+                                log::info!("YouTube content location (gl) set to {}", cfg.gl);
+                                let wc = watch_cache.clone();
+                                tokio::spawn(async move {
+                                    wc.lock().await.clear();
+                                });
                             }
                             Request::LoadAmbientArt { key, url } => {
                                 tokio::spawn(async move {

@@ -1334,16 +1334,16 @@ impl YtApp {
         let meta_w = ui.available_width();
         let like_label = if w.likes_text.is_empty() {
             if w.is_liked {
-                i18n::t("watch.actions.liked")
+                i18n::t("watch.actions.liked").to_owned()
             } else {
-                i18n::t("watch.actions.like")
+                i18n::t("watch.actions.like").to_owned()
             }
         } else {
-            w.likes_text.as_str()
+            crate::region::localize_yt_count(&w.likes_text)
         };
         let like_text_w = ui
             .painter()
-            .layout_no_wrap(like_label.to_owned(), theme::medium(12.5), theme::text())
+            .layout_no_wrap(like_label, theme::medium(12.5), theme::text())
             .size()
             .x;
         let like_w = (34.0 + like_text_w + 12.0).max(68.0);
@@ -1352,9 +1352,10 @@ impl YtApp {
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(|t| {
+                let loc_t = crate::region::localize_yt_count(t);
                 let dw = ui
                     .painter()
-                    .layout_no_wrap(t.to_owned(), theme::medium(12.5), theme::text())
+                    .layout_no_wrap(loc_t, theme::medium(12.5), theme::text())
                     .size()
                     .x;
                 (34.0 + dw + 12.0).max(58.0)
@@ -1372,7 +1373,7 @@ impl YtApp {
         } else {
             ui.painter()
                 .layout_no_wrap(
-                    w.subscribers_text.clone(),
+                    crate::region::localize_yt_meta(&w.subscribers_text),
                     theme::regular(12.0),
                     theme::text_dim(),
                 )
@@ -1436,7 +1437,7 @@ impl YtApp {
                     let has_pub = !w.published_text.trim().is_empty();
                     if has_views {
                         ui.label(
-                            RichText::new(w.views_text.trim())
+                            RichText::new(crate::region::localize_yt_meta(w.views_text.trim()))
                                 .font(theme::semibold(13.0))
                                 .color(theme::text()),
                         );
@@ -1449,8 +1450,13 @@ impl YtApp {
                         );
                     }
                     if has_pub {
+                        let pub_disp = if w.id.starts_with("local:") {
+                            w.published_text.trim().to_owned()
+                        } else {
+                            crate::region::localize_yt_meta(w.published_text.trim())
+                        };
                         ui.label(
-                            RichText::new(w.published_text.trim())
+                            RichText::new(pub_disp)
                                 .font(theme::semibold(13.0))
                                 .color(theme::text()),
                         );
@@ -1673,7 +1679,7 @@ impl YtApp {
             );
             let sub_galley = (!w.subscribers_text.is_empty()).then(|| {
                 ui.painter().layout_no_wrap(
-                    w.subscribers_text.clone(),
+                    crate::region::localize_yt_meta(&w.subscribers_text),
                     theme::regular(12.0),
                     theme::text_dim(),
                 )
@@ -1958,7 +1964,7 @@ impl YtApp {
                         i18n::t("watch.actions.like").to_owned()
                     }
                 } else {
-                    w.likes_text.clone()
+                    crate::region::localize_yt_count(&w.likes_text)
                 };
                 let text_galley = ui.painter().layout_no_wrap(
                     like_text.clone(),
@@ -1966,8 +1972,12 @@ impl YtApp {
                     theme::text(),
                 );
                 let like_w = (34.0 + text_galley.size().x + 12.0).max(68.0);
-                let dislike_label = w.dislikes_text.as_deref().filter(|s| !s.is_empty());
-                let dislike_galley = dislike_label.map(|t| {
+                let dislike_label = w
+                    .dislikes_text
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(crate::region::localize_yt_count);
+                let dislike_galley = dislike_label.as_deref().map(|t| {
                     ui.painter()
                         .layout_no_wrap(t.to_owned(), theme::medium(12.5), theme::text())
                 });

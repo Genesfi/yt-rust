@@ -1183,41 +1183,99 @@ pub(super) fn parse_guide_response(v: &Value) -> (Vec<SidebarChannel>, Vec<Playl
 }
 
 
+async fn fetch_explore_hub(
+    http: &reqwest::Client,
+    browse_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> Option<(Vec<VideoItem>, Option<String>, Option<String>)> {
+    let v = post_web(http, "browse", json!({ "browseId": browse_id }), cfg, session)
+        .await
+        .ok()?;
+    let new_vd = v["responseContext"]["visitorData"]
+        .as_str()
+        .map(str::to_owned);
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    collect_videos(&v, &mut items, &mut seen);
+    if items.is_empty() {
+        return None;
+    }
+    let cont = find_continuation(&v);
+    Some((items, cont, new_vd))
+}
+
+/// Fetches official regional YouTube Explore hubs (`Music`, `Gaming`, `Live`, `News`,
+/// `Sports`, or an interleaved `All` mix) respecting `cfg.gl`.
+pub async fn explore_feed(
+    http: &reqwest::Client,
+    category: crate::model::ExploreCategory,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<FeedPage> {
+    use crate::model::ExploreCategory;
+
+    if let Some(bid) = category.browse_id() {
+        if let Some((items, cont, new_vd)) = fetch_explore_hub(http, bid, cfg, session).await {
+            return Ok(FeedPage {
+                items,
+                chips: Vec::new(),
+                continuation: cont,
+                visitor_data: new_vd,
+                is_fallback_trending: false,
+                ..Default::default()
+            });
+        }
+        return Ok(FeedPage::default());
+    }
+
+    // "All": fetch top regional hubs in parallel and round-robin interleave unique picks.
+    let (music, gaming, news, live) = tokio::join!(
+        fetch_explore_hub(http, ExploreCategory::Music.browse_id().unwrap(), cfg, session),
+        fetch_explore_hub(http, ExploreCategory::Gaming.browse_id().unwrap(), cfg, session),
+        fetch_explore_hub(http, ExploreCategory::News.browse_id().unwrap(), cfg, session),
+        fetch_explore_hub(http, ExploreCategory::Live.browse_id().unwrap(), cfg, session),
+    );
+    let mut new_vd = None;
+    let mut buckets: Vec<Vec<VideoItem>> = Vec::with_capacity(4);
+    for hub in [music, gaming, news, live].into_iter().flatten() {
+        if new_vd.is_none() {
+            new_vd = hub.2;
+        }
+        let filtered: Vec<VideoItem> = hub.0.into_iter().filter(|it| !it.is_short()).collect();
+        if !filtered.is_empty() {
+            buckets.push(filtered);
+        }
+    }
+    let mut items = Vec::with_capacity(48);
+    let mut seen = HashSet::new();
+    let max_len = buckets.iter().map(Vec::len).max().unwrap_or(0);
+    'outer: for round in 0..max_len {
+        for b in &buckets {
+            if let Some(it) = b.get(round) {
+                if seen.insert(it.id.clone()) {
+                    items.push(it.clone());
+                    if items.len() >= 48 {
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    Ok(FeedPage {
+        items,
+        chips: Vec::new(),
+        continuation: None,
+        visitor_data: new_vd,
+        is_fallback_trending: false,
+        ..Default::default()
+    })
+}
+
 pub async fn trending_feed(
     http: &reqwest::Client,
     cfg: &WebConfig,
     session: Option<&Session>,
 ) -> anyhow::Result<FeedPage> {
-    for browse_id in ["FEexplore", "FEtrending"] {
-        if let Ok(v) = post_web(http, "browse", json!({ "browseId": browse_id }), cfg, session).await
-        {
-            let new_vd = v["responseContext"]["visitorData"]
-                .as_str()
-                .map(str::to_owned);
-            let mut items = Vec::new();
-            let mut seen = HashSet::new();
-            collect_videos(&v, &mut items, &mut seen);
-            if !items.is_empty() {
-                let cont = find_continuation(&v);
-                return Ok(FeedPage {
-                    items,
-                    chips: Vec::new(),
-                    continuation: cont,
-                    visitor_data: new_vd,
-                    is_fallback_trending: false,
-                    ..Default::default()
-                });
-            }
-        }
-    }
-    search(http, "trending videos 2026", Some("EgIQAQ%3D%3D"), None, cfg, session)
-        .await
-        .map(|sp| FeedPage {
-            items: sp.items,
-            chips: sp.chips,
-            continuation: tag_search_continuation(sp.continuation),
-            visitor_data: sp.visitor_data,
-            is_fallback_trending: false,
-            ..Default::default()
-        })
+    explore_feed(http, crate::model::ExploreCategory::All, cfg, session).await
 }

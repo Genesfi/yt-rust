@@ -525,6 +525,115 @@ impl YtApp {
         }
     }
 
+    pub(super) fn draw_explore_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::model::ExploreCategory;
+
+        let active_gl = if self.youtube_location.eq_ignore_ascii_case("auto") {
+            self.detected_yt_location.as_str()
+        } else {
+            self.youtube_location.as_str()
+        };
+        let region_name = crate::region::location_short_name(active_gl);
+        let region_badge = format!("{region_name} ({})", active_gl.to_ascii_uppercase());
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.label(RichText::new(crate::i18n::t("nav.trending")).font(theme::bold(20.0)));
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(&region_badge)
+                            .font(theme::medium(11.5))
+                            .color(theme::text_dim()),
+                    )
+                    .fill(theme::chip())
+                    .stroke(Stroke::new(1.0, theme::border()))
+                    .corner_radius(12),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(crate::i18n::t("pages.explore.change_location_tip"))
+                .clicked()
+            {
+                self.settings_tab = crate::ui::SettingsTab::General;
+                self.page = crate::ui::Page::Settings;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.trending_loading,
+                        egui::Button::new(
+                            RichText::new(crate::i18n::t("common.refresh"))
+                                .font(theme::medium(12.0))
+                                .color(theme::text()),
+                        )
+                        .fill(theme::chip())
+                        .corner_radius(14),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.trending_loading = true;
+                    let _ = self.backend.tx.send(Request::LoadExplore {
+                        category: self.explore_category,
+                    });
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+        let mut next_cat: Option<ExploreCategory> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            for cat in ExploreCategory::ALL {
+                let selected = self.explore_category == cat;
+                let (fill, fg) = if selected {
+                    if theme::is_dark() {
+                        (Color32::from_rgb(241, 241, 241), Color32::from_rgb(15, 15, 15))
+                    } else {
+                        (Color32::from_rgb(15, 15, 15), Color32::from_rgb(255, 255, 255))
+                    }
+                } else {
+                    (theme::chip(), theme::text())
+                };
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(cat.label())
+                                .font(if selected {
+                                    theme::semibold(12.5)
+                                } else {
+                                    theme::medium(12.5)
+                                })
+                                .color(fg),
+                        )
+                        .fill(fill)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(8)
+                        .min_size(Vec2::new(0.0, 28.0)),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                    && !selected
+                {
+                    next_cat = Some(cat);
+                }
+            }
+        });
+        if let Some(cat) = next_cat {
+            self.explore_category = cat;
+            self.trending_items.clear();
+            self.trending_loading = true;
+            let _ = self.backend.tx.send(Request::LoadExplore { category: cat });
+        }
+
+        ui.add_space(10.0);
+        let items = self.filter_visible_videos(&self.trending_items, true);
+        let loading = self.trending_loading;
+        if let Some(act) = super::cards::draw_video_grid(ui, "", &items, loading, false) {
+            self.handle_grid_action(ctx, act, |_| {});
+        }
+    }
+
     pub(super) fn draw_shorts_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         if !self.shorts_grid_view
@@ -1190,15 +1299,19 @@ impl YtApp {
                                             });
                                     }
                                 });
-                                let mut meta_parts = Vec::new();
+                                let mut meta_parts: Vec<String> = Vec::new();
                                 if !ch.handle.is_empty() {
-                                    meta_parts.push(ch.handle.as_str());
+                                    meta_parts.push(ch.handle.clone());
                                 }
                                 if !ch.subscribers_text.is_empty() {
-                                    meta_parts.push(ch.subscribers_text.as_str());
+                                    meta_parts.push(crate::region::localize_yt_meta(
+                                        &ch.subscribers_text,
+                                    ));
                                 }
                                 if !ch.video_count_text.is_empty() {
-                                    meta_parts.push(ch.video_count_text.as_str());
+                                    meta_parts.push(crate::region::localize_yt_meta(
+                                        &ch.video_count_text,
+                                    ));
                                 }
                                 if !meta_parts.is_empty() {
                                     ui.add(

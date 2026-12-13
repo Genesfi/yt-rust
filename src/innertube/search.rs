@@ -57,6 +57,7 @@ pub async fn search_suggestions(
 pub struct SearchResultPage {
     pub channels: Vec<SearchChannelResult>,
     pub items: Vec<VideoItem>,
+    #[allow(dead_code)]
     pub chips: Vec<FeedChip>,
     pub continuation: Option<String>,
     pub visitor_data: Option<String>,

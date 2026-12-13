@@ -3799,7 +3799,7 @@ fn draw_comments_thread_ui(
                     ui.label(RichText::new(&c.author).font(theme::semibold(12.5)));
                     if !c.published.is_empty() {
                         ui.label(
-                            RichText::new(&c.published)
+                            RichText::new(crate::region::localize_yt_meta(&c.published))
                                 .font(theme::regular(11.5))
                                 .color(theme::text_dim()),
                         );
@@ -3845,7 +3845,7 @@ fn draw_comments_thread_ui(
                     }
                     if !c.likes.is_empty() {
                         ui.label(
-                            RichText::new(&c.likes)
+                            RichText::new(crate::region::localize_yt_count(&c.likes))
                                 .font(theme::regular(11.5))
                                 .color(like_col),
                         );
@@ -3906,9 +3906,11 @@ fn draw_comments_thread_ui(
                                     );
                                     if !r.published.is_empty() {
                                         ui.label(
-                                            RichText::new(&r.published)
-                                                .font(theme::regular(11.0))
-                                                .color(theme::text_dim()),
+                                            RichText::new(crate::region::localize_yt_meta(
+                                                &r.published,
+                                            ))
+                                            .font(theme::regular(11.0))
+                                            .color(theme::text_dim()),
                                         );
                                     }
                                 });
@@ -3963,9 +3965,11 @@ fn draw_comments_thread_ui(
                                     }
                                     if !r.likes.is_empty() {
                                         ui.label(
-                                            RichText::new(&r.likes)
-                                                .font(theme::regular(11.0))
-                                                .color(like_col),
+                                            RichText::new(crate::region::localize_yt_count(
+                                                &r.likes,
+                                            ))
+                                            .font(theme::regular(11.0))
+                                            .color(like_col),
                                         );
                                     }
                                     if r.has_creator_heart {

@@ -600,6 +600,15 @@ impl YtApp {
             ],
             "Language bahasa indonesia english locale translation",
         );
+        let m_loc = settings_match_keys(
+            words,
+            group,
+            &[
+                "settings.general.location",
+                "settings.general.location_desc",
+            ],
+            "Location region country negara lokasi youtube gl trending",
+        );
         let m_aot = settings_match_keys(
             words,
             group,
@@ -628,7 +637,7 @@ impl YtApp {
             "Minimize button system tray",
         );
 
-        if !m_lang && !m_aot && !m_close_tray && !m_min_tray {
+        if !m_lang && !m_loc && !m_aot && !m_close_tray && !m_min_tray {
             return false;
         }
 
@@ -743,6 +752,88 @@ impl YtApp {
                     });
                 }
 
+                if m_loc {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    let detected_name =
+                        crate::region::location_short_name(&self.detected_yt_location);
+                    let auto_loc_label = i18n::tf(
+                        "settings.general.location_auto",
+                        &[("country", &detected_name)],
+                    );
+                    let mut loc_items: Vec<(String, String)> =
+                        Vec::with_capacity(crate::region::YOUTUBE_LOCATIONS.len() + 1);
+                    loc_items.push(("auto".to_owned(), auto_loc_label.clone()));
+                    for loc in crate::region::YOUTUBE_LOCATIONS {
+                        loc_items.push((
+                            loc.code.to_owned(),
+                            crate::region::location_display_label(loc),
+                        ));
+                    }
+                    let current_loc_label = if self.youtube_location.eq_ignore_ascii_case("auto") {
+                        auto_loc_label.clone()
+                    } else if let Some(loc) =
+                        crate::region::location_by_code(&self.youtube_location)
+                    {
+                        crate::region::location_display_label(loc)
+                    } else {
+                        self.youtube_location.clone()
+                    };
+                    let prev_loc = self.youtube_location.clone();
+                    settings_row(
+                        ui,
+                        i18n::t("settings.general.location"),
+                        Some(i18n::t("settings.general.location_desc")),
+                        |ui| {
+                            settings_searchable_dropdown_str(
+                                ui,
+                                "settings_yt_location",
+                                268.0,
+                                &mut self.youtube_location,
+                                &current_loc_label,
+                                &loc_items,
+                                &mut self.location_search_query,
+                                i18n::t("settings.general.location_search"),
+                            );
+                        },
+                    );
+                    if self.youtube_location != prev_loc {
+                        self.location_search_query.clear();
+                        let _ = self
+                            .backend
+                            .tx
+                            .send(Request::SetLocation(self.youtube_location.clone()));
+                        let auth_epoch = self.backend.auth_epoch();
+                        self.home_loading = true;
+                        let _ = self.backend.tx.send(Request::LoadHome {
+                            params: None,
+                            continuation: None,
+                            append: false,
+                            auth_epoch,
+                        });
+                        if !self.trending_items.is_empty()
+                            || self.page == crate::ui::Page::Trending
+                        {
+                            self.trending_items.clear();
+                            self.trending_loading = true;
+                            let _ = self.backend.tx.send(Request::LoadExplore {
+                                category: self.explore_category,
+                            });
+                        }
+                        let toast_country = if self.youtube_location.eq_ignore_ascii_case("auto") {
+                            auto_loc_label
+                        } else {
+                            crate::region::location_short_name(&self.youtube_location)
+                        };
+                        self.toast(i18n::tf(
+                            "settings.general.location_switched",
+                            &[("country", &toast_country)],
+                        ));
+                    }
+                }
+
                 if m_aot {
                     if count > 0 {
                         settings_divider(ui);
@@ -797,6 +888,10 @@ impl YtApp {
             let ctx = ui.ctx().clone();
             self.language = "auto".to_owned();
             i18n::set_locale("auto");
+            if self.youtube_location != "auto" {
+                self.youtube_location = "auto".to_owned();
+                let _ = self.backend.tx.send(Request::SetLocation("auto".to_owned()));
+            }
             self.close_to_tray = false;
             self.minimize_to_tray = false;
             self.set_always_on_top(&ctx, false);
@@ -4030,6 +4125,62 @@ fn settings_dropdown_str(
                     }
                 });
         });
+    });
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settings_searchable_dropdown_str(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    current_key: &mut String,
+    current_label: &str,
+    items: &[(String, String)],
+    search_query: &mut String,
+    search_placeholder: &str,
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        let trigger = paint_dropdown_trigger(ui, width, current_label);
+        let menu_w = width.max(290.0).min(360.0);
+        egui::Popup::menu(&trigger)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(menu_w);
+                ui.set_max_width(menu_w);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.add_sized(
+                    Vec2::new(menu_w - 8.0, 28.0),
+                    egui::TextEdit::singleline(search_query)
+                        .hint_text(search_placeholder)
+                        .margin(egui::Margin::symmetric(8, 4)),
+                );
+                let q = search_query.trim().to_ascii_lowercase();
+                ScrollArea::vertical()
+                    .id_salt(("settings_dd_search_scroll", id_salt))
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        ui.set_width(menu_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (key, label) in items {
+                            if !q.is_empty()
+                                && !label.to_ascii_lowercase().contains(&q)
+                                && !key.to_ascii_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            let selected = current_key.eq_ignore_ascii_case(key);
+                            if crate::ui::cards::draw_menu_option_row(ui, label, selected, true) {
+                                if !selected {
+                                    *current_key = key.clone();
+                                    changed = true;
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
+            });
     });
     changed
 }

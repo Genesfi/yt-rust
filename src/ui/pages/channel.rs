@@ -141,10 +141,11 @@ impl YtApp {
                                 .font(theme::bold(22.0))
                                 .color(theme::text()),
                         );
-                        let sub_line = match (info.handle.is_empty(), info.subscribers_text.is_empty()) {
-                            (false, false) => format!("{} · {}", info.handle, info.subscribers_text),
+                        let loc_subs = crate::region::localize_yt_meta(&info.subscribers_text);
+                        let sub_line = match (info.handle.is_empty(), loc_subs.is_empty()) {
+                            (false, false) => format!("{} · {}", info.handle, loc_subs),
                             (false, true) => info.handle.clone(),
-                            (true, false) => info.subscribers_text.clone(),
+                            (true, false) => loc_subs,
                             (true, true) => String::new(),
                         };
                         if !sub_line.is_empty() {
@@ -746,9 +747,11 @@ impl YtApp {
                                 );
                                 if !post.published_text.is_empty() {
                                     ui.label(
-                                        RichText::new(&post.published_text)
-                                            .font(theme::regular(12.0))
-                                            .color(theme::text_dim()),
+                                        RichText::new(crate::region::localize_yt_meta(
+                                            &post.published_text,
+                                        ))
+                                        .font(theme::regular(12.0))
+                                        .color(theme::text_dim()),
                                     );
                                 }
                                 if post.is_members_only {
@@ -847,12 +850,10 @@ impl YtApp {
                                                     .color(theme::text_dim()),
                                             );
                                         }
-                                        let meta =
-                                            [vid.views_text.as_str(), vid.published_text.as_str()]
-                                                .into_iter()
-                                                .filter(|s| !s.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join(" · ");
+                                        let meta = crate::ui::cards::join_meta(
+                                            &vid.views_text,
+                                            &vid.published_text,
+                                        );
                                         if !meta.is_empty() {
                                             ui.label(
                                                 RichText::new(meta)
@@ -1003,9 +1004,11 @@ impl YtApp {
                                 }
                                 if !post.likes_text.is_empty() {
                                     ui.label(
-                                        RichText::new(&post.likes_text)
-                                            .font(theme::regular(12.5))
-                                            .color(like_col),
+                                        RichText::new(crate::region::localize_yt_count(
+                                            &post.likes_text,
+                                        ))
+                                        .font(theme::regular(12.5))
+                                        .color(like_col),
                                     );
                                 }
 

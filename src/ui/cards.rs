@@ -1555,9 +1555,13 @@ fn draw_short_portrait_card(
                     .wrap(),
                 );
                 let sub = match (item.channel.is_empty(), item.views_text.is_empty()) {
-                    (false, false) => format!("{} · {}", item.channel, item.views_text),
+                    (false, false) => format!(
+                        "{} · {}",
+                        item.channel,
+                        crate::region::localize_yt_meta(&item.views_text)
+                    ),
                     (false, true) => item.channel.clone(),
-                    (true, false) => item.views_text.clone(),
+                    (true, false) => crate::region::localize_yt_meta(&item.views_text),
                     (true, true) => String::new(),
                 };
                 if !sub.is_empty() {
@@ -2856,10 +2860,12 @@ pub(super) fn clamp_two_lines(
 }
 
 pub(super) fn join_meta(views: &str, published: &str) -> String {
-    match (views.is_empty(), published.is_empty()) {
-        (false, false) => format!("{views} · {published}"),
-        (false, true) => views.to_owned(),
-        (true, false) => published.to_owned(),
+    let v = crate::region::localize_yt_meta(views);
+    let p = crate::region::localize_yt_meta(published);
+    match (v.is_empty(), p.is_empty()) {
+        (false, false) => format!("{v} · {p}"),
+        (false, true) => v,
+        (true, false) => p,
         (true, true) => String::new(),
     }
 }

@@ -132,7 +132,9 @@ impl YtApp {
                             self.page = Page::Trending;
                             if self.trending_items.is_empty() && !self.trending_loading {
                                 self.trending_loading = true;
-                                let _ = self.backend.tx.send(Request::LoadTrending);
+                                let _ = self.backend.tx.send(Request::LoadExplore {
+                                    category: self.explore_category,
+                                });
                             }
                         }
 

@@ -264,7 +264,13 @@ impl YtApp {
                     }
                 }
                 Response::PlaylistItemRemoved | Response::PlaylistReordered => {}
-                Response::TrendingLoaded { mut items } => {
+                Response::ExploreLoaded {
+                    category,
+                    mut items,
+                } => {
+                    if category != self.explore_category {
+                        continue;
+                    }
                     self.trending_loading = false;
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
@@ -1701,6 +1707,11 @@ impl YtApp {
                             || self.stream_recovering.as_deref() == Some(video_id.as_str()))
                     {
                         self.resolving_ytdlp = true;
+                    }
+                }
+                Response::DetectedLocation(gl) => {
+                    if !gl.trim().is_empty() {
+                        self.detected_yt_location = gl.trim().to_ascii_uppercase();
                     }
                 }
                 Response::NetworkProbe { online } => {

@@ -1946,6 +1946,51 @@ pub struct LastWatched {
     pub muted: bool,
 }
 
+/// Official YouTube Explore category hubs (each respects `WebConfig.gl` region).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExploreCategory {
+    #[default]
+    All,
+    Music,
+    Gaming,
+    Live,
+    News,
+    Sports,
+}
+
+impl ExploreCategory {
+    pub const ALL: [Self; 6] = [
+        Self::All,
+        Self::Music,
+        Self::Gaming,
+        Self::Live,
+        Self::News,
+        Self::Sports,
+    ];
+
+    pub fn browse_id(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Music => Some("UC-9-kyTW8ZkZNDHQJ6FgpwQ"),
+            Self::Gaming => Some("UCOpNcN46UbXVtpKMrmU4Abg"),
+            Self::Live => Some("UC4R8DWoMoI7CAwX8_LjQHig"),
+            Self::News => Some("UCYfdidRxbB8Qhf0Nx7ioOYw"),
+            Self::Sports => Some("UCEgdi0XIXXZ-qJOFPf4JSKw"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => crate::i18n::t("common.all"),
+            Self::Music => crate::i18n::t("pages.explore.music"),
+            Self::Gaming => crate::i18n::t("pages.explore.gaming"),
+            Self::Live => crate::i18n::t("pages.explore.live"),
+            Self::News => crate::i18n::t("pages.explore.news"),
+            Self::Sports => crate::i18n::t("pages.explore.sports"),
+        }
+    }
+}
+
 /// Locally blocked channel entry persisted in user settings.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlockedChannel {

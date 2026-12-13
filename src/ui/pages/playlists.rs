@@ -309,12 +309,12 @@ impl YtApp {
                                     );
                                 }
                                 let badge_label = if !pl.video_count_text.is_empty() {
-                                    pl.video_count_text.as_str()
+                                    crate::region::localize_yt_meta(&pl.video_count_text)
                                 } else {
-                                    "Playlist"
+                                    "Playlist".to_owned()
                                 };
                                 let galley = ui.painter().layout_no_wrap(
-                                    badge_label.to_owned(),
+                                    badge_label,
                                     theme::medium(11.0),
                                     Color32::WHITE,
                                 );
@@ -367,12 +367,16 @@ impl YtApp {
                                             meta_parts.push(pl.owner_name.clone());
                                         }
                                         if !pl.video_count_text.is_empty() {
-                                            meta_parts.push(pl.video_count_text.clone());
+                                            meta_parts.push(crate::region::localize_yt_meta(
+                                                &pl.video_count_text,
+                                            ));
                                         } else if !pl.subtitle.is_empty() {
                                             meta_parts.push(pl.subtitle.clone());
                                         }
                                         if !pl.updated_text.is_empty() {
-                                            meta_parts.push(pl.updated_text.clone());
+                                            meta_parts.push(crate::region::localize_yt_meta(
+                                                &pl.updated_text,
+                                            ));
                                         }
                                         if !meta_parts.is_empty() {
                                             ui.add(
