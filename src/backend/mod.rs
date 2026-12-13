@@ -346,6 +346,8 @@ impl Backend {
                         >,
                     > = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let hover_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let stream_recover_gen: Arc<std::sync::Mutex<HashMap<String, u64>>> =
+                        Arc::new(std::sync::Mutex::new(HashMap::new()));
                     {
                         let rot_http = http.clone();
                         let rot_sess = shared_session.clone();
@@ -2387,6 +2389,7 @@ impl Backend {
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
                                 let play_gen = cursor_bg.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                                let _ = bump_video_gen(&stream_recover_gen, &video_id);
                                 cursor_bg.update(0.0, false);
                                 cursor_bg.notify.notify_waiters();
                                 let cur_clone = cursor_bg.clone();
@@ -3035,7 +3038,14 @@ impl Backend {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
+                                let recover_gens = stream_recover_gen.clone();
+                                let my_recover_gen = bump_video_gen(&recover_gens, &video_id);
                                 tokio::spawn(async move {
+                                    let check_vid = video_id.clone();
+                                    let check_gens = recover_gens.clone();
+                                    let is_superseded = move || {
+                                        !is_video_gen_current(&check_gens, &check_vid, my_recover_gen)
+                                    };
                                     // Always invalidate stale cached URLs when recovering/reloading.
                                     watch_cache.lock().await.remove(&video_id);
                                     short_cache.lock().await.remove(&video_id);
@@ -3072,9 +3082,15 @@ impl Backend {
                                         bypass_anon,
                                         true,
                                         Some((&resp_tx, &wake)),
+                                        Some(&is_superseded),
                                     )
                                     .await
                                     {
+                                        _ if is_superseded() => {
+                                            log::info!(
+                                                "Dropping superseded RecoverStream result for {video_id}"
+                                            );
+                                        }
                                         Ok(Response::WatchReady {
                                             data,
                                             mut selected_video_url,
@@ -4353,4 +4369,25 @@ impl Backend {
             wake: wake_for_struct,
         }
     }
+}
+
+/// Increments and returns the per-video generation counter so superseded recovery tasks abort cleanly.
+fn bump_video_gen(gens: &std::sync::Mutex<HashMap<String, u64>>, video_id: &str) -> u64 {
+    let mut g = gens.lock().unwrap_or_else(|e| e.into_inner());
+    let next = g.get(video_id).copied().unwrap_or(0).wrapping_add(1);
+    g.insert(video_id.to_owned(), next);
+    next
+}
+
+/// Returns `true` when `expected_gen` is still the active generation for `video_id`.
+fn is_video_gen_current(
+    gens: &std::sync::Mutex<HashMap<String, u64>>,
+    video_id: &str,
+    expected_gen: u64,
+) -> bool {
+    gens.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(video_id)
+        .copied()
+        == Some(expected_gen)
 }

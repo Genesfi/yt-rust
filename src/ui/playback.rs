@@ -1380,10 +1380,15 @@ impl YtApp {
             self.fail_active_stream(i18n::t("playback.loading_timeout"));
             return;
         }
+        let recover_timeout = if self.resolving_ytdlp {
+            Duration::from_secs(48)
+        } else {
+            Duration::from_secs(36)
+        };
         if self.stream_recovering.is_some()
             && self
                 .stream_recovering_since
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(24))
+                .is_some_and(|t| t.elapsed() >= recover_timeout)
         {
             self.fail_active_stream(i18n::t("playback.reloading_timeout"));
             return;

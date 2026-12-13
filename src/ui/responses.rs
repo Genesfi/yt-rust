@@ -648,6 +648,14 @@ impl YtApp {
                         );
                     }
                     self.with_matching_slot(&video_id, |app, is_shorts| {
+                        if app.stream_recovering.as_deref() != Some(video_id.as_str())
+                            && !app.is_stream_error_active()
+                        {
+                            log::info!(
+                                "Ignoring stale StreamRecovered for {video_id} (used_ytdlp={used_ytdlp})"
+                            );
+                            return;
+                        }
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
@@ -718,6 +726,12 @@ impl YtApp {
                 }
                 Response::StreamRecoverFailed { video_id, message } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if app.stream_recovering.as_deref() != Some(video_id.as_str()) {
+                            log::info!(
+                                "Ignoring stale StreamRecoverFailed for {video_id}: {message}"
+                            );
+                            return;
+                        }
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
@@ -1682,7 +1696,10 @@ impl YtApp {
                     self.toast(msg);
                 }
                 Response::FallbackToYtdlp { video_id } => {
-                    if self.active_watch_id.as_deref() == Some(video_id.as_str()) {
+                    if self.active_watch_id.as_deref() == Some(video_id.as_str())
+                        && (self.watch_loading
+                            || self.stream_recovering.as_deref() == Some(video_id.as_str()))
+                    {
                         self.resolving_ytdlp = true;
                     }
                 }

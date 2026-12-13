@@ -821,9 +821,230 @@ pub(super) fn mark_anon_bot_blocked() {
     }
 }
 
+/// Returns `true` when an error chain reflects a transient socket connect/DNS or timeout failure
+/// rather than a YouTube player rejection, 403 bot check, or unplayable status.
+pub(super) fn is_transient_network_err(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(|re| re.is_connect() || re.is_timeout())
+    })
+}
+
+enum AuthStageOutcome {
+    Ready(Response),
+    WaitingRoom(Response),
+    HardError(String),
+    Continue {
+        sd_fallback: Option<Response>,
+        saw_transport_err: bool,
+        saw_non_transport_fail: bool,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_auth_player_attempt(
+    http: &reqwest::Client,
+    video_id: &str,
+    quality: PreferredQuality,
+    target_h: u32,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    proxy: Option<&StreamProxy>,
+    potoken: &PoTokenClient,
+    po_mode: PoTokenMode,
+    prefetch_blocks: usize,
+    next_json: &Option<serde_json::Value>,
+    ua: &str,
+    label: &str,
+    check_dubbed: bool,
+    safari_hls_tag: bool,
+    res: anyhow::Result<WatchData>,
+) -> AuthStageOutcome {
+    match res {
+        Ok(mut data) => {
+            let upgraded_hls = populate_hls_variants_if_needed(http, &mut data, ua).await;
+            let max_h = max_watch_height(&data);
+            let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+            let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
+            if let Some((v_url, a_url, idx)) =
+                probe_and_wrap_solved_watch(http, &data, quality, proxy, ua, attempt_prefetch).await
+            {
+                let has_hls = upgraded_hls
+                    || (data.hls_url.is_some() && (safari_hls_tag || data.is_live));
+                let source = if has_hls {
+                    format!("InnerTube ({label} HLS)")
+                } else {
+                    format!("InnerTube ({label})")
+                };
+                let chosen_raw_v = idx
+                    .and_then(|i| data.video_formats.get(i))
+                    .map(|f| f.url.as_str())
+                    .unwrap_or("");
+                let is_dubbed_only = check_dubbed
+                    && !data.is_live
+                    && data.audio_tracks.is_empty()
+                    && (innertube::url_is_dubbed_audio(chosen_raw_v)
+                        || innertube::url_is_dubbed_audio(&v_url));
+                let resp = Response::WatchReady {
+                    selected_video_url: v_url,
+                    selected_audio_url: a_url,
+                    selected_format_idx: idx,
+                    data: Box::new(data),
+                    used_ytdlp: false,
+                    stream_source: source,
+                };
+                if is_sd_capped || is_dubbed_only {
+                    if is_dubbed_only {
+                        log::warn!(
+                            "{label} for {video_id} only returned dubbed muxed audio with no track options; keeping as fallback"
+                        );
+                    } else {
+                        log::warn!(
+                            "{label} for {video_id} only returned {max_h}p; keeping as SD fallback"
+                        );
+                    }
+                    return AuthStageOutcome::Continue {
+                        sd_fallback: Some(resp),
+                        saw_transport_err: false,
+                        saw_non_transport_fail: true,
+                    };
+                }
+                if po_mode == PoTokenMode::Auto {
+                    potoken.close_if_running();
+                }
+                log::info!("{label} resolved {video_id} (max={max_h}p)");
+                return AuthStageOutcome::Ready(resp);
+            }
+            log::warn!("{label} stream for {video_id} failed preflight");
+            AuthStageOutcome::Continue {
+                sd_fallback: None,
+                saw_transport_err: false,
+                saw_non_transport_fail: true,
+            }
+        }
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if let Some(reason) = parse_live_stream_offline_reason(&msg) {
+                log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
+                let resp = build_waiting_room_response(
+                    http,
+                    video_id,
+                    cfg,
+                    session,
+                    next_json.as_ref(),
+                    reason,
+                )
+                .await;
+                return AuthStageOutcome::WaitingRoom(resp);
+            }
+            log::warn!("{label} player for {video_id} failed: {msg}");
+            if is_hard_unplayable_error(&msg) {
+                return AuthStageOutcome::HardError(msg);
+            }
+            let transport = is_transient_network_err(&e);
+            AuthStageOutcome::Continue {
+                sd_fallback: None,
+                saw_transport_err: transport,
+                saw_non_transport_fail: !transport,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_tv_auth_stage(
+    http: &reqwest::Client,
+    video_id: &str,
+    quality: PreferredQuality,
+    target_h: u32,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    proxy: Option<&StreamProxy>,
+    potoken: &PoTokenClient,
+    jsc: &crate::jsc::Solver,
+    po_mode: PoTokenMode,
+    prefetch_blocks: usize,
+    tv_bearer: Option<&str>,
+    next_json: &Option<serde_json::Value>,
+) -> AuthStageOutcome {
+    let tv_attempts: Vec<(bool, Option<&str>, &'static str)> = match (tv_bearer, session.is_some())
+    {
+        (Some(b), true) => vec![
+            (false, Some(b), "TVHTML5+jsc OAuth"),
+            (true, None, "TVHTML5+jsc cookies"),
+        ],
+        (Some(b), false) => vec![(false, Some(b), "TVHTML5+jsc OAuth")],
+        (None, true) => vec![(true, None, "TVHTML5+jsc cookies")],
+        (None, false) => Vec::new(),
+    };
+    let mut sd_fallback: Option<Response> = None;
+    let mut saw_transport_err = false;
+    let mut saw_non_transport_fail = false;
+
+    for (use_cookies, bearer_opt, tv_label) in tv_attempts {
+        let res = innertube::watch_tv_solved(
+            http,
+            video_id,
+            cfg,
+            session.filter(|_| use_cookies),
+            jsc,
+            if use_cookies {
+                cfg.visitor_data.as_deref().unwrap_or("")
+            } else {
+                ""
+            },
+            next_json.clone(),
+            use_cookies,
+            bearer_opt,
+        )
+        .await;
+        match finish_auth_player_attempt(
+            http,
+            video_id,
+            quality,
+            target_h,
+            cfg,
+            session,
+            proxy,
+            potoken,
+            po_mode,
+            prefetch_blocks,
+            next_json,
+            innertube::TV_UA,
+            tv_label,
+            false,
+            false,
+            res,
+        )
+        .await
+        {
+            AuthStageOutcome::Continue {
+                sd_fallback: sd,
+                saw_transport_err: tr,
+                saw_non_transport_fail: non_tr,
+            } => {
+                if sd_fallback.is_none() {
+                    sd_fallback = sd;
+                }
+                saw_transport_err |= tr;
+                saw_non_transport_fail |= non_tr;
+            }
+            done => return done,
+        }
+    }
+
+    AuthStageOutcome::Continue {
+        sd_fallback,
+        saw_transport_err,
+        saw_non_transport_fail,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_web_native(
     http: &reqwest::Client,
+    dual_http: &reqwest::Client,
     data_dir: &Path,
     video_id: &str,
     quality: PreferredQuality,
@@ -838,6 +1059,7 @@ pub(super) async fn resolve_web_native(
     strict_auth: bool,
     prefetch_blocks: usize,
     allow_potoken: bool,
+    cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
     Option<Response>,
     Option<serde_json::Value>,
@@ -892,216 +1114,138 @@ pub(super) async fn resolve_web_native(
         None => (None, None),
     };
     let mut sd_fallback: Option<Response> = None;
+    let is_cancelled = || cancel_check.is_some_and(|f| f());
+    let mut auth_saw_transport_err = false;
+    let mut auth_saw_non_transport_fail = false;
 
-    // Stage 0 (Signed-in fastest path): WEB_SAFARI+jsc auth HLS without PO token resolves 1080p
-    // VODs & live streams directly in ~0.5-1s (faster & more reliable than TVHTML5 OAuth, which
-    // YouTube frequently caps at 360p or DRM-flags).
-    if session.is_some() && po_mode != PoTokenMode::On {
-        let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
-        match innertube::watch_web_safari_solved(
-            http,
-            video_id,
-            cfg,
-            session,
-            jsc,
-            auth_vd,
-            None,
-            next_json.clone(),
-            true,
-        )
-        .await
-        {
-            Ok(mut data) => {
-                let upgraded_hls =
-                    populate_hls_variants_if_needed(http, &mut data, innertube::WEB_SAFARI_UA)
-                        .await;
-                let max_h = max_watch_height(&data);
-                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
-                let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
-                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
-                    http,
-                    &data,
-                    quality,
-                    proxy,
-                    innertube::WEB_SAFARI_UA,
-                    attempt_prefetch,
-                )
-                .await
-                {
-                    let has_hls = upgraded_hls || data.hls_url.is_some();
-                    let source = if has_hls {
-                        "InnerTube (WEB_SAFARI+jsc auth HLS)"
-                    } else {
-                        "InnerTube (WEB_SAFARI+jsc auth)"
-                    };
-                    let chosen_raw_v = idx
-                        .and_then(|i| data.video_formats.get(i))
-                        .map(|f| f.url.as_str())
-                        .unwrap_or("");
-                    let is_dubbed_only = !data.is_live
-                        && data.audio_tracks.is_empty()
-                        && (innertube::url_is_dubbed_audio(chosen_raw_v)
-                            || innertube::url_is_dubbed_audio(&v_url));
-                    let resp = Response::WatchReady {
-                        selected_video_url: v_url,
-                        selected_audio_url: a_url,
-                        selected_format_idx: idx,
-                        data: Box::new(data),
-                        used_ytdlp: false,
-                        stream_source: source.to_owned(),
-                    };
-                    if is_sd_capped || is_dubbed_only {
-                        if is_dubbed_only {
-                            log::warn!(
-                                "WEB_SAFARI+jsc auth for {video_id} only returned dubbed muxed audio with no track options; keeping as fallback"
-                            );
-                        } else {
-                            log::warn!(
-                                "WEB_SAFARI+jsc auth for {video_id} only returned {max_h}p; keeping as SD fallback"
-                            );
-                        }
-                        if sd_fallback.is_none() {
-                            sd_fallback = Some(resp);
-                        }
-                    } else {
-                        if po_mode == PoTokenMode::Auto {
-                            potoken.close_if_running();
-                        }
-                        log::info!(
-                            "WEB_SAFARI+jsc auth resolved {video_id} (po=false, max={max_h}p)"
-                        );
-                        return (Some(resp), next_json, None, None);
-                    }
-                } else {
-                    log::warn!("WEB_SAFARI+jsc auth stream for {video_id} (po=false) failed preflight");
-                }
+    // Stage 0 (WEB_SAFARI+jsc auth HLS without PO token) & Stage 1 (TVHTML5+jsc OAuth / cookies):
+    // retry once over `dual_http` after a brief backoff if a transient DNS/connect/timeout error
+    // occurs so brief network hiccups never fall straight into BotGuard WebView2 or yt-dlp.
+    for attempt in 0..2 {
+        if is_cancelled() {
+            return (None, next_json, None, None);
+        }
+        let attempt_http = if attempt == 0 {
+            http
+        } else {
+            if !auth_saw_transport_err {
+                break;
             }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                if let Some(reason) = parse_live_stream_offline_reason(&msg) {
-                    log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
-                    let resp = build_waiting_room_response(
-                        http,
-                        video_id,
-                        cfg,
-                        session,
-                        next_json.as_ref(),
-                        reason,
-                    )
-                    .await;
+            log::info!(
+                "Retrying authenticated InnerTube stage for {video_id} after transient network error"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            if is_cancelled() {
+                return (None, next_json, None, None);
+            }
+            auth_saw_transport_err = false;
+            dual_http
+        };
+
+        if session.is_some() && po_mode != PoTokenMode::On {
+            let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
+            let res = innertube::watch_web_safari_solved(
+                attempt_http,
+                video_id,
+                cfg,
+                session,
+                jsc,
+                auth_vd,
+                None,
+                next_json.clone(),
+                true,
+            )
+            .await;
+            match finish_auth_player_attempt(
+                attempt_http,
+                video_id,
+                quality,
+                target_h,
+                cfg,
+                session,
+                proxy,
+                potoken,
+                po_mode,
+                prefetch_blocks,
+                &next_json,
+                innertube::WEB_SAFARI_UA,
+                "WEB_SAFARI+jsc auth",
+                true,
+                true,
+                res,
+            )
+            .await
+            {
+                AuthStageOutcome::Ready(resp) | AuthStageOutcome::WaitingRoom(resp) => {
                     return (Some(resp), next_json, None, None);
                 }
-                log::warn!("WEB_SAFARI+jsc auth player for {video_id} (po=false) failed: {msg}");
-                if is_hard_unplayable_error(&msg) {
+                AuthStageOutcome::HardError(msg) => {
                     return (None, next_json, None, Some(msg));
+                }
+                AuthStageOutcome::Continue {
+                    sd_fallback: sd,
+                    saw_transport_err,
+                    saw_non_transport_fail,
+                } => {
+                    if sd_fallback.is_none() {
+                        sd_fallback = sd;
+                    }
+                    auth_saw_transport_err |= saw_transport_err;
+                    auth_saw_non_transport_fail |= saw_non_transport_fail;
                 }
             }
         }
-    }
 
-    // Stage 1 (TV fallback): try TVHTML5+jsc OAuth (if linked), or TVHTML5+jsc with session cookies
-    // (matches yt-dlp's `cookies: web_safari/tv` path without requiring PO tokens).
-    let tv_attempts: Vec<(bool, Option<&str>, &'static str)> = match (tv_bearer.as_deref(), session.is_some()) {
-        (Some(b), true) => vec![
-            (false, Some(b), "TVHTML5+jsc OAuth"),
-            (true, None, "TVHTML5+jsc cookies"),
-        ],
-        (Some(b), false) => vec![(false, Some(b), "TVHTML5+jsc OAuth")],
-        (None, true) => vec![(true, None, "TVHTML5+jsc cookies")],
-        (None, false) => Vec::new(),
-    };
-    for (use_cookies, bearer_opt, tv_label) in tv_attempts {
-        match innertube::watch_tv_solved(
-            http,
+        if is_cancelled() {
+            return (None, next_json, None, None);
+        }
+
+        match run_tv_auth_stage(
+            attempt_http,
             video_id,
+            quality,
+            target_h,
             cfg,
-            session.filter(|_| use_cookies),
+            session,
+            proxy,
+            potoken,
             jsc,
-            if use_cookies {
-                cfg.visitor_data.as_deref().unwrap_or("")
-            } else {
-                ""
-            },
-            next_json.clone(),
-            use_cookies,
-            bearer_opt,
+            po_mode,
+            prefetch_blocks,
+            tv_bearer.as_deref(),
+            &next_json,
         )
         .await
         {
-            Ok(mut data) => {
-                let upgraded_hls =
-                    populate_hls_variants_if_needed(http, &mut data, innertube::TV_UA).await;
-                let max_h = max_watch_height(&data);
-                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
-                let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
-                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
-                    http,
-                    &data,
-                    quality,
-                    proxy,
-                    innertube::TV_UA,
-                    attempt_prefetch,
-                )
-                .await
-                {
-                    let source = if upgraded_hls || (data.is_live && data.hls_url.is_some()) {
-                        format!("InnerTube ({tv_label} HLS)")
-                    } else {
-                        format!("InnerTube ({tv_label})")
-                    };
-                    let resp = Response::WatchReady {
-                        selected_video_url: v_url,
-                        selected_audio_url: a_url,
-                        selected_format_idx: idx,
-                        data: Box::new(data),
-                        used_ytdlp: false,
-                        stream_source: source,
-                    };
-                    if is_sd_capped {
-                        log::warn!(
-                            "{tv_label} for {video_id} only returned {max_h}p; keeping as SD fallback"
-                        );
-                        if sd_fallback.is_none() {
-                            sd_fallback = Some(resp);
-                        }
-                    } else {
-                        if po_mode == PoTokenMode::Auto {
-                            potoken.close_if_running();
-                        }
-                        log::info!("{tv_label} resolved {video_id} (max={max_h}p)");
-                        return (Some(resp), next_json, None, None);
-                    }
-                } else {
-                    log::warn!("{tv_label} stream for {video_id} failed preflight");
-                }
+            AuthStageOutcome::Ready(resp) | AuthStageOutcome::WaitingRoom(resp) => {
+                return (Some(resp), next_json, None, None);
             }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                if let Some(reason) = parse_live_stream_offline_reason(&msg) {
-                    log::info!("Upcoming livestream waiting room for {video_id}: {reason}");
-                    let resp = build_waiting_room_response(
-                        http,
-                        video_id,
-                        cfg,
-                        session,
-                        next_json.as_ref(),
-                        reason,
-                    )
-                    .await;
-                    return (Some(resp), next_json, None, None);
+            AuthStageOutcome::HardError(msg) => {
+                return (None, next_json, None, Some(msg));
+            }
+            AuthStageOutcome::Continue {
+                sd_fallback: sd,
+                saw_transport_err,
+                saw_non_transport_fail,
+            } => {
+                if sd_fallback.is_none() {
+                    sd_fallback = sd;
                 }
-                log::warn!("{tv_label} player for {video_id} failed: {msg}");
-                if is_hard_unplayable_error(&msg) {
-                    return (None, next_json, None, Some(msg));
-                }
+                auth_saw_transport_err |= saw_transport_err;
+                auth_saw_non_transport_fail |= saw_non_transport_fail;
             }
         }
     }
 
     // Stage 2 (Signed-in PO fallback): only when allow_potoken is true (skip on hover/prefetch
-    // so background hovers never spawn the 80 MB BotGuard WebView2 process).
+    // so background hovers never spawn the 80 MB BotGuard WebView2 process, and don't boot
+    // BotGuard solely because of a transient DNS/connect failure).
+    let auth_transport_only = auth_saw_transport_err && !auth_saw_non_transport_fail;
     if session.is_some() && allow_potoken {
-        if auth_pot.is_none() && po_mode != PoTokenMode::Off {
+        if auth_pot.is_none()
+            && po_mode != PoTokenMode::Off
+            && (!auth_transport_only || po_mode == PoTokenMode::On)
+        {
             auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
         }
         let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
@@ -1223,10 +1367,16 @@ pub(super) async fn resolve_web_native(
                     if is_hard_unplayable_error(&msg) {
                         return (None, next_json, None, Some(msg));
                     }
-                    if allow_potoken && auth_pot.is_none() && po_mode == PoTokenMode::Auto {
+                    if allow_potoken
+                        && auth_pot.is_none()
+                        && po_mode == PoTokenMode::Auto
+                        && !is_transient_network_err(&e)
+                    {
                         auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
                     }
-                    need_pot = true;
+                    if !is_transient_network_err(&e) {
+                        need_pot = true;
+                    }
                 }
             }
         }
@@ -1303,9 +1453,16 @@ pub(super) async fn resolve_web_native(
         }
     }
 
-    // Stage 3 (Anonymous WEB / WEB_SAFARI + PO Token): skip BotGuard minting on background prefetches.
+    if is_cancelled() {
+        return (None, next_json, None, None);
+    }
+
+    // Stage 3 (Anonymous WEB / WEB_SAFARI + PO Token): skip BotGuard minting on background
+    // prefetches and never boot a second anonymous BotGuard WebView2 when signed in or TV-linked.
     if allow_potoken
         && anon_pot.is_none()
+        && session.is_none()
+        && tv_bearer.is_none()
         && (need_pot || anon_blocked || po_mode == PoTokenMode::On)
         && po_mode != PoTokenMode::Off
     {
@@ -1492,6 +1649,7 @@ pub(super) async fn resolve_watch_with_height(
         false,
         allow_ytdlp,
         fallback_notify,
+        None,
     )
     .await
 }
@@ -1513,6 +1671,7 @@ pub(super) async fn resolve_watch_inner(
     force_skip_anon: bool,
     allow_ytdlp: bool,
     fallback_notify: Option<(&crossbeam_channel::Sender<Response>, &Arc<dyn Fn() + Send + Sync>)>,
+    cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> anyhow::Result<Response> {
     let target_h = height_override.unwrap_or_else(|| quality.max_height());
     let mut blocked_hint = po_mode == PoTokenMode::On || force_skip_anon;
@@ -1671,6 +1830,7 @@ pub(super) async fn resolve_watch_inner(
 
     let (web_res, next_json, minted_pot, hard_err) = resolve_web_native(
         yt_http,
+        http,
         data_dir,
         video_id,
         quality,
@@ -1685,8 +1845,12 @@ pub(super) async fn resolve_watch_inner(
         strict_auth,
         prefetch_blocks,
         allow_ytdlp,
+        cancel_check,
     )
     .await;
+    if cancel_check.is_some_and(|cancelled| cancelled()) {
+        anyhow::bail!("Stream resolve superseded for {video_id}");
+    }
     if let Some(msg) = hard_err {
         anyhow::bail!("{msg}");
     }
@@ -1711,6 +1875,9 @@ pub(super) async fn resolve_watch_inner(
         );
     }
 
+    if cancel_check.is_some_and(|cancelled| cancelled()) {
+        anyhow::bail!("Stream resolve superseded for {video_id}");
+    }
     log::warn!("Native TVHTML5/WEB_SAFARI/WEB+jsc fallback unavailable for {video_id}, falling back to yt-dlp");
     if let Some((tx, wake)) = fallback_notify {
         let _ = tx.send(Response::FallbackToYtdlp {

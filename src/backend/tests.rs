@@ -110,3 +110,47 @@ use super::watch::*;
             None
         );
     }
+
+    #[test]
+    fn video_gen_invalidates_only_superseded_video() {
+        let gens = std::sync::Mutex::new(std::collections::HashMap::new());
+        let g1 = bump_video_gen(&gens, "vidA");
+        let gb = bump_video_gen(&gens, "vidB");
+        assert!(is_video_gen_current(&gens, "vidA", g1));
+        assert!(is_video_gen_current(&gens, "vidB", gb));
+
+        let g2 = bump_video_gen(&gens, "vidA");
+        assert!(!is_video_gen_current(&gens, "vidA", g1));
+        assert!(is_video_gen_current(&gens, "vidA", g2));
+        assert!(is_video_gen_current(&gens, "vidB", gb));
+    }
+
+    #[test]
+    fn classifies_transient_network_errors() {
+        let non_transport = anyhow::anyhow!("UNPLAYABLE: Sign in to confirm you're not a bot");
+        assert!(!is_transient_network_err(&non_transport));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let _accept_guard = std::thread::spawn(move || {
+            let _accepted = listener.accept();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt");
+        let req_err = rt
+            .block_on(async move {
+                let client = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(std::time::Duration::from_millis(20))
+                    .build()
+                    .expect("client");
+                client.get(format!("http://{addr}/")).send().await
+            })
+            .expect_err("expected timeout");
+        let wrapped = anyhow::Error::new(req_err).context("player call failed");
+        assert!(is_transient_network_err(&wrapped));
+    }
