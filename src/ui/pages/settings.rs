@@ -37,8 +37,8 @@ impl YtApp {
                     },
                 );
                 ui.add_space(18.0);
-                let avail_content_w = (ui.available_width() - 4.0).max(320.0);
-                let max_body_w = avail_content_w.min(920.0);
+                let avail_content_w = (ui.available_width() - 4.0).max(300.0);
+                let max_body_w = (avail_content_w - 14.0).clamp(280.0, 920.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(avail_content_w, total_h),
                     Layout::top_down(Align::LEFT),
@@ -57,7 +57,7 @@ impl YtApp {
         } else {
             self.draw_settings_nav(ui, false);
             ui.add_space(10.0);
-            let body_w = (ui.available_width() - 4.0).max(260.0);
+            let body_w = (ui.available_width() - 16.0).max(240.0);
             ScrollArea::vertical()
                 .id_salt("settings_content_scroll_narrow")
                 .wheel_scroll_multiplier(Vec2::new(1.0, 2.2))
@@ -630,8 +630,8 @@ impl YtApp {
                         ui,
                         &name,
                         Some("Signed in with Google. Home feed, subscriptions, playlists and likes come from this account."),
-                        560.0,
-                        265.0,
+                        580.0,
+                        280.0,
                         |ui| {
                             if let Some(cid) = own_cid {
                                 if settings_pill_btn(ui, "View channel", Some(icon::USER)).clicked() {
@@ -645,12 +645,13 @@ impl YtApp {
                     );
                 } else {
                     let first_saved = self.saved_accounts.first().cloned();
+                    let has_saved = first_saved.is_some();
                     settings_row_ex(
                         ui,
                         "Not signed in",
                         Some("Sign in with Google to access your Home feed, Subscriptions and synced history."),
-                        580.0,
-                        280.0,
+                        if has_saved { 680.0 } else { 460.0 },
+                        if has_saved { 365.0 } else { 175.0 },
                         |ui| {
                             if let Some(acct) = first_saved {
                                 if settings_pill_btn(
@@ -3095,12 +3096,14 @@ fn settings_group_icon(title: &str) -> char {
         "Account" => icon::CIRCLE_USER,
         "Playback" => icon::PLAY,
         "AI & Auto-Cut" => icon::SPARKLES,
-        "Appearance" => icon::SPARKLES,
+        "Appearance" => icon::LIBRARY,
         "Downloads & Engine" | "Engine & Storage" | "Engine" => icon::SETTINGS,
         "Connections" => icon::LINK,
         "Filters & Privacy" => icon::HISTORY,
+        "Backup & Data" => icon::FOLDER_OPEN,
         "Keyboard shortcuts" | "Shortcuts" => icon::COMPASS,
         "Health & Diagnostics" => icon::RADIO,
+        "About & Updates" => icon::DOWNLOAD,
         _ => icon::SETTINGS,
     }
 }
@@ -3132,8 +3135,9 @@ pub(super) fn settings_group_frame_ex(
             let card_inner_w = ui.available_width();
             ui.set_width(card_inner_w);
             let action_reserve = if header_action.is_some() { 122.0 } else { 0.0 };
-            let text_w = (card_inner_w - 46.0 - action_reserve).max(110.0);
-            ui.horizontal_top(|ui| {
+            let text_w = (card_inner_w - 40.0 - action_reserve).max(80.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
                 let (badge_rect, _) =
                     ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
                 ui.painter().rect_filled(
@@ -3148,26 +3152,43 @@ pub(super) fn settings_group_frame_ex(
                     15.0,
                     theme::yt_blue(),
                 );
-                ui.add_space(6.0);
+                let title_layout = if subtitle.is_some() {
+                    Layout::top_down(Align::LEFT)
+                } else {
+                    Layout::left_to_right(Align::Center)
+                };
                 ui.allocate_ui_with_layout(
-                    Vec2::new(text_w, 0.0),
-                    Layout::top_down(Align::LEFT),
+                    Vec2::new(text_w, 30.0),
+                    title_layout,
                     |ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title)
-                                    .font(theme::semibold(15.5))
-                                    .color(theme::text()),
-                            )
-                            .wrap(),
-                        );
-                        if let Some(sub) = subtitle {
+                        if subtitle.is_some() {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(title)
+                                            .font(theme::semibold(15.5))
+                                            .color(theme::text()),
+                                    )
+                                    .wrap(),
+                                );
+                                if let Some(sub) = subtitle {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(sub)
+                                                .font(theme::regular(12.0))
+                                                .color(theme::text_dim()),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            });
+                        } else {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(sub)
-                                        .font(theme::regular(12.0))
-                                        .color(theme::text_dim()),
+                                    RichText::new(title)
+                                        .font(theme::semibold(15.5))
+                                        .color(theme::text()),
                                 )
                                 .wrap(),
                             );
@@ -3175,7 +3196,7 @@ pub(super) fn settings_group_frame_ex(
                     },
                 );
                 if let Some(act_lbl) = header_action {
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
                                 egui::Button::new(
@@ -3483,7 +3504,7 @@ fn settings_dropdown_str(
     changed
 }
 
-fn settings_slider_u32(
+pub(super) fn settings_slider_u32(
     ui: &mut egui::Ui,
     id_salt: &str,
     value: &mut u32,
@@ -3491,11 +3512,24 @@ fn settings_slider_u32(
     track_width: f32,
     suffix: &str,
 ) -> bool {
+    settings_slider_u32_stepped(ui, id_salt, value, range, track_width, suffix, 1)
+}
+
+pub(super) fn settings_slider_u32_stepped(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    track_width: f32,
+    suffix: &str,
+    step: u32,
+) -> bool {
     let min_v = *range.start();
     let max_v = *range.end().max(&min_v);
     let span = (max_v - min_v).max(1) as f32;
+    let step = step.max(1);
     let mut changed = false;
-    let badge_w = 50.0;
+    let badge_w = if suffix.len() > 2 { 58.0 } else { 50.0 };
     let total_w = (track_width + 10.0 + badge_w).min(ui.available_width().max(130.0));
     let eff_track_w = (total_w - badge_w - 10.0).max(70.0);
 
@@ -3517,7 +3551,9 @@ fn settings_slider_u32(
             if resp.clicked() || resp.dragged() {
                 if let Some(pos) = resp.interact_pointer_pos() {
                     let frac = ((pos.x - bar_left) / bar_w).clamp(0.0, 1.0);
-                    let next = min_v + (frac * span).round() as u32;
+                    let raw = (frac * span).round() as u32;
+                    let snapped = ((raw + step / 2) / step) * step;
+                    let next = min_v + snapped;
                     let clamped = next.clamp(min_v, max_v);
                     if clamped != *value {
                         *value = clamped;

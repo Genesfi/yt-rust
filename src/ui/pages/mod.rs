@@ -422,14 +422,37 @@ impl YtApp {
                 .corner_radius(12)
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
+                    let avail_w = ui.available_width();
+                    ui.set_width(avail_w);
+                    let btn_reserve = 88.0;
+                    let icon_box = 22.0;
+                    let text_w = (avail_w - icon_box - btn_reserve - 20.0).max(120.0);
                     ui.horizontal(|ui| {
-                        theme::draw_icon(ui, icon::SPARKLES, 16.0, theme::yt_blue());
-                        ui.label(
-                            RichText::new(
-                                "Showing Trending & Explore. Sign in with Google for your personalized YouTube Home feed & Subscriptions.",
-                            )
-                            .font(theme::regular(13.0))
-                            .color(theme::text_dim()),
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (ico_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(icon_box, 28.0), Sense::hover());
+                        theme::draw_icon_centered(
+                            ui.painter(),
+                            ico_rect.center(),
+                            icon::CIRCLE_USER,
+                            16.5,
+                            theme::yt_blue(),
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(text_w, 28.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            "Showing Trending & Explore. Sign in with Google for your personalized YouTube Home feed & Subscriptions.",
+                                        )
+                                        .font(theme::regular(13.0))
+                                        .color(theme::text_dim()),
+                                    )
+                                    .wrap(),
+                                );
+                            },
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -440,8 +463,10 @@ impl YtApp {
                                             .color(Color32::from_rgb(15, 15, 15)),
                                     )
                                     .fill(theme::yt_blue())
-                                    .corner_radius(16),
+                                    .corner_radius(16)
+                                    .min_size(Vec2::new(72.0, 28.0)),
                                 )
+                                .on_hover_cursor(CursorIcon::PointingHand)
                                 .clicked()
                             {
                                 self.start_sign_in();

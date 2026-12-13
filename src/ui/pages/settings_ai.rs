@@ -8,7 +8,7 @@ use crate::ui::YtApp;
 
 use super::settings::{
     settings_divider, settings_group_frame_ex, settings_match, settings_pill_btn,
-    settings_row_compact, settings_row_ex, settings_toggle,
+    settings_row_compact, settings_row_ex, settings_slider_u32_stepped, settings_toggle,
 };
 
 impl YtApp {
@@ -107,17 +107,20 @@ impl YtApp {
                                     .color(theme::text()),
                             );
                             ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(
-                                    "Get a free or paid key from Google AI Studio. Gemini's 1M context handles 2-3 hour VODs in a single pass.",
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Get a free or paid key from Google AI Studio. Gemini's 1M context handles 2-3 hour VODs in a single pass.",
+                                    )
+                                    .font(theme::regular(11.5))
+                                    .color(theme::text_dim()),
                                 )
-                                .font(theme::regular(11.5))
-                                .color(theme::text_dim()),
+                                .wrap(),
                             );
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let edit_w = (ui.available_width() - 78.0).max(160.0);
+                                let edit_w = (ui.available_width() - 118.0).max(100.0);
                                 Frame::new()
                                     .fill(input_fill)
                                     .stroke(Stroke::new(1.0, theme::card_stroke()))
@@ -153,7 +156,7 @@ impl YtApp {
                             ui.add_space(6.0);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-                                let model_w = (ui.available_width() - 140.0).clamp(140.0, 220.0);
+                                let model_w = (ui.available_width() - 140.0).clamp(120.0, 220.0);
                                 Frame::new()
                                     .fill(input_fill)
                                     .stroke(Stroke::new(1.0, theme::card_stroke()))
@@ -207,15 +210,18 @@ impl YtApp {
                             });
                             if let Some(err) = &self.ai_models_error {
                                 ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(err)
-                                        .font(theme::regular(11.0))
-                                        .color(Color32::from_rgb(255, 128, 128)),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(err)
+                                            .font(theme::regular(11.0))
+                                            .color(Color32::from_rgb(255, 128, 128)),
+                                    )
+                                    .wrap(),
                                 );
                             }
                             if !self.ai_fetched_models.is_empty() {
                                 ui.add_space(6.0);
-                                let combo_w = (ui.available_width() - 8.0).clamp(180.0, 320.0);
+                                let combo_w = (ui.available_width() - 8.0).clamp(140.0, 320.0);
                                 egui::ComboBox::from_id_salt("ai_gemini_fetched_models")
                                     .width(combo_w)
                                     .selected_text(format!(
@@ -291,7 +297,7 @@ impl YtApp {
                                 .inner_margin(Margin::symmetric(10, 5))
                                 .show(ui, |ui| {
                                     ui.add_sized(
-                                        Vec2::new((ui.available_width() - 8.0).max(160.0), 22.0),
+                                        Vec2::new((ui.available_width() - 24.0).max(120.0), 22.0),
                                         egui::TextEdit::singleline(
                                             &mut self.ai_cut_config.openai_base_url,
                                         )
@@ -309,7 +315,7 @@ impl YtApp {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let edit_w = (ui.available_width() - 78.0).max(160.0);
+                                let edit_w = (ui.available_width() - 118.0).max(100.0);
                                 Frame::new()
                                     .fill(input_fill)
                                     .stroke(Stroke::new(1.0, theme::card_stroke()))
@@ -343,9 +349,9 @@ impl YtApp {
                                     .color(theme::text()),
                             );
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                let edit_w = (ui.available_width() - 130.0).max(160.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 5.0);
+                                let edit_w = (ui.available_width() - 155.0).clamp(110.0, 260.0);
                                 Frame::new()
                                     .fill(input_fill)
                                     .stroke(Stroke::new(1.0, theme::card_stroke()))
@@ -376,15 +382,18 @@ impl YtApp {
                             });
                             if let Some(err) = &self.ai_models_error {
                                 ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(err)
-                                        .font(theme::regular(11.0))
-                                        .color(Color32::from_rgb(255, 128, 128)),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(err)
+                                            .font(theme::regular(11.0))
+                                            .color(Color32::from_rgb(255, 128, 128)),
+                                    )
+                                    .wrap(),
                                 );
                             }
                             if !self.ai_fetched_models.is_empty() {
                                 ui.add_space(6.0);
-                                let combo_w = (ui.available_width() - 8.0).clamp(180.0, 320.0);
+                                let combo_w = (ui.available_width() - 8.0).clamp(140.0, 320.0);
                                 egui::ComboBox::from_id_salt("ai_openai_fetched_models")
                                     .width(combo_w)
                                     .selected_text(format!(
@@ -437,10 +446,13 @@ impl YtApp {
                     );
                     if self.ai_cut_config.auto_rotate_models {
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new("Custom fallback models (optional, comma-separated)")
-                                .font(theme::medium(12.5))
-                                .color(theme::text_dim()),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Custom fallback models (optional, comma-separated)")
+                                    .font(theme::medium(12.5))
+                                    .color(theme::text_dim()),
+                            )
+                            .wrap(),
                         );
                         ui.add_space(4.0);
                         Frame::new()
@@ -450,7 +462,7 @@ impl YtApp {
                             .inner_margin(Margin::symmetric(10, 5))
                             .show(ui, |ui| {
                                 ui.add_sized(
-                                    Vec2::new((ui.available_width() - 8.0).max(140.0), 22.0),
+                                    Vec2::new((ui.available_width() - 24.0).max(120.0), 22.0),
                                     egui::TextEdit::singleline(
                                         &mut self.ai_cut_config.fallback_models,
                                     )
@@ -650,20 +662,18 @@ impl YtApp {
                         ui,
                         "Fade Transition Duration",
                         Some("Audio & visual fade-out / fade-in ramp length in milliseconds."),
-                        500.0,
-                        215.0,
+                        440.0,
+                        224.0,
                         |ui| {
-                            let mut ms = self.autocut_config.fade_ms as f32;
-                            if ui
-                                .add(
-                                    egui::Slider::new(&mut ms, 80.0..=360.0)
-                                        .step_by(20.0)
-                                        .suffix(" ms"),
-                                )
-                                .changed()
-                            {
-                                self.autocut_config.fade_ms = ms.round() as u32;
-                            }
+                            settings_slider_u32_stepped(
+                                ui,
+                                "autocut_fade_ms",
+                                &mut self.autocut_config.fade_ms,
+                                80..=360,
+                                148.0,
+                                " ms",
+                                20,
+                            );
                         },
                     );
                     settings_divider(ui);
