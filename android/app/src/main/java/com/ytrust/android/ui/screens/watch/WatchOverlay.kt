@@ -3,13 +3,17 @@ package com.ytrust.android.ui.screens.watch
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -34,18 +39,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -59,13 +71,13 @@ import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -81,8 +93,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -100,12 +114,10 @@ import com.ytrust.android.ui.components.FullBleedVideoCard
 import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.delay
 import uniffi.yt_core_ffi.AndroidCommentItem
+import uniffi.yt_core_ffi.AndroidNotificationLevel
 import uniffi.yt_core_ffi.AndroidVideoItem
 import kotlin.math.roundToInt
 
-/**
- * YouTube Android-style Mini-Player bar docked directly above the bottom navigation bar.
- */
 @Composable
 fun YouTubeMiniPlayerBar(
     state: PlayerUiState,
@@ -198,7 +210,6 @@ fun YouTubeMiniPlayerBar(
                 )
             }
         }
-        // Thin red progress bar at bottom edge
         val progress = if (state.durationMs > 0L) {
             (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
@@ -220,10 +231,6 @@ fun YouTubeMiniPlayerBar(
     }
 }
 
-/**
- * Full-screen / portrait Watch screen overlay with swipe-down to Mini-Player,
- * custom YouTube Android player controls, double-tap seek, description/comments/settings bottom sheets.
- */
 @OptIn(UnstableApi::class)
 @Composable
 fun WatchPlayerOverlay(
@@ -232,6 +239,7 @@ fun WatchPlayerOverlay(
     onChannelClick: (String) -> Unit,
     onVideoClick: (AndroidVideoItem) -> Unit,
     onMoreClick: (AndroidVideoItem) -> Unit,
+    onSaveToPlaylistClick: (String) -> Unit,
     onShareVideo: (String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -240,14 +248,15 @@ fun WatchPlayerOverlay(
 
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var showControls by remember { mutableStateOf(true) }
-    var seekRippleSide by remember { mutableStateOf<Int?>(null) } // -1 left, +1 right
+    var isScrubbing by remember { mutableStateOf(false) }
+    var seekRippleSide by remember { mutableStateOf<Int?>(null) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showDescriptionSheet by remember { mutableStateOf(false) }
     var showCommentsSheet by remember { mutableStateOf(false) }
+    var showBellMenu by remember { mutableStateOf(false) }
 
-    // Auto-hide player controls after 3.5s while playing
-    LaunchedEffect(showControls, state.isPlaying) {
-        if (showControls && state.isPlaying) {
+    LaunchedEffect(showControls, state.isPlaying, isScrubbing) {
+        if (showControls && state.isPlaying && !isScrubbing) {
             delay(3500)
             showControls = false
         }
@@ -267,7 +276,6 @@ fun WatchPlayerOverlay(
             .background(if (state.isFullscreen) Color.Black else colors.background)
             .then(if (!state.isFullscreen) Modifier.statusBarsPadding() else Modifier),
     ) {
-        // Video Player Surface + YouTube Controls + Swipe-down-to-MiniPlayer
         val playerModifier = if (state.isFullscreen) {
             Modifier.fillMaxSize()
         } else {
@@ -331,7 +339,6 @@ fun WatchPlayerOverlay(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Double-tap seek feedback
             if (seekRippleSide != null) {
                 val align = if (seekRippleSide == -1) Alignment.CenterStart else Alignment.CenterEnd
                 Box(
@@ -362,7 +369,6 @@ fun WatchPlayerOverlay(
                 }
             }
 
-            // Buffering / resolving indicator
             if (state.isLoadingWatch || state.isBuffering) {
                 CircularProgressIndicator(
                     color = Color.White,
@@ -373,7 +379,6 @@ fun WatchPlayerOverlay(
                 )
             }
 
-            // Error overlay with retry
             if (state.watchError != null) {
                 Column(
                     modifier = Modifier
@@ -404,7 +409,6 @@ fun WatchPlayerOverlay(
                 }
             }
 
-            // Custom YouTube Android Player Controls Overlay
             androidx.compose.animation.AnimatedVisibility(
                 visible = showControls && state.watchError == null,
                 enter = fadeIn(),
@@ -416,7 +420,6 @@ fun WatchPlayerOverlay(
                         .fillMaxSize()
                         .background(Color(0x66000000)),
                 ) {
-                    // Top bar (minimize chevron + settings gear)
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -438,19 +441,16 @@ fun WatchPlayerOverlay(
                                 modifier = Modifier.size(28.dp),
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { showSettingsSheet = true }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Settings,
-                                    contentDescription = "Player settings",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
+                        IconButton(onClick = { showSettingsSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Player settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
                     }
 
-                    // Center Transport Controls (Prev / Play-Pause / Next)
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(28.dp),
@@ -500,20 +500,34 @@ fun WatchPlayerOverlay(
                         }
                     }
 
-                    // Bottom bar: timestamp / Live badge + fullscreen + red seekbar
+                    var dragFraction by remember { mutableFloatStateOf(0f) }
+                    val displayPosMs = if (isScrubbing && state.durationMs > 0L) {
+                        (dragFraction * state.durationMs).toLong()
+                    } else {
+                        state.positionMs
+                    }
+
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(
+                                bottom = if (state.isFullscreen) 10.dp else 0.dp,
+                            ),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (state.watchData?.isLive == true) {
                                 Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0x66000000))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
@@ -531,51 +545,68 @@ fun WatchPlayerOverlay(
                                     )
                                 }
                             } else {
-                                Text(
-                                    text = "${formatMillis(state.positionMs)} / ${formatMillis(state.durationMs)}",
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0x66000000))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = "${formatMillis(displayPosMs)} / ${formatMillis(state.durationMs)}",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { controller.setFullscreen(!state.isFullscreen) },
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x55000000)),
                             ) {
                                 Icon(
                                     imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                                     contentDescription = "Fullscreen",
                                     tint = Color.White,
-                                    modifier = Modifier.size(22.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
                         }
 
                         if (state.watchData?.isLive != true) {
-                            val maxDur = state.durationMs.coerceAtLeast(1L).toFloat()
-                            var dragging by remember { mutableStateOf(false) }
-                            var dragPos by remember { mutableFloatStateOf(0f) }
-                            val sliderVal = if (dragging) dragPos else state.positionMs.toFloat().coerceIn(0f, maxDur)
+                            val dur = state.durationMs.coerceAtLeast(1L).toFloat()
+                            val playedFrac = if (isScrubbing) {
+                                dragFraction
+                            } else {
+                                (state.positionMs.toFloat() / dur).coerceIn(0f, 1f)
+                            }
+                            val bufferedFrac = (state.bufferedPositionMs.toFloat() / dur).coerceIn(0f, 1f)
 
-                            Slider(
-                                value = sliderVal,
-                                onValueChange = {
-                                    dragging = true
-                                    dragPos = it
+                            YouTubeSlimSeekbar(
+                                progress = playedFrac,
+                                buffered = bufferedFrac,
+                                isDragging = isScrubbing,
+                                activeColor = colors.ytRed,
+                                onScrubStart = { frac ->
+                                    isScrubbing = true
+                                    dragFraction = frac
                                 },
-                                onValueChangeFinished = {
-                                    dragging = false
-                                    controller.seekTo(dragPos.toLong())
+                                onScrubMove = { frac ->
+                                    dragFraction = frac
                                 },
-                                valueRange = 0f..maxDur,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.ytRed,
-                                    activeTrackColor = colors.ytRed,
-                                    inactiveTrackColor = Color(0x55FFFFFF),
-                                ),
+                                onScrubEnd = {
+                                    val targetMs = (dragFraction * dur).toLong()
+                                    isScrubbing = false
+                                    controller.seekTo(targetMs)
+                                },
+                                onTapSeek = { frac ->
+                                    controller.seekTo((frac * dur).toLong())
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(24.dp),
+                                    .padding(horizontal = if (state.isFullscreen) 14.dp else 0.dp),
                             )
                         }
                     }
@@ -583,7 +614,6 @@ fun WatchPlayerOverlay(
             }
         }
 
-        // Scrollable Watch Metadata, Actions, Comments preview & Related videos (hidden in fullscreen)
         if (!state.isFullscreen) {
             val watch = state.watchData
             LazyColumn(
@@ -636,7 +666,7 @@ fun WatchPlayerOverlay(
                     }
                 }
 
-                // Channel row + Subscribe pill
+                // Channel row + Subscribe + Bell level dropdown
                 item(key = "watch_channel") {
                     val chId = watch?.channelId ?: activeVideo.channelId
                     val chName = watch?.channel ?: activeVideo.channel
@@ -682,32 +712,97 @@ fun WatchPlayerOverlay(
                                 }
                             }
                         }
-                        Button(
-                            onClick = { controller.toggleSubscribeLocal() },
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.isSubscribedLocal) colors.surfaceVariant else colors.chipSelectedBg,
-                                contentColor = if (state.isSubscribedLocal) colors.textPrimary else colors.chipSelectedText,
-                            ),
-                            modifier = Modifier.height(34.dp),
-                        ) {
-                            if (state.isSubscribedLocal) {
-                                Icon(
-                                    imageVector = Icons.Filled.NotificationsNone,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
+
+                        Box {
+                            Button(
+                                onClick = {
+                                    if (state.isSubscribedLocal) {
+                                        showBellMenu = true
+                                    } else {
+                                        controller.toggleSubscribe()
+                                    }
+                                },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.isSubscribedLocal) colors.surfaceVariant else colors.chipSelectedBg,
+                                    contentColor = if (state.isSubscribedLocal) colors.textPrimary else colors.chipSelectedText,
+                                ),
+                                modifier = Modifier.height(34.dp),
+                            ) {
+                                if (state.isSubscribedLocal) {
+                                    val bellIcon = when (state.notificationLevel) {
+                                        AndroidNotificationLevel.ALL -> Icons.Filled.NotificationsActive
+                                        AndroidNotificationLevel.NONE -> Icons.Filled.NotificationsOff
+                                        AndroidNotificationLevel.PERSONALIZED -> Icons.Filled.NotificationsNone
+                                    }
+                                    Icon(
+                                        imageVector = bellIcon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Subscribed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Text("Subscribe", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showBellMenu,
+                                onDismissRequest = { showBellMenu = false },
+                                containerColor = colors.surfaceElevated,
+                            ) {
+                                val notifs = watch?.notifications
+                                if (notifs?.allParams != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("All notifications", color = colors.textPrimary) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.NotificationsActive, null, tint = colors.textPrimary)
+                                        },
+                                        onClick = {
+                                            showBellMenu = false
+                                            controller.setNotificationLevel(AndroidNotificationLevel.ALL)
+                                        },
+                                    )
+                                }
+                                if (notifs?.personalizedParams != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Personalized", color = colors.textPrimary) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.NotificationsNone, null, tint = colors.textPrimary)
+                                        },
+                                        onClick = {
+                                            showBellMenu = false
+                                            controller.setNotificationLevel(AndroidNotificationLevel.PERSONALIZED)
+                                        },
+                                    )
+                                }
+                                if (notifs?.noneParams != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("None", color = colors.textPrimary) },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.NotificationsOff, null, tint = colors.textPrimary)
+                                        },
+                                        onClick = {
+                                            showBellMenu = false
+                                            controller.setNotificationLevel(AndroidNotificationLevel.NONE)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Unsubscribe", color = colors.ytRed) },
+                                    onClick = {
+                                        showBellMenu = false
+                                        controller.toggleSubscribe()
+                                    },
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Subscribed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            } else {
-                                Text("Subscribe", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
 
-                // Horizontal YouTube Action Pills (Like|Dislike, Share, Quality, Speed)
+                // Horizontal YouTube Action Pills (Like|Dislike, Share, Save, Quality, Speed)
                 item(key = "watch_actions") {
                     LazyRow(
                         modifier = Modifier
@@ -716,7 +811,6 @@ fun WatchPlayerOverlay(
                         contentPadding = PaddingValues(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Joined Like | Dislike pill
                         item(key = "like_dislike") {
                             Row(
                                 modifier = Modifier
@@ -727,7 +821,7 @@ fun WatchPlayerOverlay(
                             ) {
                                 Row(
                                     modifier = Modifier
-                                        .clickable { controller.toggleLikeLocal() }
+                                        .clickable { controller.toggleLike() }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -753,7 +847,7 @@ fun WatchPlayerOverlay(
                                 )
                                 Row(
                                     modifier = Modifier
-                                        .clickable { controller.toggleDislikeLocal() }
+                                        .clickable { controller.toggleDislike() }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -777,7 +871,6 @@ fun WatchPlayerOverlay(
                             }
                         }
 
-                        // Share pill
                         item(key = "share") {
                             ActionPill(
                                 icon = Icons.Outlined.Share,
@@ -791,7 +884,14 @@ fun WatchPlayerOverlay(
                             )
                         }
 
-                        // Quality pill
+                        item(key = "save") {
+                            ActionPill(
+                                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                label = "Save",
+                                onClick = { onSaveToPlaylistClick(activeVideo.id) },
+                            )
+                        }
+
                         item(key = "quality") {
                             val qLabel = state.qualities
                                 .firstOrNull { it.id == state.selectedQualityId }
@@ -803,7 +903,6 @@ fun WatchPlayerOverlay(
                             )
                         }
 
-                        // Speed pill
                         item(key = "speed") {
                             ActionPill(
                                 icon = Icons.Filled.Speed,
@@ -814,7 +913,6 @@ fun WatchPlayerOverlay(
                     }
                 }
 
-                // YouTube Android rounded Comments Teaser Card
                 if (state.comments.isNotEmpty() || watch?.commentsToken != null) {
                     item(key = "comments_card") {
                         Column(
@@ -862,7 +960,6 @@ fun WatchPlayerOverlay(
                     }
                 }
 
-                // Related Videos
                 val related = watch?.related.orEmpty()
                 items(related, key = { "rel_${it.id}" }) { relVideo ->
                     FullBleedVideoCard(
@@ -909,9 +1006,11 @@ fun WatchPlayerOverlay(
 
     if (showCommentsSheet) {
         CommentsBottomSheet(
-            comments = state.comments,
-            hasMore = state.commentsNextToken != null,
-            isLoading = state.isLoadingComments,
+            state = state,
+            onSelectSort = { controller.selectCommentSort(it) },
+            onLikeComment = { controller.toggleCommentLike(it) },
+            onLoadReplies = { controller.loadReplies(it) },
+            onPostComment = { text, target -> controller.postComment(text, target) },
             onLoadMore = { controller.loadMoreComments() },
             onDismiss = { showCommentsSheet = false },
         )
@@ -959,7 +1058,7 @@ private fun PlayerSettingsBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
-    var subPage by remember { mutableStateOf("root") } // root | quality | speed
+    var subPage by remember { mutableStateOf("root") }
     val speeds = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
     ModalBottomSheet(
@@ -1172,13 +1271,18 @@ private fun StatColumn(value: String, label: String) {
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CommentsBottomSheet(
-    comments: List<AndroidCommentItem>,
-    hasMore: Boolean,
-    isLoading: Boolean,
+    state: PlayerUiState,
+    onSelectSort: (Int) -> Unit,
+    onLikeComment: (AndroidCommentItem) -> Unit,
+    onLoadReplies: (AndroidCommentItem) -> Unit,
+    onPostComment: (String, AndroidCommentItem?) -> Unit,
     onLoadMore: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
+    var composerText by remember { mutableStateOf("") }
+    var replyTarget by remember { mutableStateOf<AndroidCommentItem?>(null) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1188,66 +1292,63 @@ private fun CommentsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(520.dp),
+                .height(540.dp)
+                .imePadding(),
         ) {
             Text(
                 text = "Comments",
                 color = colors.textPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                items(comments, key = { "c_${it.id}_${it.author}" }) { c ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        ChannelAvatar(url = c.avatarUrl, channelName = c.author, size = 30.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+            if (state.commentSortOptions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.commentSortOptions.forEachIndexed { idx, opt ->
+                        val active = idx == state.selectedCommentSortIdx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                                .clickable { onSelectSort(idx) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
                             Text(
-                                text = "${c.author} · ${c.publishedText}",
-                                color = colors.textSecondary,
+                                text = opt.label,
+                                color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
                                 fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = c.text,
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp,
-                            )
-                            if (c.likesText.isNotBlank() || c.replyCountText.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    if (c.likesText.isNotBlank()) {
-                                        Text(
-                                            text = "👍 ${c.likesText}",
-                                            color = colors.textSecondary,
-                                            fontSize = 12.sp,
-                                        )
-                                    }
-                                    if (c.replyCountText.isNotBlank()) {
-                                        Text(
-                                            text = c.replyCountText,
-                                            color = colors.linkBlue,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
-                if (hasMore) {
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(bottom = 12.dp),
+            ) {
+                items(state.comments, key = { "c_${it.id}_${it.author}" }) { c ->
+                    CommentRow(
+                        comment = c,
+                        replies = state.expandedReplies[c.id].orEmpty(),
+                        isLoadingReplies = state.loadingReplyIds.contains(c.id),
+                        onLike = { onLikeComment(c) },
+                        onReplyClick = {
+                            if (c.replyParams != null) replyTarget = c
+                        },
+                        onViewReplies = { onLoadReplies(c) },
+                    )
+                }
+                if (state.commentsNextToken != null) {
                     item(key = "load_more_comments") {
                         Box(
                             modifier = Modifier
@@ -1255,7 +1356,7 @@ private fun CommentsBottomSheet(
                                 .padding(12.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (isLoading) {
+                            if (state.isLoadingComments) {
                                 CircularProgressIndicator(
                                     color = colors.textSecondary,
                                     strokeWidth = 2.dp,
@@ -1270,6 +1371,301 @@ private fun CommentsBottomSheet(
                     }
                 }
             }
+
+            if (state.commentsCreateParams != null || replyTarget != null) {
+                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                if (replyTarget != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceVariant)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Replying to ${replyTarget?.author}",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Cancel reply",
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { replyTarget = null },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(colors.surfaceVariant)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                    ) {
+                        if (composerText.isEmpty()) {
+                            Text(
+                                text = if (replyTarget != null) "Add a reply..." else "Add a comment...",
+                                color = colors.textSecondary,
+                                fontSize = 14.sp,
+                            )
+                        }
+                        BasicTextField(
+                            value = composerText,
+                            onValueChange = { composerText = it },
+                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
+                            cursorBrush = SolidColor(colors.textPrimary),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
+                        enabled = composerText.trim().isNotEmpty(),
+                        onClick = {
+                            onPostComment(composerText, replyTarget)
+                            composerText = ""
+                            replyTarget = null
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send",
+                            tint = if (composerText.trim().isNotEmpty()) colors.linkBlue else colors.textSecondary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentRow(
+    comment: AndroidCommentItem,
+    replies: List<AndroidCommentItem>,
+    isLoadingReplies: Boolean,
+    onLike: () -> Unit,
+    onReplyClick: () -> Unit,
+    onViewReplies: () -> Unit,
+) {
+    val colors = YtTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        ChannelAvatar(url = comment.avatarUrl, channelName = comment.author, size = 30.dp)
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            if (comment.isPinned) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(bottom = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PushPin,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text("Pinned", color = colors.textSecondary, fontSize = 11.sp)
+                }
+            }
+            Text(
+                text = "${comment.author} · ${comment.publishedText}",
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = comment.text,
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.clickable(enabled = comment.likeActionParams != null || comment.unlikeActionParams != null) {
+                        onLike()
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (comment.isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                        contentDescription = "Like comment",
+                        tint = if (comment.isLiked) colors.linkBlue else colors.textSecondary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    if (comment.likesText.isNotBlank()) {
+                        Text(comment.likesText, color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
+                if (comment.isHearted) {
+                    Icon(
+                        imageVector = Icons.Filled.Favorite,
+                        contentDescription = "Creator hearted",
+                        tint = colors.ytRed,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                if (comment.replyParams != null) {
+                    Text(
+                        text = "Reply",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.clickable { onReplyClick() },
+                    )
+                }
+            }
+
+            if (comment.repliesToken != null && replies.isEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                if (isLoadingReplies) {
+                    CircularProgressIndicator(
+                        color = colors.linkBlue,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = comment.replyCountText.ifBlank { "View replies" },
+                        color = colors.linkBlue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { onViewReplies() },
+                    )
+                }
+            }
+
+            if (replies.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    replies.forEach { rep ->
+                        Row(verticalAlignment = Alignment.Top) {
+                            ChannelAvatar(url = rep.avatarUrl, channelName = rep.author, size = 22.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${rep.author} · ${rep.publishedText}",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                )
+                                Text(
+                                    text = rep.text,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeSlimSeekbar(
+    progress: Float,
+    buffered: Float,
+    isDragging: Boolean,
+    activeColor: Color,
+    onScrubStart: (Float) -> Unit,
+    onScrubMove: (Float) -> Unit,
+    onScrubEnd: () -> Unit,
+    onTapSeek: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(22.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
+                    onTapSeek(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val frac = if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
+                        onScrubStart(frac)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = if (size.width > 0) (change.position.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
+                        onScrubMove(frac)
+                    },
+                    onDragEnd = { onScrubEnd() },
+                    onDragCancel = { onScrubEnd() },
+                )
+            },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(16.dp),
+        ) {
+            val trackHeight = (if (isDragging) 4.dp else 2.5.dp).toPx()
+            val dotRadius = (if (isDragging) 7.5.dp else 5.5.dp).toPx()
+            val trackY = size.height - dotRadius - trackHeight / 2f
+            val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+
+            // Inactive background track
+            drawRoundRect(
+                color = Color(0x4DFFFFFF),
+                topLeft = Offset(0f, trackY),
+                size = Size(size.width, trackHeight),
+                cornerRadius = corner,
+            )
+
+            // Buffered progress track
+            val bufW = size.width * buffered.coerceIn(0f, 1f)
+            if (bufW > 0f) {
+                drawRoundRect(
+                    color = Color(0x88FFFFFF),
+                    topLeft = Offset(0f, trackY),
+                    size = Size(bufW, trackHeight),
+                    cornerRadius = corner,
+                )
+            }
+
+            // Active played track
+            val playedX = (size.width * progress.coerceIn(0f, 1f)).coerceIn(0f, size.width)
+            if (playedX > 0f) {
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(0f, trackY),
+                    size = Size(playedX, trackHeight),
+                    cornerRadius = corner,
+                )
+            }
+
+            // Crisp YouTube red scrubber dot
+            val dotX = playedX.coerceIn(dotRadius, (size.width - dotRadius).coerceAtLeast(dotRadius))
+            drawCircle(
+                color = activeColor,
+                radius = dotRadius,
+                center = Offset(dotX, trackY + trackHeight / 2f),
+            )
         }
     }
 }

@@ -90,6 +90,8 @@ data class ChannelUiState(
     val selectedTabIndex: Int = 0,
     val continuation: String? = null,
     val isSubscribedLocal: Boolean = false,
+    val notificationLevel: uniffi.yt_core_ffi.AndroidNotificationLevel =
+        uniffi.yt_core_ffi.AndroidNotificationLevel.PERSONALIZED,
     val isSearchMode: Boolean = false,
     val searchQuery: String = "",
     val isLoading: Boolean = true,
@@ -160,8 +162,35 @@ class ChannelViewModel(
         }
     }
 
-    fun toggleSubscribeLocal() {
-        _uiState.update { it.copy(isSubscribedLocal = !it.isSubscribedLocal) }
+    fun toggleSubscribe() {
+        val prev = _uiState.value.isSubscribedLocal
+        val next = !prev
+        _uiState.update { it.copy(isSubscribedLocal = next) }
+        viewModelScope.launch {
+            try {
+                repository.setSubscribe(_uiState.value.channelId, next)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isSubscribedLocal = prev) }
+            }
+        }
+    }
+
+    fun setNotificationLevel(level: uniffi.yt_core_ffi.AndroidNotificationLevel) {
+        val notifs = _uiState.value.info?.notifications ?: return
+        val params = when (level) {
+            uniffi.yt_core_ffi.AndroidNotificationLevel.ALL -> notifs.allParams
+            uniffi.yt_core_ffi.AndroidNotificationLevel.PERSONALIZED -> notifs.personalizedParams
+            uniffi.yt_core_ffi.AndroidNotificationLevel.NONE -> notifs.noneParams
+        } ?: return
+        val prev = _uiState.value.notificationLevel
+        _uiState.update { it.copy(notificationLevel = level) }
+        viewModelScope.launch {
+            try {
+                repository.modifyChannelNotification(params)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(notificationLevel = prev) }
+            }
+        }
     }
 
     fun retry() {
@@ -199,6 +228,7 @@ class ChannelViewModel(
                     it.copy(
                         info = info,
                         isSubscribedLocal = if (initial) info.isSubscribed else it.isSubscribedLocal,
+                        notificationLevel = if (initial) info.notifications.level else it.notificationLevel,
                         videos = page.feed.items,
                         sortChips = if (page.feed.chips.isNotEmpty()) page.feed.chips else if (continuationOverride != null) it.sortChips else emptyList(),
                         selectedTabIndex = activeTabIdx,
@@ -447,29 +477,78 @@ fun ChannelScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Full-width YouTube Android Subscribe pill button
-                        Button(
-                            onClick = { viewModel.toggleSubscribeLocal() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.isSubscribedLocal) colors.surfaceVariant else colors.chipSelectedBg,
-                                contentColor = if (state.isSubscribedLocal) colors.textPrimary else colors.chipSelectedText,
-                            ),
-                            contentPadding = PaddingValues(0.dp),
-                        ) {
-                            if (state.isSubscribedLocal) {
-                                Icon(
-                                    imageVector = Icons.Filled.NotificationsNone,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
+                        // Full-width YouTube Android Subscribe pill button + Bell menu
+                        var showBellMenu by remember { mutableStateOf(false) }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    if (state.isSubscribedLocal) {
+                                        showBellMenu = true
+                                    } else {
+                                        viewModel.toggleSubscribe()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(38.dp),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.isSubscribedLocal) colors.surfaceVariant else colors.chipSelectedBg,
+                                    contentColor = if (state.isSubscribedLocal) colors.textPrimary else colors.chipSelectedText,
+                                ),
+                                contentPadding = PaddingValues(0.dp),
+                            ) {
+                                if (state.isSubscribedLocal) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsNone,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Subscribed", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Text("Subscribe", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = showBellMenu,
+                                onDismissRequest = { showBellMenu = false },
+                                containerColor = colors.surfaceElevated,
+                            ) {
+                                if (info.notifications.allParams != null) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("All notifications", color = colors.textPrimary) },
+                                        onClick = {
+                                            showBellMenu = false
+                                            viewModel.setNotificationLevel(uniffi.yt_core_ffi.AndroidNotificationLevel.ALL)
+                                        },
+                                    )
+                                }
+                                if (info.notifications.personalizedParams != null) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("Personalized", color = colors.textPrimary) },
+                                        onClick = {
+                                            showBellMenu = false
+                                            viewModel.setNotificationLevel(uniffi.yt_core_ffi.AndroidNotificationLevel.PERSONALIZED)
+                                        },
+                                    )
+                                }
+                                if (info.notifications.noneParams != null) {
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("None", color = colors.textPrimary) },
+                                        onClick = {
+                                            showBellMenu = false
+                                            viewModel.setNotificationLevel(uniffi.yt_core_ffi.AndroidNotificationLevel.NONE)
+                                        },
+                                    )
+                                }
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text("Unsubscribe", color = colors.ytRed) },
+                                    onClick = {
+                                        showBellMenu = false
+                                        viewModel.toggleSubscribe()
+                                    },
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Subscribed", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            } else {
-                                Text("Subscribe", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         Spacer(modifier = Modifier.height(8.dp))

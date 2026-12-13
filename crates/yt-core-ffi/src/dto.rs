@@ -1,8 +1,14 @@
-use yt_core::innertube::{CommentPage, FeedPage, SearchResultPage};
+use std::collections::HashMap;
+
+use yt_core::innertube::{
+    CommentPage, FeedPage, HistoryFeedMeta, PlaylistPageMeta, SearchResultPage, WatchtimeHandle,
+};
 use yt_core::model::{
-    AudioTrack, CaptionTrack, ChannelInfo, ChannelTab, Chapter, CommentItem, FeedChip,
-    SearchChannelResult, SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy,
-    SearchTypeFilter, SidebarChannel, SubscribedChannel, VideoFormat, VideoItem, WatchData,
+    AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
+    CommentItem, FeedChip, NotificationLevel, NotificationMenuItem, PlaylistOption,
+    PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter, SearchDurationFilter,
+    SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel, SubscribedChannel, VideoFormat,
+    VideoItem, WatchData,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -15,6 +21,49 @@ impl From<anyhow::Error> for YtError {
     fn from(err: anyhow::Error) -> Self {
         Self::Api {
             detail: format!("{err:#}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidAccountInfo {
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub channel_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidNotificationLevel {
+    All,
+    Personalized,
+    None,
+}
+
+impl From<NotificationLevel> for AndroidNotificationLevel {
+    fn from(l: NotificationLevel) -> Self {
+        match l {
+            NotificationLevel::All => Self::All,
+            NotificationLevel::Personalized => Self::Personalized,
+            NotificationLevel::None => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidChannelNotifications {
+    pub level: AndroidNotificationLevel,
+    pub all_params: Option<String>,
+    pub personalized_params: Option<String>,
+    pub none_params: Option<String>,
+}
+
+impl From<ChannelNotificationParams> for AndroidChannelNotifications {
+    fn from(n: ChannelNotificationParams) -> Self {
+        Self {
+            level: n.level.into(),
+            all_params: n.all_params,
+            personalized_params: n.personalized_params,
+            none_params: n.none_params,
         }
     }
 }
@@ -57,6 +106,9 @@ pub struct AndroidVideoItem {
     pub watched_percent: Option<f32>,
     pub playlist_browse_id: Option<String>,
     pub mix_playlist_id: Option<String>,
+    pub playlist_set_video_id: Option<String>,
+    pub not_interested_token: Option<String>,
+    pub dont_recommend_channel_token: Option<String>,
 }
 
 impl From<VideoItem> for AndroidVideoItem {
@@ -80,6 +132,9 @@ impl From<VideoItem> for AndroidVideoItem {
             watched_percent: v.watched_percent,
             playlist_browse_id: v.playlist_browse_id,
             mix_playlist_id: v.mix_playlist_id,
+            playlist_set_video_id: v.playlist_set_video_id,
+            not_interested_token: v.not_interested_token,
+            dont_recommend_channel_token: v.dont_recommend_channel_token,
         }
     }
 }
@@ -101,6 +156,177 @@ impl From<FeedPage> for AndroidFeedPage {
             is_fallback_trending: p.is_fallback_trending,
         }
     }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidHistoryPage {
+    pub items: Vec<AndroidVideoItem>,
+    pub continuation: Option<String>,
+    pub feedback_tokens: HashMap<String, String>,
+    pub clear_token: Option<String>,
+    pub pause_token: Option<String>,
+    pub is_paused: bool,
+}
+
+impl AndroidHistoryPage {
+    pub fn from_parts(
+        feed: FeedPage,
+        feedback_tokens: HashMap<String, String>,
+        meta: HistoryFeedMeta,
+    ) -> Self {
+        Self {
+            items: feed.items.into_iter().map(Into::into).collect(),
+            continuation: feed.continuation,
+            feedback_tokens,
+            clear_token: meta.clear_token,
+            pause_token: meta.pause_token,
+            is_paused: meta.is_paused,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidPlaylistPrivacy {
+    Private,
+    Unlisted,
+    Public,
+}
+
+impl From<PlaylistPrivacy> for AndroidPlaylistPrivacy {
+    fn from(p: PlaylistPrivacy) -> Self {
+        match p {
+            PlaylistPrivacy::Private => Self::Private,
+            PlaylistPrivacy::Unlisted => Self::Unlisted,
+            PlaylistPrivacy::Public => Self::Public,
+        }
+    }
+}
+
+impl From<AndroidPlaylistPrivacy> for PlaylistPrivacy {
+    fn from(p: AndroidPlaylistPrivacy) -> Self {
+        match p {
+            AndroidPlaylistPrivacy::Private => Self::Private,
+            AndroidPlaylistPrivacy::Unlisted => Self::Unlisted,
+            AndroidPlaylistPrivacy::Public => Self::Public,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidPlaylistSummary {
+    pub title: String,
+    pub browse_id: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+    pub video_count_text: String,
+    pub privacy: Option<AndroidPlaylistPrivacy>,
+    pub updated_text: String,
+    pub owner_name: String,
+    pub is_owned: bool,
+}
+
+impl From<PlaylistSummary> for AndroidPlaylistSummary {
+    fn from(p: PlaylistSummary) -> Self {
+        Self {
+            title: p.title,
+            browse_id: p.browse_id,
+            subtitle: p.subtitle,
+            thumbnail_url: p.thumbnail_url,
+            video_count_text: p.video_count_text,
+            privacy: p.privacy.map(Into::into),
+            updated_text: p.updated_text,
+            owner_name: p.owner_name,
+            is_owned: p.is_owned,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidPlaylistPage {
+    pub title: String,
+    pub description: String,
+    pub privacy: AndroidPlaylistPrivacy,
+    pub is_editable: bool,
+    pub owner_name: String,
+    pub owner_channel_id: Option<String>,
+    pub updated_text: String,
+    pub view_count_text: String,
+    pub cover_thumbnail_url: Option<String>,
+    pub items: Vec<AndroidVideoItem>,
+    pub continuation: Option<String>,
+}
+
+impl AndroidPlaylistPage {
+    pub fn from_parts(meta: PlaylistPageMeta, feed: FeedPage) -> Self {
+        Self {
+            title: meta.title,
+            description: meta.description,
+            privacy: meta.privacy.into(),
+            is_editable: meta.is_editable,
+            owner_name: meta.owner_name,
+            owner_channel_id: meta.owner_channel_id,
+            updated_text: meta.updated_text,
+            view_count_text: meta.view_count_text,
+            cover_thumbnail_url: meta.cover_thumbnail_url,
+            items: feed.items.into_iter().map(Into::into).collect(),
+            continuation: feed.continuation,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidPlaylistOption {
+    pub id: String,
+    pub title: String,
+    pub is_added: bool,
+    pub thumbnail_url: Option<String>,
+}
+
+impl From<PlaylistOption> for AndroidPlaylistOption {
+    fn from(o: PlaylistOption) -> Self {
+        Self {
+            id: o.id,
+            title: o.title,
+            is_added: o.is_added,
+            thumbnail_url: o.thumbnail_url,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidNotificationItem {
+    pub message: String,
+    pub sent_time_text: String,
+    pub section: Option<String>,
+    pub channel_avatar_url: Option<String>,
+    pub video_thumbnail_url: Option<String>,
+    pub video_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub read: bool,
+    pub is_live: bool,
+}
+
+impl From<NotificationMenuItem> for AndroidNotificationItem {
+    fn from(n: NotificationMenuItem) -> Self {
+        Self {
+            message: n.message,
+            sent_time_text: n.sent_time_text,
+            section: n.section,
+            channel_avatar_url: n.channel_avatar_url,
+            video_thumbnail_url: n.video_thumbnail_url,
+            video_id: n.video_id,
+            channel_id: n.channel_id,
+            read: n.read,
+            is_live: n.is_live,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidNotificationsPage {
+    pub items: Vec<AndroidNotificationItem>,
+    pub unseen_count: u32,
+    pub seen_token: Option<String>,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -288,6 +514,7 @@ pub struct AndroidChannelInfo {
     pub banner_url: Option<String>,
     pub subscribers_text: String,
     pub is_subscribed: bool,
+    pub notifications: AndroidChannelNotifications,
     pub tabs: Vec<AndroidChannelTab>,
 }
 
@@ -301,6 +528,7 @@ impl From<ChannelInfo> for AndroidChannelInfo {
             banner_url: c.banner_url,
             subscribers_text: c.subscribers_text,
             is_subscribed: c.is_subscribed,
+            notifications: c.notifications.into(),
             tabs: c.tabs.into_iter().map(Into::into).collect(),
         }
     }
@@ -422,6 +650,7 @@ pub struct AndroidWatchData {
     pub is_liked: bool,
     pub is_disliked: bool,
     pub is_subscribed: bool,
+    pub notifications: AndroidChannelNotifications,
     pub description: String,
     pub duration_secs: f64,
     pub video_formats: Vec<AndroidVideoFormat>,
@@ -455,6 +684,7 @@ impl AndroidWatchData {
             is_liked: w.is_liked,
             is_disliked: w.is_disliked,
             is_subscribed: w.is_subscribed,
+            notifications: w.notifications.into(),
             description: w.description,
             duration_secs: w.duration_secs,
             video_formats: w.video_formats.into_iter().map(Into::into).collect(),
@@ -475,6 +705,36 @@ impl AndroidWatchData {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidWatchtimeHandle {
+    pub url: Option<String>,
+    pub cpn: String,
+    pub flush_at: Vec<u64>,
+    pub flush_every: u64,
+}
+
+impl From<WatchtimeHandle> for AndroidWatchtimeHandle {
+    fn from(h: WatchtimeHandle) -> Self {
+        Self {
+            url: h.url,
+            cpn: h.cpn,
+            flush_at: h.flush_at,
+            flush_every: h.flush_every,
+        }
+    }
+}
+
+impl From<AndroidWatchtimeHandle> for WatchtimeHandle {
+    fn from(h: AndroidWatchtimeHandle) -> Self {
+        Self {
+            url: h.url,
+            cpn: h.cpn,
+            flush_at: h.flush_at,
+            flush_every: h.flush_every,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct AndroidCommentItem {
     pub id: String,
     pub author: String,
@@ -484,9 +744,12 @@ pub struct AndroidCommentItem {
     pub likes_text: String,
     pub reply_count_text: String,
     pub replies_token: Option<String>,
+    pub reply_params: Option<String>,
+    pub is_liked: bool,
+    pub like_action_params: Option<String>,
+    pub unlike_action_params: Option<String>,
     pub is_pinned: bool,
     pub is_hearted: bool,
-    pub is_author_channel_owner: bool,
 }
 
 impl From<CommentItem> for AndroidCommentItem {
@@ -500,17 +763,28 @@ impl From<CommentItem> for AndroidCommentItem {
             likes_text: c.likes,
             reply_count_text: c.reply_count_text,
             replies_token: c.replies_token,
+            reply_params: c.reply_params,
+            is_liked: c.is_liked,
+            like_action_params: c.like_action_params,
+            unlike_action_params: c.unlike_action_params,
             is_pinned: c.is_pinned,
             is_hearted: c.has_creator_heart,
-            is_author_channel_owner: false,
         }
     }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidCommentSortOption {
+    pub label: String,
+    pub token: String,
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct AndroidCommentPage {
     pub comments: Vec<AndroidCommentItem>,
     pub next_token: Option<String>,
+    pub create_params: Option<String>,
+    pub sort_options: Vec<AndroidCommentSortOption>,
 }
 
 impl From<CommentPage> for AndroidCommentPage {
@@ -518,6 +792,18 @@ impl From<CommentPage> for AndroidCommentPage {
         Self {
             comments: p.comments.into_iter().map(Into::into).collect(),
             next_token: p.next_token,
+            create_params: p.create_params,
+            sort_options: p
+                .sort_options
+                .into_iter()
+                .map(|(label, token)| AndroidCommentSortOption { label, token })
+                .collect(),
         }
     }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidIntegrityToken {
+    pub u8_expr: String,
+    pub ttl_secs: u64,
 }

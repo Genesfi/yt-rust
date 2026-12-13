@@ -23,11 +23,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,13 +44,18 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.player.YtPlayerController
 import com.ytrust.android.ui.components.BottomTab
+import com.ytrust.android.ui.components.SaveToPlaylistBottomSheet
 import com.ytrust.android.ui.components.VideoOptionsBottomSheet
 import com.ytrust.android.ui.components.YouTubeBottomBar
 import com.ytrust.android.ui.components.YouTubeTopBar
+import com.ytrust.android.ui.screens.auth.GoogleSignInOverlay
 import com.ytrust.android.ui.screens.channel.ChannelScreen
 import com.ytrust.android.ui.screens.channel.ChannelViewModel
 import com.ytrust.android.ui.screens.home.HomeScreen
 import com.ytrust.android.ui.screens.home.HomeViewModel
+import com.ytrust.android.ui.screens.library.HistoryScreen
+import com.ytrust.android.ui.screens.library.PlaylistDetailScreen
+import com.ytrust.android.ui.screens.notifications.NotificationsScreen
 import com.ytrust.android.ui.screens.search.SearchScreen
 import com.ytrust.android.ui.screens.search.SearchViewModel
 import com.ytrust.android.ui.screens.subscriptions.SubscriptionsScreen
@@ -56,11 +64,15 @@ import com.ytrust.android.ui.screens.watch.WatchPlayerOverlay
 import com.ytrust.android.ui.screens.watch.YouTubeMiniPlayerBar
 import com.ytrust.android.ui.screens.you.YouScreen
 import com.ytrust.android.ui.theme.YtTheme
+import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidVideoItem
 
 sealed interface OverlayRoute {
     data object Search : OverlayRoute
+    data object Notifications : OverlayRoute
+    data object History : OverlayRoute
     data class Channel(val channelId: String) : OverlayRoute
+    data class PlaylistDetail(val browseId: String) : OverlayRoute
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,17 +86,30 @@ fun YtRustRoot(
 ) {
     val context = LocalContext.current
     val colors = YtTheme.colors
+    val scope = rememberCoroutineScope()
     val playerState by playerController.state.collectAsState()
 
     var selectedTab by remember { mutableStateOf(BottomTab.Home) }
     val overlayStack = remember { mutableStateListOf<OverlayRoute>() }
     var optionsSheetVideo by remember { mutableStateOf<AndroidVideoItem?>(null) }
+    var saveToPlaylistVideoId by remember { mutableStateOf<String?>(null) }
+
+    var showSignInOverlay by remember { mutableStateOf(false) }
+    var signInChooseAccount by remember { mutableStateOf(false) }
+    var authRefreshTrigger by remember { mutableIntStateOf(0) }
+    var unseenNotifications by remember { mutableIntStateOf(0) }
 
     val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(repository))
     val searchVm: SearchViewModel = viewModel(factory = SearchViewModel.factory(repository))
     val subsVm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.factory(repository))
 
-    androidx.compose.runtime.LaunchedEffect(playerState.isFullscreen) {
+    LaunchedEffect(authRefreshTrigger) {
+        unseenNotifications = runCatching {
+            repository.fetchUnseenNotificationCount().toInt()
+        }.getOrDefault(0)
+    }
+
+    LaunchedEffect(playerState.isFullscreen) {
         onFullscreenChanged(playerState.isFullscreen)
     }
 
@@ -93,12 +118,33 @@ fun YtRustRoot(
         overlayStack.add(OverlayRoute.Channel(channelId))
     }
 
+    val openPlaylist: (String) -> Unit = { browseId ->
+        if (playerState.isExpanded) playerController.minimize()
+        overlayStack.add(OverlayRoute.PlaylistDetail(browseId))
+    }
+
+    val handleVideoOrPlaylistTap: (AndroidVideoItem) -> Unit = { item ->
+        val plId = item.playlistBrowseId
+        if (!plId.isNullOrBlank() && item.id.isBlank()) {
+            openPlaylist(plId)
+        } else if (!plId.isNullOrBlank() && item.durationText.contains("video", ignoreCase = true)) {
+            openPlaylist(plId)
+        } else {
+            playerController.playVideo(item)
+        }
+    }
+
     val openSearch: () -> Unit = {
         if (playerState.isExpanded) playerController.minimize()
         searchVm.startEditing()
         if (overlayStack.lastOrNull() !is OverlayRoute.Search) {
             overlayStack.add(OverlayRoute.Search)
         }
+    }
+
+    val openSignIn: (Boolean) -> Unit = { choose ->
+        signInChooseAccount = choose
+        showSignInOverlay = true
     }
 
     val shareText: (String, String) -> Unit = { title, url ->
@@ -116,14 +162,15 @@ fun YtRustRoot(
         Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
     }
 
-    // Back button behavior matching official YouTube Android
-    val canHandleBack = playerState.isFullscreen ||
+    val canHandleBack = showSignInOverlay ||
+        playerState.isFullscreen ||
         playerState.isExpanded ||
         overlayStack.isNotEmpty() ||
         selectedTab != BottomTab.Home
 
     BackHandler(enabled = canHandleBack) {
         when {
+            showSignInOverlay -> showSignInOverlay = false
             playerState.isFullscreen -> playerController.setFullscreen(false)
             playerState.isExpanded -> playerController.minimize()
             overlayStack.isNotEmpty() -> overlayStack.removeAt(overlayStack.lastIndex)
@@ -141,7 +188,6 @@ fun YtRustRoot(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // Main Scaffold (TopBar + Tabs + BottomBar + docked Mini-Player)
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -152,8 +198,10 @@ fun YtRustRoot(
                     YouTubeTopBar(
                         onSearchClick = openSearch,
                         onNotificationsClick = {
-                            Toast.makeText(context, "Notifications coming in Phase 6", Toast.LENGTH_SHORT).show()
+                            if (playerState.isExpanded) playerController.minimize()
+                            overlayStack.add(OverlayRoute.Notifications)
                         },
+                        unseenNotificationCount = unseenNotifications,
                         scrollBehavior = topBarScrollBehavior,
                     )
                 }
@@ -189,8 +237,47 @@ fun YtRustRoot(
                             onBack = {
                                 if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
                             },
-                            onVideoClick = { playerController.playVideo(it) },
+                            onVideoClick = handleVideoOrPlaylistTap,
                             onChannelClick = openChannel,
+                            onMoreClick = { optionsSheetVideo = it },
+                            bottomContentPadding = miniPlayerHeight,
+                        )
+                    }
+
+                    is OverlayRoute.Notifications -> {
+                        NotificationsScreen(
+                            repository = repository,
+                            onBack = {
+                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                            },
+                            onPlayVideo = { playerController.playVideo(it) },
+                            onOpenChannel = openChannel,
+                            onOpenSignIn = { openSignIn(false) },
+                            onSeenCleared = { unseenNotifications = 0 },
+                            bottomContentPadding = miniPlayerHeight,
+                        )
+                    }
+
+                    is OverlayRoute.History -> {
+                        HistoryScreen(
+                            repository = repository,
+                            onBack = {
+                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                            },
+                            onVideoClick = { playerController.playVideo(it) },
+                            onMoreClick = { optionsSheetVideo = it },
+                            bottomContentPadding = miniPlayerHeight,
+                        )
+                    }
+
+                    is OverlayRoute.PlaylistDetail -> {
+                        PlaylistDetailScreen(
+                            browseId = currentOverlay.browseId,
+                            repository = repository,
+                            onBack = {
+                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                            },
+                            onPlayAll = { list, idx -> playerController.playList(list, idx) },
                             onMoreClick = { optionsSheetVideo = it },
                             bottomContentPadding = miniPlayerHeight,
                         )
@@ -206,7 +293,7 @@ fun YtRustRoot(
                             onBack = {
                                 if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
                             },
-                            onVideoClick = { playerController.playVideo(it) },
+                            onVideoClick = handleVideoOrPlaylistTap,
                             onMoreClick = { optionsSheetVideo = it },
                             onShareChannel = { url -> shareText("Channel", url) },
                             bottomContentPadding = miniPlayerHeight,
@@ -217,7 +304,7 @@ fun YtRustRoot(
                         when (selectedTab) {
                             BottomTab.Home -> HomeScreen(
                                 viewModel = homeVm,
-                                onVideoClick = { playerController.playVideo(it) },
+                                onVideoClick = handleVideoOrPlaylistTap,
                                 onChannelClick = openChannel,
                                 onMoreClick = { optionsSheetVideo = it },
                                 bottomContentPadding = 0.dp,
@@ -227,21 +314,28 @@ fun YtRustRoot(
 
                             BottomTab.Subscriptions -> SubscriptionsScreen(
                                 viewModel = subsVm,
-                                onVideoClick = { playerController.playVideo(it) },
+                                onVideoClick = handleVideoOrPlaylistTap,
                                 onChannelClick = openChannel,
                                 onMoreClick = { optionsSheetVideo = it },
-                                onOpenSignIn = { selectedTab = BottomTab.You },
+                                onOpenSignIn = { openSignIn(false) },
                                 bottomContentPadding = 0.dp,
                             )
 
                             BottomTab.You -> YouScreen(
                                 repository = repository,
                                 themeMode = themeMode,
+                                authRefreshTrigger = authRefreshTrigger,
                                 onThemeModeChange = onThemeModeChange,
+                                onOpenSignIn = openSignIn,
                                 onAuthChanged = {
+                                    authRefreshTrigger++
                                     homeVm.refresh()
                                     subsVm.refresh()
                                 },
+                                onVideoClick = { playerController.playVideo(it) },
+                                onOpenChannel = openChannel,
+                                onOpenHistory = { overlayStack.add(OverlayRoute.History) },
+                                onOpenPlaylist = openPlaylist,
                                 bottomContentPadding = 0.dp,
                             )
                         }
@@ -250,20 +344,37 @@ fun YtRustRoot(
             }
         }
 
-        // Full-Screen / Expanded Watch Player Overlay
         if (playerState.activeVideo != null && playerState.isExpanded) {
             WatchPlayerOverlay(
                 state = playerState,
                 controller = playerController,
                 onChannelClick = openChannel,
-                onVideoClick = { playerController.playVideo(it) },
+                onVideoClick = handleVideoOrPlaylistTap,
                 onMoreClick = { optionsSheetVideo = it },
+                onSaveToPlaylistClick = { vid -> saveToPlaylistVideoId = vid },
                 onShareVideo = shareText,
+            )
+        }
+
+        if (showSignInOverlay) {
+            GoogleSignInOverlay(
+                chooseAccount = signInChooseAccount,
+                onSignedInCookie = { cookie ->
+                    showSignInOverlay = false
+                    scope.launch {
+                        val acc = repository.signInWithCookie(cookie)
+                        val name = acc?.name ?: "Google Account"
+                        Toast.makeText(context, "Signed in as $name", Toast.LENGTH_SHORT).show()
+                        authRefreshTrigger++
+                        homeVm.refresh()
+                        subsVm.refresh()
+                    }
+                },
+                onDismiss = { showSignInOverlay = false },
             )
         }
     }
 
-    // Reusable 3-dot Video Options Bottom Sheet
     optionsSheetVideo?.let { vid ->
         VideoOptionsBottomSheet(
             video = vid,
@@ -272,9 +383,45 @@ fun YtRustRoot(
                 playerController.addPlayNext(vid)
                 Toast.makeText(context, "Added to Play Next", Toast.LENGTH_SHORT).show()
             },
+            onSaveToWatchLater = {
+                scope.launch {
+                    try {
+                        repository.setWatchLater(vid.id, add = true)
+                        Toast.makeText(context, "Saved to Watch later", Toast.LENGTH_SHORT).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, e.message ?: "Sign in required", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onSaveToPlaylist = { saveToPlaylistVideoId = vid.id },
             onGoToChannel = vid.channelId?.let { cid -> { openChannel(cid) } },
+            onNotInterested = vid.notInterestedToken?.let { tok ->
+                {
+                    scope.launch {
+                        runCatching { repository.sendFeedback(tok) }
+                        Toast.makeText(context, "Got it — we'll tune your feed", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDontRecommendChannel = vid.dontRecommendChannelToken?.let { tok ->
+                {
+                    scope.launch {
+                        runCatching { repository.sendFeedback(tok) }
+                        Toast.makeText(context, "Channel hidden from recommendations", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
             onShare = { shareText(vid.title, "https://youtu.be/${vid.id}") },
             onCopyLink = { copyUrl("https://youtu.be/${vid.id}") },
+        )
+    }
+
+    saveToPlaylistVideoId?.let { vid ->
+        SaveToPlaylistBottomSheet(
+            videoId = vid,
+            repository = repository,
+            onDismiss = { saveToPlaylistVideoId = null },
+            onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
         )
     }
 }
@@ -305,7 +452,7 @@ private fun ShortsComingSoonScreen() {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Full-screen vertical swipeable Shorts reel is scheduled for Phase 6. Meanwhile, you can tap Shorts directly from Home & Search shelves!",
+            text = "Full-screen vertical swipeable Shorts reel is scheduled for Phase 7. Meanwhile, you can tap Shorts directly from Home & Search shelves!",
             color = colors.textSecondary,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,

@@ -2,15 +2,25 @@ package com.ytrust.android.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.webkit.CookieManager
+import com.ytrust.android.player.AndroidPoTokenMinter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.yt_core_ffi.AndroidAccountInfo
 import uniffi.yt_core_ffi.AndroidChannelPage
 import uniffi.yt_core_ffi.AndroidCommentPage
 import uniffi.yt_core_ffi.AndroidFeedPage
+import uniffi.yt_core_ffi.AndroidHistoryPage
+import uniffi.yt_core_ffi.AndroidNotificationsPage
+import uniffi.yt_core_ffi.AndroidPlaylistOption
+import uniffi.yt_core_ffi.AndroidPlaylistPage
+import uniffi.yt_core_ffi.AndroidPlaylistPrivacy
+import uniffi.yt_core_ffi.AndroidPlaylistSummary
 import uniffi.yt_core_ffi.AndroidSearchFilter
 import uniffi.yt_core_ffi.AndroidSearchPage
 import uniffi.yt_core_ffi.AndroidSubscribedChannel
 import uniffi.yt_core_ffi.AndroidWatchData
+import uniffi.yt_core_ffi.AndroidWatchtimeHandle
 import uniffi.yt_core_ffi.YtAndroidClient
 import java.util.Locale
 
@@ -18,16 +28,21 @@ class YtRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("yt_rust_prefs", Context.MODE_PRIVATE)
+    private val secureStore = SecureSessionStore(appContext)
 
     val client: YtAndroidClient by lazy {
         YtAndroidClient(appContext.filesDir.absolutePath)
     }
 
-    private var regionApplied = false
+    val poTokenMinter: AndroidPoTokenMinter by lazy {
+        AndroidPoTokenMinter(appContext, client)
+    }
 
-    private suspend fun ensureRegionAndLocale() {
-        if (!regionApplied) {
-            regionApplied = true
+    private var initialized = false
+
+    private suspend fun ensureInitialized() {
+        if (!initialized) {
+            initialized = true
             val savedRegion = prefs.getString("region_gl", null)
                 ?: Locale.getDefault().country.takeIf { it.length == 2 }
                 ?: "US"
@@ -36,6 +51,12 @@ class YtRepository(context: Context) {
                 ?: "en"
             client.setRegion(savedRegion)
             client.setLocale(savedLocale)
+
+            // Sync Keystore-encrypted session cookie into Rust client if present
+            val encryptedCookie = secureStore.loadCookie()
+            if (!encryptedCookie.isNullOrBlank() && !client.isSignedIn()) {
+                client.setSessionCookie(encryptedCookie)
+            }
         }
     }
 
@@ -46,12 +67,6 @@ class YtRepository(context: Context) {
     suspend fun setRegion(gl: String) = withContext(Dispatchers.IO) {
         prefs.edit().putString("region_gl", gl).apply()
         client.setRegion(gl)
-    }
-
-    fun isDarkThemeOverride(): Boolean? = when (prefs.getString("theme_mode", "dark")) {
-        "dark" -> true
-        "light" -> false
-        else -> null
     }
 
     fun setThemeMode(mode: String) {
@@ -84,23 +99,44 @@ class YtRepository(context: Context) {
     }
 
     suspend fun isSignedIn(): Boolean = withContext(Dispatchers.IO) {
+        ensureInitialized()
         client.isSignedIn()
     }
 
-    suspend fun setSessionCookie(cookie: String?) = withContext(Dispatchers.IO) {
+    suspend fun signInWithCookie(cookie: String): AndroidAccountInfo? = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        secureStore.saveCookie(cookie)
         client.setSessionCookie(cookie)
+        runCatching { client.fetchAccountInfo() }.getOrNull()
+    }
+
+    suspend fun signOut() = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        secureStore.clear()
+        client.setSessionCookie(null)
+        withContext(Dispatchers.Main) {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+            }
+        }
+    }
+
+    suspend fun fetchAccountInfo(): AndroidAccountInfo? = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchAccountInfo()
     }
 
     suspend fun fetchHome(
         params: String? = null,
         continuation: String? = null,
     ): AndroidFeedPage = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
+        ensureInitialized()
         client.fetchHome(params, continuation)
     }
 
     suspend fun fetchTrending(): AndroidFeedPage = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
+        ensureInitialized()
         client.fetchTrending()
     }
 
@@ -113,19 +149,19 @@ class YtRepository(context: Context) {
         filter: AndroidSearchFilter,
         continuation: String? = null,
     ): AndroidSearchPage = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
+        ensureInitialized()
         client.search(query, filter, continuation)
     }
 
     suspend fun fetchSubscriptions(continuation: String? = null): AndroidFeedPage =
         withContext(Dispatchers.IO) {
-            ensureRegionAndLocale()
+            ensureInitialized()
             client.fetchSubscriptions(continuation)
         }
 
     suspend fun fetchSubscribedChannels(): List<AndroidSubscribedChannel> =
         withContext(Dispatchers.IO) {
-            ensureRegionAndLocale()
+            ensureInitialized()
             client.fetchSubscribedChannels()
         }
 
@@ -134,7 +170,7 @@ class YtRepository(context: Context) {
         params: String? = null,
         continuation: String? = null,
     ): AndroidChannelPage = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
+        ensureInitialized()
         client.fetchChannel(channelId, params, continuation)
     }
 
@@ -143,17 +179,165 @@ class YtRepository(context: Context) {
         query: String,
         continuation: String? = null,
     ): AndroidFeedPage = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
+        ensureInitialized()
         client.searchChannel(channelId, query, continuation)
     }
 
     suspend fun fetchWatch(videoId: String): AndroidWatchData = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
-        client.fetchWatch(videoId)
+        ensureInitialized()
+        try {
+            client.fetchWatch(videoId)
+        } catch (primaryErr: Exception) {
+            val msg = primaryErr.message.orEmpty()
+            val needsPoToken = msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+                msg.contains("Sign in to confirm", ignoreCase = true) ||
+                msg.contains("bot", ignoreCase = true) ||
+                msg.contains("UNPLAYABLE", ignoreCase = true)
+            if (!needsPoToken) throw primaryErr
+
+            val bindingId = client.getPoBindingId().ifBlank { videoId }
+            val minted = runCatching { poTokenMinter.mint(bindingId, videoId) }.getOrNull()
+                ?: throw primaryErr
+            client.fetchWatchWithPot(videoId, minted.playerPot, minted.streamPot)
+        }
     }
 
     suspend fun fetchComments(token: String): AndroidCommentPage = withContext(Dispatchers.IO) {
-        ensureRegionAndLocale()
+        ensureInitialized()
         client.fetchComments(token)
+    }
+
+    suspend fun fetchCommentReplies(token: String): AndroidCommentPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchCommentReplies(token)
+    }
+
+    suspend fun createComment(text: String, createParams: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.createComment(text, createParams)
+    }
+
+    suspend fun createCommentReply(text: String, replyParams: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.createCommentReply(text, replyParams)
+    }
+
+    suspend fun performCommentAction(actionParams: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.performCommentAction(actionParams)
+    }
+
+    suspend fun setLike(videoId: String, like: Boolean) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.setLike(videoId, like)
+    }
+
+    suspend fun setDislike(videoId: String, dislike: Boolean) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.setDislike(videoId, dislike)
+    }
+
+    suspend fun setSubscribe(channelId: String, subscribe: Boolean) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.setSubscribe(channelId, subscribe)
+    }
+
+    suspend fun modifyChannelNotification(params: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.modifyChannelNotification(params)
+    }
+
+    suspend fun setWatchLater(videoId: String, add: Boolean) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.setWatchLater(videoId, add)
+    }
+
+    suspend fun getAddToPlaylist(videoId: String): List<AndroidPlaylistOption> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            client.getAddToPlaylist(videoId)
+        }
+
+    suspend fun editPlaylistVideo(playlistId: String, videoId: String, add: Boolean) =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            client.editPlaylistVideo(playlistId, videoId, add)
+        }
+
+    suspend fun removePlaylistItem(playlistId: String, videoId: String, setVideoId: String?) =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            client.removePlaylistItem(playlistId, videoId, setVideoId)
+        }
+
+    suspend fun createPlaylist(
+        title: String,
+        description: String?,
+        privacy: AndroidPlaylistPrivacy,
+        videoIds: List<String>,
+    ) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.createPlaylist(title, description, privacy, videoIds)
+    }
+
+    suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.deletePlaylist(playlistId)
+    }
+
+    suspend fun sendFeedback(token: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.sendFeedback(token)
+    }
+
+    suspend fun fetchHistory(
+        query: String? = null,
+        continuation: String? = null,
+    ): AndroidHistoryPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchHistory(query, continuation)
+    }
+
+    suspend fun fetchPlaylists(): List<AndroidPlaylistSummary> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchPlaylists()
+    }
+
+    suspend fun fetchPlaylist(
+        browseId: String,
+        continuation: String? = null,
+    ): AndroidPlaylistPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchPlaylist(browseId, continuation)
+    }
+
+    suspend fun fetchNotifications(): AndroidNotificationsPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchNotifications()
+    }
+
+    suspend fun fetchUnseenNotificationCount(): UInt = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchUnseenNotificationCount()
+    }
+
+    suspend fun markNotificationsSeen(seenToken: String) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.markNotificationsSeen(seenToken)
+    }
+
+    suspend fun reportPlay(videoId: String): AndroidWatchtimeHandle? = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        runCatching { client.reportPlay(videoId) }.getOrNull()
+    }
+
+    suspend fun reportWatchtime(
+        handle: AndroidWatchtimeHandle,
+        fromSecs: Double,
+        toSecs: Double,
+        elapsedSecs: Double,
+        isFinal: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        runCatching { client.reportWatchtime(handle, fromSecs, toSecs, elapsedSecs, isFinal) }
     }
 }

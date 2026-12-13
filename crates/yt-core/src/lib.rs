@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod botguard;
 pub mod i18n;
 pub mod innertube;
 #[cfg(feature = "jsc")]

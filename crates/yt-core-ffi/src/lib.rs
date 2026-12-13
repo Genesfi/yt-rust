@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use tokio::sync::RwLock;
 use yt_core::auth::Session;
+use yt_core::botguard;
 use yt_core::innertube::{self, PlayerClient, WebConfig};
-use yt_core::model::SearchFilter;
+use yt_core::model::{PoTokens, SearchFilter};
 
 pub use dto::*;
 
@@ -91,6 +92,40 @@ impl YtAndroidClient {
         *self.cfg_initialized.write().await = false;
     }
 
+    pub async fn fetch_account_info(&self) -> Result<Option<AndroidAccountInfo>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let Some(sess) = session.as_ref() else {
+            return Ok(None);
+        };
+        let info = innertube::fetch_account_info(&self.http, &cfg, sess).await;
+        if let Some((name, avatar, channel_id)) = info {
+            let mut guard = self.session.write().await;
+            if let Some(s) = guard.as_mut() {
+                s.account_name = Some(name.clone());
+                s.account_avatar = avatar.clone();
+                s.account_channel_id = channel_id.clone();
+                s.save(&self.data_dir);
+            }
+            return Ok(Some(AndroidAccountInfo {
+                name,
+                avatar_url: avatar,
+                channel_id,
+            }));
+        }
+        Ok(sess.account_name.as_ref().map(|n| AndroidAccountInfo {
+            name: n.clone(),
+            avatar_url: sess.account_avatar.clone(),
+            channel_id: sess.account_channel_id.clone(),
+        }))
+    }
+
+    pub async fn get_po_binding_id(&self) -> String {
+        let (cfg, _) = self.ensure_config().await;
+        cfg.auth_po_binding_id()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     pub async fn fetch_home(
         &self,
         params: Option<String>,
@@ -147,11 +182,7 @@ impl YtAndroidClient {
         continuation: Option<String>,
     ) -> Result<AndroidFeedPage, YtError> {
         let (cfg, session) = self.ensure_config().await;
-        let Some(sess) = session.as_ref() else {
-            return Err(YtError::Api {
-                detail: "Sign in required to load Subscriptions".to_owned(),
-            });
-        };
+        let sess = require_session(&session)?;
         let mut page =
             innertube::subscriptions_feed(&self.http, continuation.as_deref(), &cfg, sess).await?;
         self.maybe_update_visitor_data(page.visitor_data.take()).await;
@@ -218,17 +249,34 @@ impl YtAndroidClient {
     }
 
     pub async fn fetch_watch(&self, video_id: String) -> Result<AndroidWatchData, YtError> {
+        self.fetch_watch_with_pot(video_id, None, None).await
+    }
+
+    pub async fn fetch_watch_with_pot(
+        &self,
+        video_id: String,
+        player_pot: Option<String>,
+        stream_pot: Option<String>,
+    ) -> Result<AndroidWatchData, YtError> {
         let (cfg, session) = self.ensure_config().await;
         let sess_ref = session.as_ref();
+        let pot = match (player_pot, stream_pot) {
+            (Some(p), Some(s)) if !p.is_empty() && !s.is_empty() => Some(PoTokens {
+                player: p,
+                stream: s,
+            }),
+            _ => None,
+        };
 
-        let (mut data, client) = innertube::watch(&self.http, &video_id, &cfg, sess_ref).await?;
+        let (mut data, client) =
+            innertube::watch_with_pot(&self.http, &video_id, &cfg, sess_ref, pot.as_ref()).await?;
         let ua = match client {
             PlayerClient::VisionOs => innertube::VISIONOS_UA.to_owned(),
             PlayerClient::AndroidVr => {
-                "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip".to_owned()
+                "com.google.android.apps.youtube.vr.pico/1.73.21 (Linux; U; Android 10; A8110 Build/QKQ1) gzip".to_owned()
             }
             PlayerClient::Ios => {
-                "com.google.ios.youtube/21.02.3 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
                     .to_owned()
             }
         };
@@ -273,6 +321,318 @@ impl YtAndroidClient {
         let page = innertube::fetch_comments(&self.http, &token, &cfg, session.as_ref()).await?;
         Ok(page.into())
     }
+
+    pub async fn fetch_comment_replies(&self, token: String) -> Result<AndroidCommentPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let page = innertube::fetch_comments(&self.http, &token, &cfg, session.as_ref()).await?;
+        Ok(page.into())
+    }
+
+    pub async fn create_comment(
+        &self,
+        text: String,
+        create_params: String,
+    ) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::create_comment(&self.http, &text, &create_params, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn create_comment_reply(
+        &self,
+        text: String,
+        reply_params: String,
+    ) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::create_comment_reply(&self.http, &text, &reply_params, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn perform_comment_action(&self, action_params: String) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::perform_comment_action(&self.http, &action_params, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn set_like(&self, video_id: String, like: bool) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::set_like(&self.http, &video_id, like, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn set_dislike(&self, video_id: String, dislike: bool) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::set_dislike(&self.http, &video_id, dislike, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn set_subscribe(&self, channel_id: String, subscribe: bool) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::set_subscribe(&self.http, &channel_id, subscribe, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn modify_channel_notification(&self, params: String) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::modify_channel_notification_preference(&self.http, &params, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn set_watch_later(&self, video_id: String, add: bool) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::set_watch_later(&self.http, &video_id, add, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn get_add_to_playlist(
+        &self,
+        video_id: String,
+    ) -> Result<Vec<AndroidPlaylistOption>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        let list = innertube::get_add_to_playlist(&self.http, &video_id, &cfg, sess).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn edit_playlist_video(
+        &self,
+        playlist_id: String,
+        video_id: String,
+        add: bool,
+    ) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::edit_playlist(&self.http, &playlist_id, &video_id, add, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn remove_playlist_item(
+        &self,
+        playlist_id: String,
+        video_id: String,
+        set_video_id: Option<String>,
+    ) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::remove_playlist_item(
+            &self.http,
+            &playlist_id,
+            &video_id,
+            set_video_id.as_deref(),
+            &cfg,
+            sess,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn create_playlist(
+        &self,
+        title: String,
+        description: Option<String>,
+        privacy: AndroidPlaylistPrivacy,
+        video_ids: Vec<String>,
+    ) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::create_playlist(
+            &self.http,
+            &title,
+            description.as_deref(),
+            privacy.into(),
+            &video_ids,
+            &cfg,
+            sess,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_playlist(&self, playlist_id: String) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::delete_playlist(&self.http, &playlist_id, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn send_feedback(&self, token: String) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::send_feedback(&self.http, &token, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn fetch_history(
+        &self,
+        query: Option<String>,
+        continuation: Option<String>,
+    ) -> Result<AndroidHistoryPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        let (mut feed, feedback_tokens, meta) = innertube::history_feed(
+            &self.http,
+            query.as_deref(),
+            continuation.as_deref(),
+            &cfg,
+            sess,
+        )
+        .await?;
+        self.maybe_update_visitor_data(feed.visitor_data.take()).await;
+        Ok(AndroidHistoryPage::from_parts(feed, feedback_tokens, meta))
+    }
+
+    pub async fn fetch_playlists(&self) -> Result<Vec<AndroidPlaylistSummary>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        let (_, mut playlists) = innertube::fetch_guide_fast(&self.http, &cfg, sess).await?;
+        let missing: Vec<String> = playlists
+            .iter()
+            .filter(|p| p.thumbnail_url.is_none())
+            .map(|p| p.browse_id.clone())
+            .collect();
+        if !missing.is_empty() {
+            let thumbs = innertube::fetch_missing_playlist_thumbs(&self.http, missing, &cfg, sess).await;
+            for p in &mut playlists {
+                if p.thumbnail_url.is_none() {
+                    let key = p.browse_id.strip_prefix("VL").unwrap_or(&p.browse_id);
+                    if let Some(t) = thumbs.get(key) {
+                        p.thumbnail_url = Some(t.clone());
+                    }
+                }
+            }
+        }
+        Ok(playlists.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn fetch_playlist(
+        &self,
+        browse_id: String,
+        continuation: Option<String>,
+    ) -> Result<AndroidPlaylistPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let (meta, mut feed) = innertube::playlist_feed(
+            &self.http,
+            &browse_id,
+            continuation.as_deref(),
+            &cfg,
+            session.as_ref(),
+        )
+        .await?;
+        self.maybe_update_visitor_data(feed.visitor_data.take()).await;
+        Ok(AndroidPlaylistPage::from_parts(meta, feed))
+    }
+
+    pub async fn fetch_notifications(&self) -> Result<AndroidNotificationsPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        let (items, unseen_count, seen_token) =
+            innertube::fetch_notifications_menu(&self.http, &cfg, sess).await?;
+        Ok(AndroidNotificationsPage {
+            items: items.into_iter().map(Into::into).collect(),
+            unseen_count,
+            seen_token,
+        })
+    }
+
+    pub async fn fetch_unseen_notification_count(&self) -> Result<u32, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let Some(sess) = session.as_ref() else {
+            return Ok(0);
+        };
+        Ok(innertube::fetch_unseen_notification_count(&self.http, &cfg, sess)
+            .await
+            .unwrap_or(0))
+    }
+
+    pub async fn mark_notifications_seen(&self, seen_token: String) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        innertube::mark_notifications_seen(&self.http, &seen_token, &cfg, sess).await?;
+        Ok(())
+    }
+
+    pub async fn report_play(
+        &self,
+        video_id: String,
+    ) -> Result<Option<AndroidWatchtimeHandle>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let Some(sess) = session.as_ref() else {
+            return Ok(None);
+        };
+        let sts = innertube::fetch_signature_timestamp(&self.http, &self.data_dir).await;
+        match innertube::report_play(&self.http, &video_id, &cfg, sess, sts).await {
+            Ok(handle) => Ok(Some(handle.into())),
+            Err(_) => Ok(None),
+        }
+    }
+
+    pub async fn report_watchtime(
+        &self,
+        handle: AndroidWatchtimeHandle,
+        from_secs: f64,
+        to_secs: f64,
+        elapsed_secs: f64,
+        is_final: bool,
+    ) -> Result<(), YtError> {
+        let session = self.session.read().await.clone();
+        let Some(sess) = session.as_ref() else {
+            return Ok(());
+        };
+        let h: innertube::WatchtimeHandle = handle.into();
+        let _ = innertube::report_watchtime(
+            &self.http,
+            &h,
+            sess,
+            from_secs,
+            to_secs,
+            elapsed_secs,
+            is_final,
+        )
+        .await;
+        Ok(())
+    }
+
+    pub async fn botguard_fetch_challenge(&self) -> Result<String, YtError> {
+        Ok(botguard::fetch_challenge(&self.http, None).await?)
+    }
+
+    pub async fn botguard_generate_integrity_token(
+        &self,
+        bg_response: String,
+    ) -> Result<AndroidIntegrityToken, YtError> {
+        let (u8_expr, ttl_secs) =
+            botguard::generate_integrity_token(&self.http, &bg_response, None).await?;
+        Ok(AndroidIntegrityToken { u8_expr, ttl_secs })
+    }
+}
+
+#[uniffi::export]
+pub fn botguard_bridge_js() -> String {
+    botguard::BOTGUARD_BRIDGE.to_owned()
+}
+
+#[uniffi::export]
+pub fn botguard_string_to_u8(s: String) -> String {
+    botguard::string_to_u8(&s)
+}
+
+#[uniffi::export]
+pub fn botguard_u8_to_base64url(csv: String) -> Result<String, YtError> {
+    Ok(botguard::u8_to_base64url(&csv)?)
+}
+
+fn require_session(session: &Option<Session>) -> Result<&Session, YtError> {
+    session.as_ref().ok_or_else(|| YtError::Api {
+        detail: "Sign in required".to_owned(),
+    })
 }
 
 impl YtAndroidClient {

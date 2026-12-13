@@ -2,6 +2,7 @@ package com.ytrust.android.player
 
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -26,9 +27,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidCommentItem
+import uniffi.yt_core_ffi.AndroidCommentSortOption
+import uniffi.yt_core_ffi.AndroidNotificationLevel
 import uniffi.yt_core_ffi.AndroidVideoFormat
 import uniffi.yt_core_ffi.AndroidVideoItem
 import uniffi.yt_core_ffi.AndroidWatchData
+import uniffi.yt_core_ffi.AndroidWatchtimeHandle
 
 data class QualityOption(
     val id: String,
@@ -59,9 +63,15 @@ data class PlayerUiState(
     val isLikedLocal: Boolean = false,
     val isDislikedLocal: Boolean = false,
     val isSubscribedLocal: Boolean = false,
+    val notificationLevel: AndroidNotificationLevel = AndroidNotificationLevel.PERSONALIZED,
     val comments: List<AndroidCommentItem> = emptyList(),
     val commentsNextToken: String? = null,
+    val commentsCreateParams: String? = null,
+    val commentSortOptions: List<AndroidCommentSortOption> = emptyList(),
+    val selectedCommentSortIdx: Int = 0,
     val isLoadingComments: Boolean = false,
+    val expandedReplies: Map<String, List<AndroidCommentItem>> = emptyMap(),
+    val loadingReplyIds: Set<String> = emptySet(),
 )
 
 @OptIn(UnstableApi::class)
@@ -80,10 +90,19 @@ class YtPlayerController(
     private var watchJob: Job? = null
     private var progressJob: Job? = null
 
+    // Watchtime history sync state
+    private var watchtimeHandle: AndroidWatchtimeHandle? = null
+    private var watchtimeStartedAtMs: Long = 0L
+    private var lastReportedPosSecs: Double = 0.0
+    private var lastReportWallMs: Long = 0L
+
     init {
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
+                if (!isPlaying) {
+                    flushWatchtime(isFinal = true)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -94,12 +113,12 @@ class YtPlayerController(
                     )
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    flushWatchtime(isFinal = true)
                     playNextInQueue()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                // Fallback to HLS master if a specific adaptive stream fails
                 val data = _state.value.watchData
                 if (data?.hlsUrl != null && _state.value.selectedQualityId != "auto_hls") {
                     selectQuality("auto_hls")
@@ -116,15 +135,23 @@ class YtPlayerController(
 
         progressJob = scope.launch {
             while (isActive) {
-                if (_state.value.activeVideo != null) {
+                val active = _state.value.activeVideo
+                if (active != null) {
+                    val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     _state.update {
                         it.copy(
-                            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                            positionMs = posMs,
                             durationMs = exoPlayer.duration.coerceAtLeast(
                                 ((it.watchData?.durationSecs ?: 0.0) * 1000.0).toLong(),
                             ),
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                         )
+                    }
+                    if (exoPlayer.isPlaying && watchtimeHandle != null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastReportWallMs >= 15_000L) {
+                            flushWatchtime(isFinal = false)
+                        }
                     }
                 }
                 delay(400)
@@ -141,6 +168,12 @@ class YtPlayerController(
             (currentQueue + video) to currentQueue.size
         }
         openVideoInternal(video, newQueue, newIdx, expand)
+    }
+
+    fun playList(videos: List<AndroidVideoItem>, startIndex: Int = 0, expand: Boolean = true) {
+        if (videos.isEmpty()) return
+        val idx = startIndex.coerceIn(0, videos.lastIndex)
+        openVideoInternal(videos[idx], videos, idx, expand)
     }
 
     fun addPlayNext(video: AndroidVideoItem) {
@@ -181,6 +214,8 @@ class YtPlayerController(
         queueIndex: Int,
         expand: Boolean,
     ) {
+        flushWatchtime(isFinal = true)
+        watchtimeHandle = null
         watchJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -201,7 +236,12 @@ class YtPlayerController(
                 queueIndex = queueIndex,
                 comments = emptyList(),
                 commentsNextToken = null,
+                commentsCreateParams = null,
+                commentSortOptions = emptyList(),
+                selectedCommentSortIdx = 0,
                 isLoadingComments = false,
+                expandedReplies = emptyMap(),
+                loadingReplyIds = emptySet(),
             )
         }
 
@@ -221,12 +261,14 @@ class YtPlayerController(
                         isLikedLocal = data.isLiked,
                         isDislikedLocal = data.isDisliked,
                         isSubscribedLocal = data.isSubscribed,
+                        notificationLevel = data.notifications.level,
                         commentsNextToken = data.commentsToken,
                     )
                 }
 
                 if (defaultQuality != null) {
                     prepareStream(data, defaultQuality, seekToMs = 0L)
+                    startWatchtimeTracking(video.id)
                 } else {
                     _state.update {
                         it.copy(
@@ -236,7 +278,6 @@ class YtPlayerController(
                     }
                 }
 
-                // Preload initial comments lazily
                 data.commentsToken?.let { loadComments(it, reset = true) }
             } catch (e: Exception) {
                 _state.update {
@@ -247,6 +288,29 @@ class YtPlayerController(
                     )
                 }
             }
+        }
+    }
+
+    private fun startWatchtimeTracking(videoId: String) {
+        scope.launch {
+            val handle = repository.reportPlay(videoId) ?: return@launch
+            watchtimeHandle = handle
+            watchtimeStartedAtMs = System.currentTimeMillis()
+            lastReportWallMs = watchtimeStartedAtMs
+            lastReportedPosSecs = 0.0
+        }
+    }
+
+    private fun flushWatchtime(isFinal: Boolean) {
+        val handle = watchtimeHandle ?: return
+        val toSecs = (exoPlayer.currentPosition.coerceAtLeast(0L)) / 1000.0
+        val fromSecs = lastReportedPosSecs.coerceAtMost(toSecs)
+        val now = System.currentTimeMillis()
+        val elapsedSecs = ((now - watchtimeStartedAtMs).coerceAtLeast(0L)) / 1000.0
+        lastReportedPosSecs = toSecs
+        lastReportWallMs = now
+        scope.launch {
+            repository.reportWatchtime(handle, fromSecs, toSecs, elapsedSecs, isFinal)
         }
     }
 
@@ -265,7 +329,6 @@ class YtPlayerController(
             )
         }
 
-        // Deduplicate formats by (qualityClass, fps > 45) preferring H.264/VP9 for smooth Android HW decode
         val grouped = data.videoFormats.groupBy { fmt ->
             val highFps = fmt.fps > 45u
             fmt.qualityClass to highFps
@@ -300,7 +363,6 @@ class YtPlayerController(
 
     private fun pickDefaultQuality(options: List<QualityOption>): QualityOption? {
         if (options.isEmpty()) return null
-        // Prefer Auto HLS when available (fast start & adaptive), otherwise best <= 1080p
         options.firstOrNull { it.isAutoHls }?.let { return it }
         return options.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
     }
@@ -394,6 +456,8 @@ class YtPlayerController(
     }
 
     fun closePlayer() {
+        flushWatchtime(isFinal = true)
+        watchtimeHandle = null
         watchJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -405,28 +469,196 @@ class YtPlayerController(
         openVideoInternal(active, _state.value.queue, _state.value.queueIndex, _state.value.isExpanded)
     }
 
-    fun toggleLikeLocal() {
+    fun toggleLike() {
+        val videoId = _state.value.activeVideo?.id ?: return
+        val prevLike = _state.value.isLikedLocal
+        val prevDislike = _state.value.isDislikedLocal
+        val nextLike = !prevLike
         _state.update {
-            val next = !it.isLikedLocal
-            it.copy(isLikedLocal = next, isDislikedLocal = if (next) false else it.isDislikedLocal)
+            it.copy(isLikedLocal = nextLike, isDislikedLocal = if (nextLike) false else prevDislike)
+        }
+        scope.launch {
+            try {
+                repository.setLike(videoId, nextLike)
+            } catch (e: Exception) {
+                _state.update { it.copy(isLikedLocal = prevLike, isDislikedLocal = prevDislike) }
+                Toast.makeText(appContext, e.message ?: "Sign in required to like", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
-    fun toggleDislikeLocal() {
+    fun toggleDislike() {
+        val videoId = _state.value.activeVideo?.id ?: return
+        val prevLike = _state.value.isLikedLocal
+        val prevDislike = _state.value.isDislikedLocal
+        val nextDislike = !prevDislike
         _state.update {
-            val next = !it.isDislikedLocal
-            it.copy(isDislikedLocal = next, isLikedLocal = if (next) false else it.isLikedLocal)
+            it.copy(isDislikedLocal = nextDislike, isLikedLocal = if (nextDislike) false else prevLike)
+        }
+        scope.launch {
+            try {
+                repository.setDislike(videoId, nextDislike)
+            } catch (e: Exception) {
+                _state.update { it.copy(isLikedLocal = prevLike, isDislikedLocal = prevDislike) }
+                Toast.makeText(appContext, e.message ?: "Sign in required to dislike", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
-    fun toggleSubscribeLocal() {
-        _state.update { it.copy(isSubscribedLocal = !it.isSubscribedLocal) }
+    fun toggleSubscribe() {
+        val chId = _state.value.watchData?.channelId ?: _state.value.activeVideo?.channelId ?: return
+        val prev = _state.value.isSubscribedLocal
+        val next = !prev
+        _state.update { it.copy(isSubscribedLocal = next) }
+        scope.launch {
+            try {
+                repository.setSubscribe(chId, next)
+            } catch (e: Exception) {
+                _state.update { it.copy(isSubscribedLocal = prev) }
+                Toast.makeText(appContext, e.message ?: "Sign in required to subscribe", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun setNotificationLevel(level: AndroidNotificationLevel) {
+        val notifs = _state.value.watchData?.notifications ?: return
+        val params = when (level) {
+            AndroidNotificationLevel.ALL -> notifs.allParams
+            AndroidNotificationLevel.PERSONALIZED -> notifs.personalizedParams
+            AndroidNotificationLevel.NONE -> notifs.noneParams
+        } ?: return
+        val prev = _state.value.notificationLevel
+        _state.update { it.copy(notificationLevel = level) }
+        scope.launch {
+            try {
+                repository.modifyChannelNotification(params)
+            } catch (e: Exception) {
+                _state.update { it.copy(notificationLevel = prev) }
+                Toast.makeText(appContext, e.message ?: "Failed to update bell", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun selectCommentSort(idx: Int) {
+        val opt = _state.value.commentSortOptions.getOrNull(idx) ?: return
+        _state.update {
+            it.copy(
+                selectedCommentSortIdx = idx,
+                comments = emptyList(),
+                commentsNextToken = null,
+                expandedReplies = emptyMap(),
+            )
+        }
+        loadComments(opt.token, reset = true)
     }
 
     fun loadMoreComments() {
         val token = _state.value.commentsNextToken ?: return
         if (_state.value.isLoadingComments) return
         loadComments(token, reset = false)
+    }
+
+    fun toggleCommentLike(comment: AndroidCommentItem) {
+        val nextLiked = !comment.isLiked
+        val params = (if (nextLiked) comment.likeActionParams else comment.unlikeActionParams) ?: return
+        _state.update { st ->
+            st.copy(
+                comments = st.comments.map {
+                    if (it.id == comment.id) it.copy(isLiked = nextLiked) else it
+                },
+            )
+        }
+        scope.launch {
+            try {
+                repository.performCommentAction(params)
+            } catch (e: Exception) {
+                _state.update { st ->
+                    st.copy(
+                        comments = st.comments.map {
+                            if (it.id == comment.id) it.copy(isLiked = !nextLiked) else it
+                        },
+                    )
+                }
+                Toast.makeText(appContext, e.message ?: "Sign in required", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun loadReplies(comment: AndroidCommentItem) {
+        val token = comment.repliesToken ?: return
+        if (_state.value.loadingReplyIds.contains(comment.id)) return
+        _state.update { it.copy(loadingReplyIds = it.loadingReplyIds + comment.id) }
+        scope.launch {
+            try {
+                val page = repository.fetchCommentReplies(token)
+                _state.update {
+                    it.copy(
+                        expandedReplies = it.expandedReplies + (comment.id to page.comments),
+                        loadingReplyIds = it.loadingReplyIds - comment.id,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(loadingReplyIds = it.loadingReplyIds - comment.id) }
+                Toast.makeText(appContext, e.message ?: "Failed to load replies", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun postComment(text: String, replyTarget: AndroidCommentItem? = null) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            try {
+                if (replyTarget != null) {
+                    val rp = replyTarget.replyParams
+                        ?: throw IllegalStateException("Reply unavailable")
+                    repository.createCommentReply(trimmed, rp)
+                    val newReply = AndroidCommentItem(
+                        id = "local_${System.currentTimeMillis()}",
+                        author = "You",
+                        avatarUrl = null,
+                        publishedText = "Just now",
+                        text = trimmed,
+                        likesText = "",
+                        replyCountText = "",
+                        repliesToken = null,
+                        replyParams = null,
+                        isLiked = false,
+                        likeActionParams = null,
+                        unlikeActionParams = null,
+                        isPinned = false,
+                        isHearted = false,
+                    )
+                    _state.update { st ->
+                        val existing = st.expandedReplies[replyTarget.id].orEmpty()
+                        st.copy(expandedReplies = st.expandedReplies + (replyTarget.id to (existing + newReply)))
+                    }
+                } else {
+                    val cp = _state.value.commentsCreateParams
+                        ?: throw IllegalStateException("Sign in required to comment")
+                    repository.createComment(trimmed, cp)
+                    val newComment = AndroidCommentItem(
+                        id = "local_${System.currentTimeMillis()}",
+                        author = "You",
+                        avatarUrl = null,
+                        publishedText = "Just now",
+                        text = trimmed,
+                        likesText = "",
+                        replyCountText = "",
+                        repliesToken = null,
+                        replyParams = null,
+                        isLiked = false,
+                        likeActionParams = null,
+                        unlikeActionParams = null,
+                        isPinned = false,
+                        isHearted = false,
+                    )
+                    _state.update { st -> st.copy(comments = listOf(newComment) + st.comments) }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(appContext, e.message ?: "Sign in required to comment", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun loadComments(token: String, reset: Boolean) {
@@ -438,6 +670,8 @@ class YtPlayerController(
                     it.copy(
                         comments = if (reset) page.comments else it.comments + page.comments,
                         commentsNextToken = page.nextToken,
+                        commentsCreateParams = page.createParams ?: it.commentsCreateParams,
+                        commentSortOptions = if (page.sortOptions.isNotEmpty()) page.sortOptions else it.commentSortOptions,
                         isLoadingComments = false,
                     )
                 }
@@ -448,6 +682,7 @@ class YtPlayerController(
     }
 
     fun release() {
+        flushWatchtime(isFinal = true)
         watchJob?.cancel()
         progressJob?.cancel()
         exoPlayer.release()

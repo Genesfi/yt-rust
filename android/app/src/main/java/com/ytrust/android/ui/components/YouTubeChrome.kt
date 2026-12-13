@@ -97,6 +97,7 @@ fun YouTubeBrandWordmark(modifier: Modifier = Modifier) {
 fun YouTubeTopBar(
     onSearchClick: () -> Unit,
     onNotificationsClick: () -> Unit,
+    unseenNotificationCount: Int = 0,
     scrollBehavior: TopAppBarScrollBehavior? = null,
     titleContent: @Composable () -> Unit = { YouTubeBrandWordmark() },
 ) {
@@ -105,12 +106,30 @@ fun YouTubeTopBar(
         title = titleContent,
         actions = {
             IconButton(onClick = onNotificationsClick) {
-                Icon(
-                    imageVector = Icons.Outlined.Notifications,
-                    contentDescription = "Notifications",
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(24.dp),
-                )
+                Box {
+                    Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = "Notifications",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    if (unseenNotificationCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(colors.ytRed)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = if (unseenNotificationCount > 9) "9+" else "$unseenNotificationCount",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
             }
             IconButton(onClick = onSearchClick) {
                 Icon(

@@ -94,5 +94,6 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         playerController.release()
+        (application as YtRustApp).repository.poTokenMinter.release()
     }
 }

@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.QueuePlayNext
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -402,7 +406,11 @@ fun VideoOptionsBottomSheet(
     video: AndroidVideoItem,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
+    onSaveToWatchLater: () -> Unit,
+    onSaveToPlaylist: () -> Unit,
     onGoToChannel: (() -> Unit)?,
+    onNotInterested: (() -> Unit)? = null,
+    onDontRecommendChannel: (() -> Unit)? = null,
     onShare: () -> Unit,
     onCopyLink: () -> Unit,
 ) {
@@ -436,12 +444,48 @@ fun VideoOptionsBottomSheet(
                     onDismiss()
                 },
             )
+            SheetActionRow(
+                icon = Icons.Outlined.WatchLater,
+                label = "Save to Watch later",
+                onClick = {
+                    onSaveToWatchLater()
+                    onDismiss()
+                },
+            )
+            SheetActionRow(
+                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                label = "Save to playlist",
+                onClick = {
+                    onDismiss()
+                    onSaveToPlaylist()
+                },
+            )
             if (onGoToChannel != null) {
                 SheetActionRow(
                     icon = Icons.Outlined.AccountCircle,
                     label = "Go to channel (${video.channel})",
                     onClick = {
                         onGoToChannel()
+                        onDismiss()
+                    },
+                )
+            }
+            if (onNotInterested != null) {
+                SheetActionRow(
+                    icon = Icons.Outlined.Block,
+                    label = "Not interested",
+                    onClick = {
+                        onNotInterested()
+                        onDismiss()
+                    },
+                )
+            }
+            if (onDontRecommendChannel != null) {
+                SheetActionRow(
+                    icon = Icons.Outlined.RemoveCircleOutline,
+                    label = "Don't recommend channel",
+                    onClick = {
+                        onDontRecommendChannel()
                         onDismiss()
                     },
                 )

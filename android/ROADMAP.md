@@ -50,10 +50,10 @@ Build Guide: [README.md](README.md)
 ## Upcoming Roadmap
 
 ### Phase 6 — Native Google Sign-In, Library & PO Token `[Auth]` `[Account]`
-- [ ] **Embedded Android `WebView` Google Sign-In**: Capture YouTube session cookies securely and persist via Android Keystore / `EncryptedSharedPreferences` (replacing the temporary manual cookie dialog in the `You` tab).
-- [ ] **On-Demand Android `WebView` BotGuard PO Token Minter**: Mint GVS/player PO tokens natively using Android's built-in `WebView` when YouTube enforces bot checks (0 MB idle overhead).
-- [ ] **Interactive Account Actions**: Wire signed-in Like/Dislike (`set_like`, `set_dislike`), Subscribe/Bell notification levels (`set_subscribe`, `modify_channel_notification_preference`), Comment posting/replies, and `Not interested` / `Don't recommend channel` feed feedback.
-- [ ] **You Tab Library Parity**: Watch History (`FEhistory` + `report_watchtime` sync + remove/search), Watch Later (`VLWL`), Liked Videos (`VLLL`), Playlists library + Save to Playlist modal, and TopBar Notifications inbox (`fetch_notifications_menu`).
+- [x] **Embedded Android `WebView` Google Sign-In**: Capture YouTube session cookies securely and persist via Android Keystore AES-256-GCM (`SecureSessionStore`) with account avatar/name sync (`fetch_account_info`).
+- [x] **On-Demand Android `WebView` BotGuard PO Token Minter**: Mint GVS/player PO tokens natively using an on-demand off-screen Android `WebView` (`AndroidPoTokenMinter` sharing `yt-core::botguard`) with 90s idle teardown.
+- [x] **Interactive Account Actions**: Wire signed-in Like/Dislike (`set_like`, `set_dislike`), Subscribe/Bell notification levels (`set_subscribe`, `modify_channel_notification_preference`), Comment sorting/likes/replies/posting (`create_comment`, `create_comment_reply`, `perform_comment_action`), `Save to Watch Later` / `Save to playlist`, and `Not interested` / `Don't recommend channel` feed feedback.
+- [x] **You Tab Library Parity & Notifications Inbox**: Watch History (`FEhistory` + `report_play`/`report_watchtime` sync + search/remove/clear/pause), Watch Later (`VLWL`), Liked Videos (`VLLL`), Playlists library + Playlist Detail (`Play all`, `Shuffle`, `Create`, `Delete`), and TopBar Notifications inbox (`fetch_notifications_menu` + unseen badge + `mark_notifications_seen`).
 
 ### Phase 7 — Vertical Shorts Reel & Advanced Player UX `[Shorts]` `[Playback]`
 - [ ] **Vertical Swipeable Shorts Reel**: Full-screen `VerticalPager` 9:16 Shorts player backed by `innertube::shorts_feed` / `fetch_shorts_sequence` with 2-ahead ExoPlayer preloading, overlaid channel/subscribe/action rail, and draggable Comments bottom sheet.

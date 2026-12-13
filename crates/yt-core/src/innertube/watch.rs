@@ -368,13 +368,46 @@ pub async fn watch(
     cfg: &WebConfig,
     session: Option<&Session>,
 ) -> anyhow::Result<(WatchData, PlayerClient)> {
+    watch_with_pot(http, video_id, cfg, session, None).await
+}
+
+pub async fn watch_with_pot(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    po_tokens: Option<&crate::model::PoTokens>,
+) -> anyhow::Result<(WatchData, PlayerClient)> {
     let next_fut = post_web(http, "next", json!({ "videoId": video_id }), cfg, session);
-    let player_fut = fetch_player(http, video_id, cfg, session);
+    let player_fut = fetch_player_with_pot(http, video_id, cfg, session, po_tokens.map(|p| p.player.as_str()));
     let (next_res, player_res) = tokio::join!(next_fut, player_fut);
 
     let (player, client) = player_res?;
     let next = next_res.ok();
-    Ok((build_watch_data(video_id, player, next), client))
+    let mut data = build_watch_data(video_id, player, next);
+    if let Some(stream_pot) = po_tokens.map(|p| p.stream.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(hls) = data.hls_url.as_deref() {
+            if let Some(updated) = crate::botguard::apply_pot_to_hls_url(hls, stream_pot) {
+                data.hls_url = Some(updated);
+            }
+        }
+        if let Some(au) = data.audio_url.as_deref() {
+            if let Some(updated) = crate::botguard::append_pot_to_url(au, stream_pot) {
+                data.audio_url = Some(updated);
+            }
+        }
+        for t in &mut data.audio_tracks {
+            if let Some(updated) = crate::botguard::append_pot_to_url(&t.url, stream_pot) {
+                t.url = updated;
+            }
+        }
+        for f in &mut data.video_formats {
+            if let Some(updated) = crate::botguard::append_pot_to_url(&f.url, stream_pot) {
+                f.url = updated;
+            }
+        }
+    }
+    Ok((data, client))
 }
 
 #[cfg(feature = "jsc")]
@@ -1305,19 +1338,20 @@ pub(super) fn is_login_or_age_error(err: &anyhow::Error) -> bool {
         || msg.contains("age")
 }
 
-pub(super) async fn fetch_player(
+pub(super) async fn fetch_player_with_pot(
     http: &reqwest::Client,
     video_id: &str,
     cfg: &WebConfig,
     _session: Option<&Session>,
+    po_player: Option<&str>,
 ) -> anyhow::Result<(Value, PlayerClient)> {
     let visitor_data = cfg.visitor_data.as_deref();
     let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
 
     // Run both fast direct clients concurrently (~0.3s total instead of sequential timeouts).
     let (vis_res, avr_res) = tokio::join!(
-        player_visionos(http, video_id, visitor_data, gl),
-        player_android_vr(http, video_id, visitor_data, gl),
+        player_visionos(http, video_id, visitor_data, gl, po_player),
+        player_android_vr(http, video_id, visitor_data, gl, po_player),
     );
 
     match select_best_player_response([
@@ -1328,7 +1362,7 @@ pub(super) async fn fetch_player(
         Err(first_err) => {
             // YouTube Kids and some restricted streams are refused to VisionOS/Android VR
             // but succeed via the iOS HLS client.
-            match player_ios(http, video_id, visitor_data, gl).await {
+            match player_ios(http, video_id, visitor_data, gl, po_player).await {
                 Ok(v) => Ok((v, PlayerClient::Ios)),
                 Err(_) => Err(first_err),
             }
@@ -1341,6 +1375,7 @@ pub(super) async fn player_ios(
     video_id: &str,
     visitor_data: Option<&str>,
     gl: &str,
+    po_player: Option<&str>,
 ) -> anyhow::Result<Value> {
     const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
     let mut client = json!({
@@ -1357,12 +1392,15 @@ pub(super) async fn player_ios(
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         client["visitorData"] = json!(vd);
     }
-    let body = json!({
+    let mut body = json!({
         "context": { "client": client },
         "videoId": video_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
+    if let Some(pot) = po_player.filter(|p| !p.is_empty()) {
+        body["serviceIntegrityDimensions"] = json!({ "poToken": pot });
+    }
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
         .header("User-Agent", IOS_UA)
@@ -1656,6 +1694,7 @@ pub(super) async fn player_visionos(
     video_id: &str,
     visitor_data: Option<&str>,
     gl: &str,
+    po_player: Option<&str>,
 ) -> anyhow::Result<Value> {
     let mut client = json!({
         "clientName": "VISIONOS",
@@ -1671,12 +1710,15 @@ pub(super) async fn player_visionos(
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         client["visitorData"] = json!(vd);
     }
-    let body = json!({
+    let mut body = json!({
         "context": { "client": client },
         "videoId": video_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
+    if let Some(pot) = po_player.filter(|p| !p.is_empty()) {
+        body["serviceIntegrityDimensions"] = json!({ "poToken": pot });
+    }
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
         .header("User-Agent", VISIONOS_UA)
@@ -1698,6 +1740,7 @@ pub(super) async fn player_android_vr(
     video_id: &str,
     visitor_data: Option<&str>,
     gl: &str,
+    po_player: Option<&str>,
 ) -> anyhow::Result<Value> {
     const VERSION: &str = "1.73.21";
     let mut client = json!({
@@ -1714,12 +1757,15 @@ pub(super) async fn player_android_vr(
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         client["visitorData"] = json!(vd);
     }
-    let body = json!({
+    let mut body = json!({
         "context": { "client": client },
         "videoId": video_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
+    if let Some(pot) = po_player.filter(|p| !p.is_empty()) {
+        body["serviceIntegrityDimensions"] = json!({ "poToken": pot });
+    }
     let mut req = http
         .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
         .header(
