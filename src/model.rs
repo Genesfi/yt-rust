@@ -1238,6 +1238,57 @@ impl ThemeMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AppLogo {
+    #[default]
+    GearPlay8,
+    GearPure8,
+    GearFine14,
+    GearHub10,
+    GearChunky6,
+    Classic,
+}
+
+impl AppLogo {
+    pub const ALL: [Self; 6] = [
+        Self::GearPlay8,
+        Self::GearPure8,
+        Self::GearFine14,
+        Self::GearHub10,
+        Self::GearChunky6,
+        Self::Classic,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic Play",
+            Self::GearPlay8 => "Gear 8 + Play",
+            Self::GearPure8 => "Gear 8 (Pure)",
+            Self::GearFine14 => "Gear 14 + Play",
+            Self::GearHub10 => "Gear 10 + Play Hub",
+            Self::GearChunky6 => "Gear 6 (Chunky)",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::GearPlay8 => "gear_play_8",
+            Self::GearPure8 => "gear_pure_8",
+            Self::GearFine14 => "gear_fine_14",
+            Self::GearHub10 => "gear_hub_10",
+            Self::GearChunky6 => "gear_chunky_6",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|l| l.key() == s.trim())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum WindowMaterial {
     #[default]
     None,

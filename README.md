@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.png" alt="yt-rust logo" width="84" />
+
 # yt-rust
 
 **A fast, lightweight native desktop YouTube client built in Rust**  

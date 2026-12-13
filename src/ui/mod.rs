@@ -25,7 +25,7 @@ use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
-    AmbientMode, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo, ChannelNotificationParams, CommentItem,
+    AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo, ChannelNotificationParams, CommentItem,
     CommunityPost, EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
     LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistOption,
     PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
@@ -467,6 +467,9 @@ pub struct YtApp {
     pub(super) audio_spectrum: AudioSpectrumHandle,
     pub(super) po_token_mode: PoTokenMode,
     pub(super) theme_mode: ThemeMode,
+    pub(super) app_logo: AppLogo,
+    pub(super) logo_icon_synced: bool,
+    pub(super) show_topbar_brand_text: bool,
     pub(super) window_material: WindowMaterial,
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
@@ -616,6 +619,8 @@ impl YtApp {
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
         let mut po_token_mode = PoTokenMode::Auto;
         let mut theme_mode = ThemeMode::System;
+        let mut app_logo = AppLogo::default();
+        let mut show_topbar_brand_text = true;
         let mut window_material = WindowMaterial::None;
         let mut ambient_mode = AmbientMode::SoftBlur;
         let mut ambient_opacity = 0.28f32;
@@ -804,6 +809,12 @@ impl YtApp {
             }
             if let Some(tm) = storage.get_string("theme_mode") {
                 theme_mode = ThemeMode::from_key(&tm);
+            }
+            if let Some(al) = storage.get_string("app_logo") {
+                app_logo = AppLogo::from_key(&al);
+            }
+            if let Some(bt) = storage.get_string("show_topbar_brand_text") {
+                show_topbar_brand_text = bt != "0";
             }
             if let Some(wm) = storage.get_string("window_material") {
                 window_material = WindowMaterial::from_key(&wm);
@@ -1401,6 +1412,9 @@ impl YtApp {
             audio_spectrum: AudioSpectrumHandle::start(),
             po_token_mode,
             theme_mode,
+            app_logo,
+            logo_icon_synced: false,
+            show_topbar_brand_text,
             window_material,
             ambient_mode,
             ambient_opacity,
@@ -2825,6 +2839,16 @@ impl YtApp {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
     }
 
+    pub(super) fn set_app_logo(&mut self, ctx: &egui::Context, logo: AppLogo) {
+        if self.app_logo == logo {
+            return;
+        }
+        self.app_logo = logo;
+        ctx.send_viewport_cmd(ViewportCommand::Icon(Some(std::sync::Arc::new(
+            theme::generate_app_icon_for(logo),
+        ))));
+    }
+
     fn current_nav_entry(&self) -> NavEntry {
         match self.page {
             Page::Home => NavEntry::Home,
@@ -3472,6 +3496,11 @@ impl eframe::App for YtApp {
         };
         storage.set_string("po_token_mode", pt.into());
         storage.set_string("theme_mode", self.theme_mode.key().into());
+        storage.set_string("app_logo", self.app_logo.key().into());
+        storage.set_string(
+            "show_topbar_brand_text",
+            if self.show_topbar_brand_text { "1" } else { "0" }.into(),
+        );
         storage.set_string("window_material", self.window_material.key().into());
         storage.set_string("ambient_mode", self.ambient_mode.key().into());
         storage.set_string("ambient_opacity", format!("{:.2}", self.ambient_opacity));
@@ -3614,6 +3643,14 @@ impl eframe::App for YtApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.logo_icon_synced {
+            self.logo_icon_synced = true;
+            if self.app_logo != AppLogo::default() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Icon(Some(
+                    std::sync::Arc::new(theme::generate_app_icon_for(self.app_logo)),
+                )));
+            }
+        }
         let active_vid = if self.page == Page::Shorts {
             self.shorts_slot.active_watch_id.as_deref().unwrap_or("-")
         } else {

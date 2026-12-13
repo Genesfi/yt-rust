@@ -149,11 +149,12 @@ fn main() -> eframe::Result {
         log_path.display()
     );
     install_crash_diagnostics(&dir);
+    let saved_logo = read_saved_app_logo(&dir.join("app.ron"));
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1320.0, 840.0])
         .with_min_inner_size([840.0, 540.0])
         .with_title("YT-Rust")
-        .with_icon(Arc::new(theme::generate_app_icon()));
+        .with_icon(Arc::new(theme::generate_app_icon_for(saved_logo)));
     if cfg!(windows) {
         viewport = viewport.with_transparent(true);
     }
@@ -189,4 +190,20 @@ fn main() -> eframe::Result {
             Ok(Box::new(ui::YtApp::new(cc, backend)))
         }),
     )
+}
+
+fn read_saved_app_logo(app_ron: &std::path::Path) -> model::AppLogo {
+    let Ok(text) = std::fs::read_to_string(app_ron) else {
+        return model::AppLogo::default();
+    };
+    if let Some(idx) = text.find("\"app_logo\"") {
+        let rest = &text[idx + "\"app_logo\"".len()..];
+        if let Some(q1) = rest.find('"') {
+            let after = &rest[q1 + 1..];
+            if let Some(q2) = after.find('"') {
+                return model::AppLogo::from_key(&after[..q2]);
+            }
+        }
+    }
+    model::AppLogo::default()
 }

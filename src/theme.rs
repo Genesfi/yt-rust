@@ -496,16 +496,92 @@ fn build_style(dark: bool) -> egui::Style {
 }
 
 /// Draw a YouTube-style rounded red play badge at `center`.
-pub fn draw_youtube_logo(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, 5.0, YT_RED);
-    let c = rect.center();
-    let s = rect.height() * 0.28;
+fn draw_gear_shape(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    outer_r: f32,
+    root_r: f32,
+    teeth: usize,
+    tooth_duty: f32,
+    slope: f32,
+    color: Color32,
+) {
+    painter.circle_filled(center, root_r, color);
+    let step = std::f32::consts::TAU / teeth as f32;
+    let base_r = root_r * 0.88;
+    for i in 0..teeth {
+        let a0 = i as f32 * step;
+        let a1 = a0 + step * slope;
+        let a2 = a0 + step * (slope + tooth_duty);
+        let a3 = a0 + step * (2.0 * slope + tooth_duty);
+        let pts = vec![
+            egui::pos2(center.x + base_r * a0.cos(), center.y + base_r * a0.sin()),
+            egui::pos2(center.x + outer_r * a1.cos(), center.y + outer_r * a1.sin()),
+            egui::pos2(center.x + outer_r * a2.cos(), center.y + outer_r * a2.sin()),
+            egui::pos2(center.x + base_r * a3.cos(), center.y + base_r * a3.sin()),
+        ];
+        painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    }
+}
+
+fn draw_play_triangle(painter: &egui::Painter, center: egui::Pos2, s: f32, color: Color32) {
     let pts = vec![
-        egui::pos2(c.x - s * 0.65, c.y - s),
-        egui::pos2(c.x + s * 1.1, c.y),
-        egui::pos2(c.x - s * 0.65, c.y + s),
+        egui::pos2(center.x - s * 0.65, center.y - s),
+        egui::pos2(center.x + s * 1.1, center.y),
+        egui::pos2(center.x - s * 0.65, center.y + s),
     ];
-    painter.add(egui::Shape::convex_polygon(pts, Color32::WHITE, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+pub fn draw_app_logo(painter: &egui::Painter, rect: egui::Rect, logo: crate::model::AppLogo) {
+    use crate::model::AppLogo;
+    let radius = (rect.height() * 0.25).clamp(4.0, 14.0);
+    painter.rect_filled(rect, radius, YT_RED);
+    let c = rect.center();
+    let h = rect.height();
+
+    match logo {
+        AppLogo::Classic => {
+            draw_play_triangle(painter, c, h * 0.28, Color32::WHITE);
+        }
+        AppLogo::GearPlay8 => {
+            draw_gear_shape(painter, c, h * 0.34, h * 0.245, 8, 0.40, 0.12, Color32::WHITE);
+            draw_play_triangle(
+                painter,
+                egui::pos2(c.x + h * 0.015, c.y),
+                h * 0.145,
+                YT_RED,
+            );
+        }
+        AppLogo::GearPure8 => {
+            draw_gear_shape(painter, c, h * 0.34, h * 0.245, 8, 0.40, 0.12, Color32::WHITE);
+            painter.circle_filled(c, h * 0.125, YT_RED);
+        }
+        AppLogo::GearFine14 => {
+            draw_gear_shape(painter, c, h * 0.355, h * 0.27, 14, 0.34, 0.14, Color32::WHITE);
+            painter.circle_filled(c, h * 0.17, YT_RED);
+            draw_play_triangle(
+                painter,
+                egui::pos2(c.x + h * 0.015, c.y),
+                h * 0.115,
+                Color32::WHITE,
+            );
+        }
+        AppLogo::GearHub10 => {
+            draw_gear_shape(painter, c, h * 0.35, h * 0.265, 10, 0.38, 0.12, Color32::WHITE);
+            painter.circle_filled(c, h * 0.175, YT_RED);
+            draw_play_triangle(
+                painter,
+                egui::pos2(c.x + h * 0.015, c.y),
+                h * 0.10,
+                Color32::WHITE,
+            );
+        }
+        AppLogo::GearChunky6 => {
+            draw_gear_shape(painter, c, h * 0.345, h * 0.235, 6, 0.42, 0.12, Color32::WHITE);
+            painter.circle_filled(c, h * 0.115, YT_RED);
+        }
+    }
 }
 
 pub fn draw_icon(ui: &mut egui::Ui, ch: char, size: f32, color: Color32) {
@@ -967,7 +1043,8 @@ pub fn draw_incognito_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color
 }
 
 /// Generate a crisp 64x64 YouTube-rs RGBA icon for the window titlebar & Windows taskbar.
-pub fn generate_app_icon() -> egui::IconData {
+pub fn generate_app_icon_for(logo: crate::model::AppLogo) -> egui::IconData {
+    use crate::model::AppLogo;
     let size: u32 = 64;
     let mut rgba = vec![0u8; (size * size * 4) as usize];
 
@@ -988,6 +1065,41 @@ pub fn generate_app_icon() -> egui::IconData {
         !(has_neg && has_pos)
     };
 
+    let inside_play = |px: f32, py: f32, cx: f32, cy: f32, s: f32| -> bool {
+        inside_tri(
+            px,
+            py,
+            cx - s * 0.65,
+            cy - s,
+            cx + s * 1.1,
+            cy,
+            cx - s * 0.65,
+            cy + s,
+        )
+    };
+
+    let inside_gear = |px: f32, py: f32, cx: f32, cy: f32, outer_r: f32, root_r: f32, teeth: usize, tooth_duty: f32, slope: f32| -> bool {
+        let dx = px - cx;
+        let dy = py - cy;
+        let r = (dx * dx + dy * dy).sqrt();
+        if r <= root_r {
+            return true;
+        }
+        if r > outer_r {
+            return false;
+        }
+        let step = std::f32::consts::TAU / teeth as f32;
+        let theta = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+        let u = (theta % step) / step;
+        let t = ((r - root_r) / (outer_r - root_r)).clamp(0.0, 1.0);
+        let half_w = 0.5 * tooth_duty + slope * (1.0 - t);
+        (u - 0.5).abs() <= half_w
+    };
+
+    let badge_h = 44.0f32;
+    let cx = 32.0f32;
+    let cy = 32.0f32;
+
     // 4x4 supersampling for clean anti-aliased edges
     for y in 0..size {
         for x in 0..size {
@@ -1001,7 +1113,36 @@ pub fn generate_app_icon() -> egui::IconData {
                     let py = y as f32 + (sy as f32 + 0.5) * 0.25;
                     if inside_rounded_rect(px, py, 3.0, 10.0, 61.0, 54.0, 13.0) {
                         a_acc += 1.0;
-                        if inside_tri(px, py, 25.5, 22.0, 44.0, 32.0, 25.5, 42.0) {
+                        let is_white = match logo {
+                            AppLogo::Classic => inside_play(px, py, cx, cy, badge_h * 0.28),
+                            AppLogo::GearPlay8 => {
+                                inside_gear(px, py, cx, cy, badge_h * 0.34, badge_h * 0.245, 8, 0.40, 0.12)
+                                    && !inside_play(px, py, cx + badge_h * 0.015, cy, badge_h * 0.145)
+                            }
+                            AppLogo::GearPure8 => {
+                                let d2 = (px - cx).powi(2) + (py - cy).powi(2);
+                                inside_gear(px, py, cx, cy, badge_h * 0.34, badge_h * 0.245, 8, 0.40, 0.12)
+                                    && d2 > (badge_h * 0.125).powi(2)
+                            }
+                            AppLogo::GearFine14 => {
+                                let d2 = (px - cx).powi(2) + (py - cy).powi(2);
+                                let in_gear = inside_gear(px, py, cx, cy, badge_h * 0.355, badge_h * 0.27, 14, 0.34, 0.14)
+                                    && d2 > (badge_h * 0.17).powi(2);
+                                in_gear || inside_play(px, py, cx + badge_h * 0.015, cy, badge_h * 0.115)
+                            }
+                            AppLogo::GearHub10 => {
+                                let d2 = (px - cx).powi(2) + (py - cy).powi(2);
+                                let in_gear = inside_gear(px, py, cx, cy, badge_h * 0.35, badge_h * 0.265, 10, 0.38, 0.12)
+                                    && d2 > (badge_h * 0.175).powi(2);
+                                in_gear || inside_play(px, py, cx + badge_h * 0.015, cy, badge_h * 0.10)
+                            }
+                            AppLogo::GearChunky6 => {
+                                let d2 = (px - cx).powi(2) + (py - cy).powi(2);
+                                inside_gear(px, py, cx, cy, badge_h * 0.345, badge_h * 0.235, 6, 0.42, 0.12)
+                                    && d2 > (badge_h * 0.115).powi(2)
+                            }
+                        };
+                        if is_white {
                             r_acc += 255.0;
                             g_acc += 255.0;
                             b_acc += 255.0;

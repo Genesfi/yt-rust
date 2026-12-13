@@ -1216,6 +1216,16 @@ impl YtApp {
             group,
             "Theme appearance dark light follow system windows mode",
         );
+        let m_logo = settings_match(
+            words,
+            group,
+            "App logo icon gear rust classic badge taskbar",
+        );
+        let m_brand_text = settings_match(
+            words,
+            group,
+            "Top bar brand text YTrs logo only hide",
+        );
         let backdrop_supported = crate::win_shell::windows_backdrop_supported();
         let m_mat = backdrop_supported
             && settings_match(words, group, "Window material theme acrylic mica solid dark glass");
@@ -1243,6 +1253,8 @@ impl YtApp {
         let m_min_tray = settings_match(words, group, "Minimize button system tray");
 
         if !m_theme
+            && !m_logo
+            && !m_brand_text
             && !m_mat
             && !m_amb
             && !m_amb_op
@@ -1288,6 +1300,99 @@ impl YtApp {
                     crate::theme::sync_active_theme(ui.ctx(), self.theme_mode);
                     self.toast(format!("Theme: {}", self.theme_mode.label()));
                 }
+            }
+            if m_logo {
+                if count > 0 {
+                    settings_divider(ui);
+                }
+                count += 1;
+                ui.label(
+                    RichText::new("App logo")
+                        .font(theme::medium(13.5))
+                        .color(theme::text()),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Choose the app badge style used in the top bar, window, Taskbar, and Task Manager.")
+                            .font(theme::regular(12.0))
+                            .color(theme::text_dim()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    let ctx = ui.ctx().clone();
+                    for logo in crate::model::AppLogo::ALL {
+                        let active = self.app_logo == logo;
+                        let lbl = logo.label();
+                        let galley = ui.painter().layout_no_wrap(
+                            lbl.to_owned(),
+                            if active { theme::semibold(12.0) } else { theme::medium(12.0) },
+                            if active { theme::text() } else { theme::text_dim() },
+                        );
+                        let w = (28.0 + 8.0 + galley.size().x + 20.0).ceil();
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                        let fill = if active {
+                            theme::yt_blue().gamma_multiply(0.18)
+                        } else if resp.hovered() {
+                            if theme::is_translucent() {
+                                theme::hover_overlay(24)
+                            } else {
+                                theme::chip_hover()
+                            }
+                        } else if theme::is_translucent() {
+                            theme::hover_overlay(12)
+                        } else {
+                            theme::chip()
+                        };
+                        let stroke_col = if active {
+                            theme::yt_blue()
+                        } else {
+                            theme::card_stroke()
+                        };
+                        ui.painter().rect_filled(rect, 10.0, fill);
+                        ui.painter().rect_stroke(
+                            rect,
+                            10.0,
+                            Stroke::new(if active { 1.5 } else { 1.0 }, stroke_col),
+                            egui::StrokeKind::Inside,
+                        );
+                        let badge = Rect::from_min_size(
+                            pos2(rect.left() + 10.0, rect.center().y - 10.0),
+                            Vec2::new(28.0, 20.0),
+                        );
+                        theme::draw_app_logo(ui.painter(), badge, logo);
+                        ui.painter().galley(
+                            pos2(badge.right() + 8.0, rect.center().y - galley.size().y * 0.5),
+                            galley,
+                            if active { theme::text() } else { theme::text_dim() },
+                        );
+                        if resp.clicked() {
+                            self.set_app_logo(&ctx, logo);
+                        }
+                    }
+                });
+            }
+            if m_brand_text {
+                if count > 0 {
+                    settings_divider(ui);
+                }
+                count += 1;
+                settings_row(
+                    ui,
+                    "Show \"YT rs\" text in top bar",
+                    Some("Turn off for a minimal logo-only top bar."),
+                    |ui| {
+                        settings_toggle(
+                            ui,
+                            &mut self.show_topbar_brand_text,
+                            "show_topbar_brand_text",
+                        );
+                    },
+                );
             }
             if m_mat {
                 if count > 0 {
@@ -1553,6 +1658,8 @@ impl YtApp {
             let ctx = ui.ctx().clone();
             self.theme_mode = crate::model::ThemeMode::System;
             crate::theme::sync_active_theme(&ctx, self.theme_mode);
+            self.set_app_logo(&ctx, crate::model::AppLogo::default());
+            self.show_topbar_brand_text = true;
             self.window_material = WindowMaterial::None;
             self.ambient_mode = AmbientMode::SoftBlur;
             self.ambient_opacity = 0.28;

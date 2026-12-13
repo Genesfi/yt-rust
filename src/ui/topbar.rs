@@ -101,13 +101,17 @@ impl YtApp {
                         theme::semibold(10.0),
                         theme::text_dim(),
                     );
-                    let logo_w = (badge_w
-                        + badge_gap
-                        + yt_galley.size().x
-                        + rs_gap
-                        + rs_galley.size().x
-                        + 4.0)
-                        .ceil();
+                    let logo_w = if self.show_topbar_brand_text {
+                        (badge_w
+                            + badge_gap
+                            + yt_galley.size().x
+                            + rs_gap
+                            + rs_galley.size().x
+                            + 4.0)
+                            .ceil()
+                    } else {
+                        badge_w + 4.0
+                    };
                     let (logo_rect, logo_resp) =
                         ui.allocate_exact_size(Vec2::new(logo_w, 28.0), Sense::click());
                     if logo_resp.hovered() {
@@ -117,17 +121,19 @@ impl YtApp {
                         pos2(logo_rect.left(), logo_rect.center().y - 10.0),
                         Vec2::new(badge_w, 20.0),
                     );
-                    theme::draw_youtube_logo(ui.painter(), badge);
-                    let yt_pos = pos2(
-                        badge.right() + badge_gap,
-                        logo_rect.center().y - yt_galley.size().y * 0.5,
-                    );
-                    let rs_pos = pos2(
-                        yt_pos.x + yt_galley.size().x + rs_gap,
-                        logo_rect.center().y - 5.0 - rs_galley.size().y * 0.5,
-                    );
-                    ui.painter().galley(yt_pos, yt_galley, theme::text());
-                    ui.painter().galley(rs_pos, rs_galley, theme::text_dim());
+                    theme::draw_app_logo(ui.painter(), badge, self.app_logo);
+                    if self.show_topbar_brand_text {
+                        let yt_pos = pos2(
+                            badge.right() + badge_gap,
+                            logo_rect.center().y - yt_galley.size().y * 0.5,
+                        );
+                        let rs_pos = pos2(
+                            yt_pos.x + yt_galley.size().x + rs_gap,
+                            logo_rect.center().y - 5.0 - rs_galley.size().y * 0.5,
+                        );
+                        ui.painter().galley(yt_pos, yt_galley, theme::text());
+                        ui.painter().galley(rs_pos, rs_galley, theme::text_dim());
+                    }
                     if logo_resp.clicked() {
                         self.page = Page::Home;
                     }

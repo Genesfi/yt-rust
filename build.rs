@@ -11,8 +11,8 @@ mod windows_rc {
     pub fn compile() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/app.ico")
-            .set("ProductName", "YouTube — yt-rust")
-            .set("FileDescription", "YouTube Desktop Client (yt-rust)")
+            .set("ProductName", "YT-Rust")
+            .set("FileDescription", "YT-Rust")
             .set_manifest(MANIFEST);
         res.compile().expect("failed to compile Windows resources");
     }
