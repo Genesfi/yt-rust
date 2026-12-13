@@ -495,166 +495,249 @@ impl YtApp {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchRelatedQueue);
             let mut clear_queue = false;
             let mut toggle_queue_auto = false;
-            ui.allocate_ui_with_layout(
-                Vec2::new(ui.available_width(), 26.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.label(
-                        RichText::new(i18n::tf(
-                            "watch.panels.queued_count",
-                            &[("count", &self.queue.len().to_string())],
-                        ))
+            let queued_lbl = i18n::tf(
+                "watch.panels.queued_count",
+                &[("count", &self.queue.len().to_string())],
+            );
+            let queued_w = ui
+                .painter()
+                .layout_no_wrap(queued_lbl.clone(), theme::semibold(12.5), theme::text_dim())
+                .size()
+                .x;
+            let clear_lbl = i18n::t("common.clear");
+            let clear_tw = ui
+                .painter()
+                .layout_no_wrap(clear_lbl.to_owned(), theme::medium(12.0), theme::text())
+                .size()
+                .x;
+            let clear_w = (26.0 + clear_tw + 10.0).max(66.0);
+            let save_lbl = i18n::t("watch.actions.save");
+            let save_w = if self.signed_in {
+                let save_tw = ui
+                    .painter()
+                    .layout_no_wrap(save_lbl.to_owned(), theme::medium(12.0), theme::text())
+                    .size()
+                    .x;
+                (27.0 + save_tw + 10.0).max(64.0)
+            } else {
+                0.0
+            };
+            let auto_on = self.autocut_config.auto_run != crate::autocut::AutoRunMode::Off;
+            let auto_lbl = if self.autocut.ai_loading {
+                i18n::t("watch.panels.ai_cutting")
+            } else if auto_on {
+                i18n::t("watch.panels.autocut_on")
+            } else {
+                i18n::t("watch.panels.autocut")
+            };
+            let teal = if theme::is_dark() {
+                Color32::from_rgb(56, 208, 176)
+            } else {
+                Color32::from_rgb(13, 148, 136)
+            };
+            let acol = if auto_on { teal } else { theme::text() };
+            let auto_galley = ui.painter().layout_no_wrap(
+                auto_lbl.to_owned(),
+                theme::medium(11.5),
+                acol,
+            );
+            let auto_w = (auto_galley.size().x + 34.0).max(76.0);
+            let btn_count = if self.signed_in { 3.0 } else { 2.0 };
+            let full_buttons_w = auto_w + save_w + clear_w + (btn_count - 1.0) * 6.0;
+            let avail_w = ui.available_width();
+            let compact_btns = queued_w + 10.0 + full_buttons_w > avail_w;
+            let icon_btn_w = 28.0_f32;
+            let active_buttons_w = if compact_btns {
+                btn_count * icon_btn_w + (btn_count - 1.0) * 6.0
+            } else {
+                full_buttons_w
+            };
+            let single_row = queued_w + 10.0 + active_buttons_w <= avail_w;
+
+            let draw_clear_btn = |ui: &mut egui::Ui, clear_queue: &mut bool| {
+                let w = if compact_btns { icon_btn_w } else { clear_w };
+                let (crect, cresp) =
+                    ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+                let chov = ui
+                    .ctx()
+                    .animate_bool_with_time(cresp.id, cresp.hovered(), 0.12);
+                if cresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    crect,
+                    8.0,
+                    theme::lerp_color(theme::chip(), theme::chip_hover(), chov),
+                );
+                let icon_x = if compact_btns {
+                    crect.center().x
+                } else {
+                    crect.left() + 15.0
+                };
+                theme::draw_icon_centered(
+                    ui.painter(),
+                    pos2(icon_x, crect.center().y),
+                    icon::TRASH_2,
+                    12.5,
+                    theme::text(),
+                );
+                if !compact_btns {
+                    ui.painter().text(
+                        pos2(crect.left() + 26.0, crect.center().y),
+                        Align2::LEFT_CENTER,
+                        clear_lbl,
+                        theme::medium(12.0),
+                        theme::text(),
+                    );
+                }
+                let clicked = if compact_btns {
+                    cresp.on_hover_text(clear_lbl).clicked()
+                } else {
+                    cresp.clicked()
+                };
+                if clicked {
+                    *clear_queue = true;
+                }
+            };
+
+            let mut draw_save_btn = |ui: &mut egui::Ui| {
+                let w = if compact_btns { icon_btn_w } else { save_w };
+                let (srect, sresp) =
+                    ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+                let shov = ui
+                    .ctx()
+                    .animate_bool_with_time(sresp.id, sresp.hovered(), 0.12);
+                if sresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let sfill = if self.save_queue_open {
+                    theme::yt_blue().gamma_multiply(0.22)
+                } else {
+                    theme::lerp_color(theme::chip(), theme::chip_hover(), shov)
+                };
+                let scol = if self.save_queue_open {
+                    theme::yt_blue()
+                } else {
+                    theme::text()
+                };
+                ui.painter().rect_filled(srect, 8.0, sfill);
+                let icon_x = if compact_btns {
+                    srect.center().x
+                } else {
+                    srect.left() + 15.0
+                };
+                theme::draw_icon_centered(
+                    ui.painter(),
+                    pos2(icon_x, srect.center().y),
+                    icon::LIST_PLUS,
+                    13.0,
+                    scol,
+                );
+                if !compact_btns {
+                    ui.painter().text(
+                        pos2(srect.left() + 27.0, srect.center().y),
+                        Align2::LEFT_CENTER,
+                        save_lbl,
+                        theme::medium(12.0),
+                        scol,
+                    );
+                }
+                if sresp
+                    .on_hover_text(i18n::t("watch.panels.save_queue_tip"))
+                    .clicked()
+                {
+                    self.save_queue_open = !self.save_queue_open;
+                    if self.save_queue_open && self.save_queue_title.is_empty() {
+                        self.save_queue_title =
+                            i18n::t("watch.panels.saved_queue_default").to_owned();
+                    }
+                }
+            };
+
+            let draw_auto_btn = |ui: &mut egui::Ui, toggle_queue_auto: &mut bool| {
+                let w = if compact_btns { icon_btn_w } else { auto_w };
+                let (arect, aresp) =
+                    ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+                let ahov = ui
+                    .ctx()
+                    .animate_bool_with_time(aresp.id, aresp.hovered(), 0.12);
+                if aresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let afill = if auto_on {
+                    teal.gamma_multiply(0.24)
+                } else {
+                    theme::lerp_color(theme::chip(), theme::chip_hover(), ahov)
+                };
+                ui.painter().rect_filled(arect, 8.0, afill);
+                let icon_x = if compact_btns {
+                    arect.center().x
+                } else {
+                    arect.left() + 14.0
+                };
+                theme::draw_icon_centered(
+                    ui.painter(),
+                    pos2(icon_x, arect.center().y),
+                    icon::SPARKLES,
+                    12.0,
+                    acol,
+                );
+                if !compact_btns {
+                    ui.painter().galley(
+                        pos2(
+                            arect.left() + 24.0,
+                            arect.center().y - auto_galley.size().y * 0.5,
+                        ),
+                        auto_galley.clone(),
+                        acol,
+                    );
+                }
+                let auto_tip = if auto_on {
+                    i18n::t("watch.panels.queue_autocut_on_tip")
+                } else {
+                    i18n::t("watch.panels.queue_autocut_off_tip")
+                };
+                if aresp.on_hover_text(auto_tip).clicked() {
+                    *toggle_queue_auto = true;
+                }
+            };
+
+            if single_row {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 26.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(&queued_lbl)
+                                .font(theme::semibold(12.5))
+                                .color(theme::text_dim()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            draw_clear_btn(ui, &mut clear_queue);
+                            if self.signed_in {
+                                draw_save_btn(ui);
+                            }
+                            draw_auto_btn(ui, &mut toggle_queue_auto);
+                        });
+                    },
+                );
+            } else {
+                ui.label(
+                    RichText::new(&queued_lbl)
                         .font(theme::semibold(12.5))
                         .color(theme::text_dim()),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let clear_lbl = i18n::t("common.clear");
-                        let clear_tw = ui
-                            .painter()
-                            .layout_no_wrap(clear_lbl.to_owned(), theme::medium(12.0), theme::text())
-                            .size()
-                            .x;
-                        let clear_w = (26.0 + clear_tw + 10.0).max(66.0);
-                        let (crect, cresp) =
-                            ui.allocate_exact_size(Vec2::new(clear_w, 26.0), Sense::click());
-                        let chov = ui
-                            .ctx()
-                            .animate_bool_with_time(cresp.id, cresp.hovered(), 0.12);
-                        if cresp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        ui.painter().rect_filled(
-                            crect,
-                            8.0,
-                            theme::lerp_color(theme::chip(), theme::chip_hover(), chov),
-                        );
-                        theme::draw_icon_centered(
-                            ui.painter(),
-                            pos2(crect.left() + 15.0, crect.center().y),
-                            icon::TRASH_2,
-                            12.5,
-                            theme::text(),
-                        );
-                        ui.painter().text(
-                            pos2(crect.left() + 26.0, crect.center().y),
-                            Align2::LEFT_CENTER,
-                            clear_lbl,
-                            theme::medium(12.0),
-                            theme::text(),
-                        );
-                        if cresp.clicked() {
-                            clear_queue = true;
-                        }
-
-                        if self.signed_in {
-                            let save_lbl = i18n::t("watch.actions.save");
-                            let save_tw = ui
-                                .painter()
-                                .layout_no_wrap(save_lbl.to_owned(), theme::medium(12.0), theme::text())
-                                .size()
-                                .x;
-                            let save_w = (27.0 + save_tw + 10.0).max(64.0);
-                            let (srect, sresp) =
-                                ui.allocate_exact_size(Vec2::new(save_w, 26.0), Sense::click());
-                            let shov = ui
-                                .ctx()
-                                .animate_bool_with_time(sresp.id, sresp.hovered(), 0.12);
-                            if sresp.hovered() {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            }
-                            let sfill = if self.save_queue_open {
-                                theme::yt_blue().gamma_multiply(0.22)
-                            } else {
-                                theme::lerp_color(theme::chip(), theme::chip_hover(), shov)
-                            };
-                            let scol = if self.save_queue_open {
-                                theme::yt_blue()
-                            } else {
-                                theme::text()
-                            };
-                            ui.painter().rect_filled(srect, 8.0, sfill);
-                            theme::draw_icon_centered(
-                                ui.painter(),
-                                pos2(srect.left() + 15.0, srect.center().y),
-                                icon::LIST_PLUS,
-                                13.0,
-                                scol,
-                            );
-                            ui.painter().text(
-                                pos2(srect.left() + 27.0, srect.center().y),
-                                Align2::LEFT_CENTER,
-                                save_lbl,
-                                theme::medium(12.0),
-                                scol,
-                            );
-                            if sresp.on_hover_text(i18n::t("watch.panels.save_queue_tip")).clicked() {
-                                self.save_queue_open = !self.save_queue_open;
-                                if self.save_queue_open && self.save_queue_title.is_empty() {
-                                    self.save_queue_title =
-                                        i18n::t("watch.panels.saved_queue_default").to_owned();
-                                }
-                            }
-                        }
-
-                        // Auto-Cut pill for Queue mode (automatically runs Silence + AI Cut per queued video)
-                        let auto_on = self.autocut_config.auto_run != crate::autocut::AutoRunMode::Off;
-                        let auto_lbl = if self.autocut.ai_loading {
-                            i18n::t("watch.panels.ai_cutting")
-                        } else if auto_on {
-                            i18n::t("watch.panels.autocut_on")
-                        } else {
-                            i18n::t("watch.panels.autocut")
-                        };
-                        let teal = if theme::is_dark() {
-                            Color32::from_rgb(56, 208, 176)
-                        } else {
-                            Color32::from_rgb(13, 148, 136)
-                        };
-                        let acol = if auto_on { teal } else { theme::text() };
-                        let galley = ui.painter().layout_no_wrap(
-                            auto_lbl.to_owned(),
-                            theme::medium(11.5),
-                            acol,
-                        );
-                        let auto_w = (galley.size().x + 34.0).max(76.0);
-                        let (arect, aresp) =
-                            ui.allocate_exact_size(Vec2::new(auto_w, 26.0), Sense::click());
-                        let ahov = ui
-                            .ctx()
-                            .animate_bool_with_time(aresp.id, aresp.hovered(), 0.12);
-                        if aresp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        let afill = if auto_on {
-                            teal.gamma_multiply(0.24)
-                        } else {
-                            theme::lerp_color(theme::chip(), theme::chip_hover(), ahov)
-                        };
-                        ui.painter().rect_filled(arect, 8.0, afill);
-                        theme::draw_icon_centered(
-                            ui.painter(),
-                            pos2(arect.left() + 14.0, arect.center().y),
-                            icon::SPARKLES,
-                            12.0,
-                            acol,
-                        );
-                        ui.painter().galley(
-                            pos2(arect.left() + 24.0, arect.center().y - galley.size().y * 0.5),
-                            galley,
-                            acol,
-                        );
-                        let auto_tip = if auto_on {
-                            i18n::t("watch.panels.queue_autocut_on_tip")
-                        } else {
-                            i18n::t("watch.panels.queue_autocut_off_tip")
-                        };
-                        if aresp.on_hover_text(auto_tip).clicked() {
-                            toggle_queue_auto = true;
-                        }
-                    });
-                },
-            );
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    draw_auto_btn(ui, &mut toggle_queue_auto);
+                    if self.signed_in {
+                        draw_save_btn(ui);
+                    }
+                    draw_clear_btn(ui, &mut clear_queue);
+                });
+            }
             if toggle_queue_auto {
                 use crate::autocut::AutoRunMode;
                 if self.autocut_config.auto_run == AutoRunMode::Off {
