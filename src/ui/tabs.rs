@@ -308,6 +308,21 @@ impl YtApp {
         self.flush_last_watched_now();
     }
 
+    /// Reorders a player tab from visual index `from_tab` to `to_tab` without interrupting playback.
+    pub(super) fn move_player_tab(&mut self, from_tab: usize, to_tab: usize) -> bool {
+        let Some((bg_op, new_active)) =
+            plan_tab_move(self.active_player_tab, from_tab, to_tab, self.bg_player_tabs.len())
+        else {
+            return false;
+        };
+        if let Some((rem_bg, ins_bg)) = bg_op {
+            let slot = self.bg_player_tabs.remove(rem_bg);
+            self.bg_player_tabs.insert(ins_bg, slot);
+        }
+        self.active_player_tab = new_active;
+        true
+    }
+
     pub(super) fn add_new_player_tab(&mut self) -> bool {
         if self.total_player_tabs() >= Self::MAX_PLAYER_TABS {
             self.toast(i18n::tf(
@@ -373,6 +388,53 @@ impl YtApp {
                 self.backend.cancel_proxy_url(a);
             }
         }
+    }
+
+    /// Cancels only unreferenced idle proxy sessions while preserving every proxy URL still held by
+    /// the active tab, background player tabs, or the Shorts slot.
+    pub(super) fn cancel_orphaned_proxy_sessions(&self) {
+        fn push_slot_urls<'a>(
+            out: &mut Vec<&'a str>,
+            active: &'a (String, Option<String>),
+            watch: Option<&'a WatchData>,
+        ) {
+            if !active.0.is_empty() {
+                out.push(active.0.as_str());
+            }
+            if let Some(a) = active.1.as_deref().filter(|u| !u.is_empty()) {
+                out.push(a);
+            }
+            if let Some(w) = watch {
+                for f in &w.video_formats {
+                    if !f.url.is_empty() {
+                        out.push(f.url.as_str());
+                    }
+                }
+                if let Some(a) = w.audio_url.as_deref().filter(|u| !u.is_empty()) {
+                    out.push(a);
+                }
+                for t in &w.audio_tracks {
+                    if !t.url.is_empty() {
+                        out.push(t.url.as_str());
+                    }
+                }
+                if let Some(h) = w.hls_url.as_deref().filter(|u| !u.is_empty()) {
+                    out.push(h);
+                }
+            }
+        }
+
+        let mut keep: Vec<&str> = Vec::new();
+        push_slot_urls(&mut keep, &self.active_stream_urls, self.watch.as_ref());
+        for bg in &self.bg_player_tabs {
+            push_slot_urls(&mut keep, &bg.active_stream_urls, bg.watch.as_ref());
+        }
+        push_slot_urls(
+            &mut keep,
+            &self.shorts_slot.active_stream_urls,
+            self.shorts_slot.watch.as_ref(),
+        );
+        self.backend.cancel_idle_proxy_sessions(&keep);
     }
 
     /// Ensures `self.mpv` exists in the requested mode (`audio_only = true` uses a tiny headless
@@ -514,7 +576,7 @@ impl YtApp {
             }
             self.sync_background_tab_video_decoders();
         }
-        self.backend.cancel_idle_proxy_sessions();
+        self.cancel_orphaned_proxy_sessions();
         if self.watch.is_some() || !self.bg_player_tabs.is_empty() {
             self.flush_last_watched_now();
         } else {
@@ -1691,4 +1753,34 @@ pub(super) fn plan_tab_switch(
         active_tab - 1
     };
     Some((remove_idx, insert_idx))
+}
+
+/// Plans reordering a visual tab from `from_tab` to `to_tab` across `(active_tab, bg_player_tabs)`.
+/// Returns `(Option<(remove_bg_idx, insert_bg_idx)>, new_active_tab)`.
+pub(super) fn plan_tab_move(
+    active_tab: usize,
+    from_tab: usize,
+    to_tab: usize,
+    bg_len: usize,
+) -> Option<(Option<(usize, usize)>, usize)> {
+    let total = bg_len + 1;
+    if from_tab == to_tab || from_tab >= total || to_tab >= total {
+        return None;
+    }
+    if from_tab == active_tab {
+        // Moving the active tab only changes its visual slot; background slots keep their order.
+        return Some((None, to_tab));
+    }
+    let rem_bg = bg_index_for_visual_tab(active_tab, from_tab, bg_len)?;
+    let active_after_remove = if from_tab < active_tab {
+        active_tab - 1
+    } else {
+        active_tab
+    };
+    let (ins_bg, new_active) = if to_tab <= active_after_remove {
+        (to_tab, active_after_remove + 1)
+    } else {
+        (to_tab - 1, active_after_remove)
+    };
+    Some((Some((rem_bg, ins_bg)), new_active))
 }

@@ -21,6 +21,197 @@ use super::{HudIcon, Page, RightTab, YtApp, format_duration};
 use panels::{RichTextAction, draw_rich_text};
 use pip::draw_pip_dock_placeholder;
 
+#[derive(Clone, Copy, Default)]
+struct TabBarScrollState {
+    scroll_x: f32,
+    scroll_target: f32,
+    last_content_w: f32,
+    last_active_tab: Option<usize>,
+    last_total_tabs: usize,
+    scroll_to_active: bool,
+    reorder_tab: Option<usize>,
+    reorder_press_x: f32,
+    reorder_grab_offset_x: f32,
+    reorder_active: bool,
+    reorder_moved: bool,
+    panning: bool,
+}
+
+struct DraggedTabGhost {
+    label: String,
+    is_active: bool,
+    bg_icons: Option<(char, char, bool)>,
+    show_close: bool,
+    rect: Rect,
+}
+
+const TAB_BAR_ROW_H: f32 = 30.0;
+const TAB_BAR_BTN_SIZE: f32 = 28.0;
+
+/// Computes whether overflow arrows should appear and the maximum viewport width for the tab strip.
+/// Compares `last_content_w` against the width without arrows so toggling arrows never oscillates.
+fn compute_tab_bar_scroll_layout(
+    total_avail_w: f32,
+    plus_reserve: f32,
+    last_content_w: f32,
+    arrow_btn_w: f32,
+    spacing: f32,
+) -> (bool, f32) {
+    let no_arrows_w = (total_avail_w - plus_reserve).max(80.0);
+    let show_arrows = last_content_w > no_arrows_w + 1.0;
+    let arrows_reserve = if show_arrows {
+        arrow_btn_w * 2.0 + spacing * 2.0
+    } else {
+        0.0
+    };
+    let scroll_max_w = (no_arrows_w - arrows_reserve).max(80.0);
+    (show_arrows, scroll_max_w)
+}
+
+/// Adjusts a horizontal scroll target so `[item_left, item_right]` stays within the visible viewport.
+fn scroll_target_to_reveal_span(
+    cur_target: f32,
+    viewport_w: f32,
+    max_scroll: f32,
+    item_left: f32,
+    item_right: f32,
+    pad: f32,
+) -> f32 {
+    if max_scroll <= 0.0 || viewport_w <= 0.0 {
+        return 0.0;
+    }
+    let mut next = cur_target.clamp(0.0, max_scroll);
+    if item_left < next + pad {
+        next = (item_left - pad).max(0.0);
+    } else if item_right > next + viewport_w - pad {
+        next = (item_right - viewport_w + pad).clamp(0.0, max_scroll);
+    }
+    next
+}
+
+/// Returns the adjacent visual tab index to swap `drag_idx` with when `pointer_x` crosses a
+/// neighbor pill's midpoint, keeping asymmetric-width swaps free of jitter.
+fn compute_tab_reorder_target(
+    drag_idx: usize,
+    pointer_x: f32,
+    pill_rects: &[(usize, Rect)],
+) -> Option<usize> {
+    if drag_idx > 0 {
+        if let Some((_, prev_rect)) = pill_rects.iter().find(|(idx, _)| *idx == drag_idx - 1) {
+            if pointer_x < prev_rect.center().x {
+                return Some(drag_idx - 1);
+            }
+        }
+    }
+    if let Some((_, next_rect)) = pill_rects.iter().find(|(idx, _)| *idx == drag_idx + 1) {
+        if pointer_x > next_rect.center().x {
+            return Some(drag_idx + 1);
+        }
+    }
+    None
+}
+
+/// Paints a smooth two-segment alpha feather on clipped edges of the scrolling tab strip so
+/// partially scrolled tabs dissolve softly instead of showing a sharp vertical cut.
+fn paint_tab_bar_edge_fade(
+    painter: &egui::Painter,
+    rect: Rect,
+    fade_left: bool,
+    fade_right: bool,
+) {
+    let base = if theme::is_translucent() {
+        theme::chrome_bg()
+    } else {
+        theme::bg()
+    };
+    let max_alpha = if theme::is_translucent() { 225 } else { 250 };
+    let mid_alpha = if theme::is_translucent() { 115 } else { 145 };
+    let fade_w = 28.0_f32.min(rect.width() * 0.25);
+    if fade_w < 4.0 {
+        return;
+    }
+    let paint_strip = |strip: Rect, left_to_right: bool| {
+        let solid = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), max_alpha);
+        let mid = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), mid_alpha);
+        let clear = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 0);
+        let (c0, c1, c2) = if left_to_right {
+            (solid, mid, clear)
+        } else {
+            (clear, mid, solid)
+        };
+        let mid_x = if left_to_right {
+            strip.min.x + strip.width() * 0.42
+        } else {
+            strip.max.x - strip.width() * 0.42
+        };
+        let mut mesh = egui::Mesh::default();
+        let v = |x: f32, y: f32, color: Color32| egui::epaint::Vertex {
+            pos: pos2(x, y),
+            uv: egui::epaint::WHITE_UV,
+            color,
+        };
+        mesh.vertices.extend_from_slice(&[
+            v(strip.min.x, strip.min.y, c0),
+            v(strip.min.x, strip.max.y, c0),
+            v(mid_x, strip.min.y, c1),
+            v(mid_x, strip.max.y, c1),
+            v(strip.max.x, strip.min.y, c2),
+            v(strip.max.x, strip.max.y, c2),
+        ]);
+        mesh.indices
+            .extend_from_slice(&[0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+        painter.add(egui::Shape::mesh(mesh));
+    };
+    if fade_left {
+        paint_strip(
+            Rect::from_min_max(rect.min, pos2(rect.min.x + fade_w, rect.max.y)),
+            true,
+        );
+    }
+    if fade_right {
+        paint_strip(
+            Rect::from_min_max(pos2(rect.max.x - fade_w, rect.min.y), rect.max),
+            false,
+        );
+    }
+}
+
+fn tab_bar_scroll_button(ui: &mut egui::Ui, ico: char, enabled: bool, tooltip: &str) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(TAB_BAR_BTN_SIZE), sense);
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fill = if hovered {
+        theme::chip_hover()
+    } else {
+        theme::surface()
+    };
+    let stroke_col = if hovered {
+        theme::hover_overlay(45)
+    } else {
+        theme::border()
+    };
+    let ico_col = if enabled {
+        theme::text()
+    } else {
+        theme::text_dim().gamma_multiply(0.38)
+    };
+    ui.painter().circle(
+        rect.center(),
+        TAB_BAR_BTN_SIZE * 0.5 - 0.5,
+        fill,
+        Stroke::new(1.0, stroke_col),
+    );
+    theme::draw_icon_centered(ui.painter(), rect.center(), ico, 13.0, ico_col);
+    if enabled {
+        resp.on_hover_text(tooltip).clicked()
+    } else {
+        false
+    }
+}
+
 impl YtApp {
     pub(super) fn draw_watch_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.fullscreen {
@@ -262,212 +453,720 @@ impl YtApp {
         let mut add_new_tab = false;
         let mut close_idx: Option<usize> = None;
 
-        ScrollArea::horizontal()
-            .id_salt("player_tabs_scroll")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for tab_idx in 0..total_tabs {
-                        let is_active = self.active_player_tab == tab_idx;
-                        let bg_idx = self.bg_slot_index_for_tab(tab_idx);
-                        let tab_title: String = if is_active {
-                            self.watch
-                                .as_ref()
-                                .map(|w| self.dearrow_effective_title(&w.id, &w.title).0.to_owned())
-                                .unwrap_or_else(|| {
-                                    if self.watch_loading {
-                                        i18n::t("common.loading").to_owned()
-                                    } else {
-                                        i18n::t("watch.tabs.empty_picks").to_owned()
+        let state_id = egui::Id::unique("player_tabs_scroll_state");
+        let mut state: TabBarScrollState = ui
+            .ctx()
+            .data_mut(|d| d.get_temp::<TabBarScrollState>(state_id))
+            .unwrap_or_default();
+
+        if state.last_active_tab != Some(self.active_player_tab)
+            || state.last_total_tabs != total_tabs
+        {
+            state.last_active_tab = Some(self.active_player_tab);
+            state.last_total_tabs = total_tabs;
+            state.scroll_to_active = true;
+        }
+
+        // Smoothly ease horizontal offset toward target when not actively dragging or panning.
+        let diff = state.scroll_target - state.scroll_x;
+        if diff.abs() > 0.5 && !state.reorder_active && !state.panning {
+            let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+            let alpha = 1.0 - (-16.0 * dt).exp();
+            state.scroll_x += diff * alpha;
+            ui.ctx().request_repaint();
+        } else if !state.reorder_active && !state.panning {
+            state.scroll_x = state.scroll_target;
+        }
+
+        let (
+            primary_down,
+            primary_pressed,
+            secondary_clicked,
+            middle_down,
+            middle_pressed,
+            pointer_pos,
+            delta_x,
+            wheel_x,
+            wheel_y,
+        ) = ui.ctx().input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed(),
+                i.pointer.secondary_clicked(),
+                i.pointer.button_down(egui::PointerButton::Middle),
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.interact_pos(),
+                i.pointer.delta().x,
+                i.smooth_scroll_delta.x,
+                i.smooth_scroll_delta.y,
+            )
+        });
+
+        let drag_blocked_click = state.reorder_active;
+        let show_plus = total_tabs < YtApp::MAX_PLAYER_TABS && (has_active || has_bg);
+        let plus_lbl = if total_tabs == 1 {
+            i18n::t("watch.tabs.new_tab")
+        } else {
+            "+"
+        };
+        let plus_w = if !show_plus {
+            0.0
+        } else if total_tabs == 1 {
+            let g = ui.painter().layout_no_wrap(
+                plus_lbl.to_owned(),
+                theme::medium(11.5),
+                theme::text_dim(),
+            );
+            g.size().x + 22.0
+        } else {
+            TAB_BAR_BTN_SIZE
+        };
+        let spacing = 6.0_f32;
+        let plus_reserve = if show_plus { plus_w + spacing } else { 0.0 };
+        let total_avail_w = ui.available_width();
+        let (show_arrows, scroll_max_w) = compute_tab_bar_scroll_layout(
+            total_avail_w,
+            plus_reserve,
+            state.last_content_w,
+            TAB_BAR_BTN_SIZE,
+            spacing,
+        );
+        let mut active_span: Option<(f32, f32)> = None;
+        let mut pill_rects: Vec<(usize, Rect)> = Vec::with_capacity(total_tabs);
+        let mut dragged_ghost: Option<DraggedTabGhost> = None;
+        let mut move_tab_op: Option<(usize, usize)> = None;
+        let mut flush_reorder_save = false;
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(total_avail_w, TAB_BAR_ROW_H),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = spacing;
+
+                let left_clicked = if show_arrows {
+                    tab_bar_scroll_button(
+                        ui,
+                        icon::CHEVRON_LEFT,
+                        state.scroll_target > 0.5,
+                        i18n::t("pages.home.scroll_left"),
+                    )
+                } else {
+                    false
+                };
+
+                let mut render_scroll_strip = |ui: &mut egui::Ui,
+                                           pill_rects: &mut Vec<(usize, Rect)>,
+                                           dragged_ghost: &mut Option<DraggedTabGhost>,
+                                           active_span: &mut Option<(f32, f32)>,
+                                           switch_to_tab: &mut Option<usize>,
+                                           close_idx: &mut Option<usize>,
+                                           state: &mut TabBarScrollState| {
+                    ScrollArea::horizontal()
+                        .id_salt("player_tabs_scroll")
+                        .max_width(scroll_max_w)
+                        .auto_shrink([!show_arrows, true])
+                        .horizontal_scroll_offset(state.scroll_x)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_height(TAB_BAR_ROW_H);
+                                ui.spacing_mut().item_spacing.x = spacing;
+                                    let row_origin_x = ui.cursor().left();
+                                    let strip_clip = ui.clip_rect();
+                                    for tab_idx in 0..total_tabs {
+                                        let is_active = self.active_player_tab == tab_idx;
+                                        let is_dragged = state.reorder_active
+                                            && state.reorder_tab == Some(tab_idx);
+                                        let bg_idx = self.bg_slot_index_for_tab(tab_idx);
+                                        let tab_title: String = if is_active {
+                                            self.watch
+                                                .as_ref()
+                                                .map(|w| {
+                                                    self.dearrow_effective_title(&w.id, &w.title)
+                                                        .0
+                                                        .to_owned()
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    if self.watch_loading {
+                                                        i18n::t("common.loading").to_owned()
+                                                    } else {
+                                                        i18n::t("watch.tabs.empty_picks").to_owned()
+                                                    }
+                                                })
+                                        } else if let Some(b) =
+                                            bg_idx.and_then(|i| self.bg_player_tabs.get(i))
+                                        {
+                                            b.watch
+                                                .as_ref()
+                                                .map(|w| {
+                                                    self.dearrow_effective_title(&w.id, &w.title)
+                                                        .0
+                                                        .to_owned()
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    if b.watch_loading {
+                                                        i18n::t("common.loading").to_owned()
+                                                    } else {
+                                                        i18n::t("watch.tabs.empty_tab").to_owned()
+                                                    }
+                                                })
+                                        } else {
+                                            continue;
+                                        };
+                                        let full_title = tab_title.clone();
+                                        let short_title: String =
+                                            if tab_title.chars().count() > max_title_chars {
+                                                let s: String = tab_title
+                                                    .chars()
+                                                    .take(max_title_chars.saturating_sub(1))
+                                                    .collect();
+                                                format!("{s}…")
+                                            } else {
+                                                tab_title
+                                            };
+                                        let tab_num = (tab_idx + 1).to_string();
+                                        let label_text = i18n::tf(
+                                            "watch.tabs.label",
+                                            &[("num", &tab_num), ("title", &short_title)],
+                                        );
+
+                                        let (fill, stroke, text_col) = if is_active {
+                                            (
+                                                theme::chip_hover(),
+                                                Stroke::new(1.0, theme::hover_overlay(45)),
+                                                theme::text(),
+                                            )
+                                        } else {
+                                            (
+                                                theme::surface(),
+                                                Stroke::new(1.0, theme::border()),
+                                                theme::text_dim(),
+                                            )
+                                        };
+
+                                        let mut action_btn_rects: [Option<Rect>; 3] = [None; 3];
+                                        let mut ghost_bg_icons: Option<(char, char, bool)> = None;
+                                        let ghost_label = label_text.clone();
+                                        let pill = ui.scope(|ui| {
+                                            if is_dragged {
+                                                // Reserve exact layout space while the real tab floats above.
+                                                ui.set_opacity(0.0);
+                                            }
+                                            Frame::new()
+                                                .fill(fill)
+                                                .stroke(stroke)
+                                                .corner_radius(14)
+                                                .inner_margin(Margin::symmetric(10, 4))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                                        let btn = ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    RichText::new(label_text)
+                                                                        .font(if is_active {
+                                                                            theme::semibold(12.0)
+                                                                        } else {
+                                                                            theme::medium(12.0)
+                                                                        })
+                                                                        .color(text_col),
+                                                                )
+                                                                .fill(Color32::TRANSPARENT)
+                                                                .frame(false),
+                                                            )
+                                                            .on_hover_text(if total_tabs > 1 {
+                                                                i18n::tf(
+                                                                    "watch.tabs.close_tip_mid",
+                                                                    &[("title", &full_title)],
+                                                                )
+                                                            } else {
+                                                                full_title
+                                                            });
+                                                        if btn.hovered()
+                                                            && !state.reorder_active
+                                                            && !state.panning
+                                                        {
+                                                            ui.ctx().set_cursor_icon(
+                                                                CursorIcon::PointingHand,
+                                                            );
+                                                        }
+                                                        if btn.clicked()
+                                                            && !is_active
+                                                            && !drag_blocked_click
+                                                        {
+                                                            *switch_to_tab = Some(tab_idx);
+                                                        }
+                                                        if let Some(bi) = bg_idx {
+                                                            if let Some(bg) =
+                                                                self.bg_player_tabs.get_mut(bi)
+                                                            {
+                                                                if bg.watch.is_some() {
+                                                                    let p_ico =
+                                                                        if bg.playback.paused {
+                                                                            icon::PLAY
+                                                                        } else {
+                                                                            icon::PAUSE
+                                                                        };
+                                                                    let p_resp = ui
+                                                                        .add(
+                                                                            egui::Button::new(
+                                                                                RichText::new(
+                                                                                    p_ico
+                                                                                        .to_string(),
+                                                                                )
+                                                                                .font(
+                                                                                    theme::icon_font(
+                                                                                        12.0,
+                                                                                    ),
+                                                                                )
+                                                                                .color(
+                                                                                    theme::text(),
+                                                                                ),
+                                                                            )
+                                                                            .fill(
+                                                                                Color32::TRANSPARENT,
+                                                                            )
+                                                                            .frame(false),
+                                                                        )
+                                                                        .on_hover_text(i18n::t(
+                                                                            "watch.tabs.play_pause_bg",
+                                                                        ));
+                                                                    action_btn_rects[0] =
+                                                                        Some(p_resp.rect);
+                                                                    if p_resp.clicked()
+                                                                        && !drag_blocked_click
+                                                                    {
+                                                                        if let Some(m) = &bg.mpv {
+                                                                            m.toggle_pause();
+                                                                        }
+                                                                    }
+                                                                    let m_ico = if bg.muted {
+                                                                        icon::VOLUME_X
+                                                                    } else {
+                                                                        icon::VOLUME_2
+                                                                    };
+                                                                    ghost_bg_icons = Some((
+                                                                        p_ico, m_ico, bg.muted,
+                                                                    ));
+                                                                    let m_resp = ui
+                                                                        .add(
+                                                                            egui::Button::new(
+                                                                                RichText::new(
+                                                                                    m_ico
+                                                                                        .to_string(),
+                                                                                )
+                                                                                .font(
+                                                                                    theme::icon_font(
+                                                                                        12.0,
+                                                                                    ),
+                                                                                )
+                                                                                .color(if bg.muted {
+                                                                                    theme::YT_RED
+                                                                                } else {
+                                                                                    theme::text_dim()
+                                                                                }),
+                                                                            )
+                                                                            .fill(
+                                                                                Color32::TRANSPARENT,
+                                                                            )
+                                                                            .frame(false),
+                                                                        )
+                                                                        .on_hover_text(i18n::t(
+                                                                            "watch.tabs.mute_bg",
+                                                                        ));
+                                                                    action_btn_rects[1] =
+                                                                        Some(m_resp.rect);
+                                                                    if m_resp.clicked()
+                                                                        && !drag_blocked_click
+                                                                    {
+                                                                        bg.muted = !bg.muted;
+                                                                        if let Some(m) = &bg.mpv {
+                                                                            m.set_mute(bg.muted);
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        if total_tabs > 1 {
+                                                            let x_resp = ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new(
+                                                                            icon::X.to_string(),
+                                                                        )
+                                                                        .font(theme::icon_font(
+                                                                            11.0,
+                                                                        ))
+                                                                        .color(theme::text_dim()),
+                                                                    )
+                                                                    .fill(Color32::TRANSPARENT)
+                                                                    .frame(false),
+                                                                )
+                                                                .on_hover_text(i18n::t(
+                                                                    "watch.tabs.close_tab",
+                                                                ));
+                                                            action_btn_rects[2] = Some(x_resp.rect);
+                                                            if x_resp.clicked()
+                                                                && !drag_blocked_click
+                                                            {
+                                                                *close_idx = Some(tab_idx);
+                                                            }
+                                                        }
+                                                    });
+                                                })
+                                        });
+                                        let p_rect = pill.response.rect;
+                                        if is_dragged {
+                                            let slot_fill = if theme::is_dark() {
+                                                Color32::from_white_alpha(10)
+                                            } else {
+                                                Color32::from_black_alpha(10)
+                                            };
+                                            ui.painter().rect(
+                                                p_rect,
+                                                14.0,
+                                                slot_fill,
+                                                Stroke::new(1.0, theme::hover_overlay(38)),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            *dragged_ghost = Some(DraggedTabGhost {
+                                                label: ghost_label,
+                                                is_active,
+                                                bg_icons: ghost_bg_icons,
+                                                show_close: total_tabs > 1,
+                                                rect: p_rect,
+                                            });
+                                        }
+                                        pill_rects.push((tab_idx, p_rect));
+                                        if total_tabs > 1 && secondary_clicked {
+                                            if let Some(pos) = pointer_pos {
+                                                if strip_clip.contains(pos) && p_rect.contains(pos)
+                                                {
+                                                    *close_idx = Some(tab_idx);
+                                                }
+                                            }
+                                        }
+                                        if total_tabs > 1
+                                            && primary_pressed
+                                            && state.reorder_tab.is_none()
+                                        {
+                                            if let Some(pos) = pointer_pos {
+                                                if strip_clip.contains(pos)
+                                                    && p_rect.contains(pos)
+                                                    && !action_btn_rects
+                                                        .iter()
+                                                        .flatten()
+                                                        .any(|r| r.contains(pos))
+                                                {
+                                                    state.reorder_tab = Some(tab_idx);
+                                                    state.reorder_press_x = pos.x;
+                                                    state.reorder_grab_offset_x = (pos.x
+                                                        - p_rect.min.x)
+                                                        .clamp(0.0, p_rect.width());
+                                                    state.reorder_active = false;
+                                                    state.reorder_moved = false;
+                                                }
+                                            }
+                                        }
+                                        if is_active {
+                                            *active_span = Some((
+                                                p_rect.min.x - row_origin_x,
+                                                p_rect.max.x - row_origin_x,
+                                            ));
+                                        }
                                     }
-                                })
-                        } else if let Some(b) = bg_idx.and_then(|i| self.bg_player_tabs.get(i)) {
-                            b.watch
-                                .as_ref()
-                                .map(|w| self.dearrow_effective_title(&w.id, &w.title).0.to_owned())
-                                .unwrap_or_else(|| {
-                                    if b.watch_loading {
-                                        i18n::t("common.loading").to_owned()
-                                    } else {
-                                        i18n::t("watch.tabs.empty_tab").to_owned()
-                                    }
-                                })
-                        } else {
-                            continue;
-                        };
-                        let full_title = tab_title.clone();
-                        let short_title: String = if tab_title.chars().count() > max_title_chars {
-                            let s: String =
-                                tab_title.chars().take(max_title_chars.saturating_sub(1)).collect();
-                            format!("{s}…")
-                        } else {
-                            tab_title
-                        };
-                        let tab_num = (tab_idx + 1).to_string();
-                        let label_text = i18n::tf(
-                            "watch.tabs.label",
-                            &[("num", &tab_num), ("title", &short_title)],
+                            });
+                        })
+                };
+
+                let bar_out = if show_arrows {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(scroll_max_w, TAB_BAR_ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let bar_clip = ui.clip_rect().intersect(ui.max_rect());
+                            ui.set_clip_rect(bar_clip);
+                            render_scroll_strip(
+                                ui,
+                                &mut pill_rects,
+                                &mut dragged_ghost,
+                                &mut active_span,
+                                &mut switch_to_tab,
+                                &mut close_idx,
+                                &mut state,
+                            )
+                        },
+                    )
+                } else {
+                    ui.scope(|ui| {
+                        ui.set_max_width(scroll_max_w);
+                        ui.set_min_height(TAB_BAR_ROW_H);
+                        render_scroll_strip(
+                            ui,
+                            &mut pill_rects,
+                            &mut dragged_ghost,
+                            &mut active_span,
+                            &mut switch_to_tab,
+                            &mut close_idx,
+                            &mut state,
+                        )
+                    })
+                };
+
+                let scroll_out = bar_out.inner;
+                let bar_rect = scroll_out.inner_rect;
+                let max_scroll =
+                    (scroll_out.content_size.x - scroll_out.inner_rect.width()).max(0.0);
+
+                if show_arrows && max_scroll > 0.5 {
+                    paint_tab_bar_edge_fade(
+                        ui.painter(),
+                        bar_rect,
+                        state.scroll_x > 1.0,
+                        state.scroll_x < max_scroll - 1.0,
+                    );
+                }
+
+                let prev_arrows = show_arrows;
+                state.last_content_w = scroll_out.content_size.x;
+                let (next_arrows, _) = compute_tab_bar_scroll_layout(
+                    total_avail_w,
+                    plus_reserve,
+                    state.last_content_w,
+                    TAB_BAR_BTN_SIZE,
+                    spacing,
+                );
+                if next_arrows != prev_arrows {
+                    ui.ctx().request_repaint();
+                }
+
+                let mut next_target = state.scroll_target.clamp(0.0, max_scroll);
+                if state.scroll_to_active && !state.reorder_active {
+                    if let Some((tab_l, tab_r)) = active_span {
+                        next_target = scroll_target_to_reveal_span(
+                            next_target,
+                            scroll_out.inner_rect.width(),
+                            max_scroll,
+                            tab_l,
+                            tab_r,
+                            8.0,
                         );
+                        state.scroll_to_active = false;
+                        ui.ctx().request_repaint();
+                    }
+                }
+                if left_clicked {
+                    next_target = (next_target - 220.0).clamp(0.0, max_scroll);
+                }
 
-                        let (fill, stroke, text_col) = if is_active {
-                            (
-                                theme::chip_hover(),
-                                Stroke::new(1.0, theme::hover_overlay(45)),
-                                theme::text(),
-                            )
-                        } else {
-                            (
-                                theme::surface(),
-                                Stroke::new(1.0, theme::border()),
-                                theme::text_dim(),
-                            )
-                        };
+                if let Some(drag_idx) = state.reorder_tab {
+                    if primary_down && drag_idx < total_tabs && total_tabs > 1 {
+                        if let Some(pos) = pointer_pos {
+                            if !state.reorder_active
+                                && (pos.x - state.reorder_press_x).abs() >= 6.0
+                            {
+                                state.reorder_active = true;
+                            }
+                            if state.reorder_active {
+                                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                if let Some(target_idx) =
+                                    compute_tab_reorder_target(drag_idx, pos.x, &pill_rects)
+                                {
+                                    move_tab_op = Some((drag_idx, target_idx));
+                                    state.reorder_tab = Some(target_idx);
+                                    state.reorder_moved = true;
+                                    ui.ctx().request_repaint();
+                                }
+                                if max_scroll > 0.5 {
+                                    let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+                                    let edge = 30.0;
+                                    if pos.x < bar_rect.min.x + edge {
+                                        let factor = ((bar_rect.min.x + edge - pos.x) / edge)
+                                            .clamp(0.25, 1.5);
+                                        next_target =
+                                            (next_target - 280.0 * factor * dt).clamp(0.0, max_scroll);
+                                        state.scroll_x = next_target;
+                                        ui.ctx().request_repaint();
+                                    } else if pos.x > bar_rect.max.x - edge {
+                                        let factor = ((pos.x - (bar_rect.max.x - edge)) / edge)
+                                            .clamp(0.25, 1.5);
+                                        next_target =
+                                            (next_target + 280.0 * factor * dt).clamp(0.0, max_scroll);
+                                        state.scroll_x = next_target;
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if state.reorder_active && state.reorder_moved {
+                            flush_reorder_save = true;
+                        }
+                        state.reorder_tab = None;
+                        state.reorder_active = false;
+                        state.reorder_moved = false;
+                    }
+                }
 
-                        Frame::new()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(14)
-                            .inner_margin(Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let btn = ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(label_text)
-                                                    .font(if is_active {
+                let lift_t = ui.ctx().animate_bool_with_time(
+                    egui::Id::unique("player_tab_drag_lift"),
+                    state.reorder_active,
+                    0.10,
+                );
+                if state.reorder_active {
+                    if let (Some(ghost), Some(pos)) = (dragged_ghost, pointer_pos) {
+                        let min_x = bar_rect.min.x - 6.0;
+                        let max_x = (bar_rect.max.x - ghost.rect.width() + 6.0).max(min_x);
+                        let float_x = (pos.x - state.reorder_grab_offset_x).clamp(min_x, max_x);
+                        let float_y = ghost.rect.min.y - 3.5 * lift_t;
+                        egui::Area::new(egui::Id::unique("player_tab_drag_ghost"))
+                            .order(egui::Order::Foreground)
+                            .interactable(false)
+                            .fixed_pos(pos2(float_x, float_y))
+                            .show(ui.ctx(), |ui| {
+                                Frame::new()
+                                    .fill(theme::chip_hover())
+                                    .stroke(Stroke::new(1.25, theme::hover_overlay(125)))
+                                    .corner_radius(14)
+                                    .inner_margin(Margin::symmetric(10, 4))
+                                    .shadow(egui::Shadow {
+                                        offset: [0, (4.0 * lift_t).round() as i8],
+                                        blur: (14.0 * lift_t).round() as u8,
+                                        spread: 0,
+                                        color: Color32::from_black_alpha(
+                                            (125.0 * lift_t) as u8,
+                                        ),
+                                    })
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.label(
+                                                RichText::new(&ghost.label)
+                                                    .font(if ghost.is_active {
                                                         theme::semibold(12.0)
                                                     } else {
                                                         theme::medium(12.0)
                                                     })
-                                                    .color(text_col),
-                                            )
-                                            .fill(Color32::TRANSPARENT)
-                                            .frame(false),
-                                        )
-                                        .on_hover_text(if total_tabs > 1 {
-                                            i18n::tf(
-                                                "watch.tabs.close_tip_mid",
-                                                &[("title", &full_title)],
-                                            )
-                                        } else {
-                                            full_title
-                                        });
-                                    if btn.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    }
-                                    if btn.middle_clicked() && total_tabs > 1 {
-                                        close_idx = Some(tab_idx);
-                                    } else if btn.clicked() && !is_active {
-                                        switch_to_tab = Some(tab_idx);
-                                    }
-                                    if let Some(bi) = bg_idx {
-                                        if let Some(bg) = self.bg_player_tabs.get_mut(bi) {
-                                            if bg.watch.is_some() {
-                                                let p_ico = if bg.playback.paused {
-                                                    icon::PLAY
-                                                } else {
-                                                    icon::PAUSE
-                                                };
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(p_ico.to_string())
-                                                                .font(theme::icon_font(12.0))
-                                                                .color(theme::text()),
-                                                        )
-                                                        .fill(Color32::TRANSPARENT)
-                                                        .frame(false),
-                                                    )
-                                                    .on_hover_text(i18n::t("watch.tabs.play_pause_bg"))
-                                                    .clicked()
-                                                {
-                                                    if let Some(m) = &bg.mpv {
-                                                        m.toggle_pause();
-                                                    }
-                                                }
-                                                let m_ico = if bg.muted {
-                                                    icon::VOLUME_X
-                                                } else {
-                                                    icon::VOLUME_2
-                                                };
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(m_ico.to_string())
-                                                                .font(theme::icon_font(12.0))
-                                                                .color(if bg.muted {
-                                                                    theme::YT_RED
-                                                                } else {
-                                                                    theme::text_dim()
-                                                                }),
-                                                        )
-                                                        .fill(Color32::TRANSPARENT)
-                                                        .frame(false),
-                                                    )
-                                                    .on_hover_text(i18n::t("watch.tabs.mute_bg"))
-                                                    .clicked()
-                                                {
-                                                    bg.muted = !bg.muted;
-                                                    if let Some(m) = &bg.mpv {
-                                                        m.set_mute(bg.muted);
-                                                    }
-                                                }
+                                                    .color(theme::text()),
+                                            );
+                                            if let Some((p_ico, m_ico, muted)) = ghost.bg_icons {
+                                                ui.label(
+                                                    RichText::new(p_ico.to_string())
+                                                        .font(theme::icon_font(12.0))
+                                                        .color(theme::text()),
+                                                );
+                                                ui.label(
+                                                    RichText::new(m_ico.to_string())
+                                                        .font(theme::icon_font(12.0))
+                                                        .color(if muted {
+                                                            theme::YT_RED
+                                                        } else {
+                                                            theme::text_dim()
+                                                        }),
+                                                );
                                             }
-                                        }
-                                    }
-                                    if total_tabs > 1
-                                        && ui
-                                            .add(
-                                                egui::Button::new(
+                                            if ghost.show_close {
+                                                ui.label(
                                                     RichText::new(icon::X.to_string())
                                                         .font(theme::icon_font(11.0))
                                                         .color(theme::text_dim()),
-                                                )
-                                                .fill(Color32::TRANSPARENT)
-                                                .frame(false),
-                                            )
-                                            .on_hover_text(i18n::t("watch.tabs.close_tab"))
-                                            .clicked()
-                                    {
-                                        close_idx = Some(tab_idx);
-                                    }
-                                });
+                                                );
+                                            }
+                                        });
+                                    });
                             });
                     }
+                }
 
-                    if total_tabs < YtApp::MAX_PLAYER_TABS && (has_active || has_bg) {
-                        let plus_lbl = if total_tabs == 1 {
-                            i18n::t("watch.tabs.new_tab")
-                        } else {
-                            "+"
-                        };
-                        let plus = ui.add(
-                            egui::Button::new(
-                                RichText::new(plus_lbl)
-                                    .font(theme::medium(11.5))
-                                    .color(theme::text_dim()),
-                            )
-                            .fill(theme::surface())
-                            .stroke(Stroke::new(1.0, theme::border()))
-                            .corner_radius(14),
-                        );
-                        if plus.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let hovered_bar = ui.rect_contains_pointer(bar_rect);
+                if max_scroll > 0.5 && !state.reorder_active {
+                    if hovered_bar && middle_pressed {
+                        state.panning = true;
+                    }
+                    if state.panning && middle_down {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        let cur = (scroll_out.state.clamped_offset().x - delta_x * 1.35)
+                            .clamp(0.0, max_scroll);
+                        state.scroll_x = cur;
+                        next_target = cur;
+                        if delta_x.abs() > 0.1 {
+                            ui.ctx().request_repaint();
                         }
-                        if plus
-                            .on_hover_text(i18n::tf(
-                                "watch.tabs.new_tab_tip",
-                                &[("max", &YtApp::MAX_PLAYER_TABS.to_string())],
-                            ))
-                            .clicked()
-                        {
-                            add_new_tab = true;
+                    } else if !middle_down {
+                        state.panning = false;
+                    }
+                    if hovered_bar && !state.panning {
+                        let wheel = if wheel_x.abs() > 0.1 {
+                            wheel_x
+                        } else {
+                            wheel_y * 1.4
+                        };
+                        if wheel.abs() > 0.1 {
+                            next_target = (next_target - wheel).clamp(0.0, max_scroll);
                         }
                     }
-                });
-            });
+                } else {
+                    state.panning = false;
+                }
+
+                if show_arrows
+                    && tab_bar_scroll_button(
+                        ui,
+                        icon::CHEVRON_RIGHT,
+                        next_target < max_scroll - 0.5,
+                        i18n::t("pages.home.scroll_right"),
+                    )
+                {
+                    next_target = (next_target + 220.0).clamp(0.0, max_scroll);
+                }
+
+                state.scroll_target = next_target.clamp(0.0, max_scroll);
+                state.scroll_x = state.scroll_x.clamp(0.0, max_scroll);
+                if (state.scroll_target - state.scroll_x).abs() > 0.5 {
+                    ui.ctx().request_repaint();
+                }
+
+                if show_plus {
+                    let mut btn = egui::Button::new(
+                        RichText::new(plus_lbl)
+                            .font(theme::medium(11.5))
+                            .color(theme::text_dim()),
+                    )
+                    .fill(theme::surface())
+                    .stroke(Stroke::new(1.0, theme::border()))
+                    .corner_radius(14);
+                    if total_tabs > 1 {
+                        btn = btn.min_size(vec2(TAB_BAR_BTN_SIZE, TAB_BAR_BTN_SIZE));
+                    } else {
+                        btn = btn.min_size(vec2(0.0, TAB_BAR_BTN_SIZE));
+                    }
+                    let plus = ui.add(btn);
+                    if plus.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if plus
+                        .on_hover_text(i18n::tf(
+                            "watch.tabs.new_tab_tip",
+                            &[("max", &YtApp::MAX_PLAYER_TABS.to_string())],
+                        ))
+                        .clicked()
+                    {
+                        add_new_tab = true;
+                    }
+                }
+            },
+        );
+
+        if let Some((from, to)) = move_tab_op {
+            if self.move_player_tab(from, to) {
+                state.last_active_tab = Some(self.active_player_tab);
+            }
+        }
+        if flush_reorder_save {
+            self.flush_last_watched_now();
+        }
+
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
         ui.add_space(6.0);
 
         if let Some(ci) = close_idx {
@@ -1532,5 +2231,49 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
+    }
+
+    #[test]
+    fn tab_bar_overflow_arrows_and_reveal_math_never_oscillate() {
+        // Fits without arrows (450 <= 500 - 34 = 466)
+        let (arrows, max_w) =
+            super::compute_tab_bar_scroll_layout(500.0, 34.0, 450.0, 26.0, 6.0);
+        assert!(!arrows);
+        assert_eq!(max_w, 466.0);
+
+        // Overflows (480 > 466) -> arrows appear and shrink viewport by 2 * (26 + 6) = 64
+        let (arrows, max_w) =
+            super::compute_tab_bar_scroll_layout(500.0, 34.0, 480.0, 26.0, 6.0);
+        assert!(arrows);
+        assert_eq!(max_w, 402.0);
+
+        // Closing a tab brings content back to 430 (<= 466) -> arrows turn off cleanly
+        let (arrows, max_w) =
+            super::compute_tab_bar_scroll_layout(500.0, 34.0, 430.0, 26.0, 6.0);
+        assert!(!arrows);
+        assert_eq!(max_w, 466.0);
+
+        // Reveal an offscreen tab to the right and to the left
+        assert_eq!(
+            super::scroll_target_to_reveal_span(0.0, 400.0, 200.0, 460.0, 580.0, 8.0),
+            188.0
+        );
+        assert_eq!(
+            super::scroll_target_to_reveal_span(188.0, 400.0, 200.0, 20.0, 140.0, 8.0),
+            12.0
+        );
+
+        // Reorder midpoint checks with asymmetric tab widths (wide Tab 0 vs narrow Tab 1)
+        let rects = vec![
+            (0, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(200.0, 28.0))),
+            (1, egui::Rect::from_min_max(egui::pos2(206.0, 0.0), egui::pos2(306.0, 28.0))),
+            (2, egui::Rect::from_min_max(egui::pos2(312.0, 0.0), egui::pos2(452.0, 28.0))),
+        ];
+        // Dragging Tab 1 left past Tab 0's midpoint (100.0) swaps left; before midpoint stays
+        assert_eq!(super::compute_tab_reorder_target(1, 105.0, &rects), None);
+        assert_eq!(super::compute_tab_reorder_target(1, 95.0, &rects), Some(0));
+        // Dragging Tab 1 right past Tab 2's midpoint (382.0) swaps right
+        assert_eq!(super::compute_tab_reorder_target(1, 380.0, &rects), None);
+        assert_eq!(super::compute_tab_reorder_target(1, 385.0, &rects), Some(2));
     }
 }

@@ -1100,7 +1100,7 @@
       "empty_tab": "Tab Kosong",
       "label": "Tab {num}: {title}",
       "tab_num": "Tab {num}",
-      "close_tip_mid": "{title}\nKlik tengah untuk menutup tab",
+      "close_tip_mid": "{title}\nSeret untuk urutkan • Klik kanan untuk menutup",
       "play_pause_bg": "Putar/Jeda tab latar belakang",
       "mute_bg": "Bisukan/Bunyikan tab latar belakang",
       "close_tab": "Tutup tab",

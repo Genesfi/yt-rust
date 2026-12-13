@@ -714,12 +714,21 @@ impl StreamProxy {
         }
     }
 
-    pub fn cancel_idle_sessions(&self) {
+    /// Cancels idle proxy sessions (`active_readers == 0`) that are NOT referenced by any URL in
+    /// `keep_urls`, so closing a tab or leaving Shorts never kills buffered/paused streams belonging
+    /// to other open tabs.
+    pub fn cancel_idle_sessions_except(&self, keep_urls: &[&str]) {
+        let keep_ids: std::collections::HashSet<u64> = keep_urls
+            .iter()
+            .filter_map(|u| self.session_id_from_url(u))
+            .collect();
         let mut st = self.state.lock().unwrap();
         let idle_ids: Vec<u64> = st
             .sessions
             .iter()
-            .filter(|(_, s)| s.active_readers.load(Ordering::Acquire) == 0)
+            .filter(|(id, s)| {
+                !keep_ids.contains(*id) && s.active_readers.load(Ordering::Acquire) == 0
+            })
             .map(|(&k, _)| k)
             .collect();
         for id in idle_ids {
@@ -2167,5 +2176,23 @@ seg105.m4s
 
         let vod = "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5.0,\nseg0.m4s\n#EXT-X-ENDLIST\n";
         assert!(trim_live_hls_playlist(vod, "https://cdn.example/a.m3u8", 3).is_none());
+    }
+
+    #[test]
+    fn cancel_idle_sessions_except_preserves_open_tab_streams() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let proxy = rt.block_on(async {
+            StreamProxy::start(reqwest::Client::new()).await.unwrap()
+        });
+        let tab1_url = proxy.register("https://example.com/tab1.mp4", 1024);
+        let tab2_url = proxy.register("https://example.com/tab2.mp4", 1024);
+        let orphan_url = proxy.register("https://example.com/orphan.mp4", 1024);
+
+        // Even with 0 active readers (buffered/paused mpv), kept open-tab URLs must survive.
+        proxy.cancel_idle_sessions_except(&[tab1_url.as_str(), tab2_url.as_str()]);
+
+        assert!(!proxy.is_session_failed(&tab1_url));
+        assert!(!proxy.is_session_failed(&tab2_url));
+        assert!(proxy.is_session_failed(&orphan_url));
     }
 }

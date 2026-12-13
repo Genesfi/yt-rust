@@ -466,7 +466,7 @@ impl YtApp {
             // Cancel old video proxy sessions & retire OpenGL MpvPlayer -> switch to headless vo=null audio player.
             self.cancel_stream_pair(&self.active_stream_urls);
             self.active_stream_urls = (String::new(), None);
-            self.backend.cancel_idle_proxy_sessions();
+            self.cancel_orphaned_proxy_sessions();
             let audio_opt = self
                 .selected_audio_stream(&w)
                 .filter(|u| !w.is_live || u.contains("/hlive/"));
@@ -2000,7 +2000,7 @@ impl YtApp {
                 if left_at.elapsed() >= Duration::from_secs(1) {
                     self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
                     self.shorts_slot.active_stream_urls = (String::new(), None);
-                    self.backend.cancel_idle_proxy_sessions();
+                    self.cancel_orphaned_proxy_sessions();
                     let old_mpv = self.shorts_slot.mpv.take();
                     self.retire_mpv(old_mpv);
                     self.shorts_slot.watch = None;

@@ -57,7 +57,7 @@ use state::{
     WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
 #[cfg(test)]
-use tabs::{bg_index_for_visual_tab, plan_tab_switch, visual_tab_for_bg_index};
+use tabs::{bg_index_for_visual_tab, plan_tab_move, plan_tab_switch, visual_tab_for_bg_index};
 
 pub struct YtApp {
     pub(super) backend: Backend,
@@ -1814,7 +1814,9 @@ impl YtApp {
         } else {
             Vec::new()
         };
-        for bg_lw in extra_list.drain(..) {
+        let saved_active_tab = lw.active_tab as usize;
+        let mut kept_before_active = 0usize;
+        for (extra_idx, bg_lw) in extra_list.drain(..).enumerate() {
             let mut slot = Box::new(PlayerSlot::new(self.speed));
             slot.queue = bg_lw.queue;
             slot.queue_history = bg_lw.queue_history;
@@ -1885,6 +1887,9 @@ impl YtApp {
                         mpv.set_paused(true);
                     }
                     self.bg_player_tabs.push(slot);
+                    if extra_idx < saved_active_tab {
+                        kept_before_active += 1;
+                    }
                 }
             } else {
                 if bg_lw.position_secs > 2.0 {
@@ -1896,6 +1901,9 @@ impl YtApp {
                 slot.start_paused = true;
                 slot.pending_resume = Some((bg_lw.id.clone(), bg_lw.position_secs, None));
                 self.bg_player_tabs.push(slot);
+                if extra_idx < saved_active_tab {
+                    kept_before_active += 1;
+                }
                 let _ = self.backend.tx.send(Request::Watch {
                     video_id: bg_lw.id,
                     quality: self.preferred_quality,
@@ -1903,7 +1911,7 @@ impl YtApp {
                 });
             }
         }
-        self.active_player_tab = 0;
+        self.active_player_tab = kept_before_active.min(self.bg_player_tabs.len());
 
         if !self.queue.is_empty() {
             self.right_tab = RightTab::Queue;
@@ -2050,27 +2058,32 @@ impl YtApp {
                 )
             });
 
-        let mut bg_lws: Vec<LastWatched> = self
-            .bg_player_tabs
-            .iter()
-            .filter_map(|bg| {
-                bg.watch
-                    .as_ref()
-                    .and_then(|w| build_lw(w, &bg.playback, &bg.queue, &bg.queue_history, true))
-                    .or_else(|| {
-                        build_lw_loading(
-                            bg.active_watch_id.as_deref(),
-                            &bg.queue,
-                            &bg.queue_history,
-                        )
-                    })
-            })
-            .collect();
+        let mut bg_lws: Vec<LastWatched> = Vec::with_capacity(self.bg_player_tabs.len());
+        let mut saved_before_active = 0usize;
+        for (bg_idx, bg) in self.bg_player_tabs.iter().enumerate() {
+            let lw_opt = bg
+                .watch
+                .as_ref()
+                .and_then(|w| build_lw(w, &bg.playback, &bg.queue, &bg.queue_history, true))
+                .or_else(|| {
+                    build_lw_loading(
+                        bg.active_watch_id.as_deref(),
+                        &bg.queue,
+                        &bg.queue_history,
+                    )
+                });
+            if let Some(lw) = lw_opt {
+                if bg_idx < self.active_player_tab {
+                    saved_before_active += 1;
+                }
+                bg_lws.push(lw);
+            }
+        }
 
-        let mut primary = if let Some(act) = active_lw {
-            act
+        let (mut primary, saved_active_tab) = if let Some(act) = active_lw {
+            (act, saved_before_active)
         } else if !bg_lws.is_empty() {
-            bg_lws.remove(0)
+            (bg_lws.remove(0), 0)
         } else {
             if self.watch.is_some() {
                 self.clear_last_watched();
@@ -2083,7 +2096,7 @@ impl YtApp {
         }
         primary.extra_tabs = bg_lws;
         primary.active_tab = if !primary.extra_tabs.is_empty() {
-            self.active_player_tab as u8
+            saved_active_tab as u8
         } else {
             0
         };
@@ -5097,6 +5110,47 @@ mod ui_tests {
         active = 0;
         assert_eq!(active_val, 'A');
         assert_eq!(bg, vec!['B', 'C', 'D']);
+
+        // Exhaustively verify plan_tab_move against Vec remove+insert for all tab counts 2..=6
+        for total in 2..=6usize {
+            let bg_len = total - 1;
+            for init_active in 0..total {
+                for from in 0..total {
+                    for to in 0..total {
+                        let mut expected: Vec<usize> = (0..total).collect();
+                        let moved = expected.remove(from);
+                        expected.insert(to, moved);
+
+                        let mut bg_slots: Vec<usize> = (0..total)
+                            .filter(|&v| v != init_active)
+                            .collect();
+                        let mut cur_active = init_active;
+                        if let Some((bg_op, new_active)) =
+                            super::plan_tab_move(cur_active, from, to, bg_len)
+                        {
+                            if let Some((rem_bg, ins_bg)) = bg_op {
+                                let s = bg_slots.remove(rem_bg);
+                                bg_slots.insert(ins_bg, s);
+                            }
+                            cur_active = new_active;
+                        }
+                        let mut actual = Vec::with_capacity(total);
+                        for vis in 0..total {
+                            if vis == cur_active {
+                                actual.push(init_active);
+                            } else {
+                                let bi = bg_index_for_visual_tab(cur_active, vis, bg_len).unwrap();
+                                actual.push(bg_slots[bi]);
+                            }
+                        }
+                        assert_eq!(
+                            actual, expected,
+                            "total={total} active={init_active} from={from} to={to}"
+                        );
+                    }
+                }
+            }
+        }
         assert_eq!(bg_index_for_visual_tab(active, 0, bg.len()), None);
     }
 

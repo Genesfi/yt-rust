@@ -107,9 +107,9 @@ impl Backend {
         }
     }
 
-    pub fn cancel_idle_proxy_sessions(&self) {
+    pub fn cancel_idle_proxy_sessions(&self, keep_urls: &[&str]) {
         if let Some(p) = &self.proxy {
-            p.cancel_idle_sessions();
+            p.cancel_idle_sessions_except(keep_urls);
         }
     }
 

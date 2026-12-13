@@ -1100,7 +1100,7 @@
       "empty_tab": "Empty Tab",
       "label": "Tab {num}: {title}",
       "tab_num": "Tab {num}",
-      "close_tip_mid": "{title}\nMiddle-click to close tab",
+      "close_tip_mid": "{title}\nDrag to reorder • Right-click to close",
       "play_pause_bg": "Play/Pause background tab",
       "mute_bg": "Mute/Unmute background tab",
       "close_tab": "Close tab",
