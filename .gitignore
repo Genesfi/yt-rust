@@ -13,3 +13,12 @@ Thumbs.db
 # AppImage build artifacts
 *.AppImage
 /AppDir/
+
+# Android build artifacts
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+android/app/src/main/java/uniffi/

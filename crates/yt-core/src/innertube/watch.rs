@@ -377,6 +377,7 @@ pub async fn watch(
     Ok((build_watch_data(video_id, player, next), client))
 }
 
+#[cfg(feature = "jsc")]
 #[allow(clippy::too_many_arguments)]
 pub async fn watch_tv_solved(
     http: &reqwest::Client,
@@ -410,6 +411,7 @@ pub async fn watch_tv_solved(
     Ok(data)
 }
 
+#[cfg(feature = "jsc")]
 #[allow(clippy::too_many_arguments)]
 pub async fn watch_web_safari_solved(
     http: &reqwest::Client,
@@ -418,7 +420,7 @@ pub async fn watch_web_safari_solved(
     session: Option<&Session>,
     jsc: &crate::jsc::Solver,
     visitor_data: &str,
-    po_tokens: Option<&crate::potoken::PoTokens>,
+    po_tokens: Option<&crate::model::PoTokens>,
     next: Option<Value>,
     use_cookies: bool,
 ) -> anyhow::Result<WatchData> {
@@ -448,6 +450,7 @@ pub async fn watch_web_safari_solved(
     Ok(data)
 }
 
+#[cfg(feature = "jsc")]
 #[allow(clippy::too_many_arguments)]
 pub async fn watch_web_solved(
     http: &reqwest::Client,
@@ -456,7 +459,7 @@ pub async fn watch_web_solved(
     session: Option<&Session>,
     jsc: &crate::jsc::Solver,
     visitor_data: &str,
-    po_tokens: Option<&crate::potoken::PoTokens>,
+    po_tokens: Option<&crate::model::PoTokens>,
     next: Option<Value>,
     use_cookies: bool,
 ) -> anyhow::Result<WatchData> {
@@ -773,7 +776,7 @@ pub(super) fn hls_codec_mime(codecs: &str) -> String {
     }
 }
 
-pub(crate) fn url_is_dubbed_audio(url: &str) -> bool {
+pub fn url_is_dubbed_audio(url: &str) -> bool {
     let lc = url.to_ascii_lowercase();
     lc.contains("acont=dubbed")
         || lc.contains("acont%3ddubbed")

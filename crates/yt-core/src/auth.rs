@@ -64,7 +64,7 @@ pub struct Session {
 /// On Unix the directory is created `0700` and the file `0600`, so other local users cannot
 /// read session cookies or OAuth tokens; an existing, more permissive file is tightened too.
 /// Elsewhere this is a plain write, as before.
-pub(crate) fn write_private_file(data_dir: &Path, name: &str, contents: &str) {
+pub fn write_private_file(data_dir: &Path, name: &str, contents: &str) {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -105,6 +105,7 @@ impl Session {
     }
 
     pub fn load(data_dir: &Path) -> Option<Self> {
+        #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT_KEY) {
             if let Ok(json) = entry.get_password() {
                 if let Ok(s) = serde_json::from_str::<Self>(&json) {
@@ -120,6 +121,7 @@ impl Session {
 
     pub fn save(&self, data_dir: &Path) {
         if let Ok(json) = serde_json::to_string(self) {
+            #[cfg(feature = "keyring")]
             if let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT_KEY) {
                 if entry.set_password(&json).is_ok() {
                     let _ = std::fs::remove_file(data_dir.join(FALLBACK_FILE));
@@ -131,6 +133,7 @@ impl Session {
     }
 
     pub fn clear(data_dir: &Path) {
+        #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, ACCOUNT_KEY) {
             let _ = entry.delete_credential();
         }
@@ -168,6 +171,7 @@ impl Session {
     }
 
     pub fn load_saved_accounts(data_dir: &Path) -> Vec<Self> {
+        #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
             if let Ok(json) = entry.get_password() {
                 if let Ok(list) = serde_json::from_str::<Vec<Self>>(&json) {
@@ -188,6 +192,7 @@ impl Session {
             return;
         }
         if let Ok(json) = serde_json::to_string(list) {
+            #[cfg(feature = "keyring")]
             if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
                 if entry.set_password(&json).is_ok() {
                     let _ = std::fs::remove_file(data_dir.join(SAVED_ACCOUNTS_FILE));
@@ -224,6 +229,7 @@ impl Session {
     }
 
     pub fn clear_saved_accounts(data_dir: &Path) {
+        #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
             let _ = entry.delete_credential();
         }
@@ -411,6 +417,7 @@ fn unix_now_secs() -> u64 {
 
 impl TvAuth {
     pub fn load(data_dir: &Path) -> Option<Self> {
+        #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, TV_ACCOUNT_KEY) {
             if let Ok(json) = entry.get_password() {
                 if let Ok(s) = serde_json::from_str::<Self>(&json) {
@@ -429,6 +436,7 @@ impl TvAuth {
 
     pub fn save(&self, data_dir: &Path) {
         if let Ok(json) = serde_json::to_string(self) {
+            #[cfg(feature = "keyring")]
             if let Ok(entry) = keyring::Entry::new(SERVICE, TV_ACCOUNT_KEY) {
                 if entry.set_password(&json).is_ok() {
                     let _ = std::fs::remove_file(data_dir.join(TV_FALLBACK_FILE));
@@ -440,6 +448,7 @@ impl TvAuth {
     }
 
     pub fn clear(data_dir: &Path) {
+        #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, TV_ACCOUNT_KEY) {
             let _ = entry.delete_credential();
         }

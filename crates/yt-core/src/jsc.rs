@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use url::Url;
 
-const LIB: &str = include_str!("../assets/ejs/yt.solver.lib.min.js");
-const CORE: &str = include_str!("../assets/ejs/yt.solver.core.min.js");
+const LIB: &str = include_str!("../../../assets/ejs/yt.solver.lib.min.js");
+const CORE: &str = include_str!("../../../assets/ejs/yt.solver.core.min.js");
 const BUNDLED_EJS_VERSION: &str = "0.9.0";
 const EJS_REPO: &str = "yt-dlp/ejs";
 const IDLE: Duration = Duration::from_secs(60);
@@ -554,7 +554,7 @@ impl Solver {
                             drop(base);
                             drop(lib);
                             drop(core);
-                            crate::mpv::trim_process_memory();
+                            crate::trim_process_memory();
                             let _ = reply.send(res);
                         }
                         Ok(Job::SolveBatch {
@@ -581,7 +581,7 @@ impl Solver {
                         }
                         Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
                             if loaded.take().is_some() {
-                                crate::mpv::trim_process_memory();
+                                crate::trim_process_memory();
                             }
                             return;
                         }
@@ -715,7 +715,7 @@ fn load(path: &Path) -> anyhow::Result<(Runtime, Context)> {
         compile(&source)?
     };
     let _ = std::fs::write(&cached, &bc);
-    crate::mpv::trim_process_memory();
+    crate::trim_process_memory();
 
     let rt = Runtime::new()?;
     rt.set_memory_limit(128 << 20);

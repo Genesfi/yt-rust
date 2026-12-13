@@ -1,0 +1,342 @@
+package com.ytrust.android.ui.screens.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.ytrust.android.data.YtRepository
+import com.ytrust.android.ui.components.FeedShimmerList
+import com.ytrust.android.ui.components.FullBleedVideoCard
+import com.ytrust.android.ui.components.ShortsShelfSection
+import com.ytrust.android.ui.components.SimpleChip
+import com.ytrust.android.ui.components.YouTubeFilterChipRow
+import com.ytrust.android.ui.theme.YtTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import uniffi.yt_core_ffi.AndroidFeedChip
+import uniffi.yt_core_ffi.AndroidVideoItem
+
+data class HomeUiState(
+    val videos: List<AndroidVideoItem> = emptyList(),
+    val shorts: List<AndroidVideoItem> = emptyList(),
+    val chips: List<AndroidFeedChip> = emptyList(),
+    val selectedChipIndex: Int = 0,
+    val continuation: String? = null,
+    val isFallbackTrending: Boolean = false,
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val error: String? = null,
+)
+
+class HomeViewModel(private val repository: YtRepository) : ViewModel() {
+    private val _uiState = MutableStateFlow(HomeUiState())
+    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    init {
+        loadHome(isRefresh = false)
+    }
+
+    fun refresh() {
+        val current = _uiState.value
+        val selectedChip = current.chips.getOrNull(current.selectedChipIndex)
+        loadHome(
+            params = selectedChip?.params,
+            chipContinuation = if (current.selectedChipIndex > 0) selectedChip?.continuation else null,
+            selectedIdx = current.selectedChipIndex,
+            keepChips = current.chips.isNotEmpty(),
+            isRefresh = true,
+        )
+    }
+
+    fun selectChip(index: Int) {
+        val current = _uiState.value
+        if (index == current.selectedChipIndex && current.videos.isNotEmpty()) return
+        val chip = current.chips.getOrNull(index)
+        _uiState.update { it.copy(selectedChipIndex = index) }
+        loadHome(
+            params = chip?.params,
+            chipContinuation = if (index > 0) chip?.continuation else null,
+            selectedIdx = index,
+            keepChips = true,
+            isRefresh = false,
+        )
+    }
+
+    private fun loadHome(
+        params: String? = null,
+        chipContinuation: String? = null,
+        selectedIdx: Int = 0,
+        keepChips: Boolean = false,
+        isRefresh: Boolean = false,
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = !isRefresh,
+                    isRefreshing = isRefresh,
+                    error = null,
+                )
+            }
+            try {
+                val page = repository.fetchHome(
+                    params = if (chipContinuation != null) null else params,
+                    continuation = chipContinuation,
+                )
+                val (shorts, videos) = page.items.partition { it.isShort }
+                val newChips = if (page.chips.isNotEmpty()) {
+                    page.chips
+                } else if (keepChips) {
+                    _uiState.value.chips
+                } else {
+                    emptyList()
+                }
+                _uiState.update {
+                    it.copy(
+                        videos = videos,
+                        shorts = shorts,
+                        chips = newChips,
+                        selectedChipIndex = selectedIdx.coerceIn(0, (newChips.size - 1).coerceAtLeast(0)),
+                        continuation = page.continuation,
+                        isFallbackTrending = page.isFallbackTrending,
+                        isLoading = false,
+                        isRefreshing = false,
+                        error = null,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        error = e.message ?: "Failed to load Home feed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMore() {
+        val current = _uiState.value
+        val token = current.continuation ?: return
+        if (current.isLoadingMore || current.isLoading) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMore = true) }
+            try {
+                val page = repository.fetchHome(params = null, continuation = token)
+                val existingIds = current.videos.mapTo(HashSet()) { it.id }
+                val existingShortIds = current.shorts.mapTo(HashSet()) { it.id }
+                val (moreShorts, moreVideos) = page.items.partition { it.isShort }
+                _uiState.update {
+                    it.copy(
+                        videos = it.videos + moreVideos.filter { v -> existingIds.add(v.id) },
+                        shorts = it.shorts + moreShorts.filter { s -> existingShortIds.add(s.id) },
+                        continuation = page.continuation,
+                        isLoadingMore = false,
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingMore = false) }
+            }
+        }
+    }
+
+    companion object {
+        fun factory(repository: YtRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    HomeViewModel(repository) as T
+            }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    viewModel: HomeViewModel,
+    onVideoClick: (AndroidVideoItem) -> Unit,
+    onChannelClick: (String) -> Unit,
+    onMoreClick: (AndroidVideoItem) -> Unit,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsState()
+    val colors = YtTheme.colors
+    val listState = rememberLazyListState()
+
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            layout.totalItemsCount > 0 && lastVisible >= layout.totalItemsCount - 4
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore, state.continuation) {
+        if (shouldLoadMore && state.continuation != null && !state.isLoadingMore) {
+            viewModel.loadMore()
+        }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing,
+        onRefresh = { viewModel.refresh() },
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+        ) {
+            // Category filter chips
+            if (state.chips.isNotEmpty()) {
+                item(key = "home_chips") {
+                    YouTubeFilterChipRow(
+                        chips = state.chips.mapIndexed { idx, chip ->
+                            SimpleChip(chip.title, idx == state.selectedChipIndex)
+                        },
+                        onChipClick = { viewModel.selectChip(it) },
+                    )
+                }
+            } else if (state.isFallbackTrending && !state.isLoading) {
+                item(key = "trending_chip_hint") {
+                    YouTubeFilterChipRow(
+                        chips = listOf(SimpleChip("Trending", true)),
+                        onChipClick = {},
+                    )
+                }
+            }
+
+            when {
+                state.isLoading && state.videos.isEmpty() -> {
+                    item(key = "shimmer") { FeedShimmerList(count = 4) }
+                }
+
+                state.error != null && state.videos.isEmpty() -> {
+                    item(key = "error") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "Couldn't load Home feed",
+                                color = colors.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = state.error ?: "",
+                                color = colors.textSecondary,
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            Button(
+                                onClick = { viewModel.refresh() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.chipSelectedBg,
+                                    contentColor = colors.chipSelectedText,
+                                ),
+                                shape = RoundedCornerShape(20.dp),
+                            ) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // First 2 videos, then Shorts shelf (matches real YouTube Android Home layout)
+                    val firstBatch = state.videos.take(2)
+                    val restBatch = state.videos.drop(2)
+
+                    items(firstBatch, key = { "v_${it.id}" }) { video ->
+                        FullBleedVideoCard(
+                            video = video,
+                            onClick = { onVideoClick(video) },
+                            onChannelClick = video.channelId?.let { cid -> { onChannelClick(cid) } },
+                            onMoreClick = { onMoreClick(video) },
+                        )
+                    }
+
+                    if (state.shorts.isNotEmpty()) {
+                        item(key = "home_shorts_shelf") {
+                            ShortsShelfSection(
+                                shorts = state.shorts,
+                                onShortClick = onVideoClick,
+                                onMoreClick = onMoreClick,
+                            )
+                        }
+                    }
+
+                    items(restBatch, key = { "v_${it.id}" }) { video ->
+                        FullBleedVideoCard(
+                            video = video,
+                            onClick = { onVideoClick(video) },
+                            onChannelClick = video.channelId?.let { cid -> { onChannelClick(cid) } },
+                            onMoreClick = { onMoreClick(video) },
+                        )
+                    }
+
+                    if (state.isLoadingMore) {
+                        item(key = "loading_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.textSecondary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

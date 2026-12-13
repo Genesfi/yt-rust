@@ -1,0 +1,860 @@
+package com.ytrust.android.ui.screens.search
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NorthWest
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.ytrust.android.data.YtRepository
+import com.ytrust.android.ui.components.ChannelAvatar
+import com.ytrust.android.ui.components.FeedShimmerList
+import com.ytrust.android.ui.components.FullBleedVideoCard
+import com.ytrust.android.ui.components.ShortsShelfSection
+import com.ytrust.android.ui.components.SimpleChip
+import com.ytrust.android.ui.components.YouTubeFilterChipRow
+import com.ytrust.android.ui.theme.YtTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import uniffi.yt_core_ffi.AndroidSearchChannel
+import uniffi.yt_core_ffi.AndroidSearchDate
+import uniffi.yt_core_ffi.AndroidSearchDuration
+import uniffi.yt_core_ffi.AndroidSearchFilter
+import uniffi.yt_core_ffi.AndroidSearchSort
+import uniffi.yt_core_ffi.AndroidSearchType
+import uniffi.yt_core_ffi.AndroidVideoItem
+
+data class SearchUiState(
+    val query: String = "",
+    val submittedQuery: String = "",
+    val isEditing: Boolean = true,
+    val history: List<String> = emptyList(),
+    val suggestions: List<String> = emptyList(),
+    val filter: AndroidSearchFilter = AndroidSearchFilter(
+        kind = AndroidSearchType.ALL,
+        date = AndroidSearchDate.ANYTIME,
+        duration = AndroidSearchDuration.ANY,
+        sort = AndroidSearchSort.RELEVANCE,
+    ),
+    val channels: List<AndroidSearchChannel> = emptyList(),
+    val videos: List<AndroidVideoItem> = emptyList(),
+    val shorts: List<AndroidVideoItem> = emptyList(),
+    val continuation: String? = null,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val error: String? = null,
+) {
+    val activeFilterCount: Int
+        get() = listOf(
+            filter.date != AndroidSearchDate.ANYTIME,
+            filter.duration != AndroidSearchDuration.ANY,
+            filter.sort != AndroidSearchSort.RELEVANCE,
+        ).count { it }
+}
+
+class SearchViewModel(private val repository: YtRepository) : ViewModel() {
+    private val _uiState = MutableStateFlow(SearchUiState(history = repository.getSearchHistory()))
+    val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
+
+    private var suggestionJob: Job? = null
+
+    fun onQueryChange(newQuery: String) {
+        _uiState.update { it.copy(query = newQuery, isEditing = true) }
+        suggestionJob?.cancel()
+        val trimmed = newQuery.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(suggestions = emptyList()) }
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            delay(180)
+            try {
+                val list = repository.fetchSearchSuggestions(trimmed)
+                _uiState.update { it.copy(suggestions = list) }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun startEditing() {
+        _uiState.update {
+            it.copy(isEditing = true, history = repository.getSearchHistory())
+        }
+    }
+
+    fun clearQuery() {
+        suggestionJob?.cancel()
+        _uiState.update {
+            it.copy(
+                query = "",
+                isEditing = true,
+                suggestions = emptyList(),
+                history = repository.getSearchHistory(),
+            )
+        }
+    }
+
+    fun removeHistoryItem(item: String) {
+        repository.removeSearchHistory(item)
+        _uiState.update { it.copy(history = repository.getSearchHistory()) }
+    }
+
+    fun submitSearch(queryOverride: String? = null) {
+        val q = (queryOverride ?: _uiState.value.query).trim()
+        if (q.isEmpty()) return
+        suggestionJob?.cancel()
+        repository.addSearchHistory(q)
+        _uiState.update {
+            it.copy(
+                query = q,
+                submittedQuery = q,
+                isEditing = false,
+                history = repository.getSearchHistory(),
+            )
+        }
+        executeSearch(q, _uiState.value.filter)
+    }
+
+    fun setTypeFilter(type: AndroidSearchType) {
+        val updated = _uiState.value.filter.copy(kind = type)
+        applyFilter(updated)
+    }
+
+    fun applyFilter(filter: AndroidSearchFilter) {
+        _uiState.update { it.copy(filter = filter) }
+        val q = _uiState.value.submittedQuery
+        if (q.isNotEmpty()) {
+            executeSearch(q, filter)
+        }
+    }
+
+    private fun executeSearch(query: String, filter: AndroidSearchFilter) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    error = null,
+                    channels = emptyList(),
+                    videos = emptyList(),
+                    shorts = emptyList(),
+                    continuation = null,
+                )
+            }
+            try {
+                val page = repository.search(query, filter, continuation = null)
+                val (shorts, videos) = page.items.partition { it.isShort }
+                _uiState.update {
+                    it.copy(
+                        channels = page.channels,
+                        videos = videos,
+                        shorts = shorts,
+                        continuation = page.continuation,
+                        isLoading = false,
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = e.message ?: "Search failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMore() {
+        val current = _uiState.value
+        val token = current.continuation ?: return
+        if (current.isLoadingMore || current.isLoading) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMore = true) }
+            try {
+                val page = repository.search(current.submittedQuery, current.filter, token)
+                val seenV = current.videos.mapTo(HashSet()) { it.id }
+                val seenS = current.shorts.mapTo(HashSet()) { it.id }
+                val seenC = current.channels.mapTo(HashSet()) { it.id }
+                val (moreShorts, moreVideos) = page.items.partition { it.isShort }
+                _uiState.update {
+                    it.copy(
+                        channels = it.channels + page.channels.filter { c -> seenC.add(c.id) },
+                        videos = it.videos + moreVideos.filter { v -> seenV.add(v.id) },
+                        shorts = it.shorts + moreShorts.filter { s -> seenS.add(s.id) },
+                        continuation = page.continuation,
+                        isLoadingMore = false,
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingMore = false) }
+            }
+        }
+    }
+
+    companion object {
+        fun factory(repository: YtRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    SearchViewModel(repository) as T
+            }
+    }
+}
+
+@Composable
+fun SearchScreen(
+    viewModel: SearchViewModel,
+    onBack: () -> Unit,
+    onVideoClick: (AndroidVideoItem) -> Unit,
+    onChannelClick: (String) -> Unit,
+    onMoreClick: (AndroidVideoItem) -> Unit,
+    bottomContentPadding: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsState()
+    val colors = YtTheme.colors
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    var showFiltersSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.isEditing) {
+        if (state.isEditing) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding(),
+    ) {
+        // Authentic YouTube Android Search TopBar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = {
+                    if (state.isEditing && state.submittedQuery.isNotEmpty()) {
+                        viewModel.submitSearch(state.submittedQuery)
+                        keyboard?.hide()
+                    } else {
+                        keyboard?.hide()
+                        onBack()
+                    }
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = colors.textPrimary,
+                )
+            }
+
+            // Rounded YouTube search pill
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceVariant)
+                    .clickable { viewModel.startEditing() }
+                    .padding(start = 16.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (state.query.isEmpty()) {
+                        Text(
+                            text = "Search YouTube",
+                            color = colors.textSecondary,
+                            fontSize = 15.sp,
+                        )
+                    }
+                    BasicTextField(
+                        value = state.query,
+                        onValueChange = { viewModel.onQueryChange(it) },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                        ),
+                        cursorBrush = SolidColor(colors.textPrimary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                keyboard?.hide()
+                                viewModel.submitSearch()
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
+                    )
+                }
+                if (state.query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { viewModel.clearQuery() },
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Clear",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            if (!state.isEditing) {
+                Box {
+                    IconButton(onClick = { showFiltersSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Search filters",
+                            tint = colors.textPrimary,
+                        )
+                    }
+                    if (state.activeFilterCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 10.dp, end = 10.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(colors.ytRed),
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+        }
+
+        if (state.isEditing) {
+            // Live autocomplete suggestions & search history
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+            ) {
+                if (state.suggestions.isNotEmpty()) {
+                    items(state.suggestions, key = { "sug_$it" }) { suggestion ->
+                        SuggestionRow(
+                            text = suggestion,
+                            isHistory = false,
+                            onClick = {
+                                keyboard?.hide()
+                                viewModel.submitSearch(suggestion)
+                            },
+                            onInsertClick = { viewModel.onQueryChange(suggestion) },
+                        )
+                    }
+                } else {
+                    items(state.history, key = { "hist_$it" }) { item ->
+                        SuggestionRow(
+                            text = item,
+                            isHistory = true,
+                            onClick = {
+                                keyboard?.hide()
+                                viewModel.submitSearch(item)
+                            },
+                            onInsertClick = { viewModel.onQueryChange(item) },
+                        )
+                    }
+                }
+            }
+        } else {
+            val listState = rememberLazyListState()
+            val shouldLoadMore by remember {
+                derivedStateOf {
+                    val layout = listState.layoutInfo
+                    val last = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    layout.totalItemsCount > 0 && last >= layout.totalItemsCount - 4
+                }
+            }
+            LaunchedEffect(shouldLoadMore, state.continuation) {
+                if (shouldLoadMore && state.continuation != null && !state.isLoadingMore) {
+                    viewModel.loadMore()
+                }
+            }
+
+            val typeChips = listOf(
+                AndroidSearchType.ALL to "All",
+                AndroidSearchType.VIDEOS to "Videos",
+                AndroidSearchType.CHANNELS to "Channels",
+                AndroidSearchType.PLAYLISTS to "Playlists",
+                AndroidSearchType.LIVE to "Live",
+            )
+
+            YouTubeFilterChipRow(
+                chips = typeChips.map { (t, label) -> SimpleChip(label, state.filter.kind == t) },
+                onChipClick = { idx -> viewModel.setTypeFilter(typeChips[idx].first) },
+                leadingContent = {
+                    Row(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (state.activeFilterCount > 0) colors.chipSelectedBg
+                                else colors.chipUnselectedBg,
+                            )
+                            .clickable { showFiltersSheet = true }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = if (state.activeFilterCount > 0) colors.chipSelectedText else colors.chipUnselectedText,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        val filterLabel = if (state.activeFilterCount > 0) "Filters (${state.activeFilterCount})" else "Filters"
+                        Text(
+                            text = filterLabel,
+                            color = if (state.activeFilterCount > 0) colors.chipSelectedText else colors.chipUnselectedText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                },
+            )
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+            ) {
+                when {
+                    state.isLoading -> {
+                        item(key = "search_shimmer") { FeedShimmerList(count = 4) }
+                    }
+
+                    state.error != null -> {
+                        item(key = "search_error") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("Search failed", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(state.error ?: "", color = colors.textSecondary, fontSize = 13.sp)
+                                Button(
+                                    onClick = { viewModel.submitSearch(state.submittedQuery) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.chipSelectedBg,
+                                        contentColor = colors.chipSelectedText,
+                                    ),
+                                ) { Text("Retry") }
+                            }
+                        }
+                    }
+
+                    state.channels.isEmpty() && state.videos.isEmpty() && state.shorts.isEmpty() -> {
+                        item(key = "empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "No results found for \"${state.submittedQuery}\"",
+                                    color = colors.textSecondary,
+                                    fontSize = 14.sp,
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        items(state.channels, key = { "ch_${it.id}" }) { ch ->
+                            SearchChannelCard(
+                                channel = ch,
+                                onClick = { onChannelClick(ch.id) },
+                            )
+                        }
+
+                        if (state.shorts.isNotEmpty()) {
+                            item(key = "search_shorts") {
+                                ShortsShelfSection(
+                                    shorts = state.shorts,
+                                    onShortClick = onVideoClick,
+                                    onMoreClick = onMoreClick,
+                                )
+                            }
+                        }
+
+                        items(state.videos, key = { "sv_${it.id}" }) { video ->
+                            FullBleedVideoCard(
+                                video = video,
+                                onClick = { onVideoClick(video) },
+                                onChannelClick = video.channelId?.let { cid -> { onChannelClick(cid) } },
+                                onMoreClick = { onMoreClick(video) },
+                            )
+                        }
+
+                        if (state.isLoadingMore) {
+                            item(key = "search_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(20.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = colors.textSecondary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFiltersSheet) {
+        SearchFiltersBottomSheet(
+            currentFilter = state.filter,
+            onDismiss = { showFiltersSheet = false },
+            onApply = { newFilter ->
+                showFiltersSheet = false
+                viewModel.applyFilter(newFilter)
+            },
+        )
+    }
+}
+
+@Composable
+private fun SuggestionRow(
+    text: String,
+    isHistory: Boolean,
+    onClick: () -> Unit,
+    onInsertClick: () -> Unit,
+) {
+    val colors = YtTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (isHistory) Icons.Filled.History else Icons.Filled.Search,
+            contentDescription = null,
+            tint = colors.textPrimary,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(modifier = Modifier.width(18.dp))
+        Text(
+            text = text,
+            color = colors.textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onInsertClick) {
+            Icon(
+                imageVector = Icons.Filled.NorthWest,
+                contentDescription = "Fill query",
+                tint = colors.textSecondary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchChannelCard(
+    channel: AndroidSearchChannel,
+    onClick: () -> Unit,
+) {
+    val colors = YtTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChannelAvatar(
+            url = channel.avatarUrl,
+            channelName = channel.title,
+            size = 64.dp,
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = channel.title,
+                color = colors.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOf(channel.handle, channel.subscribersText, channel.videoCountText)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = meta,
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (channel.descriptionSnippet.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = channel.descriptionSnippet,
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (channel.isSubscribed) colors.surfaceVariant else colors.chipSelectedBg)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+        ) {
+            Text(
+                text = if (channel.isSubscribed) "Subscribed" else "Subscribe",
+                color = if (channel.isSubscribed) colors.textPrimary else colors.chipSelectedText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+    HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SearchFiltersBottomSheet(
+    currentFilter: AndroidSearchFilter,
+    onDismiss: () -> Unit,
+    onApply: (AndroidSearchFilter) -> Unit,
+) {
+    val colors = YtTheme.colors
+    var draft by remember(currentFilter) { mutableStateOf(currentFilter) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surfaceElevated,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Search filters",
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                TextButton(
+                    onClick = {
+                        draft = AndroidSearchFilter(
+                            kind = AndroidSearchType.ALL,
+                            date = AndroidSearchDate.ANYTIME,
+                            duration = AndroidSearchDuration.ANY,
+                            sort = AndroidSearchSort.RELEVANCE,
+                        )
+                    },
+                ) {
+                    Text("Reset", color = colors.linkBlue)
+                }
+            }
+
+            FilterGroup(
+                title = "Sort by",
+                options = listOf(
+                    AndroidSearchSort.RELEVANCE to "Relevance",
+                    AndroidSearchSort.UPLOAD_DATE to "Upload date",
+                    AndroidSearchSort.VIEW_COUNT to "View count",
+                    AndroidSearchSort.RATING to "Rating",
+                ),
+                selected = draft.sort,
+                onSelect = { draft = draft.copy(sort = it) },
+            )
+
+            FilterGroup(
+                title = "Upload date",
+                options = listOf(
+                    AndroidSearchDate.ANYTIME to "Anytime",
+                    AndroidSearchDate.LAST_HOUR to "Last hour",
+                    AndroidSearchDate.TODAY to "Today",
+                    AndroidSearchDate.THIS_WEEK to "This week",
+                    AndroidSearchDate.THIS_MONTH to "This month",
+                    AndroidSearchDate.THIS_YEAR to "This year",
+                ),
+                selected = draft.date,
+                onSelect = { draft = draft.copy(date = it) },
+            )
+
+            FilterGroup(
+                title = "Duration",
+                options = listOf(
+                    AndroidSearchDuration.ANY to "Any",
+                    AndroidSearchDuration.SHORT to "Under 4 minutes",
+                    AndroidSearchDuration.MEDIUM to "4–20 minutes",
+                    AndroidSearchDuration.LONG to "Over 20 minutes",
+                ),
+                selected = draft.duration,
+                onSelect = { draft = draft.copy(duration = it) },
+            )
+
+            Button(
+                onClick = { onApply(draft) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.chipSelectedBg,
+                    contentColor = colors.chipSelectedText,
+                ),
+            ) {
+                Text("Apply", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> FilterGroup(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val colors = YtTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            color = colors.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (value, label) ->
+                val active = value == selected
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+    }
+}

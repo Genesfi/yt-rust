@@ -433,7 +433,7 @@ pub async fn send_feedback(
 
 /// Extracts `(not_interested_token, dont_recommend_channel_token)` from a video renderer
 /// (`videoRenderer`, `compactVideoRenderer`, or `lockupViewModel`).
-pub(crate) fn extract_video_feedback_tokens(v: &Value) -> (Option<String>, Option<String>) {
+pub fn extract_video_feedback_tokens(v: &Value) -> (Option<String>, Option<String>) {
     let mut not_interested: Option<String> = None;
     let mut dont_recommend: Option<String> = None;
 
@@ -891,7 +891,7 @@ pub(super) fn extract_lockup_video_count_badge(lm: &Value) -> String {
     walk(&lm["contentImage"]).unwrap_or_default()
 }
 
-pub(crate) fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
+pub fn merge_playlists_from_browse(v: &Value, out: &mut Vec<PlaylistSummary>) {
     fn walk(v: &Value, out: &mut Vec<PlaylistSummary>) {
         match v {
             Value::Object(map) => {

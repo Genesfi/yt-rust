@@ -494,7 +494,7 @@ pub fn locale_display_label(info: &LocaleInfo) -> String {
 }
 
 #[cfg(test)]
-pub(crate) static TEST_LOCALE_LOCK: Mutex<()> = Mutex::new(());
+pub static TEST_LOCALE_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -624,7 +624,9 @@ mod tests {
             .1;
         let (_, en_entries) = parse_locale_json("en", en_raw, false).unwrap();
 
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src_dir = manifest_dir.join("src");
+        let desktop_src_dir = manifest_dir.join("../../src");
         let mut rs_files = Vec::new();
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             if let Ok(rd) = std::fs::read_dir(dir) {
@@ -641,6 +643,9 @@ mod tests {
             }
         }
         walk(&src_dir, &mut rs_files);
+        if desktop_src_dir.is_dir() {
+            walk(&desktop_src_dir, &mut rs_files);
+        }
 
         for path in rs_files {
             let content = std::fs::read_to_string(&path).unwrap();

@@ -34,11 +34,7 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(40);
 const MINT_TIMEOUT: Duration = Duration::from_secs(20);
 const EXPIRY_MARGIN: Duration = Duration::from_secs(10 * 60);
 
-#[derive(Clone, Debug)]
-pub struct PoTokens {
-    pub player: String,
-    pub stream: String,
-}
+pub use crate::model::PoTokens;
 
 #[derive(Serialize, Deserialize)]
 struct RpcRequest {

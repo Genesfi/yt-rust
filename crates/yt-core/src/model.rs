@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+/// BotGuard Proof-of-Origin tokens (player + stream/GVS).
+#[derive(Clone, Debug)]
+pub struct PoTokens {
+    pub player: String,
+    pub stream: String,
+}
+
 /// A filter chip on Home / Explore (e.g. "All", "Gaming", "Music", "Live").
 #[derive(Clone, Debug, Default)]
 pub struct FeedChip {
@@ -1666,6 +1673,7 @@ impl KeyBinding {
         })
     }
 
+    #[cfg(feature = "egui")]
     pub fn egui_key(&self) -> Option<egui::Key> {
         match self.key.as_str() {
             "Space" => Some(egui::Key::Space),
@@ -1680,6 +1688,7 @@ impl KeyBinding {
         }
     }
 
+    #[cfg(feature = "egui")]
     pub fn key_name(key: egui::Key) -> &'static str {
         match key {
             egui::Key::Space => "Space",
@@ -1693,6 +1702,7 @@ impl KeyBinding {
         }
     }
 
+    #[cfg(feature = "egui")]
     pub fn matches(&self, input: &egui::InputState) -> bool {
         let Some(k) = self.egui_key() else {
             return false;
@@ -2264,10 +2274,12 @@ mod tests {
         assert!(!b.alt);
         assert_eq!(b.key, "I");
         assert_eq!(b.display(), "Ctrl+Shift+I");
+        #[cfg(feature = "egui")]
         assert_eq!(b.egui_key(), Some(egui::Key::I));
 
         let sp = KeyBinding::parse("space").unwrap();
         assert_eq!(sp.display(), "Space");
+        #[cfg(feature = "egui")]
         assert_eq!(sp.egui_key(), Some(egui::Key::Space));
 
         let mut cfg = ShortcutConfig::default();
@@ -2282,9 +2294,12 @@ mod tests {
         assert_eq!(back, cfg);
 
         let fb = KeyBinding::parse("comma").unwrap();
+        #[cfg(feature = "egui")]
         assert_eq!(fb.egui_key(), Some(egui::Key::Comma));
         let ff = KeyBinding::parse(".").unwrap();
+        #[cfg(feature = "egui")]
         assert_eq!(ff.egui_key(), Some(egui::Key::Period));
+        let _ = (fb, ff);
     }
 
     #[test]

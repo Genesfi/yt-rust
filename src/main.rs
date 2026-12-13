@@ -1,29 +1,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai_cut;
-mod auth;
 mod audio_viz;
 mod autocut;
 mod backend;
 mod backup;
 mod diag;
-mod i18n;
 mod images;
-mod innertube;
-mod jsc;
 mod login;
-mod model;
 mod mpv;
 mod os_media;
 mod potoken;
-mod proxy;
-mod region;
-mod sponsorblock;
 mod theme;
 mod ui;
 mod updater;
 mod win_shell;
 mod ytdlp;
+
+pub use yt_core::{auth, i18n, innertube, jsc, model, proxy, region, sponsorblock};
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -143,6 +137,7 @@ fn main() -> eframe::Result {
     }
 
     let dir = data_dir();
+    yt_core::set_memory_trim_hook(mpv::trim_process_memory);
     let log_path = diag::init_logging(&dir);
     diag::start_ui_watchdog(dir.clone());
     log::info!(
