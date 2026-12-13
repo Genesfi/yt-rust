@@ -285,16 +285,11 @@ impl YtApp {
                                     overlay_clicked = true;
                                     if previewing_bg_tab.is_some() {
                                         mini_action = MiniPlayerAction::Close;
-                                    } else if !self.bg_player_tabs.is_empty() {
-                                        self.close_player_tab_at(self.active_player_tab);
                                     } else {
-                                        self.backend.cursor.stop();
-                                        if let Some(m) = &self.mpv {
-                                            m.stop();
+                                        if self.bg_player_tabs.is_empty() {
+                                            self.backend.cursor.stop();
                                         }
-                                        self.watch = None;
-                                        self.watch_scrolled_into_pip = false;
-                                        self.clear_last_watched();
+                                        self.close_player_tab_at(self.active_player_tab);
                                     }
                                 }
                             }
@@ -1645,16 +1640,13 @@ impl YtApp {
             self.reload_active_stream();
         } else if close_video {
             self.exit_win_pip(ctx);
-            if !self.bg_player_tabs.is_empty() {
-                self.close_player_tab_at(self.active_player_tab);
-            } else {
+            let was_single = self.bg_player_tabs.is_empty();
+            if was_single {
                 self.backend.cursor.stop();
-                if let Some(m) = &self.mpv {
-                    m.stop();
-                }
-                self.watch = None;
+            }
+            self.close_player_tab_at(self.active_player_tab);
+            if was_single {
                 self.page = self.win_pip_saved_page;
-                self.clear_last_watched();
             }
         } else if exit_pip {
             self.exit_win_pip(ctx);

@@ -547,7 +547,15 @@ impl Solver {
                             core,
                             reply,
                         }) => {
-                            let _ = reply.send(preprocess(&base, &lib, &core));
+                            // Drop any resident solver Runtime before allocating the heavy AST
+                            // preprocess Runtime so two VMs never coexist in RAM.
+                            loaded = None;
+                            let res = preprocess(&base, &lib, &core);
+                            drop(base);
+                            drop(lib);
+                            drop(core);
+                            crate::mpv::trim_process_memory();
+                            let _ = reply.send(res);
                         }
                         Ok(Job::SolveBatch {
                             path,
@@ -567,9 +575,16 @@ impl Solver {
                             }
                             let (_, rt, ctx) = loaded.as_ref().unwrap();
                             watchdog(rt);
-                            let _ = reply.send(solve_batch_ctx(ctx, &ns, &sigs));
+                            let res = solve_batch_ctx(ctx, &ns, &sigs);
+                            rt.run_gc();
+                            let _ = reply.send(res);
                         }
-                        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
+                        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                            if loaded.take().is_some() {
+                                crate::mpv::trim_process_memory();
+                            }
+                            return;
+                        }
                     }
                 }
             })?;
@@ -646,20 +661,20 @@ fn validate_solver_bundle(lib: &str, core: &str) -> anyhow::Result<()> {
 
 fn preprocess(base: &str, lib: &str, core: &str) -> anyhow::Result<String> {
     let rt = Runtime::new()?;
+    rt.set_memory_limit(384 << 20);
     rt.set_max_stack_size(64 << 20);
     watchdog(&rt);
     let ctx = Context::full(&rt)?;
     ctx.with(|ctx| {
-        let input = serde_json::json!({
-            "type": "player",
-            "player": base,
-            "output_preprocessed": true,
-            "requests": []
-        });
+        // Bind `base.js` directly into JS globals instead of JSON-escaping and embedding a ~3 MB
+        // string literal inside the eval source, avoiding multiple simultaneous multi-MB copies.
+        ctx.globals()
+            .set("__yt_base", base)
+            .map_err(|e| js_err(&ctx, e))?;
         let src = format!(
             "{}\n\
              if (typeof _jscFn !== \"function\") throw new Error(\"ejs solver export missing\");\n\
-             JSON.stringify(_jscFn({input}))",
+             JSON.stringify(_jscFn({{type: \"player\", player: __yt_base, output_preprocessed: true, requests: []}}))",
             ejs_bootstrap_prefix(lib, core)
         );
         let out: String = ctx.eval(src).map_err(|e| js_err(&ctx, e))?;
@@ -673,29 +688,49 @@ fn preprocess(base: &str, lib: &str, core: &str) -> anyhow::Result<String> {
 
 fn load(path: &Path) -> anyhow::Result<(Runtime, Context)> {
     let t = Instant::now();
+    let cached = path.with_extension("qbc");
+    if let Ok(bc) = std::fs::read(&cached) {
+        let rt = Runtime::new()?;
+        rt.set_memory_limit(128 << 20);
+        rt.set_max_stack_size(64 << 20);
+        watchdog(&rt);
+        let ctx = Context::full(&rt)?;
+        match ctx.with(|ctx| run_bytecode(&ctx, &bc)) {
+            Ok(()) => {
+                rt.run_gc();
+                log::debug!("jsc: loaded solver in {:?}", t.elapsed());
+                return Ok((rt, ctx));
+            }
+            Err(e) => {
+                log::info!("jsc: cached bytecode unusable ({e:#}); recompiling");
+                // Drop failed Runtime/Context before spawning the compiler Runtime.
+                drop(ctx);
+                drop(rt);
+            }
+        }
+    }
+
+    let bc = {
+        let source = std::fs::read_to_string(path)?;
+        compile(&source)?
+    };
+    let _ = std::fs::write(&cached, &bc);
+    crate::mpv::trim_process_memory();
+
     let rt = Runtime::new()?;
+    rt.set_memory_limit(128 << 20);
     rt.set_max_stack_size(64 << 20);
     watchdog(&rt);
     let ctx = Context::full(&rt)?;
-    let cached = path.with_extension("qbc");
-    let fresh = match std::fs::read(&cached) {
-        Ok(bc) => ctx
-            .with(|ctx| run_bytecode(&ctx, &bc))
-            .inspect_err(|e| log::info!("jsc: cached bytecode unusable ({e:#}); recompiling"))
-            .is_err(),
-        Err(_) => true,
-    };
-    if fresh {
-        let bc = compile(&std::fs::read_to_string(path)?)?;
-        ctx.with(|ctx| run_bytecode(&ctx, &bc))?;
-        let _ = std::fs::write(&cached, &bc);
-    }
+    ctx.with(|ctx| run_bytecode(&ctx, &bc))?;
+    rt.run_gc();
     log::debug!("jsc: loaded solver in {:?}", t.elapsed());
     Ok((rt, ctx))
 }
 
 fn compile(pre: &str) -> anyhow::Result<Vec<u8>> {
     let rt = Runtime::new()?;
+    rt.set_memory_limit(256 << 20);
     rt.set_max_stack_size(64 << 20);
     watchdog(&rt);
     let ctx = Context::full(&rt)?;

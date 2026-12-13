@@ -223,28 +223,41 @@ pub fn paint_image_cover_rounded(ui: &egui::Ui, url: &str, rect: egui::Rect, rad
 }
 
 fn paint_image_with_fit(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8, cover: bool) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let probe = egui::Image::new(url)
         .show_loading_spinner(false)
         .corner_radius(CornerRadius::same(radius))
         .fit_to_exact_size(rect.size());
     let poll = probe.load_for_size(ui.ctx(), rect.size());
-    let tex_size = match &poll {
-        Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
-        _ => None,
+    let (tex_size, is_pending) = match &poll {
+        Ok(egui::load::TexturePoll::Ready { texture }) => (Some(texture.size), false),
+        Ok(egui::load::TexturePoll::Pending { .. }) => (None, true),
+        Err(_) => (None, false),
     };
     if tex_size.is_none() {
-        let t = ui.input(|i| i.time) as f32;
-        let pulse = 0.5 + 0.5 * (t * 3.2).sin();
-        let shade_col = if is_dark() {
-            let shade = (32.0 + 11.0 * pulse).round() as u8;
-            Color32::from_rgb(shade, shade, shade + 4)
+        let shade_col = if is_pending {
+            let t = ui.input(|i| i.time) as f32;
+            let pulse = 0.5 + 0.5 * (t * 3.2).sin();
+            if is_dark() {
+                let shade = (32.0 + 11.0 * pulse).round() as u8;
+                Color32::from_rgb(shade, shade, shade + 4)
+            } else {
+                let shade = (228.0 + 12.0 * pulse).round() as u8;
+                Color32::from_rgb(shade, shade, (shade + 3).min(255))
+            }
+        } else if is_dark() {
+            Color32::from_rgb(32, 32, 36)
         } else {
-            let shade = (228.0 + 12.0 * pulse).round() as u8;
-            Color32::from_rgb(shade, shade, (shade + 3).min(255))
+            Color32::from_rgb(228, 228, 231)
         };
         ui.painter().rect_filled(rect, radius as f32, shade_col);
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(50));
+        if is_pending {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        return;
     }
     let mut img = probe;
     if cover {

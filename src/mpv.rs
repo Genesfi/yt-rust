@@ -983,7 +983,7 @@ impl MpvPlayer {
             let wd = wake_dirty.clone();
             let ws = wake_stop.clone();
             let wake_egui = egui_ctx.clone();
-            let wake_jh = std::thread::Builder::new()
+            let wake_jh = match std::thread::Builder::new()
                 .name("yt-rust-mpv-wake".into())
                 .spawn(move || {
                     while !ws.load(Ordering::Acquire) {
@@ -994,8 +994,22 @@ impl MpvPlayer {
                             std::thread::park();
                         }
                     }
-                })
-                .map_err(|e| anyhow::anyhow!("spawn mpv wake thread: {e}"))?;
+                }) {
+                Ok(jh) => jh,
+                Err(e) => {
+                    if let Ok(mut lh) = audio_hook.live_handle.lock() {
+                        *lh = None;
+                    }
+                    drop(Box::from_raw(proc_box));
+                    event_stop.store(true, Ordering::Release);
+                    (vt.mpv_wakeup)(handle);
+                    if let Some(th) = event_thread {
+                        let _ = th.join();
+                    }
+                    (vt.mpv_terminate_destroy)(handle);
+                    anyhow::bail!("spawn mpv wake thread: {e}");
+                }
+            };
             let wake_sig = RenderWakeSignal {
                 dirty: wake_dirty,
                 enabled: wake_enabled.clone(),

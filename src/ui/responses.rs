@@ -1741,6 +1741,8 @@ impl YtApp {
                                         player.set_volume(self.volume);
                                         player.set_hwdec(self.hwdec_mode);
                                         self.configure_mpv_player(&player);
+                                        let old_mpv = self.mpv.take();
+                                        self.retire_mpv(old_mpv);
                                         self.mpv = Some(player);
                                         self.toast(i18n::tf(
                                             "playback.libmpv_ready",
@@ -1832,6 +1834,14 @@ impl YtApp {
                     if let Some(snap) = &mut self.diagnostics_snapshot {
                         snap.cache = usage;
                     }
+                    ctx.forget_all_images();
+                    self.dearrow_cache = std::sync::Arc::new(std::collections::HashMap::new());
+                    self.dearrow_failed_at.clear();
+                    self.ryd_cache.clear();
+                    self.sponsorblock_cache.clear();
+                    self.channel_avatars.clear();
+                    self.avatar_requested.clear();
+                    std::thread::spawn(crate::mpv::trim_process_memory);
                     self.toast(i18n::tf(
                         "playback.cleared_caches",
                         &[("size", &crate::diag::format_bytes(freed_bytes))],

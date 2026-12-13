@@ -279,7 +279,11 @@ impl TextureLoader for Textures {
         }
         match ctx.try_load_image(uri, size_hint) {
             Err(e) => {
-                for l in ctx.loaders().image.lock().iter() {
+                let loaders = ctx.loaders();
+                for l in loaders.bytes.lock().iter() {
+                    l.forget(uri);
+                }
+                for l in loaders.image.lock().iter() {
                     l.forget(uri);
                 }
                 Err(e)

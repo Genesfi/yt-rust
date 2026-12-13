@@ -1730,6 +1730,12 @@ impl YtApp {
         self.active_playlist_id = None;
         self.remote_history.clear();
         self.remote_history_continuation = None;
+        self.history_feedback_tokens.clear();
+        self.channel_items.clear();
+        self.channel_posts.clear();
+        self.post_comments.clear();
+        self.search_items.clear();
+        self.diagnostics_snapshot = None;
         self.home_items.clear();
         self.home_chips.clear();
         self.home_continuation = None;
@@ -1775,10 +1781,10 @@ impl YtApp {
         let Some(lw) = self.last_watched.clone() else {
             return;
         };
-        for bg in self.bg_player_tabs.drain(..) {
-            if let Some(m) = &bg.mpv {
-                m.stop();
-            }
+        let old_bgs: Vec<_> = self.bg_player_tabs.drain(..).collect();
+        for mut bg in old_bgs {
+            self.cancel_stream_pair(&bg.active_stream_urls);
+            self.retire_mpv(bg.mpv.take());
         }
         self.active_player_tab = 0;
         self.queue = lw.queue;
@@ -2480,6 +2486,12 @@ impl YtApp {
     fn ingest_resume_metadata(&mut self, items: &mut [VideoItem]) {
         for it in items {
             if let Some(s) = it.resume_secs.filter(|&s| s > 2.0) {
+                if self.resume_positions.len() >= 500 && !self.resume_positions.contains_key(&it.id)
+                {
+                    if let Some(evict_key) = self.resume_positions.keys().next().cloned() {
+                        self.resume_positions.remove(&evict_key);
+                    }
+                }
                 self.resume_positions.insert(it.id.clone(), s);
             } else if it.watched_percent.is_none() {
                 if let Some(&s) = self.resume_positions.get(&it.id) {
@@ -2499,10 +2511,18 @@ impl YtApp {
         for it in items.iter_mut() {
             if let Some(cid) = it.channel_id.as_ref().filter(|c| c.starts_with("UC")) {
                 if let Some(av) = &it.channel_avatar_url {
+                    if self.channel_avatars.len() >= 2000
+                        && !self.channel_avatars.contains_key(cid)
+                    {
+                        self.channel_avatars.clear();
+                    }
                     self.channel_avatars.insert(cid.clone(), av.clone());
                 } else if let Some(cached) = self.channel_avatars.get(cid) {
                     it.channel_avatar_url = Some(cached.clone());
                 } else if !self.avatar_requested.contains(cid) && missing.len() < 36 {
+                    if self.avatar_requested.len() >= 2000 {
+                        self.avatar_requested.clear();
+                    }
                     self.avatar_requested.insert(cid.clone());
                     missing.push(cid.clone());
                 }
@@ -3049,8 +3069,13 @@ impl YtApp {
                 self.nav_back.push(self.last_nav.clone());
                 self.nav_forward.clear();
             }
+            if self.page != Page::Channel && !self.post_comments.is_empty() {
+                self.post_comments.clear();
+            }
             self.last_nav = cur;
             crate::images::notify_page_navigated();
+            self.egui_ctx
+                .request_repaint_after(Duration::from_millis(1300));
         }
         self.nav_applying = false;
     }
@@ -4337,14 +4362,22 @@ impl YtApp {
         if self.hover_preview_active_id.is_none()
             && self.hover_preview_loading_id.is_none()
             && self.hover_preview_candidate.is_none()
-            && self
-                .hover_preview_stopped_at
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(4))
+            && self.hover_preview_mpv.is_some()
         {
-            if let Some(m) = self.hover_preview_mpv.take() {
-                self.retire_mpv(Some(m));
+            if let Some(t) = self.hover_preview_stopped_at {
+                let elapsed = t.elapsed();
+                if elapsed >= Duration::from_secs(4) {
+                    if let Some(m) = self.hover_preview_mpv.take() {
+                        self.retire_mpv(Some(m));
+                    }
+                    self.hover_preview_stopped_at = None;
+                } else {
+                    ctx.request_repaint_after(
+                        Duration::from_secs(4).saturating_sub(elapsed)
+                            + Duration::from_millis(50),
+                    );
+                }
             }
-            self.hover_preview_stopped_at = None;
         }
         if let (Some(mpv), Some(_)) = (&self.hover_preview_mpv, &self.hover_preview_active_id) {
             self.hover_preview_stopped_at = None;

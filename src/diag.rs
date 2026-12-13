@@ -693,7 +693,7 @@ pub fn scan_cache_usage(data_dir: &Path) -> CacheUsage {
 /// downloads, and installed binaries untouched. Returns estimated bytes freed.
 pub fn clear_temp_caches(data_dir: &Path) -> u64 {
     let mut freed = 0u64;
-    for sub in ["playback-cache", "ytdlp-cache"] {
+    for sub in ["playback-cache", "ytdlp-cache", "thumbs"] {
         let dir = data_dir.join(sub);
         if !dir.is_dir() {
             continue;

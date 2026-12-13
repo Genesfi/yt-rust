@@ -541,6 +541,35 @@ impl YtApp {
             self.active_watch_id = None;
             self.watch_loading = false;
             self.watch_scrolled_into_pip = false;
+            self.comments.clear();
+            self.comments_next_token = None;
+            self.comments_loading = false;
+            self.comment_sort_options.clear();
+            self.comment_create_params = None;
+            self.comment_draft.clear();
+            self.comment_reply_target_id = None;
+            self.comment_reply_target_author.clear();
+            self.comment_reply_draft.clear();
+            self.comment_emotes.clear();
+            self.live_chat.clear();
+            self.live_chat_token = None;
+            self.live_chat_next_poll = None;
+            self.live_chat_send_params = None;
+            self.live_chat_draft.clear();
+            self.live_chat_emotes.clear();
+            self.live_chat_view_options.clear();
+            self.live_chat_poll = None;
+            self.transcript.clear();
+            self.transcript_loading = false;
+            self.transcript_error = None;
+            self.transcript_query.clear();
+            self.related_base.clear();
+            self.related_base_continuation = None;
+            self.sponsor_segments.clear();
+            self.sponsor_unskipped.clear();
+            self.last_sponsor_skip = None;
+            self.autocut.reset_for_new_video();
+            crate::ui::watch::clear_transcript_row_cache(&self.egui_ctx);
             if self.page == Page::Watch {
                 self.page = self.prev_page;
             }

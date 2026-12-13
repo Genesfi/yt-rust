@@ -639,7 +639,7 @@ impl StreamProxy {
                     .filter(|(_, s)| {
                         s.active_readers.load(Ordering::Acquire) == 0 && s.cached_bytes() > 0
                     })
-                    .map(|(&k, s)| (k, s.created_at.elapsed() >= Duration::from_secs(15)))
+                    .map(|(&k, s)| (k, s.created_at.elapsed() >= Duration::from_secs(5)))
                     .collect();
                 // Trim older idle sessions first, keeping freshly created sessions intact.
                 idle_ids.sort_by_key(|&(k, old)| (!old, k));
@@ -736,6 +736,17 @@ impl StreamProxy {
                 old.cancel();
             }
         }
+    }
+
+    /// Purges preloaded Shorts HLS segments/variants and cached master playlists
+    /// without disrupting active live-stream `hls_entries`.
+    pub fn clear_hls_preload(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.hls_preloaded_shorts.clear();
+        st.hls_variants.clear();
+        st.hls_variant_by_url.clear();
+        st.hls_blobs.clear();
+        st.hls_master_cache.clear();
     }
 
     pub fn is_session_forbidden(&self, url: &str) -> bool {
@@ -1459,19 +1470,35 @@ async fn worker_loop(
         notified.as_mut().enable();
 
         let Some((idx, a, b)) = sess.claim_next() else {
-            if sess.ever_read.load(Ordering::Acquire)
-                && sess.active_readers.load(Ordering::Acquire) == 0
-            {
-                let since = *idle_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= Duration::from_secs(IDLE_CLEAR_SECS) {
+            let no_readers = sess.active_readers.load(Ordering::Acquire) == 0;
+            let mut has_blocks = sess.cached_bytes() > 0;
+            if no_readers && has_blocks {
+                if sess.ever_read.load(Ordering::Acquire) {
+                    let since = *idle_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= Duration::from_secs(IDLE_CLEAR_SECS) {
+                        sess.clear_blocks();
+                        has_blocks = false;
+                        idle_since = None;
+                    }
+                } else if sess.created_at.elapsed() >= Duration::from_secs(20) {
+                    // Never-read speculative prefetch session sat idle: drop cached blocks
+                    // and stop further prefetching until a reader actually opens the stream.
+                    sess.head_limit.store(0, Ordering::Release);
                     sess.clear_blocks();
+                    has_blocks = false;
+                    idle_since = None;
                 }
             } else {
                 idle_since = None;
             }
-            tokio::select! {
-                () = notified => continue,
-                () = tokio::time::sleep(Duration::from_millis(500)) => continue,
+            if no_readers && has_blocks {
+                tokio::select! {
+                    () = notified => continue,
+                    () = tokio::time::sleep(Duration::from_millis(500)) => continue,
+                }
+            } else {
+                notified.await;
+                continue;
             }
         };
         idle_since = None;

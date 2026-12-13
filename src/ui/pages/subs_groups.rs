@@ -63,7 +63,7 @@ pub(in crate::ui) fn draw_folder_menu(
         });
     }
     egui::ScrollArea::vertical()
-        .id_salt(("folder_menu_scroll", channel_id))
+        .id_salt("folder_menu_scroll")
         .max_height(260.0)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;

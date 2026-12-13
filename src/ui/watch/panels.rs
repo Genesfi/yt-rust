@@ -2889,10 +2889,12 @@ fn draw_inline_emote_text_edit(
             let cx = te_out.galley_pos.x + r0.left() + cell_w * 0.5;
             let cy = te_out.galley_pos.y + r0.center().y;
             let icon_rect = Rect::from_center_size(pos2(cx, cy), vec2(icon_sz, icon_sz));
-            egui::Image::new(url)
-                .show_loading_spinner(false)
-                .fit_to_exact_size(vec2(icon_sz, icon_sz))
-                .paint_at(ui, icon_rect);
+            if ui.is_rect_visible(icon_rect) {
+                egui::Image::new(url)
+                    .show_loading_spinner(false)
+                    .fit_to_exact_size(vec2(icon_sz, icon_sz))
+                    .paint_at(ui, icon_rect);
+            }
         }
     }
 
@@ -2901,10 +2903,13 @@ fn draw_inline_emote_text_edit(
 
 fn draw_live_chat_inline_badge(ui: &mut egui::Ui, m: &crate::model::LiveChatMessage) {
     if let Some(ref bu) = m.badge_url {
-        let img = egui::Image::new(bu)
-            .show_loading_spinner(false)
-            .fit_to_exact_size(vec2(14.0, 14.0));
-        let resp = ui.add(img);
+        let (rect, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        if ui.is_rect_visible(rect) {
+            egui::Image::new(bu)
+                .show_loading_spinner(false)
+                .fit_to_exact_size(vec2(14.0, 14.0))
+                .paint_at(ui, rect);
+        }
         if let Some(ref tip) = m.badge_tooltip {
             resp.on_hover_text(tip);
         }
@@ -3049,10 +3054,13 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
             }
             LiveChatRun::Emoji { alt, url } => {
                 if let Some(u) = url {
-                    let img = egui::Image::new(u)
-                        .show_loading_spinner(false)
-                        .fit_to_exact_size(vec2(18.0, 18.0));
-                    let eresp = ui.add(img);
+                    let (rect, eresp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        egui::Image::new(u)
+                            .show_loading_spinner(false)
+                            .fit_to_exact_size(vec2(18.0, 18.0))
+                            .paint_at(ui, rect);
+                    }
                     if !alt.is_empty() {
                         eresp.on_hover_text(alt);
                     }

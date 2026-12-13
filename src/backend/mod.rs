@@ -113,6 +113,12 @@ impl Backend {
         }
     }
 
+    pub fn clear_hls_preload(&self) {
+        if let Some(p) = &self.proxy {
+            p.clear_hls_preload();
+        }
+    }
+
     pub fn is_proxy_forbidden(&self, url: &str) -> bool {
         self.proxy
             .as_ref()
@@ -2920,7 +2926,16 @@ impl Backend {
                                                     .min_by_key(|(_, (_, _, _, _, _, at))| *at)
                                                     .map(|(k, _)| k.clone())
                                                 {
-                                                    cache.remove(&oldest_k);
+                                                    if let Some((ev_v, ev_a, ..)) =
+                                                        cache.remove(&oldest_k)
+                                                    {
+                                                        if let Some(p) = proxy_clone.as_ref() {
+                                                            p.cancel_url(&ev_v);
+                                                            if let Some(a) = ev_a {
+                                                                p.cancel_url(&a);
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             cache.insert(
@@ -2990,7 +3005,16 @@ impl Backend {
                                                         .min_by_key(|(_, (_, _, _, _, _, at))| *at)
                                                         .map(|(k, _)| k.clone())
                                                     {
-                                                        cache.remove(&oldest_k);
+                                                        if let Some((ev_v, ev_a, ..)) =
+                                                            cache.remove(&oldest_k)
+                                                        {
+                                                            if let Some(p) = proxy_clone.as_ref() {
+                                                                p.cancel_url(&ev_v);
+                                                                if let Some(a) = ev_a {
+                                                                    p.cancel_url(&a);
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                                 cache.insert(
@@ -3048,8 +3072,32 @@ impl Backend {
                                     };
                                     // Always invalidate stale cached URLs when recovering/reloading.
                                     watch_cache.lock().await.remove(&video_id);
-                                    short_cache.lock().await.remove(&video_id);
-                                    hover_cache.lock().await.remove(&video_id);
+                                    if let Some((
+                                        Response::WatchReady {
+                                            selected_video_url,
+                                            selected_audio_url,
+                                            ..
+                                        },
+                                        ..,
+                                    )) = short_cache.lock().await.remove(&video_id)
+                                    {
+                                        if let Some(p) = proxy_clone.as_ref() {
+                                            p.cancel_url(&selected_video_url);
+                                            if let Some(a) = selected_audio_url {
+                                                p.cancel_url(&a);
+                                            }
+                                        }
+                                    }
+                                    if let Some((ev_v, ev_a, ..)) =
+                                        hover_cache.lock().await.remove(&video_id)
+                                    {
+                                        if let Some(p) = proxy_clone.as_ref() {
+                                            p.cancel_url(&ev_v);
+                                            if let Some(a) = ev_a {
+                                                p.cancel_url(&a);
+                                            }
+                                        }
+                                    }
                                     let effective_quality = match preferred_height {
                                         Some(h) if h <= 360 => PreferredQuality::P360,
                                         Some(h) if h <= 480 => PreferredQuality::P480,
@@ -3498,6 +3546,36 @@ impl Backend {
                                     }
                                 };
                                 let _ = resp_tx.send(Response::SavedAccountsUpdated(saved));
+                                watch_cache.lock().await.clear();
+                                for (_, (resp, ..)) in short_cache.lock().await.drain() {
+                                    if let (
+                                        Some(p),
+                                        Response::WatchReady {
+                                            selected_video_url,
+                                            selected_audio_url,
+                                            ..
+                                        },
+                                    ) = (proxy.as_ref(), resp)
+                                    {
+                                        p.cancel_url(&selected_video_url);
+                                        if let Some(a) = selected_audio_url {
+                                            p.cancel_url(&a);
+                                        }
+                                    }
+                                }
+                                for (_, (ev_v, ev_a, ..)) in hover_cache.lock().await.drain() {
+                                    if let Some(p) = proxy.as_ref() {
+                                        p.cancel_url(&ev_v);
+                                        if let Some(a) = ev_a {
+                                            p.cancel_url(&a);
+                                        }
+                                    }
+                                }
+                                if let Some(p) = proxy.as_ref() {
+                                    p.clear_hls_preload();
+                                }
+                                latest_guide_channels.lock().unwrap().clear();
+                                latest_home_items.lock().unwrap().clear();
                                 cfg = innertube::fetch_web_config(&http, None).await;
                                 let _ = resp_tx.send(Response::SignedOut {
                                     kept_browser_login: keep_browser_login,
@@ -3631,14 +3709,37 @@ impl Backend {
                             }
                             Request::UpdateStreamTools => {
                                 let jsc_cli = jsc.clone();
+                                let proxy_clone = proxy.clone();
                                 tokio::spawn(async move {
                                     let (ejs_res, ytdlp_res) = tokio::join!(
                                         jsc_cli.update_solver(&http),
                                         ytdlp::update_ytdlp(&http, &data_dir)
                                     );
                                     watch_cache.lock().await.clear();
-                                    short_cache.lock().await.clear();
-                                    hover_cache.lock().await.clear();
+                                    for (_, (resp, ..)) in short_cache.lock().await.drain() {
+                                        if let (
+                                            Some(p),
+                                            Response::WatchReady {
+                                                selected_video_url,
+                                                selected_audio_url,
+                                                ..
+                                            },
+                                        ) = (proxy_clone.as_ref(), resp)
+                                        {
+                                            p.cancel_url(&selected_video_url);
+                                            if let Some(a) = selected_audio_url {
+                                                p.cancel_url(&a);
+                                            }
+                                        }
+                                    }
+                                    for (_, (ev_v, ev_a, ..)) in hover_cache.lock().await.drain() {
+                                        if let Some(p) = proxy_clone.as_ref() {
+                                            p.cancel_url(&ev_v);
+                                            if let Some(a) = ev_a {
+                                                p.cancel_url(&a);
+                                            }
+                                        }
+                                    }
                                     if ejs_res.is_ok() {
                                         let http_warm = http.clone();
                                         let jsc_warm = jsc_cli.clone();
@@ -3805,7 +3906,36 @@ impl Backend {
                                 });
                             }
                             Request::ClearTempCaches => {
+                                let proxy_clone = proxy.clone();
                                 tokio::spawn(async move {
+                                    watch_cache.lock().await.clear();
+                                    for (_, (resp, ..)) in short_cache.lock().await.drain() {
+                                        if let (
+                                            Some(p),
+                                            Response::WatchReady {
+                                                selected_video_url,
+                                                selected_audio_url,
+                                                ..
+                                            },
+                                        ) = (proxy_clone.as_ref(), resp)
+                                        {
+                                            p.cancel_url(&selected_video_url);
+                                            if let Some(a) = selected_audio_url {
+                                                p.cancel_url(&a);
+                                            }
+                                        }
+                                    }
+                                    for (_, (ev_v, ev_a, ..)) in hover_cache.lock().await.drain() {
+                                        if let Some(p) = proxy_clone.as_ref() {
+                                            p.cancel_url(&ev_v);
+                                            if let Some(a) = ev_a {
+                                                p.cancel_url(&a);
+                                            }
+                                        }
+                                    }
+                                    if let Some(p) = proxy_clone.as_ref() {
+                                        p.clear_hls_preload();
+                                    }
                                     let dd = data_dir.clone();
                                     if let Ok((freed_bytes, usage)) =
                                         tokio::task::spawn_blocking(move || {

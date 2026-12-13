@@ -12,8 +12,9 @@ use super::settings::settings_pill_btn;
 
 impl YtApp {
     pub(in crate::ui) fn draw_channel_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        #[derive(Clone, Copy)]
+        #[derive(Clone)]
         struct ChannelStickyState {
+            channel_id: String,
             header_h: f32,
             tab_bar_h: f32,
             scroll_y: f32,
@@ -22,6 +23,7 @@ impl YtApp {
         impl Default for ChannelStickyState {
             fn default() -> Self {
                 Self {
+                    channel_id: String::new(),
                     header_h: 180.0,
                     tab_bar_h: 46.0,
                     scroll_y: 0.0,
@@ -36,10 +38,17 @@ impl YtApp {
             ..Default::default()
         });
         let cid_key = self.channel_id.as_deref().unwrap_or("").to_owned();
-        let sticky_id = egui::Id::unique(("channel_sticky_state", cid_key.as_str()));
+        let sticky_id = egui::Id::unique("channel_sticky_state");
         let mut sticky = ctx
             .data_mut(|d| d.get_temp::<ChannelStickyState>(sticky_id))
             .unwrap_or_default();
+        if sticky.channel_id != cid_key {
+            sticky = ChannelStickyState {
+                channel_id: cid_key.clone(),
+                pending_scroll_y: Some(0.0),
+                ..Default::default()
+            };
+        }
         const CHANNEL_TAB_BAR_H: f32 = 44.0;
         sticky.tab_bar_h = CHANNEL_TAB_BAR_H;
 
@@ -99,10 +108,10 @@ impl YtApp {
             })
             .collect();
 
-        let auto_channel = crate::ui::cards::begin_middle_autoscroll(ctx, ("channel_page_scroll", cid_key.as_str()));
+        let auto_channel = crate::ui::cards::begin_middle_autoscroll(ctx, "channel_page_scroll");
         let mut sa = auto_channel.apply_to(
             ScrollArea::vertical()
-                .id_salt(("channel_page_scroll", cid_key.as_str()))
+                .id_salt("channel_page_scroll")
                 .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
                 .auto_shrink([false, false]),
         );

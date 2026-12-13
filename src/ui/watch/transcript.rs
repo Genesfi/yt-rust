@@ -11,6 +11,21 @@ use crate::ui::cards::icon_circle_button;
 use crate::ui::state::{Page, SettingsTab};
 use crate::ui::{HudIcon, YtApp, format_duration};
 
+#[derive(Clone, Default)]
+struct TranscriptRowCache {
+    width_px: i32,
+    query_key: String,
+    heights: Vec<f32>,
+    filtered_indices: Vec<usize>,
+}
+
+pub(in crate::ui) fn clear_transcript_row_cache(ctx: &egui::Context) {
+    let cache_id = egui::Id::unique("watch_transcript_row_cache");
+    ctx.data_mut(|d| {
+        d.remove_temp::<TranscriptRowCache>(cache_id);
+    });
+}
+
 impl YtApp {
     pub(super) fn draw_transcript_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(w) = self.watch.clone() else {
@@ -781,14 +796,6 @@ impl YtApp {
 
                 // Viewport-virtualized list: only builds widgets for ~15-25 visible cues,
                 // keeping 60+ FPS even on 3-hour VODs with 8,000+ transcript cues.
-                #[derive(Clone, Default)]
-                struct TranscriptRowCache {
-                    width_px: i32,
-                    query_key: String,
-                    heights: Vec<f32>,
-                    filtered_indices: Vec<usize>,
-                }
-
                 let avail_w = (ui.available_width() - 6.0).max(80.0);
                 let width_px = avail_w.round() as i32;
                 let cache_id = egui::Id::unique("watch_transcript_row_cache");

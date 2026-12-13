@@ -491,6 +491,15 @@ mod imp {
         event: *mut c_void,
     }
 
+    impl Drop for CompletionHandler {
+        fn drop(&mut self) {
+            if !self.event.is_null() {
+                unsafe { CloseHandle(self.event) };
+                self.event = std::ptr::null_mut();
+            }
+        }
+    }
+
     const COMPLETION_VTBL: CompletionHandlerVtbl = CompletionHandlerVtbl {
         query_interface: ch_query_interface,
         add_ref: ch_add_ref,
@@ -698,10 +707,16 @@ mod imp {
             );
             if hr_async < 0 || async_op.is_null() {
                 ch_release(handler as *mut c_void);
-                CloseHandle(ev);
                 return Err(hr_async);
             }
-            WaitForSingleObject(ev, 3000);
+            let wait_rc = WaitForSingleObject(ev, 3000);
+            if wait_rc != 0 {
+                let op_vtbl =
+                    &*(*(async_op as *const *const IActivateAudioInterfaceAsyncOperationVtbl));
+                (op_vtbl.release)(async_op);
+                ch_release(handler as *mut c_void);
+                return Err(0x8007_05B4_u32 as i32); // ERROR_TIMEOUT
+            }
 
             let op_vtbl = &*(*(async_op as *const *const IActivateAudioInterfaceAsyncOperationVtbl));
             let mut hr_act: Hresult = 0;
@@ -709,7 +724,6 @@ mod imp {
             let hr_res = (op_vtbl.get_activate_result)(async_op, &mut hr_act, &mut audio_client);
             (op_vtbl.release)(async_op);
             ch_release(handler as *mut c_void);
-            CloseHandle(ev);
 
             if hr_res < 0 {
                 return Err(hr_res);

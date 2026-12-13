@@ -1997,17 +1997,31 @@ impl YtApp {
                     mpv.set_video_enabled(false);
                 }
                 let left_at = *self.shorts_left_at.get_or_insert_with(Instant::now);
-                if left_at.elapsed() >= Duration::from_secs(1) {
+                let elapsed = left_at.elapsed();
+                if elapsed >= Duration::from_secs(1) {
                     self.cancel_stream_pair(&self.shorts_slot.active_stream_urls);
                     self.shorts_slot.active_stream_urls = (String::new(), None);
                     self.cancel_orphaned_proxy_sessions();
+                    self.backend.clear_hls_preload();
                     let old_mpv = self.shorts_slot.mpv.take();
                     self.retire_mpv(old_mpv);
                     self.shorts_slot.watch = None;
                     self.shorts_slot.active_watch_id = None;
                     self.shorts_slot.watch_loading = false;
                     self.shorts_slot.playback = PlaybackState::default();
+                    self.shorts_slot.comments.clear();
+                    self.shorts_slot.comment_emotes.clear();
+                    self.shorts_slot.transcript.clear();
+                    self.shorts_slot.related_base.clear();
+                    self.shorts_slot.sponsor_segments.clear();
+                    self.shorts_slot.sponsor_unskipped.clear();
+                    self.shorts_slot.autocut.reset_for_new_video();
                     self.shorts_left_at = None;
+                } else {
+                    self.egui_ctx.request_repaint_after(
+                        Duration::from_secs(1).saturating_sub(elapsed)
+                            + Duration::from_millis(50),
+                    );
                 }
             }
         } else {

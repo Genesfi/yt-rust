@@ -365,10 +365,17 @@ impl YtApp {
         let mut grid_action: Option<crate::ui::cards::GridAction> = None;
         let mut open_channel: Option<(String, String)> = None;
         let mut toggle_sub: Option<(String, bool)> = None;
-        let expand_ch_id = egui::Id::unique(("search_expand_channels", &self.active_query));
-        let mut channels_expanded = ctx
-            .data_mut(|d| d.get_temp::<bool>(expand_ch_id))
-            .unwrap_or(false);
+        let expand_ch_id = egui::Id::unique("search_expand_channels");
+        let (prev_q, prev_expanded) = ctx
+            .data_mut(|d| d.get_temp::<(String, bool)>(expand_ch_id))
+            .unwrap_or_default();
+        let query_changed = prev_q != self.active_query;
+        let mut channels_expanded = if query_changed { false } else { prev_expanded };
+        if query_changed {
+            ctx.data_mut(|d| {
+                d.insert_temp(expand_ch_id, (self.active_query.clone(), false));
+            });
+        }
         let max_inline_channels = if self.search_filter.kind == SearchTypeFilter::All
             && !items.is_empty()
             && !channels_expanded
@@ -378,9 +385,13 @@ impl YtApp {
             channels.len()
         };
 
-        let scroll_out = ScrollArea::vertical()
-            .id_salt(("search_results_scroll", &self.active_query))
-            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
+        let mut search_sa = ScrollArea::vertical()
+            .id_salt("search_results_scroll")
+            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4));
+        if query_changed {
+            search_sa = search_sa.vertical_scroll_offset(0.0);
+        }
+        let scroll_out = search_sa
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&heading).font(theme::bold(20.0)));
@@ -522,7 +533,12 @@ impl YtApp {
                                 .clicked()
                             {
                                 channels_expanded = !channels_expanded;
-                                ctx.data_mut(|d| d.insert_temp(expand_ch_id, channels_expanded));
+                                ctx.data_mut(|d| {
+                                    d.insert_temp(
+                                        expand_ch_id,
+                                        (self.active_query.clone(), channels_expanded),
+                                    )
+                                });
                             }
                         });
                         ui.add_space(6.0);

@@ -5,6 +5,8 @@ mod popovers;
 mod shorts;
 mod transcript;
 
+pub(in crate::ui) use transcript::clear_transcript_row_cache;
+
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, RichText, ScrollArea,
     Sense, Stroke, Vec2, pos2, vec2,
