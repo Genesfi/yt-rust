@@ -2,11 +2,12 @@
 
 Thank you for your interest in contributing to **yt-rust**! Contributions of all kinds — bug fixes, InnerTube parser improvements, UI polish, documentation, and roadmap features — are very welcome.
 
-## Finding Something to Work On
+## Finding Something to Work On & When to Open an Issue
 
 - Check [ROADMAP.md](ROADMAP.md) for planned features in **Phase 11–14** (each item is tagged by area and scoped for 1 PR = 1 change).
-- Look through open Issues and Pull Requests on GitHub to avoid duplicated effort.
-- If you want to propose a large change or new architectural direction, feel free to open an Issue first to discuss it.
+- Want to add a UI translation? See [TRANSLATING.md](TRANSLATING.md) — adding a language takes a single `assets/locales/<code>.json` file with zero Rust changes.
+- **No Issue needed for direct fixes & small PRs**: If you are fixing a bug, adding/updating a translation, polishing UI, or making small improvements, **open a Pull Request directly** instead of opening an Issue first (just glance at open PRs so work isn't duplicated).
+- **When to open an Issue**: Open an Issue when **reporting a bug you encountered as a user** (without a fix ready yet), or when **proposing a large feature / new architectural direction** that needs design discussion before implementation.
 
 ## Development Setup
 
@@ -70,6 +71,7 @@ Common areas:
 - `Shorts:` — Shorts shelves, vertical reel viewer, Shorts feed/recommendation algorithm
 - `Memory:` — RAM/VRAM budgets, `StreamProxy` caching, image/texture eviction, cleanup fixes
 - `UI:` — layout, themes, sidebar, topbar, modals, Settings, keyboard shortcuts
+- `i18n:` — translations in `assets/locales/*.json` or localization engine improvements
 - `Feed:` / `Search:` / `Channel:` / `Auth:` — InnerTube feeds, search filters, account/PO Token flows
 - `Docs:` — README, roadmap, and contributor documentation
 

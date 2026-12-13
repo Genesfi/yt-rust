@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Key, ViewportCommand};
 
+use crate::i18n;
 use crate::model::KeyBinding;
 use crate::theme;
 use crate::ui::state::{HudIcon, Page, PlayerMenu};
@@ -116,9 +117,9 @@ impl YtApp {
                     if let Some(m) = &self.shorts_slot.mpv {
                         m.toggle_pause();
                         hud_msg = Some(if self.shorts_slot.playback.paused {
-                            (HudIcon::Play, "Playing")
+                            (HudIcon::Play, i18n::t("playback.playing"))
                         } else {
-                            (HudIcon::Pause, "Paused")
+                            (HudIcon::Pause, i18n::t("playback.paused"))
                         });
                         wake_controls = true;
                     }
@@ -129,9 +130,9 @@ impl YtApp {
                         m.set_mute(self.shorts_slot.muted);
                     }
                     hud_msg = Some(if self.shorts_slot.muted {
-                        (HudIcon::VolumeMuted, "Muted")
+                        (HudIcon::VolumeMuted, i18n::t("playback.muted"))
                     } else {
-                        (HudIcon::VolumeOn, "Unmuted")
+                        (HudIcon::VolumeOn, i18n::t("playback.unmuted"))
                     });
                     wake_controls = true;
                 }
@@ -189,9 +190,9 @@ impl YtApp {
                     } else if let Some(m) = &self.mpv {
                         m.toggle_pause();
                         hud_msg = Some(if self.playback.paused {
-                            (HudIcon::Play, "Playing")
+                            (HudIcon::Play, i18n::t("playback.playing"))
                         } else {
-                            (HudIcon::Pause, "Paused")
+                            (HudIcon::Pause, i18n::t("playback.paused"))
                         });
                         wake_controls = true;
                     }
@@ -200,9 +201,9 @@ impl YtApp {
                     if let Some(m) = &self.mpv {
                         m.toggle_pause();
                         hud_msg = Some(if self.playback.paused {
-                            (HudIcon::Play, "Playing")
+                            (HudIcon::Play, i18n::t("playback.playing"))
                         } else {
-                            (HudIcon::Pause, "Paused")
+                            (HudIcon::Pause, i18n::t("playback.paused"))
                         });
                         wake_controls = true;
                     }
@@ -213,9 +214,9 @@ impl YtApp {
                 if let Some(m) = &self.mpv {
                     m.toggle_pause();
                     hud_msg = Some(if self.playback.paused {
-                        (HudIcon::Play, "Playing")
+                        (HudIcon::Play, i18n::t("playback.playing"))
                     } else {
-                        (HudIcon::Pause, "Paused")
+                        (HudIcon::Pause, i18n::t("playback.paused"))
                     });
                     wake_controls = true;
                 }
@@ -283,9 +284,9 @@ impl YtApp {
                     m.set_mute(self.muted);
                 }
                 hud_msg = Some(if self.muted {
-                    (HudIcon::VolumeMuted, "Muted")
+                    (HudIcon::VolumeMuted, i18n::t("playback.muted"))
                 } else {
-                    (HudIcon::VolumeOn, "Unmuted")
+                    (HudIcon::VolumeOn, i18n::t("playback.unmuted"))
                 });
                 wake_controls = true;
             }
@@ -514,13 +515,13 @@ impl YtApp {
                     MediaControlEvent::Play => {
                         if let Some(m) = &self.mpv {
                             m.set_paused(false);
-                            self.trigger_hud(HudIcon::Play, "Playing");
+                            self.trigger_hud(HudIcon::Play, i18n::t("playback.playing"));
                         }
                     }
                     MediaControlEvent::Pause | MediaControlEvent::Stop => {
                         if let Some(m) = &self.mpv {
                             m.set_paused(true);
-                            self.trigger_hud(HudIcon::Pause, "Paused");
+                            self.trigger_hud(HudIcon::Pause, i18n::t("playback.paused"));
                         }
                     }
                     MediaControlEvent::Toggle => self.toggle_play_pause(),

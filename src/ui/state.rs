@@ -140,6 +140,7 @@ pub(crate) enum SleepTimer {
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsTab {
     #[default]
+    General,
     Account,
     Playback,
     Ai,
@@ -154,7 +155,8 @@ pub(crate) enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::General,
         Self::Account,
         Self::Playback,
         Self::Ai,
@@ -170,17 +172,18 @@ impl SettingsTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Account => "Account",
-            Self::Playback => "Playback",
-            Self::Ai => "AI & Auto-Cut",
-            Self::Appearance => "Appearance",
-            Self::Engine => "Downloads & Engine",
-            Self::Connections => "Connections",
-            Self::Privacy => "Filters & Privacy",
-            Self::Data => "Backup & Data",
-            Self::Shortcuts => "Keyboard shortcuts",
-            Self::Diagnostics => "Health & Diagnostics",
-            Self::About => "About & Updates",
+            Self::General => crate::i18n::t("settings.tabs.general"),
+            Self::Account => crate::i18n::t("settings.tabs.account"),
+            Self::Playback => crate::i18n::t("settings.tabs.playback"),
+            Self::Ai => crate::i18n::t("settings.tabs.ai"),
+            Self::Appearance => crate::i18n::t("settings.tabs.appearance"),
+            Self::Engine => crate::i18n::t("settings.tabs.engine"),
+            Self::Connections => crate::i18n::t("settings.tabs.connections"),
+            Self::Privacy => crate::i18n::t("settings.tabs.privacy"),
+            Self::Data => crate::i18n::t("settings.tabs.data"),
+            Self::Shortcuts => crate::i18n::t("settings.tabs.shortcuts"),
+            Self::Diagnostics => crate::i18n::t("settings.tabs.diagnostics"),
+            Self::About => crate::i18n::t("settings.tabs.about"),
         }
     }
 }

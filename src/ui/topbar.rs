@@ -6,6 +6,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::innertube;
 use crate::model::{NotificationMenuItem, VideoItem};
 use crate::theme::{self, icon};
@@ -65,7 +66,7 @@ impl YtApp {
                     if (!self.nav_back.is_empty()
                         || self.page == Page::Watch
                         || self.page == Page::Shorts)
-                        && icon_circle_button(ui, icon::CHEVRON_LEFT, 18.0, "Back (Mouse Back / Alt+Left)")
+                        && icon_circle_button(ui, icon::CHEVRON_LEFT, 18.0, i18n::t("topbar.back_tip"))
                     {
                         self.nav_go_back();
                     }
@@ -74,7 +75,7 @@ impl YtApp {
                             ui,
                             icon::CHEVRON_RIGHT,
                             18.0,
-                            "Forward (Mouse Forward / Alt+Right)",
+                            i18n::t("topbar.forward_tip"),
                         )
                     {
                         self.nav_go_forward();
@@ -248,7 +249,7 @@ impl YtApp {
                             .frame(Frame::NONE)
                             .font(theme::regular(14.0))
                             .hint_text(
-                                RichText::new("Search or paste a YouTube URL")
+                                RichText::new(i18n::t("topbar.search_placeholder"))
                                     .color(theme::text_faint()),
                             ),
                     );
@@ -411,7 +412,7 @@ impl YtApp {
                                                         ui.scope_id().with(("rm_search_hist", idx, s.as_str())),
                                                         Sense::click(),
                                                     )
-                                                    .on_hover_text("Remove from search history")
+                                                    .on_hover_text(i18n::t("topbar.remove_search_history"))
                                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                                                 if x_resp.hovered() {
                                                     ui.painter().circle_filled(
@@ -469,7 +470,7 @@ impl YtApp {
                             let label = self
                                 .account_name
                                 .as_deref()
-                                .unwrap_or("Account")
+                                .unwrap_or(i18n::t("topbar.account"))
                                 .to_owned();
                             let avatar = self.account_avatar.clone();
                             let own_cid = self.account_channel_id.clone();
@@ -487,7 +488,7 @@ impl YtApp {
                                         if super::cards::draw_menu_action_row(
                                             ui,
                                             icon::CHEVRON_LEFT,
-                                            "Switch account",
+                                            i18n::t("topbar.switch_account"),
                                             false,
                                         ) {
                                             ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
@@ -501,7 +502,7 @@ impl YtApp {
                                                 ui,
                                                 avatar.as_deref(),
                                                 &label,
-                                                "Active account",
+                                                i18n::t("topbar.active_account"),
                                             );
                                         } else {
                                             for acct in &saved {
@@ -596,7 +597,7 @@ impl YtApp {
                                                             theme::text_dim(),
                                                         );
                                                         if rm_resp
-                                                            .on_hover_text("Remove saved account")
+                                                            .on_hover_text(i18n::t("topbar.remove_saved_account"))
                                                             .clicked()
                                                         {
                                                             let _ = app.backend.tx.send(
@@ -614,7 +615,7 @@ impl YtApp {
                                         if super::cards::draw_menu_action_row(
                                             ui,
                                             icon::CIRCLE_USER,
-                                            "Add account (Browser)",
+                                            i18n::t("topbar.add_account_browser"),
                                             false,
                                         ) {
                                             ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
@@ -628,14 +629,14 @@ impl YtApp {
                                         ui,
                                         avatar.as_deref(),
                                         &label,
-                                        "Google Account",
+                                        i18n::t("topbar.google_account"),
                                     );
                                     super::cards::draw_menu_divider(ui);
                                     if let Some(cid) = own_cid.clone() {
                                         if super::cards::draw_menu_action_row(
                                             ui,
                                             icon::USER,
-                                            "View your channel",
+                                            i18n::t("topbar.view_your_channel"),
                                             false,
                                         ) {
                                             ui.close();
@@ -643,9 +644,15 @@ impl YtApp {
                                         }
                                     }
                                     let switch_lbl = if app.saved_accounts.len() > 1 {
-                                        format!("Switch account ({})  ›", app.saved_accounts.len())
+                                        format!(
+                                            "{}  ›",
+                                            i18n::tf(
+                                                "topbar.switch_account_count",
+                                                &[("count", &app.saved_accounts.len().to_string())]
+                                            )
+                                        )
                                     } else {
-                                        "Switch account  ›".to_owned()
+                                        format!("{}  ›", i18n::t("topbar.switch_account"))
                                     };
                                     if super::cards::draw_menu_action_row(
                                         ui,
@@ -656,9 +663,9 @@ impl YtApp {
                                         ui.ctx().data_mut(|d| d.insert_temp(sub_id, true));
                                     }
                                     let name_toggle = if app.show_topbar_account_name {
-                                        "Hide name in top bar"
+                                        i18n::t("topbar.hide_topbar_name")
                                     } else {
-                                        "Show name in top bar"
+                                        i18n::t("topbar.show_topbar_name")
                                     };
                                     if super::cards::draw_menu_action_row(
                                         ui,
@@ -673,7 +680,7 @@ impl YtApp {
                                     if super::cards::draw_menu_action_row(
                                         ui,
                                         icon::SETTINGS,
-                                        "Settings",
+                                        i18n::t("nav.settings"),
                                         false,
                                     ) {
                                         ui.close();
@@ -683,7 +690,7 @@ impl YtApp {
                                     if super::cards::draw_menu_action_row(
                                         ui,
                                         icon::LOG_OUT,
-                                        "Sign out",
+                                        i18n::t("topbar.sign_out"),
                                         true,
                                     ) {
                                         ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
@@ -705,7 +712,10 @@ impl YtApp {
                                 );
                                 let pill_resp = pill_resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(format!("{label} — Account menu"));
+                                    .on_hover_text(i18n::tf(
+                                        "topbar.account_menu_tip",
+                                        &[("name", &label)],
+                                    ));
                                 let pill_fill = if pill_resp.is_pointer_button_down_on() {
                                     theme::hover_overlay(28)
                                 } else if pill_resp.hovered() {
@@ -783,7 +793,10 @@ impl YtApp {
                                 );
                                 let av_resp = av_resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(format!("{label} — Account menu"));
+                                    .on_hover_text(i18n::tf(
+                                        "topbar.account_menu_tip",
+                                        &[("name", &label)],
+                                    ));
                                 if av_resp.clicked() {
                                     ui.ctx().data_mut(|d| {
                                         d.insert_temp(
@@ -849,7 +862,7 @@ impl YtApp {
                                 );
                             }
                             let mut toggled = false;
-                            if bresp.on_hover_text("Notifications").clicked() {
+                            if bresp.on_hover_text(i18n::t("topbar.notifications")).clicked() {
                                 self.notifications_open = !self.notifications_open;
                                 toggled = true;
                                 if self.notifications_open {
@@ -879,9 +892,9 @@ impl YtApp {
                             bell_anchor = Some((brect, toggled));
                         } else {
                             let btn_text = if self.signing_in {
-                                "Signing in...".to_owned()
+                                i18n::t("topbar.signing_in").to_owned()
                             } else {
-                                format!("{}  Sign in", icon::CIRCLE_USER)
+                                format!("{}  {}", icon::CIRCLE_USER, i18n::t("topbar.sign_in"))
                             };
                             let sign_btn = egui::Button::new(
                                 RichText::new(btn_text)
@@ -907,7 +920,7 @@ impl YtApp {
                                     ui.set_max_width(252.0);
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.label(
-                                        RichText::new("Choose an account")
+                                        RichText::new(i18n::t("topbar.choose_account"))
                                             .font(theme::semibold(12.0))
                                             .color(theme::text_dim()),
                                     );
@@ -977,7 +990,7 @@ impl YtApp {
                                                 theme::text_dim(),
                                             );
                                             if rm_resp
-                                                .on_hover_text("Remove saved account")
+                                                .on_hover_text(i18n::t("topbar.remove_saved_account"))
                                                 .clicked()
                                             {
                                                 let _ = self.backend.tx.send(
@@ -993,7 +1006,7 @@ impl YtApp {
                                     if super::cards::draw_menu_action_row(
                                         ui,
                                         icon::CIRCLE_USER,
-                                        "Use another account (Browser)",
+                                        i18n::t("topbar.use_another_account_browser"),
                                         false,
                                     ) {
                                         ui.close();
@@ -1039,9 +1052,9 @@ impl YtApp {
                             },
                         );
                         let pin_tip = if self.always_on_top {
-                            "Keep on Top: On (click to unpin)"
+                            i18n::t("topbar.keep_on_top_active_tip")
                         } else {
-                            "Keep on Top"
+                            i18n::t("topbar.keep_on_top")
                         };
                         if pin_resp.on_hover_text(pin_tip).clicked() {
                             let next = !self.always_on_top;
@@ -1049,8 +1062,14 @@ impl YtApp {
                         }
 
                         // One-click Incognito Mode toggle
+                        let incog_label = i18n::t("topbar.incognito");
+                        let incog_galley = ui.painter().layout_no_wrap(
+                            incog_label.to_owned(),
+                            theme::semibold(12.0),
+                            theme::text(),
+                        );
                         let incog_size = if self.incognito_mode {
-                            Vec2::new(92.0, 30.0)
+                            Vec2::new((38.0 + incog_galley.size().x).ceil().max(92.0), 30.0)
                         } else {
                             Vec2::splat(34.0)
                         };
@@ -1078,11 +1097,12 @@ impl YtApp {
                                 15.0,
                                 theme::text(),
                             );
-                            ui.painter().text(
-                                pos2(incog_rect.left() + 28.0, incog_rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "Incognito",
-                                theme::semibold(12.0),
+                            ui.painter().galley(
+                                pos2(
+                                    incog_rect.left() + 28.0,
+                                    incog_rect.center().y - incog_galley.size().y * 0.5,
+                                ),
+                                incog_galley,
                                 theme::text(),
                             );
                         } else {
@@ -1104,18 +1124,16 @@ impl YtApp {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         let incog_tip = if self.incognito_mode {
-                            "Incognito Mode: Active — history, search history, resume & watchtime pings paused (click to turn off)"
+                            i18n::t("topbar.incognito_active_tip")
                         } else {
-                            "Incognito Mode (browse without saving watch/search history or sending watchtime pings)"
+                            i18n::t("topbar.incognito_inactive_tip")
                         };
                         if incog_resp.on_hover_text(incog_tip).clicked() {
                             self.incognito_mode = !self.incognito_mode;
                             if self.incognito_mode {
-                                self.toast(
-                                    "Incognito Mode ON — history, search history & pings paused",
-                                );
+                                self.toast(i18n::t("topbar.incognito_on_toast"));
                             } else {
-                                self.toast("Incognito Mode OFF — normal history resumed");
+                                self.toast(i18n::t("topbar.incognito_off_toast"));
                             }
                         }
                     });
@@ -1176,7 +1194,7 @@ impl YtApp {
                                 .layout(Layout::left_to_right(Align::Center)),
                         );
                         hdr_ui.label(
-                            RichText::new("Notifications")
+                            RichText::new(i18n::t("topbar.notifications"))
                                 .font(theme::semibold(15.0))
                                 .color(theme::text()),
                         );
@@ -1185,7 +1203,7 @@ impl YtApp {
                             hdr_ui.add(egui::Spinner::new().size(13.0));
                         }
                         hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_circle_button(ui, icon::X, 14.0, "Close") {
+                            if icon_circle_button(ui, icon::X, 14.0, i18n::t("common.close")) {
                                 self.notifications_open = false;
                             }
                             if ui
@@ -1193,9 +1211,9 @@ impl YtApp {
                                     !self.notifications_loading,
                                     egui::Button::new(
                                         RichText::new(if self.notifications_loading {
-                                            "Syncing..."
+                                            i18n::t("topbar.notifications_syncing")
                                         } else {
-                                            "Refresh"
+                                            i18n::t("common.refresh")
                                         })
                                         .font(theme::medium(12.0))
                                         .color(theme::yt_blue()),
@@ -1227,9 +1245,9 @@ impl YtApp {
                                 ui.add_space(14.0);
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 for (opt, lbl) in [
-                                    (NotifFilter::All, format!("All ({n_all})")),
-                                    (NotifFilter::Live, format!("Live ({n_live})")),
-                                    (NotifFilter::Videos, format!("Videos ({n_vid})")),
+                                    (NotifFilter::All, i18n::tf("topbar.notifications_all", &[("count", &n_all.to_string())])),
+                                    (NotifFilter::Live, i18n::tf("topbar.notifications_live", &[("count", &n_live.to_string())])),
+                                    (NotifFilter::Videos, i18n::tf("topbar.notifications_videos", &[("count", &n_vid.to_string())])),
                                 ] {
                                     let active = self.notif_filter == opt;
                                     let fill = if active {
@@ -1279,7 +1297,7 @@ impl YtApp {
                                 ui.spinner();
                                 ui.add_space(8.0);
                                 ui.label(
-                                    RichText::new("Loading notifications...")
+                                    RichText::new(i18n::t("topbar.notifications_loading"))
                                         .font(theme::regular(13.0))
                                         .color(theme::text_dim()),
                                 );
@@ -1289,17 +1307,15 @@ impl YtApp {
                             ui.add_space(28.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("Your notifications live here")
+                                    RichText::new(i18n::t("topbar.notifications_empty_title"))
                                         .font(theme::medium(14.0))
                                         .color(theme::text()),
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new(
-                                        "Subscribe to channels to get notified of new uploads.",
-                                    )
-                                    .font(theme::regular(12.5))
-                                    .color(theme::text_dim()),
+                                    RichText::new(i18n::t("topbar.notifications_empty_sub"))
+                                        .font(theme::regular(12.5))
+                                        .color(theme::text_dim()),
                                 );
                             });
                             ui.add_space(28.0);
@@ -1308,9 +1324,9 @@ impl YtApp {
                             ui.vertical_centered(|ui| {
                                 ui.label(
                                     RichText::new(match self.notif_filter {
-                                        NotifFilter::Live => "No live streams right now.",
-                                        NotifFilter::Videos => "No regular video notifications.",
-                                        NotifFilter::All => "No notifications.",
+                                        NotifFilter::Live => i18n::t("topbar.notifications_empty_live"),
+                                        NotifFilter::Videos => i18n::t("topbar.notifications_empty_videos"),
+                                        NotifFilter::All => i18n::t("topbar.notifications_empty_all"),
                                     })
                                     .font(theme::regular(13.0))
                                     .color(theme::text_dim()),
@@ -1585,11 +1601,18 @@ impl YtApp {
         let max_text_w = (screen.right() - pos.x - 88.0).clamp(180.0, 440.0);
 
         let lower = msg.to_ascii_lowercase();
-        let (badge_icon, accent) = if lower.contains("failed") || lower.contains("error") {
+        let (badge_icon, accent) = if lower.contains("failed")
+            || lower.contains("error")
+            || lower.contains("gagal")
+            || lower.contains("kesalahan")
+        {
             (icon::X, theme::YT_RED)
         } else if lower.starts_with("queued")
             || lower.starts_with("added")
             || lower.starts_with("playing next")
+            || lower.starts_with("masuk antrean")
+            || lower.starts_with("menambahkan")
+            || lower.starts_with("diputar berikutnya")
         {
             (icon::LIST_MUSIC, theme::yt_blue())
         } else {

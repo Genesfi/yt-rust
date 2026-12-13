@@ -11,6 +11,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::{VideoItem, WatchData};
 use crate::theme::{self, icon};
 
@@ -138,7 +139,7 @@ impl YtApp {
                 } else if sp_resp.double_clicked() {
                     self.watch_right_panel_w = None;
                 }
-                let _ = sp_resp.on_hover_text("Drag to resize panel (double-click to reset)");
+                let _ = sp_resp.on_hover_text(i18n::t("watch.resize_panel_tip"));
                 ui.allocate_ui_with_layout(
                     Vec2::new(right_w, avail_h),
                     Layout::top_down(Align::LEFT),
@@ -276,9 +277,9 @@ impl YtApp {
                                 .map(|w| self.dearrow_effective_title(&w.id, &w.title).0.to_owned())
                                 .unwrap_or_else(|| {
                                     if self.watch_loading {
-                                        "Loading...".to_owned()
+                                        i18n::t("common.loading").to_owned()
                                     } else {
-                                        "Empty (picks open here)".to_owned()
+                                        i18n::t("watch.tabs.empty_picks").to_owned()
                                     }
                                 })
                         } else if let Some(b) = bg_idx.and_then(|i| self.bg_player_tabs.get(i)) {
@@ -287,9 +288,9 @@ impl YtApp {
                                 .map(|w| self.dearrow_effective_title(&w.id, &w.title).0.to_owned())
                                 .unwrap_or_else(|| {
                                     if b.watch_loading {
-                                        "Loading...".to_owned()
+                                        i18n::t("common.loading").to_owned()
                                     } else {
-                                        "Empty Tab".to_owned()
+                                        i18n::t("watch.tabs.empty_tab").to_owned()
                                     }
                                 })
                         } else {
@@ -303,7 +304,11 @@ impl YtApp {
                         } else {
                             tab_title
                         };
-                        let label_text = format!("Tab {}: {}", tab_idx + 1, short_title);
+                        let tab_num = (tab_idx + 1).to_string();
+                        let label_text = i18n::tf(
+                            "watch.tabs.label",
+                            &[("num", &tab_num), ("title", &short_title)],
+                        );
 
                         let (fill, stroke, text_col) = if is_active {
                             (
@@ -342,7 +347,10 @@ impl YtApp {
                                             .frame(false),
                                         )
                                         .on_hover_text(if total_tabs > 1 {
-                                            format!("{full_title}\nMiddle-click to close tab")
+                                            i18n::tf(
+                                                "watch.tabs.close_tip_mid",
+                                                &[("title", &full_title)],
+                                            )
                                         } else {
                                             full_title
                                         });
@@ -372,7 +380,7 @@ impl YtApp {
                                                         .fill(Color32::TRANSPARENT)
                                                         .frame(false),
                                                     )
-                                                    .on_hover_text("Play/Pause background tab")
+                                                    .on_hover_text(i18n::t("watch.tabs.play_pause_bg"))
                                                     .clicked()
                                                 {
                                                     if let Some(m) = &bg.mpv {
@@ -398,7 +406,7 @@ impl YtApp {
                                                         .fill(Color32::TRANSPARENT)
                                                         .frame(false),
                                                     )
-                                                    .on_hover_text("Mute/Unmute background tab")
+                                                    .on_hover_text(i18n::t("watch.tabs.mute_bg"))
                                                     .clicked()
                                                 {
                                                     bg.muted = !bg.muted;
@@ -420,7 +428,7 @@ impl YtApp {
                                                 .fill(Color32::TRANSPARENT)
                                                 .frame(false),
                                             )
-                                            .on_hover_text("Close tab")
+                                            .on_hover_text(i18n::t("watch.tabs.close_tab"))
                                             .clicked()
                                     {
                                         close_idx = Some(tab_idx);
@@ -431,7 +439,7 @@ impl YtApp {
 
                     if total_tabs < YtApp::MAX_PLAYER_TABS && (has_active || has_bg) {
                         let plus_lbl = if total_tabs == 1 {
-                            "+ New Tab"
+                            i18n::t("watch.tabs.new_tab")
                         } else {
                             "+"
                         };
@@ -449,9 +457,9 @@ impl YtApp {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if plus
-                            .on_hover_text(format!(
-                                "Open a new player tab (up to {} tabs, or middle-click any video card)",
-                                YtApp::MAX_PLAYER_TABS
+                            .on_hover_text(i18n::tf(
+                                "watch.tabs.new_tab_tip",
+                                &[("max", &YtApp::MAX_PLAYER_TABS.to_string())],
                             ))
                             .clicked()
                         {
@@ -467,8 +475,8 @@ impl YtApp {
         } else if let Some(target) = switch_to_tab {
             self.switch_player_tab_to(target);
         } else if add_new_tab && self.add_new_player_tab() {
-            let num = self.active_player_tab + 1;
-            self.toast(format!("Tab {num} ready — pick any video to play here"));
+            let num = (self.active_player_tab + 1).to_string();
+            self.toast(i18n::tf("watch.tabs.ready_toast", &[("num", &num)]));
         }
     }
 
@@ -485,20 +493,20 @@ impl YtApp {
                         .inner_margin(Margin::same(16))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new("Tab ready — pick a video to play here")
+                                RichText::new(i18n::t("watch.tabs.ready_heading"))
                                     .font(theme::semibold(16.0))
                                     .color(theme::text()),
                             );
                             ui.add_space(4.0);
+                            let state = if bg.playback.paused {
+                                i18n::t("watch.tabs.other_paused")
+                            } else {
+                                i18n::t("watch.tabs.other_playing")
+                            };
                             ui.label(
-                                RichText::new(format!(
-                                    "\"{}\"{}. Pick any video from Home, Search, or middle-click a card to play alongside it.",
-                                    bg_w.title,
-                                    if bg.playback.paused {
-                                        " (paused in other tab)"
-                                    } else {
-                                        " is playing in the other tab"
-                                    }
+                                RichText::new(i18n::tf(
+                                    "watch.tabs.ready_sub",
+                                    &[("title", &bg_w.title), ("state", state)],
                                 ))
                                 .font(theme::regular(13.0))
                                 .color(theme::text_dim()),
@@ -507,7 +515,7 @@ impl YtApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Browse Home (keep this tab active)")
+                                        RichText::new(i18n::t("watch.tabs.browse_home"))
                                             .font(theme::semibold(12.5))
                                             .color(Color32::from_rgb(15, 15, 15)),
                                     )
@@ -542,14 +550,11 @@ impl YtApp {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (pill_text, pill_bg, pill_stroke, pill_fg, tip) = if showing_da_title {
                     (
-                        "DeArrow · Show original",
+                        i18n::t("watch.meta.dearrow_show_orig"),
                         Color32::from_rgba_unmultiplied(40, 140, 255, 34),
                         Color32::from_rgba_unmultiplied(62, 166, 255, 110),
                         theme::yt_blue(),
-                        format!(
-                            "Original title: {}\nClick to show the original YouTube title",
-                            w.title
-                        ),
+                        i18n::tf("watch.meta.dearrow_orig_tip", &[("title", &w.title)]),
                     )
                 } else {
                     let da_title = self
@@ -558,11 +563,11 @@ impl YtApp {
                         .and_then(|(t, _)| t.as_deref())
                         .unwrap_or(&w.title);
                     (
-                        "Original · Show DeArrow",
+                        i18n::t("watch.meta.orig_show_dearrow"),
                         Color32::from_white_alpha(14),
                         Color32::from_white_alpha(32),
                         theme::text_dim(),
-                        format!("DeArrow title: {da_title}\nClick to restore the DeArrow title"),
+                        i18n::tf("watch.meta.dearrow_restore_tip", &[("title", da_title)]),
                     )
                 };
                 let btn = ui
@@ -592,7 +597,11 @@ impl YtApp {
 
         let meta_w = ui.available_width();
         let like_label = if w.likes_text.is_empty() {
-            if w.is_liked { "Liked" } else { "Like" }
+            if w.is_liked {
+                i18n::t("watch.actions.liked")
+            } else {
+                i18n::t("watch.actions.like")
+            }
         } else {
             w.likes_text.as_str()
         };
@@ -719,7 +728,7 @@ impl YtApp {
                             );
                         }
                         ui.label(
-                            RichText::new("via yt-dlp")
+                            RichText::new(i18n::t("watch.meta.via_ytdlp"))
                                 .font(theme::regular(12.0))
                                 .color(theme::yt_blue()),
                         );
@@ -741,12 +750,13 @@ impl YtApp {
                             );
                         }
                         let whitelisted = self.is_channel_whitelisted_for_sb(w.channel_id.as_deref(), &w.channel);
+                        let sb_count_str = sb_visible_count.to_string();
                         let badge = if whitelisted {
-                            format!("{sb_visible_count} SponsorBlock (whitelisted)")
+                            i18n::tf("watch.meta.sb_whitelisted", &[("count", &sb_count_str)])
                         } else if sb_visible_count == 1 {
-                            "1 SponsorBlock segment".to_owned()
+                            i18n::t("watch.meta.sb_one").to_owned()
                         } else {
-                            format!("{sb_visible_count} SponsorBlock segments")
+                            i18n::tf("watch.meta.sb_many", &[("count", &sb_count_str)])
                         };
                         ui.label(
                             RichText::new(badge)
@@ -789,9 +799,9 @@ impl YtApp {
                     if w.description.len() > 240 {
                         ui.add_space(4.0);
                         let btn = if self.show_description {
-                            "Show less"
+                            i18n::t("common.show_less")
                         } else {
-                            "...more"
+                            i18n::t("watch.meta.more_dots")
                         };
                         if ui.link(RichText::new(btn).font(theme::semibold(12.5))).clicked() {
                             self.show_description = !self.show_description;
@@ -810,14 +820,17 @@ impl YtApp {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!("Chapters ({})", w.chapters.len()))
-                                .font(theme::semibold(14.0)),
+                            RichText::new(i18n::tf(
+                                "watch.meta.chapters_count",
+                                &[("count", &w.chapters.len().to_string())],
+                            ))
+                            .font(theme::semibold(14.0)),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let label = if self.show_chapters {
-                                "Hide"
+                                i18n::t("common.hide")
                             } else {
-                                "Show all"
+                                i18n::t("common.show_all")
                             };
                             if ui.small_button(label).clicked() {
                                 self.show_chapters = !self.show_chapters;
@@ -1036,7 +1049,7 @@ impl YtApp {
                     if super::cards::draw_menu_action_row(
                         ui,
                         icon::LINK,
-                        "Open in Browser",
+                        i18n::t("watch.actions.open_browser"),
                         false,
                     ) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&watch_url));
@@ -1045,7 +1058,7 @@ impl YtApp {
                     if super::cards::draw_menu_action_row(
                         ui,
                         icon::HEADPHONES,
-                        "Download Audio (M4A)",
+                        i18n::t("watch.actions.download_audio"),
                         false,
                     ) {
                         app.start_download(w.id.clone(), w.title.clone(), true);
@@ -1060,9 +1073,9 @@ impl YtApp {
                             icon::VOLUME_2
                         },
                         if app.audio_only_mode {
-                            "Restore Video Mode"
+                            i18n::t("watch.actions.restore_video")
                         } else {
-                            "Audio-Only Mode"
+                            i18n::t("watch.actions.audio_only")
                         },
                         false,
                     ) {
@@ -1072,7 +1085,7 @@ impl YtApp {
                     if super::cards::draw_menu_action_row(
                         ui,
                         icon::LIST_MUSIC,
-                        "Show Transcript",
+                        i18n::t("watch.actions.show_transcript"),
                         false,
                     ) {
                         app.right_tab = RightTab::Transcript;
@@ -1084,7 +1097,7 @@ impl YtApp {
                     if super::cards::draw_menu_action_row(
                         ui,
                         icon::DOWNLOAD,
-                        "Save Lossless PNG Snapshot",
+                        i18n::t("watch.actions.snapshot"),
                         false,
                     ) {
                         app.save_video_snapshot_file();
@@ -1094,7 +1107,7 @@ impl YtApp {
                     if super::cards::draw_menu_action_row(
                         ui,
                         icon::HISTORY,
-                        "Reload Stream (F5)",
+                        i18n::t("watch.actions.reload_stream_f5"),
                         false,
                     ) {
                         app.reload_active_stream();
@@ -1103,7 +1116,7 @@ impl YtApp {
                     if super::cards::draw_menu_action_row_ex(
                         ui,
                         Some(icon::SETTINGS),
-                        "Stats for Nerds (Ctrl+I)",
+                        i18n::t("watch.actions.stats_ctrl_i"),
                         app.show_stats_for_nerds,
                         true,
                         false,
@@ -1118,7 +1131,11 @@ impl YtApp {
                 if super::cards::pill_button(
                     ui,
                     if is_saved { icon::CHECK } else { icon::LIST_PLUS },
-                    if is_saved { "Saved" } else { "Save" },
+                    if is_saved {
+                        i18n::t("watch.actions.saved")
+                    } else {
+                        i18n::t("watch.actions.save")
+                    },
                 )
                 .clicked()
                 {
@@ -1146,8 +1163,11 @@ impl YtApp {
             };
 
             let draw_download_pill = |ui: &mut egui::Ui, app: &mut Self| {
-                if super::cards::pill_button(ui, icon::DOWNLOAD, "Download")
-                    .on_hover_text(format!("Download MP4 ({})", app.preferred_quality.label()))
+                if super::cards::pill_button(ui, icon::DOWNLOAD, i18n::t("common.download"))
+                    .on_hover_text(i18n::tf(
+                        "watch.actions.download_mp4_tip",
+                        &[("quality", app.preferred_quality.label())],
+                    ))
                     .clicked()
                 {
                     app.start_download(w.id.clone(), w.title.clone(), false);
@@ -1155,7 +1175,14 @@ impl YtApp {
             };
 
             let draw_share_pill = |ui: &mut egui::Ui, app: &mut Self| {
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(78.0, 34.0), Sense::click());
+                let share_lbl = i18n::t("common.share");
+                let share_w = ui
+                    .painter()
+                    .layout_no_wrap(share_lbl.to_owned(), theme::medium(12.5), theme::text())
+                    .size()
+                    .x;
+                let pill_w = (31.0 + share_w + 14.0).max(78.0);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(pill_w, 34.0), Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -1177,22 +1204,22 @@ impl YtApp {
                 ui.painter().text(
                     pos2(rect.left() + 31.0, rect.center().y),
                     Align2::LEFT_CENTER,
-                    "Share",
+                    share_lbl,
                     theme::medium(12.5),
                     theme::text(),
                 );
-                if resp.on_hover_text("Copy video URL").clicked() {
+                if resp.on_hover_text(i18n::t("watch.actions.copy_url_tip")).clicked() {
                     ui.ctx().copy_text(watch_url.clone());
-                    app.toast("Link copied to clipboard");
+                    app.toast(i18n::t("watch.actions.link_copied"));
                 }
             };
 
             let draw_like_dislike_pill = |ui: &mut egui::Ui, app: &mut Self| {
                 let like_text = if w.likes_text.is_empty() {
                     if w.is_liked {
-                        "Liked".to_owned()
+                        i18n::t("watch.actions.liked").to_owned()
                     } else {
-                        "Like".to_owned()
+                        i18n::t("watch.actions.like").to_owned()
                     }
                 } else {
                     w.likes_text.clone()
@@ -1334,7 +1361,7 @@ impl YtApp {
                         like: !w.is_liked,
                     });
                 }
-                if dislike_resp.on_hover_text("I dislike this").clicked() {
+                if dislike_resp.on_hover_text(i18n::t("watch.actions.dislike_tip")).clicked() {
                     let _ = app.backend.tx.send(Request::SetDislike {
                         video_id: w.id.clone(),
                         dislike: !w.is_disliked,

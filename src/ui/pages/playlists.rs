@@ -24,14 +24,19 @@ impl YtApp {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Playlists")
+                RichText::new(crate::i18n::t("nav.playlists"))
                     .font(theme::bold(22.0))
                     .color(theme::text()),
             );
             ui.add_space(6.0);
             if !self.guide_playlists.is_empty() {
                 let count_lbl = if search_active || self.playlists_filter != PlaylistsLibraryFilter::RecentlyAdded {
-                    format!("({} of {})", filtered.len(), self.guide_playlists.len())
+                    let shown = filtered.len().to_string();
+                    let total = self.guide_playlists.len().to_string();
+                    crate::i18n::tf(
+                        "pages.subs.count_filtered",
+                        &[("shown", &shown), ("total", &total)],
+                    )
                 } else {
                     format!("({})", self.guide_playlists.len())
                 };
@@ -46,7 +51,7 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("+  New playlist")
+                                RichText::new(crate::i18n::t("pages.playlists.new_playlist_btn"))
                                     .font(theme::semibold(13.0))
                                     .color(Color32::from_rgb(15, 15, 15)),
                             )
@@ -78,9 +83,12 @@ impl YtApp {
                         );
                     }
                     theme::draw_refresh_icon(ui.painter(), rrect.center(), 14.5, theme::text());
-                    if rresp.on_hover_text("Refresh playlists").clicked() {
+                    if rresp
+                        .on_hover_text(crate::i18n::t("pages.playlists.refresh_tip"))
+                        .clicked()
+                    {
                         let _ = self.backend.tx.send(Request::RefreshGuide);
-                        self.toast("Refreshing playlists...");
+                        self.toast(crate::i18n::t("pages.playlists.refreshing_toast"));
                     }
                 });
             }
@@ -118,8 +126,12 @@ impl YtApp {
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new(format!("{}  Watch Later", icon::LIBRARY))
-                            .font(theme::medium(12.5)),
+                        RichText::new(format!(
+                            "{}  {}",
+                            icon::LIBRARY,
+                            crate::i18n::t("nav.watch_later")
+                        ))
+                        .font(theme::medium(12.5)),
                     )
                     .fill(theme::chip())
                     .corner_radius(16),
@@ -128,7 +140,10 @@ impl YtApp {
                 .clicked()
             {
                 if self.signed_in {
-                    self.open_playlist("VLWL".to_owned(), "Watch Later".to_owned());
+                    self.open_playlist(
+                        "VLWL".to_owned(),
+                        crate::i18n::t("nav.watch_later").to_owned(),
+                    );
                 } else {
                     self.page = Page::Saved;
                 }
@@ -137,8 +152,12 @@ impl YtApp {
                 && ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!("{}  Liked Videos", icon::HEART))
-                                .font(theme::medium(12.5)),
+                            RichText::new(format!(
+                                "{}  {}",
+                                icon::HEART,
+                                crate::i18n::t("nav.liked_videos")
+                            ))
+                            .font(theme::medium(12.5)),
                         )
                         .fill(theme::chip())
                         .corner_radius(16),
@@ -146,7 +165,10 @@ impl YtApp {
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
             {
-                self.open_playlist("VLLL".to_owned(), "Liked Videos".to_owned());
+                self.open_playlist(
+                    "VLLL".to_owned(),
+                    crate::i18n::t("nav.liked_videos").to_owned(),
+                );
             }
 
             if self.signed_in && !self.guide_playlists.is_empty() {
@@ -154,9 +176,16 @@ impl YtApp {
                 ui.add_sized(
                     Vec2::new(200.0, 28.0),
                     egui::TextEdit::singleline(&mut self.playlists_search)
-                        .hint_text("Filter playlists..."),
+                        .hint_text(crate::i18n::t("pages.playlists.filter_hint")),
                 );
-                if search_active && icon_circle_button(ui, icon::X, 13.0, "Clear filter") {
+                if search_active
+                    && icon_circle_button(
+                        ui,
+                        icon::X,
+                        13.0,
+                        crate::i18n::t("pages.subs.clear_filter"),
+                    )
+                {
                     self.playlists_search.clear();
                 }
             }
@@ -165,7 +194,7 @@ impl YtApp {
 
         if !self.signed_in {
             ui.label(
-                RichText::new("Sign in with Google to see your YouTube playlists.")
+                RichText::new(crate::i18n::t("pages.playlists.guest_notice"))
                     .font(theme::regular(13.5))
                     .color(theme::text_dim()),
             );
@@ -173,7 +202,7 @@ impl YtApp {
         }
         if self.guide_playlists.is_empty() {
             ui.label(
-                RichText::new("No playlists found yet. Click \"+ New playlist\" to create one.")
+                RichText::new(crate::i18n::t("pages.playlists.empty_library"))
                     .font(theme::regular(13.5))
                     .color(theme::text_dim()),
             );
@@ -181,7 +210,7 @@ impl YtApp {
         }
         if filtered.is_empty() {
             ui.label(
-                RichText::new("No playlists match the current filter.")
+                RichText::new(crate::i18n::t("pages.playlists.empty_filtered"))
                     .font(theme::regular(13.5))
                     .color(theme::text_dim()),
             );
@@ -356,7 +385,7 @@ impl YtApp {
                                             );
                                         }
                                         ui.label(
-                                            RichText::new("View full playlist")
+                                            RichText::new(crate::i18n::t("pages.playlists.view_full"))
                                                 .font(theme::medium(11.5))
                                                 .color(theme::text_faint()),
                                         );
@@ -401,7 +430,7 @@ impl YtApp {
                                                 if crate::ui::cards::draw_menu_action_row(
                                                     ui,
                                                     icon::LIST_PLUS,
-                                                    "Add to queue",
+                                                    crate::i18n::t("cards.add_to_queue"),
                                                     false,
                                                 ) {
                                                     card_action = Some(PlCardAction::AddToQueue(
@@ -414,7 +443,7 @@ impl YtApp {
                                                     && crate::ui::cards::draw_menu_action_row(
                                                         ui,
                                                         icon::SETTINGS,
-                                                        "Edit",
+                                                        crate::i18n::t("common.edit"),
                                                         false,
                                                     )
                                                 {
@@ -425,7 +454,7 @@ impl YtApp {
                                                 if crate::ui::cards::draw_menu_action_row(
                                                     ui,
                                                     icon::COPY,
-                                                    "Copy link",
+                                                    crate::i18n::t("common.copy_link"),
                                                     false,
                                                 ) {
                                                     card_action = Some(PlCardAction::CopyLink(
@@ -438,7 +467,7 @@ impl YtApp {
                                                     if crate::ui::cards::draw_menu_action_row(
                                                         ui,
                                                         icon::TRASH_2,
-                                                        "Delete playlist",
+                                                        crate::i18n::t("pages.playlists.delete_playlist"),
                                                         true,
                                                     ) {
                                                         card_action = Some(PlCardAction::Delete(
@@ -463,7 +492,7 @@ impl YtApp {
                                 if crate::ui::cards::draw_menu_action_row(
                                     ui,
                                     icon::LIST_PLUS,
-                                    "Add to queue",
+                                    crate::i18n::t("cards.add_to_queue"),
                                     false,
                                 ) {
                                     card_action = Some(PlCardAction::AddToQueue(
@@ -476,7 +505,7 @@ impl YtApp {
                                     && crate::ui::cards::draw_menu_action_row(
                                         ui,
                                         icon::SETTINGS,
-                                        "Edit",
+                                        crate::i18n::t("common.edit"),
                                         false,
                                     )
                                 {
@@ -486,7 +515,7 @@ impl YtApp {
                                 if crate::ui::cards::draw_menu_action_row(
                                     ui,
                                     icon::COPY,
-                                    "Copy link",
+                                    crate::i18n::t("common.copy_link"),
                                     false,
                                 ) {
                                     card_action =
@@ -498,7 +527,7 @@ impl YtApp {
                                     if crate::ui::cards::draw_menu_action_row(
                                         ui,
                                         icon::TRASH_2,
-                                        "Delete playlist",
+                                        crate::i18n::t("pages.playlists.delete_playlist"),
                                         true,
                                     ) {
                                         card_action = Some(PlCardAction::Delete(
@@ -526,7 +555,10 @@ impl YtApp {
             match act {
                 PlCardAction::Open(bid, title) => self.open_playlist(bid, title),
                 PlCardAction::AddToQueue(bid, title) => {
-                    self.toast(format!("Loading \"{title}\" into Queue..."));
+                    self.toast(crate::i18n::tf(
+                        "pages.playlists.loading_into_queue",
+                        &[("title", &title)],
+                    ));
                     let _ = self.backend.tx.send(Request::AddPlaylistToQueue {
                         browse_id: bid,
                         title,
@@ -543,7 +575,7 @@ impl YtApp {
                 PlCardAction::CopyLink(bid) => {
                     let pid = bid.strip_prefix("VL").unwrap_or(&bid);
                     ctx.copy_text(format!("https://www.youtube.com/playlist?list={pid}"));
-                    self.toast("Copied playlist link");
+                    self.toast(crate::i18n::t("pages.playlists.copied_link"));
                 }
                 PlCardAction::Delete(bid, title) => {
                     self.playlist_delete_confirm = Some((bid, title));
@@ -556,7 +588,7 @@ impl YtApp {
         if self.playlist_create_modal_open {
             let mut open = true;
             let mut close_now = false;
-            egui::Window::new("New playlist")
+            egui::Window::new(crate::i18n::t("pages.playlists.modal_new"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -571,7 +603,7 @@ impl YtApp {
                 )
                 .show(ctx, |ui| {
                     ui.label(
-                        RichText::new("Title")
+                        RichText::new(crate::i18n::t("pages.playlists.field_title"))
                             .font(theme::medium(12.5))
                             .color(theme::text_dim()),
                     );
@@ -579,11 +611,11 @@ impl YtApp {
                     let title_resp = ui.add_sized(
                         Vec2::new(ui.available_width(), 30.0),
                         egui::TextEdit::singleline(&mut self.playlist_create_title)
-                            .hint_text("Choose a title"),
+                            .hint_text(crate::i18n::t("pages.playlists.title_hint")),
                     );
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("Description (optional)")
+                        RichText::new(crate::i18n::t("pages.playlists.field_desc_opt"))
                             .font(theme::medium(12.5))
                             .color(theme::text_dim()),
                     );
@@ -592,12 +624,12 @@ impl YtApp {
                         egui::TextEdit::multiline(&mut self.playlist_create_desc)
                             .desired_rows(2)
                             .desired_width(ui.available_width())
-                            .hint_text("Describe your playlist..."),
+                            .hint_text(crate::i18n::t("pages.playlists.desc_hint")),
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Visibility:")
+                            RichText::new(crate::i18n::t("cards.visibility"))
                                 .font(theme::medium(12.5))
                                 .color(theme::text_dim()),
                         );
@@ -625,7 +657,7 @@ impl YtApp {
                         let submit = ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Create")
+                                    RichText::new(crate::i18n::t("common.create"))
                                         .font(theme::semibold(13.0))
                                         .color(Color32::from_rgb(15, 15, 15)),
                                 )
@@ -640,7 +672,7 @@ impl YtApp {
                         if submit {
                             let title = self.playlist_create_title.trim().to_owned();
                             if title.is_empty() {
-                                self.toast("Playlist title cannot be empty");
+                                self.toast(crate::i18n::t("pages.playlists.empty_title_err"));
                             } else {
                                 let desc = (!self.playlist_create_desc.trim().is_empty())
                                     .then(|| self.playlist_create_desc.trim().to_owned());
@@ -653,7 +685,7 @@ impl YtApp {
                                 close_now = true;
                             }
                         }
-                        if settings_pill_btn(ui, "Cancel", None).clicked() {
+                        if settings_pill_btn(ui, crate::i18n::t("common.cancel"), None).clicked() {
                             close_now = true;
                         }
                     });
@@ -667,7 +699,7 @@ impl YtApp {
             let mut open = true;
             let mut close_now = false;
             let mut save_now = false;
-            egui::Window::new("Edit playlist")
+            egui::Window::new(crate::i18n::t("pages.playlists.modal_edit"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -682,18 +714,19 @@ impl YtApp {
                 )
                 .show(ctx, |ui| {
                     ui.label(
-                        RichText::new("Title")
+                        RichText::new(crate::i18n::t("pages.playlists.field_title"))
                             .font(theme::medium(12.5))
                             .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     let title_resp = ui.add_sized(
                         Vec2::new(ui.available_width(), 30.0),
-                        egui::TextEdit::singleline(&mut title).hint_text("Playlist title"),
+                        egui::TextEdit::singleline(&mut title)
+                            .hint_text(crate::i18n::t("cards.playlist_title_placeholder")),
                     );
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("Description (optional)")
+                        RichText::new(crate::i18n::t("pages.playlists.field_desc_opt"))
                             .font(theme::medium(12.5))
                             .color(theme::text_dim()),
                     );
@@ -702,12 +735,12 @@ impl YtApp {
                         egui::TextEdit::multiline(&mut desc)
                             .desired_rows(2)
                             .desired_width(ui.available_width())
-                            .hint_text("Leave blank to keep unchanged..."),
+                            .hint_text(crate::i18n::t("pages.playlists.desc_edit_hint")),
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Visibility:")
+                            RichText::new(crate::i18n::t("cards.visibility"))
                                 .font(theme::medium(12.5))
                                 .color(theme::text_dim()),
                         );
@@ -735,7 +768,7 @@ impl YtApp {
                         let submit = ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Save")
+                                    RichText::new(crate::i18n::t("common.save"))
                                         .font(theme::semibold(13.0))
                                         .color(Color32::from_rgb(15, 15, 15)),
                                 )
@@ -750,7 +783,7 @@ impl YtApp {
                         if submit {
                             save_now = true;
                         }
-                        if settings_pill_btn(ui, "Cancel", None).clicked() {
+                        if settings_pill_btn(ui, crate::i18n::t("common.cancel"), None).clicked() {
                             close_now = true;
                         }
                     });
@@ -758,7 +791,7 @@ impl YtApp {
             if save_now {
                 let clean_title = title.trim().to_owned();
                 if clean_title.is_empty() {
-                    self.toast("Playlist title cannot be empty");
+                    self.toast(crate::i18n::t("pages.playlists.empty_title_err"));
                     self.playlist_edit_modal = Some((bid, title, desc, privacy));
                 } else {
                     let clean_desc = (!desc.trim().is_empty()).then(|| desc.trim().to_owned());
@@ -781,7 +814,7 @@ impl YtApp {
             let mut open = true;
             let mut close_now = false;
             let mut confirm_delete = false;
-            egui::Window::new("Delete playlist")
+            egui::Window::new(crate::i18n::t("pages.playlists.modal_delete"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -796,15 +829,16 @@ impl YtApp {
                 )
                 .show(ctx, |ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "Are you sure you want to permanently delete \"{title}\"?"
+                        RichText::new(crate::i18n::tf(
+                            "pages.playlists.delete_confirm",
+                            &[("title", &title)],
                         ))
                         .font(theme::regular(13.5))
                         .color(theme::text()),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Deleting playlists is a permanent action and cannot be undone.")
+                        RichText::new(crate::i18n::t("pages.playlists.delete_warning"))
                             .font(theme::regular(12.0))
                             .color(theme::text_dim()),
                     );
@@ -813,7 +847,7 @@ impl YtApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Delete")
+                                    RichText::new(crate::i18n::t("common.delete"))
                                         .font(theme::semibold(13.0))
                                         .color(theme::text()),
                                 )
@@ -826,7 +860,7 @@ impl YtApp {
                         {
                             confirm_delete = true;
                         }
-                        if settings_pill_btn(ui, "Cancel", None).clicked() {
+                        if settings_pill_btn(ui, crate::i18n::t("common.cancel"), None).clicked() {
                             close_now = true;
                         }
                     });
@@ -991,7 +1025,7 @@ impl YtApp {
                     inner_ui.painter().text(
                         trect.center(),
                         egui::Align2::CENTER_CENTER,
-                        format!("{}  Play all", icon::PLAY),
+                        format!("{}  {}", icon::PLAY, crate::i18n::t("common.play_all")),
                         theme::semibold(14.0),
                         Color32::WHITE,
                     );
@@ -1039,11 +1073,13 @@ impl YtApp {
                 meta_parts.push(priv_val.label().to_owned());
             }
             if !items.is_empty() {
-                meta_parts.push(format!(
-                    "{} video{}",
-                    items.len(),
-                    if items.len() == 1 { "" } else { "s" }
-                ));
+                let n = items.len().to_string();
+                let vid_str = if items.len() == 1 {
+                    crate::i18n::tf("pages.playlists.video_count_one", &[("count", &n)])
+                } else {
+                    crate::i18n::tf("pages.playlists.video_count_many", &[("count", &n)])
+                };
+                meta_parts.push(vid_str);
             }
             if !app.active_playlist_views.is_empty() {
                 meta_parts.push(app.active_playlist_views.clone());
@@ -1084,9 +1120,13 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Play all", icon::PLAY))
-                                    .font(theme::semibold(13.0))
-                                    .color(Color32::from_rgb(15, 15, 15)),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::PLAY,
+                                    crate::i18n::t("common.play_all")
+                                ))
+                                .font(theme::semibold(13.0))
+                                .color(Color32::from_rgb(15, 15, 15)),
                             )
                             .fill(Color32::from_rgb(241, 241, 241))
                             .corner_radius(18)
@@ -1113,7 +1153,7 @@ impl YtApp {
                         },
                     );
                     let sh_galley = ui.painter().layout_no_wrap(
-                        "Shuffle".to_owned(),
+                        crate::i18n::t("common.shuffle").to_owned(),
                         theme::semibold(13.0),
                         Color32::WHITE,
                     );
@@ -1138,8 +1178,8 @@ impl YtApp {
             }
 
             // Secondary rounded action buttons: Edit, Share, Download, ⋮ More/Delete
-            inner_ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            inner_ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 ui.spacing_mut().button_padding = Vec2::new(9.0, 4.0);
                 if editable {
                     let active = app.playlist_meta_edit_open;
@@ -1149,7 +1189,11 @@ impl YtApp {
                                 RichText::new(format!(
                                     "{} {}",
                                     icon::SETTINGS,
-                                    if active { "Close" } else { "Edit" }
+                                    if active {
+                                        crate::i18n::t("common.close")
+                                    } else {
+                                        crate::i18n::t("common.edit")
+                                    }
                                 ))
                                 .font(theme::medium(12.0))
                                 .color(if active { theme::yt_blue() } else { Color32::WHITE }),
@@ -1163,7 +1207,7 @@ impl YtApp {
                             .min_size(Vec2::new(0.0, 32.0)),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Edit title, description & visibility")
+                        .on_hover_text(crate::i18n::t("pages.playlists.edit_tip"))
                         .clicked()
                     {
                         app.playlist_meta_edit_open = !app.playlist_meta_edit_open;
@@ -1179,16 +1223,20 @@ impl YtApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!("{} Share", icon::LINK))
-                                .font(theme::medium(12.0))
-                                .color(theme::text()),
+                            RichText::new(format!(
+                                "{} {}",
+                                icon::LINK,
+                                crate::i18n::t("common.share")
+                            ))
+                            .font(theme::medium(12.0))
+                            .color(theme::text()),
                         )
                         .fill(Color32::from_white_alpha(22))
                         .corner_radius(16)
                         .min_size(Vec2::new(0.0, 32.0)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Copy playlist link")
+                    .on_hover_text(crate::i18n::t("pages.playlists.copy_link_tip"))
                     .clicked()
                 {
                     hero_copy_link = true;
@@ -1198,9 +1246,13 @@ impl YtApp {
                     let dl_resp = ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{} Download", icon::DOWNLOAD))
-                                    .font(theme::medium(12.0))
-                                    .color(theme::text()),
+                                RichText::new(format!(
+                                    "{} {}",
+                                    icon::DOWNLOAD,
+                                    crate::i18n::t("common.download")
+                                ))
+                                .font(theme::medium(12.0))
+                                .color(theme::text()),
                             )
                             .fill(Color32::from_white_alpha(22))
                             .corner_radius(16)
@@ -1213,7 +1265,7 @@ impl YtApp {
                         if crate::ui::cards::draw_menu_action_row(
                             ui,
                             icon::DOWNLOAD,
-                            "Download loaded (MP4)",
+                            crate::i18n::t("pages.playlists.download_mp4"),
                             false,
                         ) {
                             hero_download_batch = Some(false);
@@ -1222,7 +1274,7 @@ impl YtApp {
                         if crate::ui::cards::draw_menu_action_row(
                             ui,
                             icon::HEADPHONES,
-                            "Download loaded (Audio)",
+                            crate::i18n::t("pages.playlists.download_audio"),
                             false,
                         ) {
                             hero_download_batch = Some(true);
@@ -1258,14 +1310,19 @@ impl YtApp {
                         && crate::ui::cards::draw_menu_action_row(
                             ui,
                             icon::LIST_PLUS,
-                            "Add all to queue",
+                            crate::i18n::t("pages.playlists.add_all_queue"),
                             false,
                         )
                     {
                         hero_add_all_queue = true;
                         ui.close();
                     }
-                    if crate::ui::cards::draw_menu_action_row(ui, icon::COPY, "Copy link", false) {
+                    if crate::ui::cards::draw_menu_action_row(
+                        ui,
+                        icon::COPY,
+                        crate::i18n::t("common.copy_link"),
+                        false,
+                    ) {
                         hero_copy_link = true;
                         ui.close();
                     }
@@ -1274,7 +1331,7 @@ impl YtApp {
                         if crate::ui::cards::draw_menu_action_row(
                             ui,
                             icon::TRASH_2,
-                            "Delete playlist",
+                            crate::i18n::t("pages.playlists.delete_playlist"),
                             true,
                         ) {
                             hero_delete_clicked = true;
@@ -1290,7 +1347,7 @@ impl YtApp {
                 inner_ui.separator();
                 inner_ui.add_space(8.0);
                 inner_ui.label(
-                    RichText::new("Title")
+                    RichText::new(crate::i18n::t("pages.playlists.field_title"))
                         .font(theme::medium(12.0))
                         .color(theme::text_dim()),
                 );
@@ -1298,11 +1355,11 @@ impl YtApp {
                 inner_ui.add_sized(
                     Vec2::new(thumb_w, 28.0),
                     egui::TextEdit::singleline(&mut app.playlist_edit_title)
-                        .hint_text("Playlist title"),
+                        .hint_text(crate::i18n::t("cards.playlist_title_placeholder")),
                 );
                 inner_ui.add_space(6.0);
                 inner_ui.label(
-                    RichText::new("Description")
+                    RichText::new(crate::i18n::t("pages.playlists.field_desc"))
                         .font(theme::medium(12.0))
                         .color(theme::text_dim()),
                 );
@@ -1311,7 +1368,7 @@ impl YtApp {
                     egui::TextEdit::multiline(&mut app.playlist_edit_desc)
                         .desired_rows(2)
                         .desired_width(thumb_w)
-                        .hint_text("Add a description..."),
+                        .hint_text(crate::i18n::t("pages.playlists.desc_add_hint")),
                 );
                 inner_ui.add_space(6.0);
                 inner_ui.horizontal(|ui| {
@@ -1339,7 +1396,11 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Save", icon::CHECK))
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::CHECK,
+                                    crate::i18n::t("common.save")
+                                ))
                                     .font(theme::semibold(12.5))
                                     .color(Color32::from_rgb(15, 15, 15)),
                             )
@@ -1366,10 +1427,12 @@ impl YtApp {
                                 app.playlist_meta_edit_open = false;
                             }
                         } else {
-                            app.toast("Playlist title cannot be empty");
+                            app.toast(crate::i18n::t("pages.playlists.empty_title_err"));
                         }
                     }
-                    if settings_pill_btn(ui, "Cancel", Some(icon::X)).clicked() {
+                    if settings_pill_btn(ui, crate::i18n::t("common.cancel"), Some(icon::X))
+                        .clicked()
+                    {
                         app.playlist_meta_edit_open = false;
                     }
                 });
@@ -1399,16 +1462,16 @@ impl YtApp {
             // Sort dropdown + Filter bar
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                let sort_lbl = crate::i18n::tf(
+                    "pages.playlists.sort_label",
+                    &[("mode", app.playlist_sort.label())],
+                );
                 let sort_btn = ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!(
-                                "Sort: {}  {}",
-                                app.playlist_sort.label(),
-                                icon::CHEVRON_DOWN
-                            ))
-                            .font(theme::medium(12.5))
-                            .color(theme::text()),
+                            RichText::new(format!("{sort_lbl}  {}", icon::CHEVRON_DOWN))
+                                .font(theme::medium(12.5))
+                                .color(theme::text()),
                         )
                         .fill(theme::chip())
                         .corner_radius(16)
@@ -1454,7 +1517,7 @@ impl YtApp {
                         .min_size(Vec2::new(84.0, 30.0)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Toggle sort order");
+                    .on_hover_text(crate::i18n::t("pages.playlists.toggle_sort_tip"));
                 if dir_btn.clicked() {
                     app.playlist_sort_desc = !app.playlist_sort_desc;
                 }
@@ -1464,9 +1527,16 @@ impl YtApp {
                     ui.add_sized(
                         Vec2::new(filter_w, 28.0),
                         egui::TextEdit::singleline(&mut app.playlist_search_query)
-                            .hint_text("Filter videos in playlist..."),
+                            .hint_text(crate::i18n::t("pages.playlists.filter_videos_hint")),
                     );
-                    if filter_active && icon_circle_button(ui, icon::X, 13.0, "Clear filter") {
+                    if filter_active
+                        && icon_circle_button(
+                            ui,
+                            icon::X,
+                            13.0,
+                            crate::i18n::t("pages.subs.clear_filter"),
+                        )
+                    {
                         app.playlist_search_query.clear();
                     }
                 }
@@ -1479,7 +1549,7 @@ impl YtApp {
 
             if items.is_empty() && !loading {
                 ui.label(
-                    RichText::new("This playlist has no videos yet.")
+                    RichText::new(crate::i18n::t("pages.playlists.empty_videos"))
                         .font(theme::regular(14.0))
                         .color(theme::text_dim()),
                 );
@@ -1487,9 +1557,9 @@ impl YtApp {
             }
             if visible_pairs.is_empty() && !items.is_empty() {
                 ui.label(
-                    RichText::new(format!(
-                        "No videos matching \"{}\"",
-                        app.playlist_search_query.trim()
+                    RichText::new(crate::i18n::tf(
+                        "pages.playlists.no_matching_videos",
+                        &[("query", app.playlist_search_query.trim())],
                     ))
                     .font(theme::regular(13.5))
                     .color(theme::text_dim()),
@@ -1739,7 +1809,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::PLAY,
-                                            "Play next",
+                                            crate::i18n::t("cards.play_next"),
                                             false,
                                         ) {
                                             row_action =
@@ -1749,7 +1819,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::LIST_PLUS,
-                                            "Add to queue",
+                                            crate::i18n::t("cards.add_to_queue"),
                                             false,
                                         ) {
                                             row_action =
@@ -1759,7 +1829,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::LIBRARY,
-                                            "Save to Watch Later",
+                                            crate::i18n::t("cards.save_to_watch_later"),
                                             false,
                                         ) {
                                             row_action = Some(
@@ -1770,7 +1840,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::LIST_MUSIC,
-                                            "Save to playlist...",
+                                            crate::i18n::t("cards.save_to_playlist"),
                                             false,
                                         ) {
                                             row_action = Some(
@@ -1782,7 +1852,7 @@ impl YtApp {
                                             && crate::ui::cards::draw_menu_action_row(
                                                 ui,
                                                 icon::PLAY,
-                                                "Open in new tab",
+                                                crate::i18n::t("cards.open_in_new_tab"),
                                                 false,
                                             )
                                         {
@@ -1795,7 +1865,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::DOWNLOAD,
-                                            "Download MP4",
+                                            crate::i18n::t("cards.download_mp4"),
                                             false,
                                         ) {
                                             row_action = Some(PlaylistRowAction::Download {
@@ -1807,7 +1877,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::HEADPHONES,
-                                            "Download Audio",
+                                            crate::i18n::t("cards.download_audio"),
                                             false,
                                         ) {
                                             row_action = Some(PlaylistRowAction::Download {
@@ -1819,7 +1889,7 @@ impl YtApp {
                                         if crate::ui::cards::draw_menu_action_row(
                                             ui,
                                             icon::COPY,
-                                            "Copy link",
+                                            crate::i18n::t("common.copy_link"),
                                             false,
                                         ) {
                                             row_action =
@@ -1832,7 +1902,7 @@ impl YtApp {
                                                 && crate::ui::cards::draw_menu_action_row(
                                                     ui,
                                                     icon::CHEVRON_UP,
-                                                    "Move to top",
+                                                    crate::i18n::t("pages.playlists.move_top"),
                                                     false,
                                                 )
                                             {
@@ -1846,7 +1916,7 @@ impl YtApp {
                                                 && crate::ui::cards::draw_menu_action_row(
                                                     ui,
                                                     icon::CHEVRON_DOWN,
-                                                    "Move to bottom",
+                                                    crate::i18n::t("pages.playlists.move_bottom"),
                                                     false,
                                                 )
                                             {
@@ -1859,7 +1929,7 @@ impl YtApp {
                                             if crate::ui::cards::draw_menu_action_row(
                                                 ui,
                                                 icon::TRASH_2,
-                                                "Remove from playlist",
+                                                crate::i18n::t("cards.remove_from_playlist"),
                                                 true,
                                             ) {
                                                 row_action =
@@ -1897,7 +1967,8 @@ impl YtApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Load more").font(theme::medium(13.0)),
+                                    RichText::new(crate::i18n::t("common.load_more"))
+                                        .font(theme::medium(13.0)),
                                 )
                                 .fill(theme::chip())
                                 .corner_radius(18),
@@ -2113,7 +2184,7 @@ impl YtApp {
         } else if hero_copy_link {
             let pid = browse_id.strip_prefix("VL").unwrap_or(&browse_id);
             ctx.copy_text(format!("https://www.youtube.com/playlist?list={pid}"));
-            self.toast("Copied playlist link");
+            self.toast(crate::i18n::t("pages.playlists.copied_link"));
         } else if hero_add_all_queue {
             let mut added = 0usize;
             for it in &visible_items {
@@ -2124,9 +2195,13 @@ impl YtApp {
             }
             if added > 0 {
                 self.persist_queue();
-                self.toast(format!("Added {added} videos to Queue"));
+                let count_str = added.to_string();
+                self.toast(crate::i18n::tf(
+                    "pages.playlists.added_to_queue_toast",
+                    &[("count", &count_str)],
+                ));
             } else {
-                self.toast("All videos already in Queue");
+                self.toast(crate::i18n::t("pages.playlists.all_in_queue_toast"));
             }
         } else if let Some(audio_only) = hero_download_batch {
             let to_dl: Vec<VideoItem> = visible_items
@@ -2140,10 +2215,13 @@ impl YtApp {
                 self.start_download(it.id, it.title, audio_only);
             }
             if count > 0 {
-                self.toast(format!(
-                    "Queued {count} playlist video{} for download",
-                    if count == 1 { "" } else { "s" }
-                ));
+                let count_str = count.to_string();
+                let key = if count == 1 {
+                    "pages.playlists.queued_download_one"
+                } else {
+                    "pages.playlists.queued_download_many"
+                };
+                self.toast(crate::i18n::tf(key, &[("count", &count_str)]));
             }
         } else if hero_delete_clicked {
             self.playlist_delete_confirm = Some((browse_id, heading));
@@ -2177,16 +2255,22 @@ impl YtApp {
                     let title = it.title.clone();
                     self.queue.insert(0, it);
                     self.persist_queue();
-                    self.toast(format!("Playing next: {title}"));
+                    self.toast(crate::i18n::tf(
+                        "pages.playlists.playing_next_toast",
+                        &[("title", &title)],
+                    ));
                 }
                 PlaylistRowAction::AddQueue(it) => {
                     if !self.queue.iter().any(|x| x.id == it.id) {
                         let title = it.title.clone();
                         self.queue.push(it);
                         self.persist_queue();
-                        self.toast(format!("Queued: {title}"));
+                        self.toast(crate::i18n::tf(
+                            "pages.playlists.queued_toast",
+                            &[("title", &title)],
+                        ));
                     } else {
-                        self.toast("Already in Queue");
+                        self.toast(crate::i18n::t("pages.playlists.already_in_queue_toast"));
                     }
                 }
                 PlaylistRowAction::ToggleWatchLater(it) => {
@@ -2199,10 +2283,10 @@ impl YtApp {
                     }
                     if is_saved {
                         self.saved.retain(|x| x.id != it.id);
-                        self.toast("Removed from Watch Later");
+                        self.toast(crate::i18n::t("cards.removed_watch_later"));
                     } else {
                         self.saved.insert(0, it);
-                        self.toast("Saved to Watch Later");
+                        self.toast(crate::i18n::t("cards.saved_watch_later"));
                     }
                 }
                 PlaylistRowAction::OpenPlaylistPicker(it) => self.open_playlist_picker(it),
@@ -2211,7 +2295,7 @@ impl YtApp {
                 }
                 PlaylistRowAction::CopyUrl(id) => {
                     ctx.copy_text(format!("https://www.youtube.com/watch?v={id}"));
-                    self.toast("Copied YouTube URL");
+                    self.toast(crate::i18n::t("pages.playlists.copied_url_toast"));
                 }
                 PlaylistRowAction::MoveItem(from, to) => self.move_playlist_item(from, to),
                 PlaylistRowAction::Remove(it) => self.remove_playlist_item(&it),

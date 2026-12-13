@@ -5,6 +5,7 @@ use egui::{
     ScrollArea, Sense, Stroke, Vec2, ViewportCommand, pos2, vec2,
 };
 
+use crate::i18n;
 use crate::theme::{self, icon};
 use crate::ui::cards::{draw_thumbnail, icon_circle_button};
 use crate::ui::{Page, PlayerMenu, RightTab, SleepTimer, YtApp, format_duration};
@@ -216,7 +217,7 @@ impl YtApp {
                                     14.0,
                                     Color32::from_white_alpha((245.0 * hover_alpha).round() as u8),
                                 );
-                                if exp_resp.on_hover_text("Expand to full player").clicked() {
+                                if exp_resp.on_hover_text(i18n::t("watch.pip.expand_full_tip")).clicked() {
                                     overlay_clicked = true;
                                     if previewing_bg_tab.is_some() {
                                         mini_action = MiniPlayerAction::Expand;
@@ -230,17 +231,25 @@ impl YtApp {
                             }
 
                             if !self.bg_player_tabs.is_empty() || previewing_bg_tab.is_some() {
-                                let tab_num = previewing_bg_tab.unwrap_or(self.active_player_tab) + 1;
+                                let tab_num =
+                                    (previewing_bg_tab.unwrap_or(self.active_player_tab) + 1)
+                                        .to_string();
+                                let tab_lbl = i18n::tf("watch.tabs.tab_num", &[("num", &tab_num)]);
+                                let tw = ui
+                                    .painter()
+                                    .layout_no_wrap(tab_lbl.clone(), theme::semibold(10.0), Color32::WHITE)
+                                    .size()
+                                    .x;
                                 let chip_r = Rect::from_min_size(
                                     pos2(left_badge_x, vrect.top() + 13.0),
-                                    vec2(44.0, 20.0),
+                                    vec2((tw + 14.0).max(44.0), 20.0),
                                 );
                                 ui.painter()
                                     .rect_filled(chip_r, 6.0, Color32::from_black_alpha(180));
                                 ui.painter().text(
                                     chip_r.center(),
                                     Align2::CENTER_CENTER,
-                                    format!("Tab {tab_num}"),
+                                    tab_lbl,
                                     theme::semibold(10.0),
                                     Color32::WHITE,
                                 );
@@ -272,7 +281,7 @@ impl YtApp {
                                     14.0,
                                     Color32::from_white_alpha((245.0 * hover_alpha).round() as u8),
                                 );
-                                if close_resp.on_hover_text("Close player").clicked() {
+                                if close_resp.on_hover_text(i18n::t("watch.pip.close_player_tip")).clicked() {
                                     overlay_clicked = true;
                                     if previewing_bg_tab.is_some() {
                                         mini_action = MiniPlayerAction::Close;
@@ -319,7 +328,11 @@ impl YtApp {
                                 icon_fg,
                             );
                             if play_resp
-                                .on_hover_text(if self.playback.paused { "Play" } else { "Pause" })
+                                .on_hover_text(if self.playback.paused {
+                                    i18n::t("common.play")
+                                } else {
+                                    i18n::t("common.pause")
+                                })
                                 .clicked()
                             {
                                 overlay_clicked = true;
@@ -352,7 +365,7 @@ impl YtApp {
                                     14.0,
                                     Color32::from_white_alpha((245.0 * hover_alpha).round() as u8),
                                 );
-                                if next_resp.on_hover_text("Play next in queue").clicked() {
+                                if next_resp.on_hover_text(i18n::t("watch.pip.play_next_tip")).clicked() {
                                     overlay_clicked = true;
                                     play_next_now = true;
                                 }
@@ -394,17 +407,25 @@ impl YtApp {
                                 );
                             }
                         } else if !self.bg_player_tabs.is_empty() || previewing_bg_tab.is_some() {
-                            let tab_num = previewing_bg_tab.unwrap_or(self.active_player_tab) + 1;
+                            let tab_num =
+                                (previewing_bg_tab.unwrap_or(self.active_player_tab) + 1)
+                                    .to_string();
+                            let tab_lbl = i18n::tf("watch.tabs.tab_num", &[("num", &tab_num)]);
+                            let tw = ui
+                                .painter()
+                                .layout_no_wrap(tab_lbl.clone(), theme::semibold(10.0), Color32::WHITE)
+                                .size()
+                                .x;
                             let chip_r = Rect::from_min_size(
                                 pos2(vrect.left() + 8.0, vrect.top() + 8.0),
-                                vec2(44.0, 20.0),
+                                vec2((tw + 14.0).max(44.0), 20.0),
                             );
                             ui.painter()
                                 .rect_filled(chip_r, 6.0, Color32::from_black_alpha(180));
                             ui.painter().text(
                                 chip_r.center(),
                                 Align2::CENTER_CENTER,
-                                format!("Tab {tab_num}"),
+                                tab_lbl,
                                 theme::semibold(10.0),
                                 Color32::WHITE,
                             );
@@ -544,7 +565,8 @@ impl YtApp {
                                 let text_w = (inner_w - btns_w - 8.0).max(120.0);
                                 let sub_line = if has_queue {
                                     format!(
-                                        "Queue · {} / {}",
+                                        "{} · {} / {}",
+                                        i18n::t("watch.panels.queue"),
                                         hist_q_count + 1,
                                         hist_q_count + 1 + remaining_q_count
                                     )
@@ -594,9 +616,9 @@ impl YtApp {
                                                 icon::CHEVRON_UP
                                             };
                                             let tip = if self.pip_queue_open {
-                                                "Hide queue"
+                                                i18n::t("watch.pip.hide_queue")
                                             } else {
-                                                "Show queue"
+                                                i18n::t("watch.pip.show_queue")
                                             };
                                             if icon_circle_button(ui, chevron, 16.0, tip) {
                                                 toggle_queue_open = true;
@@ -614,7 +636,7 @@ impl YtApp {
                                             Color32::WHITE,
                                         );
                                         if wpresp
-                                            .on_hover_text("Windows PiP (float over Windows)")
+                                            .on_hover_text(i18n::t("watch.pip.win_pip_tip"))
                                             .clicked()
                                         {
                                             mini_action = MiniPlayerAction::PopOutWinPip;
@@ -631,9 +653,9 @@ impl YtApp {
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new(format!(
-                                                "Up next ({})",
-                                                self.queue.len()
+                                            RichText::new(i18n::tf(
+                                                "watch.pip.up_next_count",
+                                                &[("count", &self.queue.len().to_string())],
                                             ))
                                             .font(theme::semibold(11.5))
                                             .color(theme::text_dim()),
@@ -644,7 +666,7 @@ impl YtApp {
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
-                                                            RichText::new("Clear")
+                                                            RichText::new(i18n::t("common.clear"))
                                                                 .font(theme::medium(11.0))
                                                                 .color(theme::text_dim()),
                                                         )
@@ -660,8 +682,9 @@ impl YtApp {
                                                         .add(
                                                             egui::Button::new(
                                                                 RichText::new(format!(
-                                                                    "{}  Save",
-                                                                    icon::LIST_PLUS
+                                                                    "{}  {}",
+                                                                    icon::LIST_PLUS,
+                                                                    i18n::t("watch.actions.save")
                                                                 ))
                                                                 .font(theme::medium(11.0))
                                                                 .color(theme::text()),
@@ -675,7 +698,8 @@ impl YtApp {
                                                     self.save_queue_open = true;
                                                     if self.save_queue_title.is_empty() {
                                                         self.save_queue_title =
-                                                            "Saved Queue".to_owned();
+                                                            i18n::t("watch.panels.saved_queue_default")
+                                                                .to_owned();
                                                     }
                                                     if previewing_bg_tab.is_some() {
                                                         mini_action = MiniPlayerAction::Expand;
@@ -919,7 +943,7 @@ impl YtApp {
                                                                     ui,
                                                                     icon::X,
                                                                     12.0,
-                                                                    "Remove from queue",
+                                                                    i18n::t("watch.panels.remove_from_queue"),
                                                                 ) {
                                                                     rm_clicked = true;
                                                                 }
@@ -1153,7 +1177,10 @@ impl YtApp {
             && !self.playback.paused
             && !self.playback.idle;
         if pip_has_err {
-            let err_msg = self.last_error.as_deref().unwrap_or("Connection interrupted");
+            let err_msg = self
+                .last_error
+                .as_deref()
+                .unwrap_or_else(|| i18n::t("watch.pip.conn_interrupted"));
             if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
                 == StreamOverlayAction::Reload
             {
@@ -1164,9 +1191,9 @@ impl YtApp {
         {
             ctx.request_repaint();
             let lbl = if self.watch_loading || pip_recovering {
-                "Reloading..."
+                i18n::t("watch.player.reloading_stream")
             } else {
-                "Buffering..."
+                i18n::t("watch.player.buffering")
             };
             let show_reload = !self.watch_loading
                 && !pip_recovering
@@ -1245,7 +1272,7 @@ impl YtApp {
             if x_resp.hovered() {
                 top_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if x_resp.on_hover_text("Close player").clicked() {
+            if x_resp.on_hover_text(i18n::t("watch.pip.close_player_tip")).clicked() {
                 any_control_hit = true;
                 close_video = true;
             }
@@ -1263,7 +1290,7 @@ impl YtApp {
                 top_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if back_resp
-                .on_hover_text("Back to full window (Esc)")
+                .on_hover_text(i18n::t("watch.pip.back_full_tip"))
                 .clicked()
             {
                 any_control_hit = true;
@@ -1278,7 +1305,7 @@ impl YtApp {
                 if rl_resp.hovered() {
                     top_ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                if rl_resp.on_hover_text("Reload stream (F5)").clicked() {
+                if rl_resp.on_hover_text(i18n::t("watch.actions.reload_stream_f5")).clicked() {
                     any_control_hit = true;
                     reload_stream = true;
                 }
@@ -1286,9 +1313,14 @@ impl YtApp {
 
             if !compact {
                 if let Some(rem) = self.sleep_timer_remaining_label() {
-                    let txt = format!("Sleep: {rem}");
-                    let (srect, sresp) =
-                        top_ui.allocate_exact_size(Vec2::new(88.0, 24.0), Sense::click());
+                    let txt = i18n::tf("watch.pip.sleep_rem_pill", &[("rem", &rem)]);
+                    let tw = top_ui
+                        .painter()
+                        .layout_no_wrap(txt.clone(), theme::medium(11.0), theme::yt_blue())
+                        .size()
+                        .x;
+                    let (srect, sresp) = top_ui
+                        .allocate_exact_size(Vec2::new((tw + 20.0).max(88.0), 24.0), Sense::click());
                     top_ui.painter().rect_filled(
                         srect,
                         12.0,
@@ -1307,12 +1339,12 @@ impl YtApp {
                         theme::yt_blue().gamma_multiply(overlay_alpha),
                     );
                     if sresp
-                        .on_hover_text("Click to turn off sleep timer")
+                        .on_hover_text(i18n::t("watch.pip.click_turn_off_sleep"))
                         .clicked()
                     {
                         any_control_hit = true;
                         self.sleep_timer = SleepTimer::Off;
-                        self.toast("Sleep timer turned off");
+                        self.toast(i18n::t("watch.popovers.sleep_off_toast"));
                     }
                 }
             }
@@ -1533,7 +1565,10 @@ impl YtApp {
             } else {
                 self.volume.round() as i32
             };
-            vs_resp.on_hover_text(format!("Volume: {vol_pct}%"));
+            vs_resp.on_hover_text(i18n::tf(
+                "watch.pip.volume_tip",
+                &[("pct", &vol_pct.to_string())],
+            ));
 
             cui.add_space(4.0);
             let time_txt = if is_live {
@@ -1663,7 +1698,7 @@ pub(super) fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2, radius: f
             );
             ui.add_space(28.0);
             ui.label(
-                RichText::new("Playing in Mini-player")
+                RichText::new(i18n::t("watch.pip.playing_in_mini"))
                     .font(theme::semibold(14.0))
                     .color(theme::text_dim()),
             );
@@ -1671,7 +1706,7 @@ pub(super) fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2, radius: f
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new("Back to player")
+                        RichText::new(i18n::t("watch.pip.back_to_player"))
                             .font(theme::semibold(12.5))
                             .color(Color32::from_rgb(15, 15, 15)),
                     )

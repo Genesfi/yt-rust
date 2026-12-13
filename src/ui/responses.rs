@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crate::backend::{Request, Response};
+use crate::i18n;
 use crate::innertube;
 use crate::model::{
     CommentItem, HoverPreviewQuality, UpNextFilterMode,
@@ -136,7 +137,7 @@ impl YtApp {
                     self.remote_history_continuation = None;
                     self.history_feedback_tokens.clear();
                     self.history_clear_confirm = false;
-                    self.toast("Watch history cleared");
+                    self.toast(i18n::t("playback.history_cleared"));
                     if self.signed_in && self.sync_history {
                         self.remote_history_loading = true;
                         let _ = self.backend.tx.send(Request::LoadHistory {
@@ -148,9 +149,9 @@ impl YtApp {
                 Response::HistoryPauseUpdated(paused) => {
                     self.history_paused = paused;
                     self.toast(if paused {
-                        "Watch history paused"
+                        i18n::t("playback.history_paused")
                     } else {
-                        "Watch history resumed"
+                        i18n::t("playback.history_resumed")
                     });
                     if self.signed_in && self.sync_history {
                         let query = (!self.history_search_active.trim().is_empty())
@@ -446,16 +447,20 @@ impl YtApp {
                         }
                     }
                     if synced {
-                        self.toast("Vote submitted");
+                        self.toast(i18n::t("playback.vote_submitted"));
                     } else if !self.signed_in {
-                        self.toast("Vote recorded locally (sign in to sync)");
+                        self.toast(i18n::t("playback.vote_local_only"));
                     }
                 }
                 Response::CommunityPostLikeUpdated { post_id, liked } => {
                     if let Some(post) = self.channel_posts.iter_mut().find(|p| p.id == post_id) {
                         post.is_liked = liked;
                     }
-                    self.toast(if liked { "Liked post" } else { "Removed like" });
+                    self.toast(if liked {
+                        i18n::t("playback.liked_post")
+                    } else {
+                        i18n::t("playback.removed_like")
+                    });
                 }
                 Response::ChannelSearchLoaded {
                     channel_id,
@@ -707,7 +712,7 @@ impl YtApp {
                             app.stall_since = None;
                             app.stall_last_pos = resume_secs.max(0.0);
                             app.stable_playback_since = None;
-                            app.toast("Stream reloaded");
+                            app.toast(i18n::t("playback.stream_reloaded"));
                         }
                     });
                 }
@@ -814,10 +819,10 @@ impl YtApp {
                 }
                 Response::CommentPosted { video_id } => {
                     if self.expanded_post_id.as_deref() == Some(video_id.as_str()) {
-                        self.toast("Comment posted");
+                        self.toast(i18n::t("playback.comment_posted"));
                     } else {
                         self.with_matching_slot(&video_id, |app, _is_shorts| {
-                            app.toast("Comment posted");
+                            app.toast(i18n::t("playback.comment_posted"));
                         });
                     }
                 }
@@ -830,14 +835,14 @@ impl YtApp {
                         let author = self
                             .account_name
                             .clone()
-                            .unwrap_or_else(|| "You".to_owned());
+                            .unwrap_or_else(|| i18n::t("watch.panels.you").to_owned());
                         let avatar = self.account_avatar.clone();
                         if let Some(c) = self.post_comments.iter_mut().find(|c| c.id == comment_id) {
                             c.replies.push(CommentItem {
                                 id: format!("local-reply-{}", c.replies.len()),
                                 author,
                                 avatar_url: avatar,
-                                published: "Just now".to_owned(),
+                                published: i18n::t("playback.just_now").to_owned(),
                                 likes: String::new(),
                                 text,
                                 reply_count_text: String::new(),
@@ -852,20 +857,20 @@ impl YtApp {
                                 has_creator_heart: false,
                             });
                         }
-                        self.toast("Reply posted");
+                        self.toast(i18n::t("playback.reply_posted"));
                     } else {
                         self.with_matching_slot(&video_id, |app, _is_shorts| {
                             let author = app
                                 .account_name
                                 .clone()
-                                .unwrap_or_else(|| "You".to_owned());
+                                .unwrap_or_else(|| i18n::t("watch.panels.you").to_owned());
                             let avatar = app.account_avatar.clone();
                             if let Some(c) = app.comments.iter_mut().find(|c| c.id == comment_id) {
                                 c.replies.push(CommentItem {
                                     id: format!("local-reply-{}", c.replies.len()),
                                     author,
                                     avatar_url: avatar,
-                                    published: "Just now".to_owned(),
+                                    published: i18n::t("playback.just_now").to_owned(),
                                     likes: String::new(),
                                     text,
                                     reply_count_text: String::new(),
@@ -880,7 +885,7 @@ impl YtApp {
                                     has_creator_heart: false,
                                 });
                             }
-                            app.toast("Reply posted");
+                            app.toast(i18n::t("playback.reply_posted"));
                         });
                     }
                 }
@@ -1054,7 +1059,7 @@ impl YtApp {
                     }
                 }
                 Response::HistoryRemoved => {
-                    self.toast("Removed from Watch History");
+                    self.toast(i18n::t("playback.removed_history"));
                 }
                 Response::FeedFeedbackSent => {}
                 Response::LikeUpdated { video_id, liked } => {
@@ -1067,9 +1072,9 @@ impl YtApp {
                         }
                     });
                     self.toast(if liked {
-                        "Added to Liked videos"
+                        i18n::t("playback.added_liked")
                     } else {
-                        "Removed like"
+                        i18n::t("playback.removed_like")
                     });
                 }
                 Response::DislikeUpdated { video_id, disliked } => {
@@ -1082,9 +1087,9 @@ impl YtApp {
                         }
                     });
                     self.toast(if disliked {
-                        "Disliked video"
+                        i18n::t("playback.disliked_video")
                     } else {
-                        "Removed dislike"
+                        i18n::t("playback.removed_dislike")
                     });
                 }
                 Response::WatchLaterUpdated => {}
@@ -1106,9 +1111,9 @@ impl YtApp {
                     added,
                 } => {
                     self.toast(if added {
-                        format!("Saved to {playlist_title}")
+                        i18n::tf("playback.saved_to_playlist", &[("title", &playlist_title)])
                     } else {
-                        format!("Removed from {playlist_title}")
+                        i18n::tf("playback.removed_from_playlist", &[("title", &playlist_title)])
                     });
                 }
                 Response::PlaylistOptionsLoaded {
@@ -1164,7 +1169,7 @@ impl YtApp {
                     self.patch_all_channel_avatars();
                 }
                 Response::PlaylistCreated { title } => {
-                    self.toast(format!("Created playlist \"{title}\""));
+                    self.toast(i18n::tf("playback.created_playlist", &[("title", &title)]));
                 }
                 Response::PlaylistDeleted { playlist_id, title } => {
                     let norm_id = playlist_id.strip_prefix("VL").unwrap_or(&playlist_id);
@@ -1184,7 +1189,7 @@ impl YtApp {
                             self.page = Page::Playlists;
                         }
                     }
-                    self.toast(format!("Deleted playlist \"{title}\""));
+                    self.toast(i18n::tf("playback.deleted_playlist", &[("title", &title)]));
                 }
                 Response::PlaylistQueued { title, mut items } => {
                     self.ingest_resume_metadata(&mut items);
@@ -1202,12 +1207,17 @@ impl YtApp {
                     }
                     if added > 0 {
                         self.persist_queue();
-                        self.toast(format!(
-                            "Added {added} video{} from \"{title}\" to Queue",
-                            if added == 1 { "" } else { "s" }
+                        let key = if added == 1 {
+                            "playback.added_pl_queue_one"
+                        } else {
+                            "playback.added_pl_queue_many"
+                        };
+                        self.toast(i18n::tf(
+                            key,
+                            &[("count", &added.to_string()), ("title", &title)],
                         ));
                     } else {
-                        self.toast(format!("All videos from \"{title}\" are already in Queue"));
+                        self.toast(i18n::tf("playback.all_pl_in_queue", &[("title", &title)]));
                     }
                 }
                 Response::PlaylistMetaUpdated {
@@ -1250,7 +1260,7 @@ impl YtApp {
                             }
                         }
                     }
-                    self.toast("Updated playlist details");
+                    self.toast(i18n::t("playback.updated_playlist"));
                 }
                 Response::BatchSubscribeProgress {
                     done,
@@ -1262,11 +1272,19 @@ impl YtApp {
                     if finished {
                         self.batch_subscribe_progress = None;
                         if failed > 0 {
-                            self.toast(format!(
-                                "Subscribed to {subscribed}/{total} channels ({failed} failed)"
+                            self.toast(i18n::tf(
+                                "playback.sub_batch_partial",
+                                &[
+                                    ("ok", &subscribed.to_string()),
+                                    ("total", &total.to_string()),
+                                    ("failed", &failed.to_string()),
+                                ],
                             ));
                         } else {
-                            self.toast(format!("Subscribed to {subscribed} imported channels"));
+                            self.toast(i18n::tf(
+                                "playback.sub_batch_ok",
+                                &[("ok", &subscribed.to_string())],
+                            ));
                         }
                         if self.signed_in {
                             let _ = self.backend.tx.send(Request::LoadSubscribedChannels {
@@ -1327,9 +1345,9 @@ impl YtApp {
                         }
                     }
                     self.toast(if subscribed {
-                        "Subscribed"
+                        i18n::t("common.subscribed")
                     } else {
-                        "Unsubscribed"
+                        i18n::t("playback.unsubscribed")
                     });
                 }
                 Response::NotificationsCountLoaded(count) => {
@@ -1397,7 +1415,10 @@ impl YtApp {
                             ch.notifications.level = level;
                         }
                     }
-                    self.toast(format!("Notifications: {}", level.label()));
+                    self.toast(i18n::tf(
+                        "playback.notifications_toast",
+                        &[("level", level.label())],
+                    ));
                 }
                 Response::DownloadProgress {
                     video_id,
@@ -1435,10 +1456,13 @@ impl YtApp {
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("file");
-                            self.toast(format!("Downloaded: {fname}"));
+                            self.toast(i18n::tf("playback.downloaded_file", &[("file", fname)]));
                         }
                         Err(e) => {
-                            self.last_error = Some(format!("Download \"{title}\" failed: {e}"));
+                            self.last_error = Some(i18n::tf(
+                                "playback.download_failed",
+                                &[("title", &title), ("err", &e.to_string())],
+                            ));
                         }
                     }
                 }
@@ -1585,7 +1609,7 @@ impl YtApp {
                         let _ = self.backend.tx.send(Request::LoadNotifications);
                     }
                     if !restored {
-                        self.toast("Signed in to YouTube");
+                        self.toast(i18n::t("playback.signed_in_yt"));
                     }
                 }
                 Response::SignedOut { kept_browser_login } => {
@@ -1594,9 +1618,9 @@ impl YtApp {
                     self.has_saved_browser_login =
                         kept_browser_login && self.backend.data_dir.join("login-webview").exists();
                     self.toast(if kept_browser_login {
-                        "Signed out (account saved for next login)"
+                        i18n::t("playback.signed_out_saved")
                     } else {
-                        "Signed out and cleared browser login"
+                        i18n::t("playback.signed_out_cleared")
                     });
                 }
                 Response::SavedAccountsUpdated(list) => {
@@ -1607,7 +1631,7 @@ impl YtApp {
                     self.has_saved_browser_login = false;
                     self.saved_accounts.clear();
                     self.clearing_browser_login = false;
-                    self.toast("Cleared saved accounts and browser login");
+                    self.toast(i18n::t("playback.cleared_saved_accts"));
                 }
                 Response::SessionRestoreSignedOut => {
                     if self.signed_in {
@@ -1616,7 +1640,7 @@ impl YtApp {
                 }
                 Response::SessionRevoked => {
                     self.reset_signed_out_state();
-                    self.toast("YouTube session expired — please sign in again");
+                    self.toast(i18n::t("playback.session_expired"));
                 }
                 Response::TvAuthStatus { linked } => {
                     let was_pending = self.tv_link_pending;
@@ -1632,12 +1656,12 @@ impl YtApp {
                         if should_reload {
                             self.last_error = None;
                             self.reload_active_stream();
-                            self.toast("TV Playback linked — reloading stream natively...");
+                            self.toast(i18n::t("playback.tv_linked_reload"));
                         } else {
-                            self.toast("TV Playback linked — fast in-process playback enabled");
+                            self.toast(i18n::t("playback.tv_linked_ok"));
                         }
                     } else if !linked && was_linked {
-                        self.toast("TV Playback unlinked");
+                        self.toast(i18n::t("playback.tv_unlinked"));
                     }
                 }
                 Response::TvLinkCode {
@@ -1677,7 +1701,7 @@ impl YtApp {
                             {
                                 self.net_auto_reloaded = true;
                                 if was_offline {
-                                    self.toast("Connection restored — reloading stream");
+                                    self.toast(i18n::t("playback.conn_restored"));
                                 }
                                 self.reload_active_stream();
                             }
@@ -1701,13 +1725,21 @@ impl YtApp {
                                         player.set_hwdec(self.hwdec_mode);
                                         self.configure_mpv_player(&player);
                                         self.mpv = Some(player);
-                                        self.toast(format!("libmpv ready ({})", path.display()));
+                                        self.toast(i18n::tf(
+                                            "playback.libmpv_ready",
+                                            &[("path", &path.display().to_string())],
+                                        ));
                                     }
                                     Err(e) => self.mpv_error = Some(format!("{e:#}")),
                                 }
                             }
                         }
-                        Err(e) => self.mpv_error = Some(format!("Download failed: {e}")),
+                        Err(e) => {
+                            self.mpv_error = Some(i18n::tf(
+                                "playback.libmpv_dl_failed",
+                                &[("err", &e.to_string())],
+                            ))
+                        }
                     }
                 }
                 Response::StreamToolsUpdated { status, ok } => {
@@ -1716,7 +1748,10 @@ impl YtApp {
                     if ok {
                         self.toast(status);
                     } else {
-                        self.toast(format!("Stream tools: {status}"));
+                        self.toast(i18n::tf(
+                            "playback.stream_tools_toast",
+                            &[("status", &status)],
+                        ));
                     }
                 }
                 Response::UpdateCheckResult(res) => {
@@ -1731,7 +1766,10 @@ impl YtApp {
                                 if self.skipped_update_version != tag {
                                     self.update_prompt_open = true;
                                 } else {
-                                    self.toast(format!("Update available: {tag} (Settings -> About & Updates)"));
+                                    self.toast(i18n::tf(
+                                        "playback.update_avail_toast",
+                                        &[("tag", &tag)],
+                                    ));
                                 }
                             }
                         }
@@ -1752,7 +1790,7 @@ impl YtApp {
                                 .file_name()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("update");
-                            self.toast(format!("Downloaded {fname}"));
+                            self.toast(i18n::tf("playback.downloaded_update", &[("file", fname)]));
                             self.update_downloaded_path = Some(path);
                             self.update_prompt_open = false;
                             #[cfg(windows)]
@@ -1761,7 +1799,10 @@ impl YtApp {
                             }
                         }
                         Err(e) => {
-                            self.toast(format!("Update download failed: {e}"));
+                            self.toast(i18n::tf(
+                                "playback.update_dl_failed",
+                                &[("err", &e.to_string())],
+                            ));
                         }
                     }
                 }
@@ -1774,9 +1815,9 @@ impl YtApp {
                     if let Some(snap) = &mut self.diagnostics_snapshot {
                         snap.cache = usage;
                     }
-                    self.toast(format!(
-                        "Cleared temporary caches ({})",
-                        crate::diag::format_bytes(freed_bytes)
+                    self.toast(i18n::tf(
+                        "playback.cleared_caches",
+                        &[("size", &crate::diag::format_bytes(freed_bytes))],
                     ));
                 }
                 Response::AmbientArtReady {
@@ -1834,18 +1875,18 @@ impl YtApp {
                 } => {
                     if let Some(name) = saved_name {
                         if let Some(err) = error {
-                            self.toast(format!("Snapshot failed: {err}"));
+                            self.toast(i18n::tf("playback.snapshot_failed", &[("err", &err)]));
                         } else {
-                            self.toast(format!("Saved snapshot: {name}"));
+                            self.toast(i18n::tf("playback.saved_snapshot", &[("file", &name)]));
                         }
                     } else if sent_to_dropboard {
                         self.dropboard_online = true;
-                        self.toast("Screenshot sent to DropBoard");
+                        self.toast(i18n::t("playback.screenshot_dropboard"));
                     } else if let Some(err) = error {
-                        self.toast(format!("Screenshot failed: {err}"));
+                        self.toast(i18n::tf("playback.screenshot_failed", &[("err", &err)]));
                     } else {
                         self.dropboard_online = false;
-                        self.toast("Screenshot copied to clipboard");
+                        self.toast(i18n::t("playback.screenshot_clipboard"));
                     }
                 }
                 Response::TranscriptLoaded {
@@ -1892,17 +1933,28 @@ impl YtApp {
                             app.autocut.last_cut_target = -1.0;
                             app.autocut.recompute_effective(&app.transcript, cfg);
                             let saved = crate::ui::format_duration(app.autocut.ai_saved_secs);
-                            let src = if from_cache { "cached" } else { model.as_str() };
-                            toast_msg = Some(if count > 0 {
-                                format!("AI Cut ready ({count} cuts, -{saved} · {src})")
+                            let src = if from_cache {
+                                i18n::t("playback.aicut_cached_word")
                             } else {
-                                format!("AI Cut: no segments to cut ({src})")
+                                model.as_str()
+                            };
+                            toast_msg = Some(if count > 0 {
+                                i18n::tf(
+                                    "playback.aicut_ready",
+                                    &[
+                                        ("count", &count.to_string()),
+                                        ("saved", &saved),
+                                        ("src", src),
+                                    ],
+                                )
+                            } else {
+                                i18n::tf("playback.aicut_none", &[("src", src)])
                             });
                         } else if let Some(err) = &error {
                             toast_msg = if silent_auto {
-                                Some("AI Cut unavailable — using Silence Auto-Cut".to_owned())
+                                Some(i18n::t("playback.aicut_unavail").to_owned())
                             } else {
-                                Some(format!("AI Cut failed: {err}"))
+                                Some(i18n::tf("playback.aicut_failed", &[("err", err)]))
                             };
                         }
                     });
@@ -1920,7 +1972,10 @@ impl YtApp {
                     if error.is_none() && self.ai_cut_config.provider == provider {
                         let count = models.len();
                         self.ai_fetched_models = models;
-                        self.toast(format!("Loaded {count} available models"));
+                        self.toast(i18n::tf(
+                            "playback.loaded_models",
+                            &[("count", &count.to_string())],
+                        ));
                     }
                 }
                 Response::RelatedChipLoaded {

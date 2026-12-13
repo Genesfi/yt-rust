@@ -10,13 +10,17 @@ impl YtApp {
     pub(in crate::ui) fn draw_downloads_page(&mut self, ui: &mut egui::Ui) {
         let dir = self.effective_download_dir();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Downloads").font(theme::bold(20.0)));
+            ui.label(RichText::new(crate::i18n::t("nav.downloads")).font(theme::bold(20.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!("{}  Open folder", icon::FOLDER_OPEN))
-                                .font(theme::medium(12.5)),
+                            RichText::new(format!(
+                                "{}  {}",
+                                icon::FOLDER_OPEN,
+                                crate::i18n::t("common.open_folder")
+                            ))
+                            .font(theme::medium(12.5)),
                         )
                         .fill(theme::chip())
                         .corner_radius(18),
@@ -41,14 +45,22 @@ impl YtApp {
         ui.add_space(12.0);
 
         if !self.active_downloads.is_empty() {
+            let active_count = self.active_downloads.len().to_string();
             ui.label(
-                RichText::new(format!("Active Downloads ({})", self.active_downloads.len()))
-                    .font(theme::semibold(15.0))
-                    .color(theme::text()),
+                RichText::new(crate::i18n::tf(
+                    "pages.downloads.active_count",
+                    &[("count", &active_count)],
+                ))
+                .font(theme::semibold(15.0))
+                .color(theme::text()),
             );
             ui.add_space(6.0);
             for dl in &self.active_downloads {
-                let kind = if dl.audio_only { "M4A Audio" } else { "MP4 Video" };
+                let kind = if dl.audio_only {
+                    crate::i18n::t("pages.downloads.m4a_audio")
+                } else {
+                    crate::i18n::t("pages.downloads.mp4_video")
+                };
                 let ico = if dl.audio_only {
                     icon::HEADPHONES
                 } else {
@@ -147,12 +159,12 @@ impl YtApp {
                         theme::draw_icon(ui, icon::DOWNLOAD, 30.0, theme::text_dim());
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("No offline downloads yet")
+                            RichText::new(crate::i18n::t("pages.downloads.empty_title"))
                                 .font(theme::semibold(15.0))
                                 .color(theme::text()),
                         );
                         ui.label(
-                            RichText::new("Download any video or audio to watch offline directly in yt-rust.")
+                            RichText::new(crate::i18n::t("pages.downloads.empty_sub"))
                                 .font(theme::regular(12.5))
                                 .color(theme::text_dim()),
                         );
@@ -220,7 +232,7 @@ impl YtApp {
                                         .fill(theme::chip())
                                         .corner_radius(16),
                                     )
-                                    .on_hover_text("Delete file")
+                                    .on_hover_text(crate::i18n::t("pages.downloads.delete_file_tip"))
                                     .clicked()
                                 {
                                     delete_path = Some(path.clone());
@@ -228,9 +240,13 @@ impl YtApp {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new(format!("{}  Play", icon::PLAY))
-                                                .font(theme::semibold(12.5))
-                                                .color(Color32::from_rgb(15, 15, 15)),
+                                            RichText::new(format!(
+                                                "{}  {}",
+                                                icon::PLAY,
+                                                crate::i18n::t("common.play")
+                                            ))
+                                            .font(theme::semibold(12.5))
+                                            .color(Color32::from_rgb(15, 15, 15)),
                                         )
                                         .fill(Color32::from_rgb(241, 241, 241))
                                         .corner_radius(16),
@@ -250,8 +266,14 @@ impl YtApp {
             self.open_local_file(&p);
         } else if let Some(p) = delete_path {
             match std::fs::remove_file(&p) {
-                Ok(()) => self.toast("Deleted downloaded file"),
-                Err(e) => self.last_error = Some(format!("Failed to delete file: {e}")),
+                Ok(()) => self.toast(crate::i18n::t("pages.downloads.deleted_toast")),
+                Err(e) => {
+                    let err = e.to_string();
+                    self.last_error = Some(crate::i18n::tf(
+                        "pages.downloads.delete_failed",
+                        &[("err", &err)],
+                    ));
+                }
             }
         }
     }

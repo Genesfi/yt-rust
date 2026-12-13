@@ -41,9 +41,20 @@ impl YtApp {
             self.chips_scroll_x = self.chips_scroll_target;
         }
 
+        let reload_label = if self.home_loading {
+            crate::i18n::t("common.loading")
+        } else {
+            crate::i18n::t("common.reload")
+        };
+        let reload_w = reload_pill_width(ui, self.home_loading, reload_label);
         ui.horizontal(|ui| {
-            let left_clicked = icon_circle_button(ui, icon::CHEVRON_LEFT, 15.0, "Scroll left");
-            let reload_reserve = 92.0;
+            let left_clicked = icon_circle_button(
+                ui,
+                icon::CHEVRON_LEFT,
+                15.0,
+                crate::i18n::t("pages.home.scroll_left"),
+            );
+            let reload_reserve = reload_w + 10.0;
             let avail_bar_w = (ui.available_width() - 40.0 - reload_reserve).max(140.0);
             let bar_out = ui.allocate_ui_with_layout(
                 Vec2::new(avail_bar_w, 34.0),
@@ -80,7 +91,7 @@ impl YtApp {
                                     }
                                 }
                             } else {
-                                for (idx, &(title, query)) in GUEST_TOPICS.iter().enumerate() {
+                                for (idx, &(title_key, query)) in GUEST_TOPICS.iter().enumerate() {
                                     let selected = self.selected_topic_chip == idx;
                                     let fill = if selected {
                                         Color32::from_rgb(241, 241, 241)
@@ -93,7 +104,7 @@ impl YtApp {
                                         theme::text()
                                     };
                                     let btn = egui::Button::new(
-                                        RichText::new(title)
+                                        RichText::new(crate::i18n::t(title_key))
                                             .font(theme::medium(13.0))
                                             .color(text_col),
                                     )
@@ -155,53 +166,25 @@ impl YtApp {
                 }
             }
 
-            let right_clicked =
-                icon_circle_button(ui, icon::CHEVRON_RIGHT, 15.0, "Scroll right (or drag)");
+            let right_clicked = icon_circle_button(
+                ui,
+                icon::CHEVRON_RIGHT,
+                15.0,
+                crate::i18n::t("pages.home.scroll_right"),
+            );
             if right_clicked {
                 next_target = (next_target + 240.0).clamp(0.0, max_scroll);
             }
             self.chips_scroll_target = next_target.clamp(0.0, max_scroll);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (rrect, rresp) =
-                    ui.allocate_exact_size(Vec2::new(82.0, 30.0), Sense::click());
-                let rhov = ui
-                    .ctx()
-                    .animate_bool_with_time(rresp.id, rresp.hovered(), 0.12);
-                if rresp.hovered() && !self.home_loading {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                ui.painter().rect_filled(
-                    rrect,
-                    15.0,
-                    theme::lerp_color(theme::chip(), theme::chip_hover(), rhov),
-                );
-                if self.home_loading {
-                    ui.painter().text(
-                        rrect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Loading...",
-                        theme::medium(11.5),
-                        theme::text_dim(),
-                    );
-                } else {
-                    theme::draw_refresh_icon(
-                        ui.painter(),
-                        pos2(rrect.left() + 17.0, rrect.center().y),
-                        13.5,
-                        theme::text(),
-                    );
-                    ui.painter().text(
-                        pos2(rrect.left() + 30.0, rrect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "Reload",
-                        theme::medium(12.0),
-                        theme::text(),
-                    );
-                }
-                if !self.home_loading
-                    && rresp.on_hover_text("Reload Home recommendations (F5)").clicked()
-                {
+                if draw_reload_pill(
+                    ui,
+                    self.home_loading,
+                    reload_w,
+                    reload_label,
+                    crate::i18n::t("pages.home.reload_tip"),
+                ) {
                     self.reload_home_feed();
                 }
             });
@@ -322,16 +305,17 @@ impl YtApp {
                                     }
                                     ui.vertical(|ui| {
                                         ui.set_max_width((ui.available_width() - 185.0).max(120.0));
+                                        let pos_s = format_duration(lw.position_secs);
                                         let time_str = if lw.duration_secs > 1.0 {
-                                            format!(
-                                                "Continue watching · {} / {}",
-                                                format_duration(lw.position_secs),
-                                                format_duration(lw.duration_secs)
+                                            let dur_s = format_duration(lw.duration_secs);
+                                            crate::i18n::tf(
+                                                "pages.home.continue_watching_dur",
+                                                &[("pos", &pos_s), ("dur", &dur_s)],
                                             )
                                         } else {
-                                            format!(
-                                                "Continue watching · {}",
-                                                format_duration(lw.position_secs)
+                                            crate::i18n::tf(
+                                                "pages.home.continue_watching",
+                                                &[("pos", &pos_s)],
                                             )
                                         };
                                         ui.label(
@@ -349,14 +333,20 @@ impl YtApp {
                                         );
                                         let sub_line = if let Some(bg) = &lw.second_tab {
                                             if bg.position_secs > 2.0 {
-                                                format!(
-                                                    "{}  ·  + Tab 2: {} ({})",
-                                                    lw.channel,
-                                                    bg.title,
-                                                    format_duration(bg.position_secs)
+                                                let pos_s = format_duration(bg.position_secs);
+                                                crate::i18n::tf(
+                                                    "pages.home.tab2_with_pos",
+                                                    &[
+                                                        ("channel", &lw.channel),
+                                                        ("title", &bg.title),
+                                                        ("pos", &pos_s),
+                                                    ],
                                                 )
                                             } else {
-                                                format!("{}  ·  + Tab 2: {}", lw.channel, bg.title)
+                                                crate::i18n::tf(
+                                                    "pages.home.tab2",
+                                                    &[("channel", &lw.channel), ("title", &bg.title)],
+                                                )
                                             }
                                         } else {
                                             lw.channel.clone()
@@ -380,13 +370,26 @@ impl YtApp {
                                 resume_now = true;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_circle_button(ui, icon::X, 14.0, "Dismiss") {
+                                if icon_circle_button(
+                                    ui,
+                                    icon::X,
+                                    14.0,
+                                    crate::i18n::t("pages.home.dismiss"),
+                                ) {
                                     dismiss_now = true;
                                 }
                                 let btn_label = if lw.second_tab.is_some() {
-                                    format!("{}  Resume 2 tabs", icon::PLAY)
+                                    format!(
+                                        "{}  {}",
+                                        icon::PLAY,
+                                        crate::i18n::t("pages.home.resume_2_tabs")
+                                    )
                                 } else {
-                                    format!("{}  Resume", icon::PLAY)
+                                    format!(
+                                        "{}  {}",
+                                        icon::PLAY,
+                                        crate::i18n::t("pages.home.resume")
+                                    )
                                 };
                                 if ui
                                     .add(
@@ -424,7 +427,20 @@ impl YtApp {
                 .show(ui, |ui| {
                     let avail_w = ui.available_width();
                     ui.set_width(avail_w);
-                    let btn_reserve = 88.0;
+                    let sign_in_label = crate::i18n::t("topbar.sign_in");
+                    let sign_in_w = ui
+                        .fonts_mut(|f| {
+                            f.layout_no_wrap(
+                                sign_in_label.to_owned(),
+                                theme::semibold(12.5),
+                                Color32::WHITE,
+                            )
+                            .size()
+                            .x
+                        })
+                        .max(52.0);
+                    let btn_w = (sign_in_w + 26.0).max(72.0);
+                    let btn_reserve = btn_w + 16.0;
                     let icon_box = 22.0;
                     let text_w = (avail_w - icon_box - btn_reserve - 20.0).max(120.0);
                     ui.horizontal(|ui| {
@@ -444,11 +460,9 @@ impl YtApp {
                             |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(
-                                            "Showing Trending & Explore. Sign in with Google for your personalized YouTube Home feed & Subscriptions.",
-                                        )
-                                        .font(theme::regular(13.0))
-                                        .color(theme::text_dim()),
+                                        RichText::new(crate::i18n::t("pages.home.guest_banner"))
+                                            .font(theme::regular(13.0))
+                                            .color(theme::text_dim()),
                                     )
                                     .wrap(),
                                 );
@@ -458,13 +472,13 @@ impl YtApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Sign in")
+                                        RichText::new(sign_in_label)
                                             .font(theme::semibold(12.5))
                                             .color(Color32::from_rgb(15, 15, 15)),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(16)
-                                    .min_size(Vec2::new(72.0, 28.0)),
+                                    .min_size(Vec2::new(btn_w, 28.0)),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .clicked()
@@ -488,7 +502,7 @@ impl YtApp {
         let title = if self.signed_in {
             ""
         } else {
-            "Recommended & Trending"
+            crate::i18n::t("pages.home.recommended_trending")
         };
         let ctx = ui.ctx().clone();
         if let Some(act) = super::cards::draw_home_mixed_grid(
@@ -542,7 +556,7 @@ impl YtApp {
                 ui.spinner();
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("Opening Shorts Reel...")
+                    RichText::new(crate::i18n::t("pages.shorts.opening_reel"))
                         .font(theme::medium(14.0))
                         .color(theme::text_dim()),
                 );
@@ -553,7 +567,7 @@ impl YtApp {
             let (irec, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
             theme::draw_shorts_icon(ui.painter(), irec.center(), 18.0, theme::YT_RED);
             ui.add_space(4.0);
-            ui.label(RichText::new("Shorts").font(theme::bold(20.0)));
+            ui.label(RichText::new(crate::i18n::t("nav.shorts")).font(theme::bold(20.0)));
             ui.add_space(10.0);
             let mut next_mode: Option<ShortsFeedMode> = None;
             Frame::new()
@@ -572,10 +586,10 @@ impl YtApp {
                         };
                         let tip = match mode {
                             ShortsFeedMode::Recommended => {
-                                "YouTube Algorithm: evolving recommendations as you scroll"
+                                crate::i18n::t("pages.shorts.tip_recommended")
                             }
                             ShortsFeedMode::Subscriptions => {
-                                "Subscriptions: prioritize Shorts from channels you subscribe to"
+                                crate::i18n::t("pages.shorts.tip_subscriptions")
                             }
                         };
                         if ui
@@ -605,9 +619,9 @@ impl YtApp {
                         !self.shorts_loading,
                         egui::Button::new(
                             RichText::new(if self.shorts_loading {
-                                "Refreshing..."
+                                crate::i18n::t("common.refreshing")
                             } else {
-                                "Refresh"
+                                crate::i18n::t("common.refresh")
                             })
                             .font(theme::medium(12.5))
                             .color(theme::text()),
@@ -627,9 +641,13 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Play Shorts", icon::PLAY))
-                                    .font(theme::semibold(12.5))
-                                    .color(Color32::from_rgb(15, 15, 15)),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::PLAY,
+                                    crate::i18n::t("cards.play_shorts")
+                                ))
+                                .font(theme::semibold(12.5))
+                                .color(Color32::from_rgb(15, 15, 15)),
                             )
                             .fill(Color32::from_rgb(241, 241, 241))
                             .corner_radius(16),
@@ -658,13 +676,13 @@ impl YtApp {
                     theme::draw_icon(ui, icon::RADIO, 42.0, theme::text_dim());
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("Don't miss new videos")
+                        RichText::new(crate::i18n::t("pages.subs.guest_title"))
                             .font(theme::bold(20.0))
                             .color(Color32::WHITE),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Sign in to see updates from your favorite YouTube channels")
+                        RichText::new(crate::i18n::t("pages.subs.guest_sub"))
                             .font(theme::regular(13.5))
                             .color(theme::text_dim()),
                     );
@@ -672,9 +690,13 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Sign in with Google", icon::CIRCLE_USER))
-                                    .font(theme::semibold(13.5))
-                                    .color(theme::yt_blue()),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::CIRCLE_USER,
+                                    crate::i18n::t("pages.subs.sign_in_google")
+                                ))
+                                .font(theme::semibold(13.5))
+                                .color(theme::yt_blue()),
                             )
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::new(1.0, theme::border()))
@@ -690,21 +712,25 @@ impl YtApp {
         }
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Subscriptions")
+                RichText::new(crate::i18n::t("nav.subscriptions"))
                     .font(theme::bold(20.0))
                     .color(Color32::WHITE),
             );
             ui.add_space(16.0);
             let live_count = self.subs_items.iter().filter(|it| it.is_live).count();
             let filters = [
-                (SubsFilter::All, "All".to_owned()),
-                (SubsFilter::Unwatched, "Unwatched".to_owned()),
+                (SubsFilter::All, crate::i18n::t("common.all").to_owned()),
+                (
+                    SubsFilter::Unwatched,
+                    crate::i18n::t("pages.subs.unwatched").to_owned(),
+                ),
                 (
                     SubsFilter::Live,
                     if live_count > 0 {
-                        format!("Live now ({live_count})")
+                        let c = live_count.to_string();
+                        crate::i18n::tf("pages.subs.live_now_count", &[("count", &c)])
                     } else {
-                        "Live now".to_owned()
+                        crate::i18n::t("pages.subs.live_now").to_owned()
                     },
                 ),
             ];
@@ -734,16 +760,20 @@ impl YtApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!("{}  All subscriptions", icon::USER))
-                                .font(theme::semibold(12.5))
-                                .color(theme::yt_blue()),
+                            RichText::new(format!(
+                                "{}  {}",
+                                icon::USER,
+                                crate::i18n::t("pages.subs.all_subscriptions")
+                            ))
+                            .font(theme::semibold(12.5))
+                            .color(theme::yt_blue()),
                         )
                         .fill(theme::yt_blue().gamma_multiply(0.14))
                         .stroke(Stroke::new(1.0, theme::yt_blue().gamma_multiply(0.35)))
                         .corner_radius(16),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Manage all subscribed channels")
+                    .on_hover_text(crate::i18n::t("pages.subs.manage_all_tip"))
                     .clicked()
                 {
                     self.open_all_subscriptions_page();
@@ -787,15 +817,20 @@ impl YtApp {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!(
-                                "\"{}\" is empty. Add subscribed channels to filter this feed.",
-                                g.name
+                            RichText::new(crate::i18n::tf(
+                                "pages.subs.folder_empty",
+                                &[("name", &g.name)],
                             ))
                             .font(theme::regular(13.5))
                             .color(theme::text_dim()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if settings_pill_btn(ui, "Add channels", Some(icon::LIST_PLUS)).clicked()
+                            if settings_pill_btn(
+                                ui,
+                                crate::i18n::t("pages.subs.add_channels"),
+                                Some(icon::LIST_PLUS),
+                            )
+                            .clicked()
                             {
                                 open_manage = true;
                             }
@@ -816,11 +851,11 @@ impl YtApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let empty_msg = match (self.subs_filter, group.is_some()) {
-                            (_, true) if cont.is_some() => "No recent uploads from this folder in loaded subscriptions yet. Scroll or load more to search further back.",
-                            (_, true) => "No uploads from this folder in your subscriptions feed.",
-                            (SubsFilter::Live, _) => "No live streams in loaded subscriptions.",
-                            (SubsFilter::Unwatched, _) => "All loaded subscription videos have been watched.",
-                            (SubsFilter::All, _) => "No subscription videos loaded yet.",
+                            (_, true) if cont.is_some() => crate::i18n::t("pages.subs.empty_folder_cont"),
+                            (_, true) => crate::i18n::t("pages.subs.empty_folder"),
+                            (SubsFilter::Live, _) => crate::i18n::t("pages.subs.empty_live"),
+                            (SubsFilter::Unwatched, _) => crate::i18n::t("pages.subs.empty_unwatched"),
+                            (SubsFilter::All, _) => crate::i18n::t("pages.subs.empty_all"),
                         };
                         ui.label(
                             RichText::new(empty_msg)
@@ -828,7 +863,7 @@ impl YtApp {
                                 .color(theme::text_dim()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Show all").clicked() {
+                            if ui.button(crate::i18n::t("pages.subs.show_all")).clicked() {
                                 self.subs_filter = SubsFilter::All;
                                 self.subs_group = None;
                             }
@@ -855,13 +890,13 @@ impl YtApp {
                     theme::draw_icon(ui, icon::USER, 42.0, theme::text_dim());
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("Manage your subscriptions")
+                        RichText::new(crate::i18n::t("pages.subs.all_subs_guest_title"))
                             .font(theme::bold(20.0))
                             .color(Color32::WHITE),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Sign in with Google to view and manage your subscribed channels")
+                        RichText::new(crate::i18n::t("pages.subs.all_subs_guest_sub"))
                             .font(theme::regular(13.5))
                             .color(theme::text_dim()),
                     );
@@ -869,9 +904,13 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Sign in with Google", icon::CIRCLE_USER))
-                                    .font(theme::semibold(13.5))
-                                    .color(theme::yt_blue()),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::CIRCLE_USER,
+                                    crate::i18n::t("pages.subs.sign_in_google")
+                                ))
+                                .font(theme::semibold(13.5))
+                                .color(theme::yt_blue()),
                             )
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::new(1.0, theme::border()))
@@ -902,16 +941,17 @@ impl YtApp {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("All subscriptions")
+                RichText::new(crate::i18n::t("pages.subs.all_subscriptions"))
                     .font(theme::bold(22.0))
                     .color(Color32::WHITE),
             );
             if !self.all_subs_channels.is_empty() {
                 let count_text = if filter_active {
-                    format!(
-                        "({} of {})",
-                        filtered_indices.len(),
-                        self.all_subs_channels.len()
+                    let shown = filtered_indices.len().to_string();
+                    let total = self.all_subs_channels.len().to_string();
+                    crate::i18n::tf(
+                        "pages.subs.count_filtered",
+                        &[("shown", &shown), ("total", &total)],
                     )
                 } else {
                     format!("({})", self.all_subs_channels.len())
@@ -932,9 +972,13 @@ impl YtApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(format!("{}  Videos feed", icon::RADIO))
-                                .font(theme::medium(12.5))
-                                .color(theme::text()),
+                            RichText::new(format!(
+                                "{}  {}",
+                                icon::RADIO,
+                                crate::i18n::t("pages.subs.videos_feed")
+                            ))
+                            .font(theme::medium(12.5))
+                            .color(theme::text()),
                         )
                         .fill(theme::chip())
                         .corner_radius(16),
@@ -986,9 +1030,16 @@ impl YtApp {
             ui.add_sized(
                 Vec2::new(search_w, 28.0),
                 egui::TextEdit::singleline(&mut self.all_subs_search)
-                    .hint_text("Filter channels by name, @handle, or bio..."),
+                    .hint_text(crate::i18n::t("pages.subs.filter_hint")),
             );
-            if filter_active && icon_circle_button(ui, icon::X, 13.0, "Clear filter") {
+            if filter_active
+                && icon_circle_button(
+                    ui,
+                    icon::X,
+                    13.0,
+                    crate::i18n::t("pages.subs.clear_filter"),
+                )
+            {
                 self.all_subs_search.clear();
             }
         });
@@ -1016,7 +1067,7 @@ impl YtApp {
                 ui.spinner();
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Loading subscriptions...")
+                    RichText::new(crate::i18n::t("pages.subs.loading_subs"))
                         .font(theme::regular(13.0))
                         .color(theme::text_dim()),
                 );
@@ -1026,7 +1077,7 @@ impl YtApp {
 
         if self.all_subs_channels.is_empty() && !self.all_subs_loading {
             ui.label(
-                RichText::new("No subscribed channels found.")
+                RichText::new(crate::i18n::t("pages.subs.no_channels_found"))
                     .font(theme::regular(14.0))
                     .color(theme::text_dim()),
             );
@@ -1035,9 +1086,9 @@ impl YtApp {
 
         if filtered_indices.is_empty() && !self.all_subs_loading {
             ui.label(
-                RichText::new(format!(
-                    "No subscribed channels matching \"{}\".",
-                    self.all_subs_search.trim()
+                RichText::new(crate::i18n::tf(
+                    "pages.subs.no_channels_matching",
+                    &[("query", self.all_subs_search.trim())],
                 ))
                 .font(theme::regular(13.5))
                 .color(theme::text_dim()),
@@ -1132,7 +1183,7 @@ impl YtApp {
                                             .inner_margin(Margin::symmetric(5, 1))
                                             .show(ui, |ui| {
                                                 ui.label(
-                                                    RichText::new("LIVE")
+                                                    RichText::new(crate::i18n::t("common.live").to_uppercase())
                                                         .font(theme::bold(9.5))
                                                         .color(Color32::WHITE),
                                                 );
@@ -1225,7 +1276,7 @@ impl YtApp {
                         ui.spinner();
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("Loading more channels...")
+                            RichText::new(crate::i18n::t("pages.subs.loading_more_channels"))
                                 .font(theme::regular(12.5))
                                 .color(theme::text_dim()),
                         );
@@ -1234,9 +1285,12 @@ impl YtApp {
                     ui.add_space(8.0);
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
-                                .fill(theme::chip())
-                                .corner_radius(18),
+                            egui::Button::new(
+                                RichText::new(crate::i18n::t("common.load_more"))
+                                    .font(theme::medium(13.0)),
+                            )
+                            .fill(theme::chip())
+                            .corner_radius(18),
                         )
                         .clicked()
                     {
@@ -1274,10 +1328,12 @@ impl YtApp {
             let te = ui.add_sized(
                 Vec2::new(ui.available_width().clamp(180.0, 300.0), 30.0),
                 egui::TextEdit::singleline(&mut self.history_search_input)
-                    .hint_text("Search watch history..."),
+                    .hint_text(crate::i18n::t("pages.history.search_hint")),
             );
-            let submit_search = settings_pill_btn(ui, "Search", Some(icon::SEARCH)).clicked()
-                || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let submit_search =
+                settings_pill_btn(ui, crate::i18n::t("common.search"), Some(icon::SEARCH))
+                    .clicked()
+                    || (te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if submit_search {
                 let q = self.history_search_input.trim().to_owned();
                 self.history_search_active = q.clone();
@@ -1290,7 +1346,12 @@ impl YtApp {
                 }
             }
             if (!self.history_search_input.is_empty() || !self.history_search_active.is_empty())
-                && icon_circle_button(ui, icon::X, 13.0, "Clear history search")
+                && icon_circle_button(
+                    ui,
+                    icon::X,
+                    13.0,
+                    crate::i18n::t("pages.history.clear_search_tip"),
+                )
             {
                 let was_active = !self.history_search_active.is_empty();
                 self.history_search_input.clear();
@@ -1305,9 +1366,9 @@ impl YtApp {
             }
             ui.add_space(6.0);
             let pause_label = if self.history_paused {
-                "Resume watch history"
+                crate::i18n::t("pages.history.resume_history")
             } else {
-                "Pause watch history"
+                crate::i18n::t("pages.history.pause_history")
             };
             let pause_icon = if self.history_paused {
                 icon::PLAY
@@ -1323,55 +1384,35 @@ impl YtApp {
                 } else {
                     self.history_paused = !self.history_paused;
                     self.toast(if self.history_paused {
-                        "Local watch history paused"
+                        crate::i18n::t("pages.history.local_paused_toast")
                     } else {
-                        "Local watch history resumed"
+                        crate::i18n::t("pages.history.local_resumed_toast")
                     });
                 }
             }
-            if settings_pill_btn(ui, "Clear watch history", Some(icon::TRASH_2)).clicked() {
+            if settings_pill_btn(
+                ui,
+                crate::i18n::t("pages.history.clear_history"),
+                Some(icon::TRASH_2),
+            )
+            .clicked()
+            {
                 self.history_clear_confirm = true;
             }
             if synced {
-                let (rrect, rresp) =
-                    ui.allocate_exact_size(Vec2::new(82.0, 30.0), Sense::click());
-                let rhov = ui
-                    .ctx()
-                    .animate_bool_with_time(rresp.id, rresp.hovered(), 0.12);
-                if rresp.hovered() && !self.remote_history_loading {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                ui.painter().rect_filled(
-                    rrect,
-                    15.0,
-                    theme::lerp_color(theme::chip(), theme::chip_hover(), rhov),
-                );
-                if self.remote_history_loading {
-                    ui.painter().text(
-                        rrect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "Loading...",
-                        theme::medium(11.5),
-                        theme::text_dim(),
-                    );
+                let label = if self.remote_history_loading {
+                    crate::i18n::t("common.loading")
                 } else {
-                    theme::draw_refresh_icon(
-                        ui.painter(),
-                        pos2(rrect.left() + 17.0, rrect.center().y),
-                        13.5,
-                        theme::text(),
-                    );
-                    ui.painter().text(
-                        pos2(rrect.left() + 30.0, rrect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "Reload",
-                        theme::medium(12.0),
-                        theme::text(),
-                    );
-                }
-                if !self.remote_history_loading
-                    && rresp.on_hover_text("Reload watch history from YouTube").clicked()
-                {
+                    crate::i18n::t("common.reload")
+                };
+                let w = reload_pill_width(ui, self.remote_history_loading, label);
+                if draw_reload_pill(
+                    ui,
+                    self.remote_history_loading,
+                    w,
+                    label,
+                    crate::i18n::t("pages.history.reload_tip"),
+                ) {
                     let q = (!self.history_search_active.trim().is_empty())
                         .then(|| self.history_search_active.trim().to_owned());
                     self.remote_history_loading = true;
@@ -1386,7 +1427,7 @@ impl YtApp {
         if self.history_paused {
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Watch history is paused. Newly watched videos won't be recorded.")
+                RichText::new(crate::i18n::t("pages.history.paused_banner"))
                     .font(theme::regular(12.5))
                     .color(theme::text_dim()),
             );
@@ -1403,9 +1444,9 @@ impl YtApp {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(if synced {
-                                "Clear all YouTube and local watch history?"
+                                crate::i18n::t("pages.history.confirm_clear_synced")
                             } else {
-                                "Clear local watch history?"
+                                crate::i18n::t("pages.history.confirm_clear_local")
                             })
                             .font(theme::medium(13.0))
                             .color(Color32::WHITE),
@@ -1414,7 +1455,7 @@ impl YtApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Confirm Clear")
+                                    RichText::new(crate::i18n::t("pages.history.confirm_clear_btn"))
                                         .font(theme::semibold(12.5))
                                         .color(Color32::WHITE),
                                 )
@@ -1431,10 +1472,12 @@ impl YtApp {
                             } else {
                                 self.history.clear();
                                 self.history_clear_confirm = false;
-                                self.toast("Cleared local watch history");
+                                self.toast(crate::i18n::t("pages.history.cleared_local_toast"));
                             }
                         }
-                        if settings_pill_btn(ui, "Cancel", Some(icon::X)).clicked() {
+                        if settings_pill_btn(ui, crate::i18n::t("common.cancel"), Some(icon::X))
+                            .clicked()
+                        {
                             self.history_clear_confirm = false;
                         }
                     });
@@ -1450,7 +1493,7 @@ impl YtApp {
                 .then(|| self.history_search_active.trim().to_owned());
             if let Some(act) = draw_history_feed(
                 ui,
-                "Watch History (Synced with YouTube)",
+                crate::i18n::t("pages.history.title_synced"),
                 &visible,
                 &mut self.history_filter,
                 loading,
@@ -1468,7 +1511,7 @@ impl YtApp {
             let visible = filter_videos_by_query(&self.history, &self.history_search_input);
             if let Some(act) = draw_history_feed(
                 ui,
-                "Watch History (Local)",
+                crate::i18n::t("pages.history.title_local"),
                 &visible,
                 &mut self.history_filter,
                 false,
@@ -1478,6 +1521,69 @@ impl YtApp {
             }
         }
     }
+}
+
+fn reload_pill_width(ui: &egui::Ui, loading: bool, label: &str) -> f32 {
+    let font = if loading {
+        theme::medium(11.5)
+    } else {
+        theme::medium(12.0)
+    };
+    let text_w = ui.fonts_mut(|f| {
+        f.layout_no_wrap(label.to_owned(), font, theme::text())
+            .size()
+            .x
+    });
+    if loading {
+        (text_w + 24.0).max(82.0)
+    } else {
+        (text_w + 42.0).max(82.0)
+    }
+}
+
+fn draw_reload_pill(
+    ui: &mut egui::Ui,
+    loading: bool,
+    width: f32,
+    label: &str,
+    hover_tip: &str,
+) -> bool {
+    let (rrect, rresp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let rhov = ui
+        .ctx()
+        .animate_bool_with_time(rresp.id, rresp.hovered(), 0.12);
+    if rresp.hovered() && !loading {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().rect_filled(
+        rrect,
+        15.0,
+        theme::lerp_color(theme::chip(), theme::chip_hover(), rhov),
+    );
+    if loading {
+        ui.painter().text(
+            rrect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            theme::medium(11.5),
+            theme::text_dim(),
+        );
+    } else {
+        theme::draw_refresh_icon(
+            ui.painter(),
+            pos2(rrect.left() + 17.0, rrect.center().y),
+            13.5,
+            theme::text(),
+        );
+        ui.painter().text(
+            pos2(rrect.left() + 30.0, rrect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            theme::medium(12.0),
+            theme::text(),
+        );
+    }
+    !loading && rresp.on_hover_text(hover_tip).clicked()
 }
 
 pub(super) fn filter_videos_by_query(items: &[VideoItem], query: &str) -> Vec<VideoItem> {

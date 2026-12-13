@@ -6,6 +6,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::{LiveChatKind, LiveChatRun, VideoItem, WatchData};
 use crate::theme::{self, icon};
 use crate::ui::cards::{
@@ -32,9 +33,12 @@ impl YtApp {
         let mut load_sort: Option<(usize, String)> = None;
         let compact = show_close_shorts;
         let title_text = if self.comments.is_empty() {
-            "Comments".to_owned()
+            i18n::t("watch.panels.comments").to_owned()
         } else {
-            format!("Comments ({})", self.comments.len())
+            i18n::tf(
+                "watch.panels.comments_count",
+                &[("count", &self.comments.len().to_string())],
+            )
         };
         let stack_sort_row = compact && ui.available_width() < 380.0;
 
@@ -75,7 +79,7 @@ impl YtApp {
             }
             if show_close_shorts {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_circle_button(ui, icon::X, 15.0, "Close comments") {
+                    if icon_circle_button(ui, icon::X, 15.0, i18n::t("watch.panels.close_comments")) {
                         self.shorts_comments_open = false;
                     }
                 });
@@ -205,7 +209,7 @@ impl YtApp {
                                     &mut self.comment_draft,
                                     &picker_emotes,
                                     inner_w,
-                                    "Add a comment...",
+                                    i18n::t("watch.panels.add_comment_hint"),
                                 );
                                 if te_out.response.changed() {
                                     collapse_typed_emotes_to_pua(
@@ -223,7 +227,7 @@ impl YtApp {
                             &mut self.comment_draft,
                             &picker_emotes,
                             inner_w,
-                            "Add a comment...",
+                            i18n::t("watch.panels.add_comment_hint"),
                         );
                         if te_out.response.changed() {
                             collapse_typed_emotes_to_pua(&mut self.comment_draft, &picker_emotes);
@@ -233,7 +237,7 @@ impl YtApp {
                         }
                     }
                 });
-            if draw_emoji_toggle_button(ui, picker_open, "Add emoji") {
+            if draw_emoji_toggle_button(ui, picker_open, i18n::t("watch.panels.add_emoji")) {
                 picker_open = !picker_open;
             }
             let can_post = !self.comment_draft.trim().is_empty();
@@ -241,7 +245,7 @@ impl YtApp {
                 .add_enabled(
                     can_post,
                     egui::Button::new(
-                        RichText::new("Comment")
+                        RichText::new(i18n::t("watch.panels.comment_btn"))
                             .font(theme::semibold(12.5))
                             .color(if can_post {
                                 Color32::from_rgb(15, 15, 15)
@@ -327,7 +331,7 @@ impl YtApp {
             &comment_emotes,
             &backend_tx,
             max_seek,
-            "Comments are unavailable for this video.",
+            i18n::t("watch.panels.comments_unavail"),
             w.comments_token.clone(),
             false,
         );
@@ -360,7 +364,7 @@ impl YtApp {
             &comment_emotes,
             &backend_tx,
             None,
-            "No comments yet.",
+            i18n::t("watch.panels.no_comments"),
             None,
             true,
         ) {
@@ -425,16 +429,19 @@ impl YtApp {
             };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                if draw_panel_tab(ui, "Up Next", self.right_tab == RightTab::UpNext) {
+                if draw_panel_tab(ui, i18n::t("watch.panels.up_next"), self.right_tab == RightTab::UpNext) {
                     self.right_tab = RightTab::UpNext;
                 }
                 if has_queue
                     && draw_panel_tab(
                         ui,
                         &if self.queue.is_empty() {
-                            "Queue".to_owned()
+                            i18n::t("watch.panels.queue").to_owned()
                         } else {
-                            format!("Queue ({})", self.queue.len())
+                            i18n::tf(
+                                "watch.panels.queue_count",
+                                &[("count", &self.queue.len().to_string())],
+                            )
                         },
                         self.right_tab == RightTab::Queue,
                     )
@@ -444,14 +451,18 @@ impl YtApp {
                 if has_chat
                     && draw_panel_tab(
                         ui,
-                        if is_live { "Live Chat" } else { "Chat Replay" },
+                        if is_live {
+                            i18n::t("watch.panels.live_chat")
+                        } else {
+                            i18n::t("watch.panels.chat_replay")
+                        },
                         self.right_tab == RightTab::LiveChat,
                     )
                 {
                     self.right_tab = RightTab::LiveChat;
                 }
                 if has_transcript
-                    && draw_panel_tab(ui, "Transcript", self.right_tab == RightTab::Transcript)
+                    && draw_panel_tab(ui, i18n::t("watch.panels.transcript"), self.right_tab == RightTab::Transcript)
                 {
                     self.right_tab = RightTab::Transcript;
                     if self.transcript.is_empty() && !self.transcript_loading {
@@ -461,7 +472,7 @@ impl YtApp {
             });
             ui.add_space(8.0);
         } else {
-            ui.label(RichText::new("Up Next").font(theme::semibold(15.5)));
+            ui.label(RichText::new(i18n::t("watch.panels.up_next")).font(theme::semibold(15.5)));
             ui.add_space(8.0);
         }
 
@@ -489,14 +500,24 @@ impl YtApp {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.label(
-                        RichText::new(format!("{} queued", self.queue.len()))
-                            .font(theme::semibold(12.5))
-                            .color(theme::text_dim()),
+                        RichText::new(i18n::tf(
+                            "watch.panels.queued_count",
+                            &[("count", &self.queue.len().to_string())],
+                        ))
+                        .font(theme::semibold(12.5))
+                        .color(theme::text_dim()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        let clear_lbl = i18n::t("common.clear");
+                        let clear_tw = ui
+                            .painter()
+                            .layout_no_wrap(clear_lbl.to_owned(), theme::medium(12.0), theme::text())
+                            .size()
+                            .x;
+                        let clear_w = (26.0 + clear_tw + 10.0).max(66.0);
                         let (crect, cresp) =
-                            ui.allocate_exact_size(Vec2::new(66.0, 26.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(clear_w, 26.0), Sense::click());
                         let chov = ui
                             .ctx()
                             .animate_bool_with_time(cresp.id, cresp.hovered(), 0.12);
@@ -518,7 +539,7 @@ impl YtApp {
                         ui.painter().text(
                             pos2(crect.left() + 26.0, crect.center().y),
                             Align2::LEFT_CENTER,
-                            "Clear",
+                            clear_lbl,
                             theme::medium(12.0),
                             theme::text(),
                         );
@@ -527,8 +548,15 @@ impl YtApp {
                         }
 
                         if self.signed_in {
+                            let save_lbl = i18n::t("watch.actions.save");
+                            let save_tw = ui
+                                .painter()
+                                .layout_no_wrap(save_lbl.to_owned(), theme::medium(12.0), theme::text())
+                                .size()
+                                .x;
+                            let save_w = (27.0 + save_tw + 10.0).max(64.0);
                             let (srect, sresp) =
-                                ui.allocate_exact_size(Vec2::new(64.0, 26.0), Sense::click());
+                                ui.allocate_exact_size(Vec2::new(save_w, 26.0), Sense::click());
                             let shov = ui
                                 .ctx()
                                 .animate_bool_with_time(sresp.id, sresp.hovered(), 0.12);
@@ -556,14 +584,15 @@ impl YtApp {
                             ui.painter().text(
                                 pos2(srect.left() + 27.0, srect.center().y),
                                 Align2::LEFT_CENTER,
-                                "Save",
+                                save_lbl,
                                 theme::medium(12.0),
                                 scol,
                             );
-                            if sresp.on_hover_text("Save queue as playlist").clicked() {
+                            if sresp.on_hover_text(i18n::t("watch.panels.save_queue_tip")).clicked() {
                                 self.save_queue_open = !self.save_queue_open;
                                 if self.save_queue_open && self.save_queue_title.is_empty() {
-                                    self.save_queue_title = "Saved Queue".to_owned();
+                                    self.save_queue_title =
+                                        i18n::t("watch.panels.saved_queue_default").to_owned();
                                 }
                             }
                         }
@@ -571,11 +600,11 @@ impl YtApp {
                         // Auto-Cut pill for Queue mode (automatically runs Silence + AI Cut per queued video)
                         let auto_on = self.autocut_config.auto_run != crate::autocut::AutoRunMode::Off;
                         let auto_lbl = if self.autocut.ai_loading {
-                            "AI..."
+                            i18n::t("watch.panels.ai_cutting")
                         } else if auto_on {
-                            "Auto-Cut: ON"
+                            i18n::t("watch.panels.autocut_on")
                         } else {
-                            "Auto-Cut"
+                            i18n::t("watch.panels.autocut")
                         };
                         let teal = if theme::is_dark() {
                             Color32::from_rgb(56, 208, 176)
@@ -616,9 +645,9 @@ impl YtApp {
                             acol,
                         );
                         let auto_tip = if auto_on {
-                            "Auto-Cut is ON for Queue (runs Silence + AI Cut automatically on each queued video)"
+                            i18n::t("watch.panels.queue_autocut_on_tip")
                         } else {
-                            "Enable automatic Silence + AI Cut for every video in Queue"
+                            i18n::t("watch.panels.queue_autocut_off_tip")
                         };
                         if aresp.on_hover_text(auto_tip).clicked() {
                             toggle_queue_auto = true;
@@ -632,10 +661,10 @@ impl YtApp {
                     self.autocut_config.auto_run = AutoRunMode::QueueOnly;
                     self.autocut.auto_ran_for_video = false;
                     self.maybe_auto_run_autocut();
-                    self.toast("Queue Auto-Cut ON");
+                    self.toast(i18n::t("watch.panels.queue_autocut_on_toast"));
                 } else {
                     self.autocut_config.auto_run = AutoRunMode::Off;
-                    self.toast("Queue Auto-Cut OFF");
+                    self.toast(i18n::t("watch.panels.queue_autocut_off_toast"));
                 }
             }
             if clear_queue {
@@ -665,9 +694,12 @@ impl YtApp {
                             theme::draw_icon(ui, icon::RADIO, 13.5, theme::yt_blue());
                             ui.add_space(4.0);
                             let lbl = if self.active_mix_title.is_empty() {
-                                "Mix Radio · Auto-refill".to_owned()
+                                i18n::t("watch.panels.mix_radio_autorefill").to_owned()
                             } else {
-                                format!("{} · Auto-refill", self.active_mix_title)
+                                i18n::tf(
+                                    "watch.panels.mix_autorefill",
+                                    &[("title", &self.active_mix_title)],
+                                )
                             };
                             ui.add(
                                 egui::Label::new(
@@ -681,7 +713,7 @@ impl YtApp {
                                 ui.spinner();
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_circle_button(ui, icon::X, 11.5, "Stop Mix auto-refill") {
+                                if icon_circle_button(ui, icon::X, 11.5, i18n::t("watch.panels.stop_mix_tip")) {
                                     self.active_mix_id = None;
                                     self.active_mix_continuation = None;
                                     self.active_mix_loading = false;
@@ -703,13 +735,13 @@ impl YtApp {
                             let te = ui.add_sized(
                                 Vec2::new(input_w, 28.0),
                                 egui::TextEdit::singleline(&mut self.save_queue_title)
-                                    .hint_text("Playlist title..."),
+                                    .hint_text(i18n::t("watch.panels.playlist_title_hint")),
                             );
                             let submit = ui
                                 .add_sized(
-                                    Vec2::new(56.0, 28.0),
+                                    Vec2::new(66.0, 28.0),
                                     egui::Button::new(
-                                        RichText::new("Save")
+                                        RichText::new(i18n::t("watch.actions.save"))
                                             .font(theme::semibold(12.0))
                                             .color(Color32::from_rgb(15, 15, 15)),
                                     )
@@ -751,18 +783,18 @@ impl YtApp {
                                         self.save_queue_title.clear();
                                         self.save_queue_open = false;
                                     } else {
-                                        self.toast("No YouTube videos in queue to save");
+                                        self.toast(i18n::t("watch.panels.no_yt_in_queue"));
                                     }
                                 }
                             }
-                            if icon_circle_button(ui, icon::X, 13.0, "Cancel") {
+                            if icon_circle_button(ui, icon::X, 13.0, i18n::t("common.cancel")) {
                                 self.save_queue_open = false;
                             }
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Visibility:")
+                                RichText::new(i18n::t("cards.visibility"))
                                     .font(theme::regular(11.0))
                                     .color(theme::text_dim()),
                             );
@@ -1078,7 +1110,7 @@ impl YtApp {
                         },
                     );
                     let x_hovered = x_resp.hovered();
-                    if x_resp.on_hover_text("Remove from queue").clicked() {
+                    if x_resp.on_hover_text(i18n::t("watch.panels.remove_from_queue")).clicked() {
                         remove_idx = Some(qi);
                     }
 
@@ -1121,7 +1153,7 @@ impl YtApp {
                         ui.set_width(204.0);
                         ui.set_max_width(204.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        if crate::ui::cards::draw_menu_action_row(ui, icon::PLAY, "Play now", false)
+                        if crate::ui::cards::draw_menu_action_row(ui, icon::PLAY, i18n::t("watch.panels.play_now"), false)
                         {
                             play_idx = Some(qi);
                             ui.close();
@@ -1130,7 +1162,7 @@ impl YtApp {
                             && crate::ui::cards::draw_menu_action_row(
                                 ui,
                                 icon::CHEVRON_UP,
-                                "Move to top",
+                                i18n::t("watch.panels.move_to_top"),
                                 false,
                             )
                         {
@@ -1141,7 +1173,7 @@ impl YtApp {
                         if crate::ui::cards::draw_menu_action_row(
                             ui,
                             icon::TRASH_2,
-                            "Remove from queue",
+                            i18n::t("watch.panels.remove_from_queue"),
                             true,
                         ) {
                             remove_idx = Some(qi);
@@ -1272,9 +1304,9 @@ impl YtApp {
                         .map(|o| o.title.clone())
                         .unwrap_or_else(|| {
                             if self.live_chat_is_replay {
-                                "Chat replay".to_owned()
+                                i18n::t("watch.panels.chat_replay_lower").to_owned()
                             } else {
-                                "Top chat".to_owned()
+                                i18n::t("watch.panels.top_chat").to_owned()
                             }
                         });
                     let has_view_opts = self.live_chat_view_options.len() > 1;
@@ -1331,7 +1363,7 @@ impl YtApp {
                                                 theme::draw_icon(ui, icon::SPARKLES, 11.0, green);
                                             }
                                             ui.label(
-                                                RichText::new("Member")
+                                                RichText::new(i18n::t("watch.panels.member_badge"))
                                                     .font(theme::semibold(11.0))
                                                     .color(Color32::from_rgb(120, 232, 148)),
                                             );
@@ -1458,16 +1490,16 @@ impl YtApp {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     if let Some(ref av) = poll.author_avatar_url {
-                                        draw_avatar(ui, Some(av.as_str()), "Poll", 20.0);
+                                        draw_avatar(ui, Some(av.as_str()), i18n::t("watch.panels.poll"), 20.0);
                                     } else {
                                         theme::draw_icon(ui, icon::SPARKLES, 13.0, theme::yt_blue());
                                     }
                                     let hdr_txt = if !poll.metadata_text.is_empty() {
                                         poll.metadata_text.as_str()
                                     } else if poll.closed {
-                                        "Live poll · Ended"
+                                        i18n::t("watch.panels.live_poll_ended")
                                     } else {
-                                        "Live poll"
+                                        i18n::t("watch.panels.live_poll")
                                     };
                                     ui.label(
                                         RichText::new(hdr_txt)
@@ -1502,9 +1534,9 @@ impl YtApp {
                                             );
                                             if cresp
                                                 .on_hover_text(if self.live_chat_poll_collapsed {
-                                                    "Expand live poll"
+                                                    i18n::t("watch.panels.expand_poll")
                                                 } else {
-                                                    "Minimize live poll"
+                                                    i18n::t("watch.panels.minimize_poll")
                                                 })
                                                 .clicked()
                                             {
@@ -1645,7 +1677,7 @@ impl YtApp {
                                         if can_vote && resp.clicked() {
                                             if !self.signed_in {
                                                 live_poll_toast =
-                                                    Some("Sign in to vote in live polls");
+                                                    Some(i18n::t("watch.panels.sign_in_vote_poll"));
                                             } else if choice.selected {
                                                 // Already selected; avoid duplicate vote POSTs
                                             } else if let Some(ref vp) = choice.vote_payload {
@@ -1658,7 +1690,7 @@ impl YtApp {
                                                 live_poll_vote = Some((idx, ep, vp.clone()));
                                             } else {
                                                 live_poll_toast =
-                                                    Some("Voting is not available on this poll option");
+                                                    Some(i18n::t("watch.panels.vote_unavail"));
                                             }
                                         }
                                         if idx + 1 < poll.choices.len() {
@@ -1721,9 +1753,9 @@ impl YtApp {
                             ui.set_width(ui.available_width());
                             if self.live_chat.is_empty() {
                                 let wait_msg = if self.live_chat_is_replay {
-                                    "Waiting for chat replay messages..."
+                                    i18n::t("watch.panels.waiting_chat_replay")
                                 } else {
-                                    "Waiting for live chat messages..."
+                                    i18n::t("watch.panels.waiting_live_chat")
                                 };
                                 ui.label(
                                     RichText::new(wait_msg)
@@ -1920,11 +1952,11 @@ impl YtApp {
                         ui.painter().text(
                             pos2(pill_rect.left() + 31.0, pill_rect.center().y),
                             egui::Align2::LEFT_CENTER,
-                            "Jump to latest",
+                            i18n::t("watch.panels.jump_latest"),
                             theme::semibold(12.0),
                             fg,
                         );
-                        if resp.on_hover_text("Scroll to latest chat messages").clicked() {
+                        if resp.on_hover_text(i18n::t("watch.panels.jump_latest_tip")).clicked() {
                             ctx.data_mut(|d| d.insert_temp(jump_id, true));
                             ctx.request_repaint();
                         }
@@ -1973,7 +2005,7 @@ impl YtApp {
                                         let own_name = self
                                             .account_name
                                             .as_deref()
-                                            .unwrap_or("You");
+                                            .unwrap_or_else(|| i18n::t("watch.panels.you"));
                                         draw_avatar(
                                             ui,
                                             self.account_avatar.as_deref(),
@@ -1991,7 +2023,7 @@ impl YtApp {
                                                     &mut self.live_chat_draft,
                                                     &self.live_chat_emotes,
                                                     box_w,
-                                                    "Say something...",
+                                                    i18n::t("watch.panels.say_something"),
                                                 );
 
                                                 if te_out.response.changed() {
@@ -2029,11 +2061,11 @@ impl YtApp {
                                     let mut clicked_send = false;
                                     ui.horizontal(|ui| {
                                         let tip = if self.live_chat_emotes.is_empty() {
-                                            "Emojis".to_owned()
+                                            i18n::t("watch.panels.emojis").to_owned()
                                         } else {
-                                            format!(
-                                                "Emojis & Channel Emotes ({})",
-                                                self.live_chat_emotes.len()
+                                            i18n::tf(
+                                                "emoji.button_tip_count",
+                                                &[("count", &self.live_chat_emotes.len().to_string())],
                                             )
                                         };
                                         if draw_emoji_toggle_button(

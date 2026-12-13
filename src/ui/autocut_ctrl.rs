@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use crate::ai_cut::AiCutConfig;
 use crate::autocut::{AutoCutConfig, AutoCutKind, AutoCutPhase, AutoCutSource, smooth_fade_curve};
 use crate::backend::Request;
+use crate::i18n;
 use crate::ui::state::Page;
 use crate::ui::{YtApp, format_duration};
 
@@ -51,20 +52,22 @@ impl YtApp {
             self.autocut.last_observed_pos = self.playback.time_pos;
             let n = self.autocut.silence_segments.len();
             if n > 0 {
-                self.toast(format!(
-                    "Auto-Cut ON ({} · {} pauses, ~{} saved)",
-                    self.autocut_config.mode.label(),
-                    n,
-                    format_duration(self.autocut.silence_saved_secs)
+                self.toast(i18n::tf(
+                    "watch.transcript.autocut_on_summary",
+                    &[
+                        ("mode", self.autocut_config.mode.label()),
+                        ("count", &n.to_string()),
+                        ("saved", &format_duration(self.autocut.silence_saved_secs)),
+                    ],
                 ));
             } else {
-                self.toast("Auto-Cut ON (no long pauses detected in transcript)");
+                self.toast(i18n::t("watch.transcript.autocut_on_none"));
             }
         } else {
             self.cancel_autocut_transition(true);
             self.recompute_autocut_effective();
             self.autocut.status_badge = None;
-            self.toast("Silence Auto-Cut OFF");
+            self.toast(i18n::t("watch.transcript.autocut_off"));
         }
     }
 
@@ -79,14 +82,25 @@ impl YtApp {
             self.autocut.bypass_segment = None;
             self.autocut.last_cut_target = -1.0;
             self.autocut.last_observed_pos = self.playback.time_pos;
-            self.toast(format!(
-                "AI Cut ON ({} active cuts, -{})",
-                self.autocut.ai_segments.iter().filter(|s| s.enabled).count(),
-                format_duration(self.autocut.ai_saved_secs)
+            self.toast(i18n::tf(
+                "watch.transcript.aicut_on_summary",
+                &[
+                    (
+                        "count",
+                        &self
+                            .autocut
+                            .ai_segments
+                            .iter()
+                            .filter(|s| s.enabled)
+                            .count()
+                            .to_string(),
+                    ),
+                    ("saved", &format_duration(self.autocut.ai_saved_secs)),
+                ],
             ));
         } else {
             self.autocut.status_badge = None;
-            self.toast("AI Cut OFF");
+            self.toast(i18n::t("watch.transcript.aicut_off"));
         }
     }
 
@@ -100,21 +114,19 @@ impl YtApp {
         };
         if w.is_live {
             if open_panel {
-                self.toast("AI Cut is only available on VODs, not live streams");
+                self.toast(i18n::t("watch.transcript.aicut_vods_only"));
             }
             return;
         }
         if self.transcript.is_empty() {
             if open_panel {
-                self.toast("Transcript is required for AI Cut");
+                self.toast(i18n::t("watch.transcript.aicut_needs_transcript"));
             }
             return;
         }
         if !self.ai_cut_config.has_any_provider_configured() {
             if open_panel {
-                self.autocut.ai_error = Some(
-                    "Add an API key in Settings -> AI & Auto-Cut first.".to_owned(),
-                );
+                self.autocut.ai_error = Some(i18n::t("watch.transcript.aicut_needs_key").to_owned());
                 self.autocut.ai_panel_open = true;
             }
             return;
@@ -341,11 +353,21 @@ impl YtApp {
                         self.autocut.saved_so_far_secs += cut_secs;
                         let badge = match source {
                             AutoCutSource::Ai => {
-                                let label = reason.as_deref().unwrap_or("Segment");
-                                format!("AI Cut · {label} (-{})", format_duration(cut_secs))
+                                let label = reason
+                                    .as_deref()
+                                    .unwrap_or_else(|| i18n::t("watch.transcript.segment_default"));
+                                format!(
+                                    "{} · {label} (-{})",
+                                    i18n::t("watch.transcript.aicut_title"),
+                                    format_duration(cut_secs)
+                                )
                             }
                             AutoCutSource::Silence => {
-                                format!("Cut {}s pause", cut_secs.round().max(1.0) as u64)
+                                let secs = cut_secs.round().max(1.0) as u64;
+                                i18n::tf(
+                                    "watch.transcript.cut_pause_reason",
+                                    &[("secs", &secs.to_string())],
+                                )
                             }
                         };
                         self.autocut.status_badge = Some((badge, Instant::now()));

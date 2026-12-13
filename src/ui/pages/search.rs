@@ -55,9 +55,14 @@ impl YtApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let adv_count = self.search_filter.active_advanced_count();
                 let filter_label = if adv_count > 0 {
-                    format!("{}  Filters ({adv_count})", icon::SETTINGS)
+                    let c = adv_count.to_string();
+                    format!(
+                        "{}  {}",
+                        icon::SETTINGS,
+                        crate::i18n::tf("pages.search.filters_count", &[("count", &c)])
+                    )
                 } else {
-                    format!("{}  Filters", icon::SETTINGS)
+                    format!("{}  {}", icon::SETTINGS, crate::i18n::t("pages.search.filters"))
                 };
                 let (f_fill, f_col) = if self.search_filters_open || adv_count > 0 {
                     (theme::chip_hover(), Color32::WHITE)
@@ -84,7 +89,7 @@ impl YtApp {
                     && ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Reset")
+                                RichText::new(crate::i18n::t("common.reset"))
                                     .font(theme::medium(12.5))
                                     .color(theme::yt_blue()),
                             )
@@ -117,7 +122,7 @@ impl YtApp {
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.label(
-                                    RichText::new("UPLOAD DATE")
+                                    RichText::new(crate::i18n::t("pages.search.upload_date"))
                                         .font(theme::semibold(11.0))
                                         .color(theme::text_dim()),
                                 );
@@ -174,7 +179,7 @@ impl YtApp {
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.label(
-                                    RichText::new("TYPE")
+                                    RichText::new(crate::i18n::t("pages.search.type"))
                                         .font(theme::semibold(11.0))
                                         .color(theme::text_dim()),
                                 );
@@ -231,7 +236,7 @@ impl YtApp {
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.label(
-                                    RichText::new("DURATION")
+                                    RichText::new(crate::i18n::t("pages.search.duration"))
                                         .font(theme::semibold(11.0))
                                         .color(theme::text_dim()),
                                 );
@@ -286,7 +291,7 @@ impl YtApp {
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.label(
-                                    RichText::new("SORT BY")
+                                    RichText::new(crate::i18n::t("pages.search.sort_by"))
                                         .font(theme::semibold(11.0))
                                         .color(theme::text_dim()),
                                 );
@@ -338,7 +343,10 @@ impl YtApp {
 
         ui.add_space(10.0);
 
-        let heading = format!("Results for \"{}\"", self.active_query);
+        let heading = crate::i18n::tf(
+            "pages.search.results_for",
+            &[("query", &self.active_query)],
+        );
         let channels: Vec<crate::model::SearchChannelResult> = self
             .search_channels
             .iter()
@@ -406,7 +414,7 @@ impl YtApp {
                         cui.horizontal_centered(|ui| {
                             draw_avatar(ui, ch.avatar_url.as_deref(), &ch.title, 60.0);
                             ui.add_space(14.0);
-                            let info_w = (inner.width() - 208.0).max(120.0);
+                            let info_w = (inner.width() - 220.0).max(120.0);
                             ui.allocate_ui_with_layout(
                                 Vec2::new(info_w, 60.0),
                                 Layout::top_down(Align::LEFT),
@@ -454,12 +462,12 @@ impl YtApp {
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let (fill, text_col, label) = if is_sub {
-                                    (theme::chip(), theme::text(), "Subscribed")
+                                    (theme::chip(), theme::text(), crate::i18n::t("common.subscribed"))
                                 } else {
                                     (
                                         Color32::from_rgb(241, 241, 241),
                                         Color32::from_rgb(15, 15, 15),
-                                        "Subscribe",
+                                        crate::i18n::t("common.subscribe"),
                                     )
                                 };
                                 if ui
@@ -492,9 +500,13 @@ impl YtApp {
                     {
                         ui.horizontal(|ui| {
                             let label = if channels_expanded {
-                                "Show fewer channels".to_owned()
+                                crate::i18n::t("pages.search.show_fewer_channels").to_owned()
                             } else {
-                                format!("Show all {} channels", channels.len())
+                                let count = channels.len().to_string();
+                                crate::i18n::tf(
+                                    "pages.search.show_all_channels",
+                                    &[("count", &count)],
+                                )
                             };
                             if ui
                                 .add(
@@ -524,7 +536,7 @@ impl YtApp {
 
                 if channels.is_empty() && items.is_empty() && !loading {
                     ui.label(
-                        RichText::new("No search results found.")
+                        RichText::new(crate::i18n::t("pages.search.no_results"))
                             .font(theme::regular(14.0))
                             .color(theme::text_dim()),
                     );
@@ -540,7 +552,7 @@ impl YtApp {
                     );
                 } else if cont.is_some() && !loading {
                     ui.add_space(8.0);
-                    if ui.button("Load more").clicked() {
+                    if ui.button(crate::i18n::t("common.load_more")).clicked() {
                         grid_action = Some(crate::ui::cards::GridAction::LoadMore);
                     }
                 }

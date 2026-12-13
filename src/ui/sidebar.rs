@@ -3,6 +3,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::theme::{self, icon};
 
 use super::{Page, YtApp};
@@ -78,8 +79,8 @@ impl YtApp {
                         if sidebar_item(
                             ui,
                             icon::HOUSE,
-                            "Home",
-                            "Home",
+                            i18n::t("nav.home"),
+                            i18n::t("nav.home_short"),
                             self.page == Page::Home,
                             expand_t,
                         ) {
@@ -98,8 +99,8 @@ impl YtApp {
                         if (!self.hide_shorts || self.page == Page::Shorts)
                             && sidebar_item_painted(
                                 ui,
-                                "Shorts",
-                                "Shorts",
+                                i18n::t("nav.shorts"),
+                                i18n::t("nav.shorts_short"),
                                 self.page == Page::Shorts,
                                 expand_t,
                                 1.0,
@@ -112,8 +113,8 @@ impl YtApp {
                         if sidebar_item(
                             ui,
                             icon::RADIO,
-                            "Subscriptions",
-                            "Subs",
+                            i18n::t("nav.subscriptions"),
+                            i18n::t("nav.subscriptions_short"),
                             self.page == Page::Subscriptions,
                             expand_t,
                         ) {
@@ -123,8 +124,8 @@ impl YtApp {
                         if sidebar_item(
                             ui,
                             icon::COMPASS,
-                            "Trending",
-                            "Trending",
+                            i18n::t("nav.trending"),
+                            i18n::t("nav.trending_short"),
                             self.page == Page::Trending,
                             expand_t,
                         ) {
@@ -138,16 +139,16 @@ impl YtApp {
                         let has_playing = self.watch.is_some() || self.has_any_bg_watch();
                         let tab_count = self.total_player_tabs();
                         let playing_lbl = if tab_count > 1 {
-                            format!("Now Playing ({tab_count})")
+                            i18n::tf("nav.now_playing_tabs", &[("count", &tab_count.to_string())])
                         } else {
-                            "Now Playing".to_owned()
+                            i18n::t("nav.now_playing").to_owned()
                         };
                         if has_playing
                             && sidebar_item(
                                 ui,
                                 icon::PLAY,
                                 &playing_lbl,
-                                "Playing",
+                                i18n::t("nav.now_playing_short"),
                                 self.page == Page::Watch,
                                 expand_t,
                             )
@@ -169,15 +170,15 @@ impl YtApp {
 
                             let (open_all_subs, toggle_subs) = sidebar_section_header(
                                 ui,
-                                "Subscriptions",
+                                i18n::t("nav.subscriptions"),
                                 self.page == Page::AllSubscriptions,
                                 self.subs_list_open,
                                 sec_alpha,
-                                "Manage all subscriptions",
+                                i18n::t("nav.manage_all_subscriptions"),
                                 if self.subs_list_open {
-                                    "Hide channels"
+                                    i18n::t("nav.hide_channels")
                                 } else {
-                                    "Show channels"
+                                    i18n::t("nav.show_channels")
                                 },
                             );
                             if open_all_subs {
@@ -276,9 +277,9 @@ impl YtApp {
                                         inlist_subs_less_visible = true;
                                     }
                                     let toggle_lbl = if self.subs_sidebar_expanded {
-                                        "Show less"
+                                        i18n::t("common.show_less")
                                     } else {
-                                        "Show more"
+                                        i18n::t("common.show_more")
                                     };
                                     let toggle_ico = if self.subs_sidebar_expanded {
                                         icon::CHEVRON_UP
@@ -306,15 +307,15 @@ impl YtApp {
 
                             let (you_clicked, toggle_you) = sidebar_section_header(
                                 ui,
-                                "You",
+                                i18n::t("nav.you"),
                                 false,
                                 self.you_section_open,
                                 sec_alpha,
-                                "Toggle You menu",
+                                i18n::t("nav.toggle_you_menu"),
                                 if self.you_section_open {
-                                    "Collapse You"
+                                    i18n::t("nav.collapse_you")
                                 } else {
-                                    "Expand You"
+                                    i18n::t("nav.expand_you")
                                 },
                             );
                             if you_clicked || toggle_you {
@@ -372,8 +373,8 @@ impl YtApp {
                                 if sidebar_item_alpha(
                                     &mut acc_ui,
                                     icon::HISTORY,
-                                    "History",
-                                    "History",
+                                    i18n::t("nav.history"),
+                                    i18n::t("nav.history_short"),
                                     self.page == Page::History,
                                     expand_t,
                                     you_alpha,
@@ -389,7 +390,7 @@ impl YtApp {
                                     let (open_pl_page, toggle_pl_list) = sidebar_expandable_item(
                                         &mut acc_ui,
                                         icon::LIST_MUSIC,
-                                        "Playlists",
+                                        i18n::t("nav.playlists"),
                                         pl_header_active,
                                         self.playlists_section_open,
                                         you_alpha,
@@ -440,9 +441,9 @@ impl YtApp {
                                                 inlist_pl_less_visible = true;
                                             }
                                             let toggle_lbl = if self.playlists_sidebar_expanded {
-                                                "Show less"
+                                                i18n::t("common.show_less")
                                             } else {
-                                                "Show more"
+                                                i18n::t("common.show_more")
                                             };
                                             let toggle_ico = if self.playlists_sidebar_expanded {
                                                 icon::CHEVRON_UP
@@ -471,8 +472,8 @@ impl YtApp {
                                 if sidebar_item_alpha(
                                     &mut acc_ui,
                                     icon::LIBRARY,
-                                    "Watch Later",
-                                    "Later",
+                                    i18n::t("nav.watch_later"),
+                                    i18n::t("nav.watch_later_short"),
                                     wl_active,
                                     expand_t,
                                     you_alpha,
@@ -480,7 +481,7 @@ impl YtApp {
                                     if self.signed_in {
                                         self.open_playlist(
                                             "VLWL".to_owned(),
-                                            "Watch Later".to_owned(),
+                                            i18n::t("nav.watch_later").to_owned(),
                                         );
                                     } else {
                                         self.page = Page::Saved;
@@ -493,29 +494,32 @@ impl YtApp {
                                     if sidebar_item_alpha(
                                         &mut acc_ui,
                                         icon::HEART,
-                                        "Liked Videos",
-                                        "Liked",
+                                        i18n::t("nav.liked_videos"),
+                                        i18n::t("nav.liked_videos_short"),
                                         liked_active,
                                         expand_t,
                                         you_alpha,
                                     ) {
                                         self.open_playlist(
                                             "VLLL".to_owned(),
-                                            "Liked Videos".to_owned(),
+                                            i18n::t("nav.liked_videos").to_owned(),
                                         );
                                     }
                                 }
 
                                 let dl_label = if self.active_downloads.is_empty() {
-                                    "Downloads".to_owned()
+                                    i18n::t("nav.downloads").to_owned()
                                 } else {
-                                    format!("Downloads ({})", self.active_downloads.len())
+                                    i18n::tf(
+                                        "nav.downloads_active",
+                                        &[("count", &self.active_downloads.len().to_string())],
+                                    )
                                 };
                                 if sidebar_item_alpha(
                                     &mut acc_ui,
                                     icon::DOWNLOAD,
                                     &dl_label,
-                                    "Downloads",
+                                    i18n::t("nav.downloads_short"),
                                     self.page == Page::Downloads,
                                     expand_t,
                                     you_alpha,
@@ -528,8 +532,8 @@ impl YtApp {
                             if sidebar_item(
                                 ui,
                                 icon::HISTORY,
-                                "History",
-                                "History",
+                                i18n::t("nav.history"),
+                                i18n::t("nav.history_short"),
                                 self.page == Page::History,
                                 expand_t,
                             ) {
@@ -540,8 +544,8 @@ impl YtApp {
                                 && sidebar_item(
                                     ui,
                                     icon::LIST_MUSIC,
-                                    "Playlists",
-                                    "Playlists",
+                                    i18n::t("nav.playlists"),
+                                    i18n::t("nav.playlists_short"),
                                     self.page == Page::Playlists,
                                     expand_t,
                                 )
@@ -554,13 +558,16 @@ impl YtApp {
                             if sidebar_item(
                                 ui,
                                 icon::LIBRARY,
-                                "Watch Later",
-                                "Later",
+                                i18n::t("nav.watch_later"),
+                                i18n::t("nav.watch_later_short"),
                                 wl_active,
                                 expand_t,
                             ) {
                                 if self.signed_in {
-                                    self.open_playlist("VLWL".to_owned(), "Watch Later".to_owned());
+                                    self.open_playlist(
+                                        "VLWL".to_owned(),
+                                        i18n::t("nav.watch_later").to_owned(),
+                                    );
                                 } else {
                                     self.page = Page::Saved;
                                 }
@@ -568,8 +575,8 @@ impl YtApp {
                             if sidebar_item(
                                 ui,
                                 icon::DOWNLOAD,
-                                "Downloads",
-                                "Saved",
+                                i18n::t("nav.downloads"),
+                                i18n::t("nav.downloads_short"),
                                 self.page == Page::Downloads,
                                 expand_t,
                             ) {
@@ -584,8 +591,8 @@ impl YtApp {
                         if sidebar_item(
                             ui,
                             icon::SETTINGS,
-                            "Settings",
-                            "Settings",
+                            i18n::t("nav.settings"),
+                            i18n::t("nav.settings_short"),
                             self.page == Page::Settings,
                             expand_t,
                         ) {
@@ -614,7 +621,19 @@ impl YtApp {
                     0.16,
                 );
                 if float_t > 0.01 && show_float_less {
-                    let pill_w = 108.0_f32.min((scroll_viewport.width() - 16.0).max(84.0));
+                    let show_less_lbl = i18n::t("common.show_less");
+                    let sl_tw = ui
+                        .painter()
+                        .layout_no_wrap(
+                            show_less_lbl.to_owned(),
+                            theme::semibold(12.0),
+                            theme::text(),
+                        )
+                        .size()
+                        .x;
+                    let pill_w = (sl_tw + 44.0)
+                        .max(108.0)
+                        .min((scroll_viewport.width() - 16.0).max(84.0));
                     let pill_h = 28.0;
                     let pill_rect = Rect::from_center_size(
                         pos2(
@@ -665,17 +684,19 @@ impl YtApp {
                         13.0,
                         fg,
                     );
+                    let max_sl_w = (pill_rect.width() - 39.0).max(20.0);
+                    let disp_sl = truncate_text(ui, show_less_lbl, theme::semibold(12.0), max_sl_w);
                     ui.painter().text(
                         pos2(pill_rect.left() + 31.0, pill_rect.center().y),
                         Align2::LEFT_CENTER,
-                        "Show less",
+                        disp_sl,
                         theme::semibold(12.0),
                         fg,
                     );
                     let tip = if need_float_subs {
-                        "Collapse Subscriptions list"
+                        i18n::t("nav.collapse_subs_list")
                     } else {
-                        "Collapse Playlists list"
+                        i18n::t("nav.collapse_playlists_list")
                     };
                     if resp.on_hover_text(tip).clicked() {
                         if need_float_subs {
@@ -693,9 +714,12 @@ impl YtApp {
                             let a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
                             let label = if self.downloading_mpv {
                                 let (_, _, compact_lbl) = self.libmpv_download_progress_ui();
-                                format!("● Installing {compact_lbl}")
+                                format!(
+                                    "● {}",
+                                    i18n::tf("nav.installing_libmpv", &[("progress", &compact_lbl)])
+                                )
                             } else {
-                                "● Install libmpv".to_owned()
+                                format!("● {}", i18n::t("nav.install_libmpv"))
                             };
                             let r = ui
                                 .add(
@@ -759,7 +783,7 @@ impl YtApp {
                     if resp.double_clicked() {
                         self.sidebar_width = SIDEBAR_DEFAULT_W;
                     }
-                    let _ = resp.on_hover_text("Drag to resize sidebar (double-click to reset)");
+                    let _ = resp.on_hover_text(i18n::t("nav.resize_sidebar_tip"));
                 });
         }
     }
@@ -845,10 +869,12 @@ fn sidebar_section_header(
     }
 
     let text_col = if active { theme::text() } else { theme::text() }.gamma_multiply(alpha);
+    let max_hdr_w = (main_rect.width() - 18.0).max(16.0);
+    let disp_title = truncate_text(ui, title, theme::semibold(13.5), max_hdr_w);
     ui.painter().text(
         pos2(main_rect.left() + 10.0, main_rect.center().y),
         Align2::LEFT_CENTER,
-        title,
+        disp_title,
         theme::semibold(13.5),
         text_col,
     );
@@ -921,15 +947,19 @@ fn sidebar_expandable_item(
         17.0,
         col,
     );
+    let lbl_font = if active {
+        theme::semibold(13.5)
+    } else {
+        theme::regular(13.5)
+    };
+    let max_lbl_w = (main_rect.width() - 52.0).max(16.0);
+    let disp_lbl = truncate_text(ui, label, lbl_font.clone(), max_lbl_w);
+    let was_truncated = disp_lbl != label;
     ui.painter().text(
         pos2(rect.left() + 46.0, rect.center().y),
         Align2::LEFT_CENTER,
-        label,
-        if active {
-            theme::semibold(13.5)
-        } else {
-            theme::regular(13.5)
-        },
+        disp_lbl,
+        lbl_font,
         col,
     );
     let chev = if is_open {
@@ -945,7 +975,11 @@ fn sidebar_expandable_item(
         theme::text_dim().gamma_multiply(alpha),
     );
     (
-        main_resp.on_hover_text("Open Playlists library").clicked(),
+        if was_truncated {
+            main_resp.on_hover_text(label).clicked()
+        } else {
+            main_resp.clicked()
+        },
         chev_resp
             .on_hover_text(if is_open {
                 "Collapse list"
@@ -1238,32 +1272,38 @@ fn sidebar_item_painted(
     // Mini label underneath icon when collapsed
     if has_short && expand_t < 0.35 {
         let mini_alpha = (1.0 - expand_t / 0.35).clamp(0.0, 1.0);
+        let disp_short = truncate_text(ui, short_label, theme::medium(9.8), (rect.width() - 4.0).max(14.0));
         ui.painter().text(
             pos2(rect.center().x, rect.center().y + 13.0),
             Align2::CENTER_CENTER,
-            short_label,
+            disp_short,
             theme::medium(9.8),
             col.gamma_multiply(mini_alpha),
         );
     }
 
     // Expanded label sliding and fading in smoothly
+    let mut expanded_truncated = false;
     if expand_t > 0.18 {
         let label_alpha = ((expand_t - 0.18) / 0.65).clamp(0.0, 1.0);
+        let lbl_font = if active {
+            theme::semibold(13.5)
+        } else {
+            theme::regular(13.5)
+        };
+        let max_w = (rect.width() - 54.0).max(16.0);
+        let disp = truncate_text(ui, label, lbl_font.clone(), max_w);
+        expanded_truncated = disp != label;
         ui.painter().text(
             pos2(rect.left() + 46.0, rect.center().y),
             Align2::LEFT_CENTER,
-            label,
-            if active {
-                theme::semibold(13.5)
-            } else {
-                theme::regular(13.5)
-            },
+            disp,
+            lbl_font,
             col.gamma_multiply(label_alpha),
         );
     }
 
-    if expand_t < 0.4 {
+    if expand_t < 0.4 || expanded_truncated {
         resp.on_hover_text(label).clicked()
     } else {
         resp.clicked()
@@ -1271,22 +1311,28 @@ fn sidebar_item_painted(
 }
 
 fn truncate_text(ui: &egui::Ui, text: &str, font: egui::FontId, max_w: f32) -> String {
-    let mut display = text.to_owned();
-    while display.chars().count() > 3
-        && ui
-            .painter()
-            .layout_no_wrap(display.clone(), font.clone(), theme::text())
+    let fits = |s: &str| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), font.clone(), theme::text())
             .size()
             .x
-            > max_w
-    {
+            <= max_w
+    };
+    if fits(text) {
+        return text.to_owned();
+    }
+    let mut display = text.to_owned();
+    while display.chars().count() > 1 {
         display.pop();
-        if display.ends_with(' ') {
-            display.pop();
+        let cand = format!("{}…", display.trim_end());
+        if fits(&cand) {
+            return cand;
         }
     }
-    if display.len() < text.len() {
-        display.push('…');
+    let cand = format!("{}…", display.trim_end());
+    if fits(&cand) {
+        cand
+    } else {
+        "…".to_owned()
     }
-    display
 }

@@ -53,7 +53,7 @@ impl YtApp {
         settings_group_frame(
             ui,
             group,
-            Some("Export portable backups or import from OPML, YouTube Takeout, FreeTube, and NewPipe."),
+            Some(crate::i18n::t("settings.data.subtitle")),
             |ui| {
                 let mut count = 0usize;
 
@@ -61,8 +61,8 @@ impl YtApp {
                     count += 1;
                     settings_row(
                         ui,
-                        "Export format",
-                        Some("Choose full yt-rust JSON backup or subscriptions-only OPML / NewPipe JSON."),
+                        crate::i18n::t("settings.data.export_format"),
+                        Some(crate::i18n::t("settings.data.export_format_desc")),
                         |ui| {
                             settings_dropdown(
                                 ui,
@@ -79,8 +79,8 @@ impl YtApp {
                         ui.add_space(6.0);
                         settings_row(
                             ui,
-                            "Include Settings",
-                            Some("Playback, Appearance, Filters, Shortcuts, SponsorBlock, DeArrow, Auto-Cut (API keys excluded)."),
+                            crate::i18n::t("settings.data.include_settings"),
+                            Some(crate::i18n::t("settings.data.include_settings_desc")),
                             |ui| {
                                 settings_toggle(ui, &mut self.export_selection.settings, "backup_inc_settings");
                             },
@@ -88,8 +88,8 @@ impl YtApp {
                         settings_divider(ui);
                         settings_row(
                             ui,
-                            "Include Subscriptions & Folders",
-                            Some("Known subscribed channels and your custom Subscription Folders."),
+                            crate::i18n::t("settings.data.include_subs"),
+                            Some(crate::i18n::t("settings.data.include_subs_desc")),
                             |ui| {
                                 settings_toggle(ui, &mut self.export_selection.subscriptions, "backup_inc_subs");
                             },
@@ -100,8 +100,8 @@ impl YtApp {
                             settings_divider(ui);
                             settings_row(
                                 ui,
-                                "Include Subscription Folders only",
-                                Some("Export custom channel groups even without full subscription list."),
+                                crate::i18n::t("settings.data.include_folders_only"),
+                                Some(crate::i18n::t("settings.data.include_folders_only_desc")),
                                 |ui| {
                                     settings_toggle(ui, &mut self.export_selection.channel_groups, "backup_inc_groups");
                                 },
@@ -110,8 +110,8 @@ impl YtApp {
                         settings_divider(ui);
                         settings_row(
                             ui,
-                            "Include Watch Later / Saved",
-                            Some("Locally saved Watch Later items."),
+                            crate::i18n::t("settings.data.include_wl"),
+                            Some(crate::i18n::t("settings.data.include_wl_desc")),
                             |ui| {
                                 settings_toggle(ui, &mut self.export_selection.watch_later, "backup_inc_wl");
                             },
@@ -119,8 +119,8 @@ impl YtApp {
                         settings_divider(ui);
                         settings_row(
                             ui,
-                            "Include History & Resume Positions",
-                            Some("Local watch history, per-video resume timestamps, and search history."),
+                            crate::i18n::t("settings.data.include_history"),
+                            Some(crate::i18n::t("settings.data.include_history_desc")),
                             |ui| {
                                 settings_toggle(ui, &mut self.export_selection.history, "backup_inc_hist");
                             },
@@ -131,9 +131,19 @@ impl YtApp {
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        let subs_s = subs_count.to_string();
+                        let groups_s = groups_count.to_string();
+                        let wl_s = wl_count.to_string();
+                        let hist_s = hist_count.to_string();
                         ui.label(
-                            RichText::new(format!(
-                                "Ready: {subs_count} subscriptions · {groups_count} folders · {wl_count} Watch Later · {hist_count} history"
+                            RichText::new(crate::i18n::tf(
+                                "settings.data.ready_summary",
+                                &[
+                                    ("subs", &subs_s),
+                                    ("groups", &groups_s),
+                                    ("wl", &wl_s),
+                                    ("hist", &hist_s),
+                                ],
                             ))
                             .font(theme::regular(11.5))
                             .color(theme::text_dim()),
@@ -145,7 +155,11 @@ impl YtApp {
                         let picking = self.export_dialog_rx.is_some();
                         if settings_pill_btn(
                             ui,
-                            if picking { "Choosing file..." } else { "Export..." },
+                            if picking {
+                                crate::i18n::t("settings.data.choosing_file")
+                            } else {
+                                crate::i18n::t("settings.data.export_btn")
+                            },
                             Some(icon::DOWNLOAD),
                         )
                         .clicked()
@@ -158,7 +172,7 @@ impl YtApp {
                         }
                         if settings_pill_btn(
                             ui,
-                            "Quick save to Downloads",
+                            crate::i18n::t("settings.data.quick_save"),
                             Some(icon::FOLDER_OPEN),
                         )
                         .clicked()
@@ -176,17 +190,15 @@ impl YtApp {
                         settings_divider(ui);
                     }
                     ui.label(
-                        RichText::new("Import Data & Subscriptions")
+                        RichText::new(crate::i18n::t("settings.data.import_title"))
                             .font(theme::medium(13.5))
                             .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new(
-                            "Auto-detects yt-rust JSON, OPML, YouTube Takeout (subscriptions.csv, watch-history.json, Watch later.csv), FreeTube (.db / JSON), and NewPipe JSON.",
-                        )
-                        .font(theme::regular(12.0))
-                        .color(theme::text_dim()),
+                        RichText::new(crate::i18n::t("settings.data.import_desc"))
+                            .font(theme::regular(12.0))
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
@@ -194,7 +206,11 @@ impl YtApp {
                         let picking = self.import_dialog_rx.is_some();
                         if settings_pill_btn(
                             ui,
-                            if picking { "Choosing file..." } else { "Choose file to import..." },
+                            if picking {
+                                crate::i18n::t("settings.data.choosing_file")
+                            } else {
+                                crate::i18n::t("settings.data.choose_import")
+                            },
                             Some(icon::FOLDER_OPEN),
                         )
                         .clicked()
@@ -203,7 +219,12 @@ impl YtApp {
                             self.import_dialog_rx = Some(pick_import_file_async());
                         }
                         if self.import_preview.is_some()
-                            && settings_pill_btn(ui, "Clear preview", Some(icon::X)).clicked()
+                            && settings_pill_btn(
+                                ui,
+                                crate::i18n::t("settings.data.clear_preview"),
+                                Some(icon::X),
+                            )
+                            .clicked()
                         {
                             self.import_preview = None;
                         }
@@ -211,9 +232,14 @@ impl YtApp {
 
                     if let Some((done, total, subscribed, failed)) = self.batch_subscribe_progress {
                         ui.add_space(8.0);
+                        let d = done.to_string();
+                        let t = total.to_string();
+                        let o = subscribed.to_string();
+                        let f = failed.to_string();
                         ui.label(
-                            RichText::new(format!(
-                                "Subscribing on YouTube: {done}/{total} ({subscribed} ok, {failed} failed)..."
+                            RichText::new(crate::i18n::tf(
+                                "settings.data.subscribing_progress",
+                                &[("done", &d), ("total", &t), ("ok", &o), ("failed", &f)],
                             ))
                             .font(theme::medium(12.0))
                             .color(theme::yt_blue()),
@@ -258,30 +284,37 @@ impl YtApp {
 
                 let mut parts = Vec::new();
                 if preview.settings.is_some() {
-                    parts.push("Settings".to_owned());
+                    parts.push(crate::i18n::t("settings.title").to_owned());
                 }
                 if !preview.subscriptions.is_empty() {
-                    parts.push(format!("{} subscriptions", preview.subscriptions.len()));
+                    let c = preview.subscriptions.len().to_string();
+                    parts.push(crate::i18n::tf("settings.data.count_subs", &[("count", &c)]));
                 }
                 if !preview.channel_groups.is_empty() {
-                    parts.push(format!("{} folders", preview.channel_groups.len()));
+                    let c = preview.channel_groups.len().to_string();
+                    parts.push(crate::i18n::tf("settings.data.count_folders", &[("count", &c)]));
                 }
                 if !preview.watch_later.is_empty() {
-                    parts.push(format!("{} Watch Later", preview.watch_later.len()));
+                    let c = preview.watch_later.len().to_string();
+                    parts.push(crate::i18n::tf("settings.data.count_wl", &[("count", &c)]));
                 }
                 if !preview.history.is_empty() {
-                    parts.push(format!("{} history", preview.history.len()));
+                    let c = preview.history.len().to_string();
+                    parts.push(crate::i18n::tf("settings.data.count_hist", &[("count", &c)]));
                 }
                 if !preview.resume_positions.is_empty() {
-                    parts.push(format!("{} resume positions", preview.resume_positions.len()));
+                    let c = preview.resume_positions.len().to_string();
+                    parts.push(crate::i18n::tf("settings.data.count_resume", &[("count", &c)]));
                 }
                 if !preview.search_history.is_empty() {
-                    parts.push(format!("{} search queries", preview.search_history.len()));
+                    let c = preview.search_history.len().to_string();
+                    parts.push(crate::i18n::tf("settings.data.count_search", &[("count", &c)]));
                 }
                 let summary = if parts.is_empty() {
-                    "No importable items detected.".to_owned()
+                    crate::i18n::t("settings.data.none_detected").to_owned()
                 } else {
-                    format!("Detected: {}", parts.join(" · "))
+                    let joined = parts.join(" · ");
+                    crate::i18n::tf("settings.data.detected_summary", &[("parts", &joined)])
                 };
                 ui.label(
                     RichText::new(summary)
@@ -309,14 +342,20 @@ impl YtApp {
                     ui.add_space(8.0);
                     settings_row(
                         ui,
-                        "Replace existing lists",
-                        Some("Off = merge and deduplicate with your current History, Watch Later, and Folders."),
+                        crate::i18n::t("settings.data.replace_existing"),
+                        Some(crate::i18n::t("settings.data.replace_existing_desc")),
                         |ui| {
                             settings_toggle(ui, &mut self.import_replace_existing, "backup_import_replace");
                         },
                     );
                     ui.add_space(6.0);
-                    if settings_pill_btn(ui, "Apply imported data", Some(icon::CHECK)).clicked() {
+                    if settings_pill_btn(
+                        ui,
+                        crate::i18n::t("settings.data.apply_imported"),
+                        Some(icon::CHECK),
+                    )
+                    .clicked()
+                    {
                         self.apply_local_import_preview(preview);
                     }
                 }
@@ -326,7 +365,7 @@ impl YtApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(
-                            RichText::new("Folder name:")
+                            RichText::new(crate::i18n::t("settings.data.folder_name"))
                                 .font(theme::regular(12.0))
                                 .color(theme::text_dim()),
                         );
@@ -349,7 +388,7 @@ impl YtApp {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         if settings_pill_btn(
                             ui,
-                            "Import into local folder",
+                            crate::i18n::t("settings.data.import_to_folder"),
                             Some(icon::LIST_PLUS),
                         )
                         .clicked()
@@ -359,7 +398,7 @@ impl YtApp {
                         if self.signed_in && self.batch_subscribe_progress.is_none() {
                             if settings_pill_btn(
                                 ui,
-                                "Subscribe on YouTube",
+                                crate::i18n::t("settings.data.subscribe_yt"),
                                 Some(icon::CHECK),
                             )
                             .clicked()
@@ -368,7 +407,7 @@ impl YtApp {
                             }
                         } else if !self.signed_in {
                             ui.label(
-                                RichText::new("Sign in to also subscribe directly on YouTube.")
+                                RichText::new(crate::i18n::t("settings.data.sign_in_to_sub"))
                                     .font(theme::regular(11.5))
                                     .color(theme::text_faint()),
                             );
@@ -396,12 +435,16 @@ impl YtApp {
                     match parse_import_file(&path) {
                         Ok(preview) => {
                             if !preview.has_any_data() {
-                                self.toast("No supported items found in selected file");
+                                self.toast(crate::i18n::t("settings.data.no_supported_items"));
                             }
                             self.import_preview = Some(preview);
                         }
                         Err(e) => {
-                            self.toast(format!("Import failed: {e}"));
+                            let err = e.to_string();
+                            self.toast(crate::i18n::tf(
+                                "settings.data.import_failed",
+                                &[("err", &err)],
+                            ));
                         }
                     }
                 }
@@ -472,6 +515,7 @@ impl YtApp {
             dearrow_thumbnails: self.dearrow_thumbnails,
             dearrow_feed_cards: self.dearrow_feed_cards,
             ryd_enabled: self.ryd_enabled,
+            language: self.language.clone(),
             window_material: self.window_material,
             ambient_mode: self.ambient_mode,
             ambient_opacity: self.ambient_opacity,
@@ -538,22 +582,33 @@ impl YtApp {
                         Vec::new()
                     },
                 };
-                serde_json::to_string_pretty(&backup)
-                    .map_err(|e| format!("Failed to serialize backup: {e}"))
+                serde_json::to_string_pretty(&backup).map_err(|e| {
+                    let err = e.to_string();
+                    crate::i18n::tf("settings.data.serialize_failed", &[("err", &err)])
+                })
             }
         };
 
         match content_res.and_then(|text| {
-            std::fs::write(path, text).map_err(|e| format!("Failed to write file: {e}"))
+            std::fs::write(path, text).map_err(|e| {
+                let err = e.to_string();
+                crate::i18n::tf("settings.data.write_failed", &[("err", &err)])
+            })
         }) {
             Ok(()) => {
                 let fname = path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("backup");
-                self.toast(format!("Exported to {fname}"));
+                self.toast(crate::i18n::tf(
+                    "settings.data.exported_toast",
+                    &[("file", fname)],
+                ));
             }
-            Err(e) => self.toast(format!("Export failed: {e}")),
+            Err(e) => self.toast(crate::i18n::tf(
+                "settings.data.export_failed",
+                &[("err", &e)],
+            )),
         }
     }
 
@@ -561,7 +616,7 @@ impl YtApp {
         let mut applied = Vec::new();
         if let Some(s) = &preview.settings {
             self.apply_backup_settings(s);
-            applied.push("Settings");
+            applied.push(crate::i18n::t("settings.title"));
         }
         if !preview.channel_groups.is_empty() {
             if self.import_replace_existing {
@@ -572,7 +627,7 @@ impl YtApp {
                 self.channel_groups = normalize_channel_groups(merged);
             }
             self.persist_channel_groups();
-            applied.push("Folders");
+            applied.push(crate::i18n::t("nav.folders"));
         }
         if !preview.watch_later.is_empty() {
             if self.import_replace_existing {
@@ -586,7 +641,7 @@ impl YtApp {
                     }
                 }
             }
-            applied.push("Watch Later");
+            applied.push(crate::i18n::t("nav.watch_later"));
         }
         if !preview.history.is_empty() {
             if self.import_replace_existing {
@@ -600,7 +655,7 @@ impl YtApp {
                     }
                 }
             }
-            applied.push("History");
+            applied.push(crate::i18n::t("nav.history"));
         }
         if !preview.resume_positions.is_empty() {
             if self.import_replace_existing {
@@ -610,7 +665,7 @@ impl YtApp {
                     self.resume_positions.entry(k.clone()).or_insert(*v);
                 }
             }
-            applied.push("Resume positions");
+            applied.push(crate::i18n::t("settings.data.applied_resume"));
         }
         if !preview.search_history.is_empty() {
             if self.import_replace_existing {
@@ -623,12 +678,16 @@ impl YtApp {
                 }
             }
             self.search_history.truncate(15);
-            applied.push("Search history");
+            applied.push(crate::i18n::t("settings.data.applied_search"));
         }
         if applied.is_empty() {
-            self.toast("Nothing to apply");
+            self.toast(crate::i18n::t("settings.data.nothing_to_apply"));
         } else {
-            self.toast(format!("Imported {}", applied.join(", ")));
+            let joined = applied.join(", ");
+            self.toast(crate::i18n::tf(
+                "settings.data.imported_toast",
+                &[("items", &joined)],
+            ));
         }
     }
 
@@ -666,6 +725,10 @@ impl YtApp {
         self.dearrow_feed_cards = s.dearrow_feed_cards;
         self.ryd_enabled = s.ryd_enabled;
 
+        if !s.language.trim().is_empty() {
+            self.language = s.language.clone();
+            crate::i18n::set_locale(&self.language);
+        }
         self.window_material = s.window_material;
         self.ambient_mode = s.ambient_mode;
         self.ambient_opacity = s.ambient_opacity.clamp(0.0, 1.0);
@@ -706,7 +769,7 @@ impl YtApp {
 
     fn import_subscriptions_to_folder(&mut self, subs: &[BackupSubscription]) {
         let name = sanitize_channel_group_name(&self.import_folder_name)
-            .unwrap_or_else(|| "Imported".to_owned());
+            .unwrap_or_else(|| crate::i18n::t("settings.data.imported_folder_default").to_owned());
         let members: Vec<ChannelGroupMember> = subs
             .iter()
             .filter(|s| !s.channel_id.trim().is_empty())
@@ -717,7 +780,7 @@ impl YtApp {
             })
             .collect();
         if members.is_empty() {
-            self.toast("No valid channel IDs to import");
+            self.toast(crate::i18n::t("settings.data.no_valid_cids"));
             return;
         }
         let count = members.len();
@@ -741,7 +804,11 @@ impl YtApp {
         }
         self.channel_groups = normalize_channel_groups(std::mem::take(&mut self.channel_groups));
         self.persist_channel_groups();
-        self.toast(format!("Imported {count} channels into folder \"{name}\""));
+        let count_s = count.to_string();
+        self.toast(crate::i18n::tf(
+            "settings.data.imported_folder_toast",
+            &[("count", &count_s), ("name", &name)],
+        ));
     }
 
     fn start_batch_subscribe_import(&mut self, subs: &[BackupSubscription]) {
@@ -759,7 +826,7 @@ impl YtApp {
             .filter(|cid| !cid.is_empty() && !already.contains(&cid.to_ascii_lowercase()))
             .collect();
         if to_sub.is_empty() {
-            self.toast("All imported channels are already subscribed");
+            self.toast(crate::i18n::t("settings.data.all_already_sub"));
             return;
         }
         let total = to_sub.len();
@@ -768,6 +835,10 @@ impl YtApp {
             .backend
             .tx
             .send(Request::BatchSubscribe { channel_ids: to_sub });
-        self.toast(format!("Subscribing to {total} channels on YouTube..."));
+        let total_s = total.to_string();
+        self.toast(crate::i18n::tf(
+            "settings.data.subscribing_toast",
+            &[("count", &total_s)],
+        ));
     }
 }

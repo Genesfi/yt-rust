@@ -8,6 +8,7 @@ use egui::{
 use crate::audio_viz::NUM_BANDS;
 use crate::autocut::{AutoCutKind, AutoCutSource};
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::{SpectrumTheme, SponsorAction};
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, LiveAmbientSnapshot};
 use crate::theme::{self, icon};
@@ -122,7 +123,7 @@ impl YtApp {
                         sync_history: false,
                     });
                     if manual_check {
-                        self.toast("Checking if stream has started...");
+                        self.toast(i18n::t("watch.player.checking_stream"));
                     }
                 }
             } else {
@@ -221,9 +222,12 @@ impl YtApp {
                     );
                     top_ui.set_clip_rect(top_ui.clip_rect().intersect(rect));
                     let codec_lbl = if self.playback.audio_codec.is_empty() {
-                        "Audio Only".to_owned()
+                        i18n::t("watch.player.audio_only").to_owned()
                     } else {
-                        format!("Audio · {}", self.playback.audio_codec)
+                        i18n::tf(
+                            "watch.player.audio_codec",
+                            &[("codec", &self.playback.audio_codec)],
+                        )
                     };
                     let info_pill = Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(16, 18, 24, 195))
@@ -247,10 +251,20 @@ impl YtApp {
 
                     top_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        let vm_lbl = i18n::t("watch.player.video_mode");
+                        let vm_tw = ui
+                            .painter()
+                            .layout_no_wrap(
+                                vm_lbl.to_owned(),
+                                theme::semibold(11.0),
+                                Color32::from_rgb(15, 15, 15),
+                            )
+                            .size()
+                            .x;
                         let restore_btn = ui.add_sized(
-                            vec2(92.0, 28.0),
+                            vec2((vm_tw + 24.0).max(92.0), 28.0),
                             egui::Button::new(
-                                RichText::new("Video Mode")
+                                RichText::new(vm_lbl)
                                     .font(theme::semibold(11.0))
                                     .color(Color32::from_rgb(15, 15, 15)),
                             )
@@ -264,30 +278,41 @@ impl YtApp {
                             self.toggle_audio_only_mode();
                             audio_overlay_hit = true;
                         }
-                        if self.audio_spectrum_enabled
-                            && popover_pill_button(
+                        if self.audio_spectrum_enabled {
+                            let st_lbl = self.audio_spectrum_theme.label();
+                            let st_tw = ui
+                                .painter()
+                                .layout_no_wrap(st_lbl.to_owned(), theme::semibold(11.0), Color32::WHITE)
+                                .size()
+                                .x;
+                            if popover_pill_button(
                                 ui,
-                                vec2(96.0, 28.0),
-                                self.audio_spectrum_theme.label(),
+                                vec2((st_tw + 24.0).max(96.0), 28.0),
+                                st_lbl,
                                 false,
                                 false,
-                            )
-                        {
-                            self.audio_spectrum_theme = self.audio_spectrum_theme.next();
-                            self.toast(format!(
-                                "Spectrum theme: {}",
-                                self.audio_spectrum_theme.label()
-                            ));
-                            audio_overlay_hit = true;
+                            ) {
+                                self.audio_spectrum_theme = self.audio_spectrum_theme.next();
+                                self.toast(i18n::tf(
+                                    "watch.player.spectrum_theme",
+                                    &[("theme", self.audio_spectrum_theme.label())],
+                                ));
+                                audio_overlay_hit = true;
+                            }
                         }
                         let spec_lbl = if self.audio_spectrum_enabled {
-                            "Wave: On"
+                            i18n::t("watch.player.wave_on")
                         } else {
-                            "Wave: Off"
+                            i18n::t("watch.player.wave_off")
                         };
+                        let spec_tw = ui
+                            .painter()
+                            .layout_no_wrap(spec_lbl.to_owned(), theme::semibold(11.0), Color32::WHITE)
+                            .size()
+                            .x;
                         if popover_pill_button(
                             ui,
-                            vec2(76.0, 28.0),
+                            vec2((spec_tw + 22.0).max(76.0), 28.0),
                             spec_lbl,
                             self.audio_spectrum_enabled,
                             false,
@@ -330,9 +355,9 @@ impl YtApp {
                 }
             }
             let label = if self.watch_loading {
-                "Resolving stream..."
+                i18n::t("watch.player.resolving_stream")
             } else {
-                "Loading Shorts..."
+                i18n::t("watch.player.loading_shorts")
             };
             let show_reload = !is_shorts
                 && self
@@ -362,18 +387,18 @@ impl YtApp {
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
-                            "libmpv-2.dll is required for hardware video playback"
+                            i18n::t("settings.engine.libmpv_req_win")
                         } else {
-                            "libmpv is required for video playback"
+                            i18n::t("settings.engine.libmpv_req_other")
                         })
                         .font(theme::semibold(16.0)),
                     );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
-                            format!(
-                                "Place libmpv-2.dll beside yt-rust.exe or in {}",
-                                self.backend.data_dir.display()
+                            i18n::tf(
+                                "settings.engine.libmpv_place_hint",
+                                &[("path", &self.backend.data_dir.display().to_string())],
                             )
                         } else {
                             crate::mpv::libmpv_install_hint().to_owned()
@@ -406,7 +431,7 @@ impl YtApp {
                     } else if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Download libmpv-2.dll automatically")
+                                RichText::new(i18n::t("settings.engine.download_libmpv_auto"))
                                     .font(theme::semibold(13.0))
                                     .color(Color32::from_rgb(15, 15, 15)),
                             )
@@ -540,15 +565,18 @@ impl YtApp {
                 draw_shorts_bottom_shimmer(ui, ctx, rect);
             } else {
                 let label = if self.watch_loading {
-                    "Resolving stream...".to_owned()
+                    i18n::t("watch.player.resolving_stream").to_owned()
                 } else if is_recovering {
-                    "Reloading stream...".to_owned()
+                    i18n::t("watch.player.reloading_stream").to_owned()
                 } else if show_seeking_spinner && !self.playback.buffering {
-                    "Loading...".to_owned()
+                    i18n::t("common.loading").to_owned()
                 } else if self.playback.cache_duration > 0.05 {
-                    format!("Buffering · {:.1}s", self.playback.cache_duration)
+                    i18n::tf(
+                        "watch.player.buffering_secs",
+                        &[("secs", &format!("{:.1}", self.playback.cache_duration))],
+                    )
                 } else {
-                    "Buffering...".to_owned()
+                    i18n::t("watch.player.buffering").to_owned()
                 };
                 let show_reload = !is_shorts
                     && !self.watch_loading
@@ -922,7 +950,11 @@ impl YtApp {
                         } else {
                             HudIcon::Play
                         },
-                        if next_paused { "Paused" } else { "Playing" },
+                        if next_paused {
+                            i18n::t("playback.paused")
+                        } else {
+                            i18n::t("playback.playing")
+                        },
                     );
                 }
                 self.last_pointer_move = Instant::now();
@@ -1404,7 +1436,7 @@ impl YtApp {
             } else {
                 icon::PAUSE
             };
-            if overlay_icon_btn(ui, play_ico, 18.0, white, "Play/Pause (Space / K)") {
+            if overlay_icon_btn(ui, play_ico, 18.0, white, i18n::t("watch.player.play_pause_tip")) {
                 any_interacted = true;
                 if self.is_stream_error_active() {
                     self.reload_active_stream();
@@ -1417,7 +1449,11 @@ impl YtApp {
                         } else {
                             HudIcon::Play
                         },
-                        if next_paused { "Paused" } else { "Playing" },
+                        if next_paused {
+                            i18n::t("playback.paused")
+                        } else {
+                            i18n::t("playback.playing")
+                        },
                     );
                 }
             }
@@ -1445,7 +1481,10 @@ impl YtApp {
                     }
                     theme::draw_next_icon(ui.painter(), nrect.center(), 17.0, white);
                     if nresp
-                        .on_hover_text(format!("Next: {}", next_vid.title))
+                        .on_hover_text(i18n::tf(
+                            "watch.player.next_tip",
+                            &[("title", &next_vid.title)],
+                        ))
                         .clicked()
                     {
                         any_interacted = true;
@@ -1485,7 +1524,7 @@ impl YtApp {
             let (vol_rect, vol_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
             paint_hover_circle(ui, vol_rect, &vol_resp, alpha);
             theme::draw_icon_centered(ui.painter(), vol_rect.center(), vol_ico, 17.0, white);
-            if vol_resp.on_hover_text("Mute (M)").clicked() {
+            if vol_resp.on_hover_text(i18n::t("watch.player.mute_tip")).clicked() {
                 any_interacted = true;
                 self.muted = !self.muted;
                 if let Some(mpv) = &self.mpv {
@@ -1555,9 +1594,12 @@ impl YtApp {
                     dim
                 };
                 let live_label = if at_live_edge {
-                    "Live".to_owned()
+                    i18n::t("common.live").to_owned()
                 } else {
-                    format!("Live  ·  -{}", format_duration(live_behind))
+                    i18n::tf(
+                        "watch.player.live_behind",
+                        &[("dur", &format_duration(live_behind))],
+                    )
                 };
                 let text_galley = ui.painter().layout_no_wrap(
                     live_label.clone(),
@@ -1588,9 +1630,9 @@ impl YtApp {
                 );
                 if lresp
                     .on_hover_text(if at_live_edge {
-                        "Watching live"
+                        i18n::t("watch.player.watching_live")
                     } else {
-                        "Jump back to Live"
+                        i18n::t("watch.player.jump_back_live")
                     })
                     .clicked()
                     && dur > 2.0
@@ -1617,7 +1659,7 @@ impl YtApp {
                             d.remove::<Instant>(soft_reload_id);
                         });
                         self.reload_active_stream();
-                        self.toast("Re-syncing live edge...");
+                        self.toast(i18n::t("watch.player.resync_live_toast"));
                     } else if (recent_jump || is_hlive) && !self.active_stream_urls.0.is_empty() {
                         ui.ctx().data_mut(|d| {
                             d.insert_temp(soft_reload_id, Instant::now());
@@ -1710,9 +1752,9 @@ impl YtApp {
             theme::draw_fullscreen_icon(ui.painter(), fs_rect.center(), 17.0, white, self.fullscreen);
             if fs_resp
                 .on_hover_text(if self.fullscreen {
-                    "Exit full screen (F)"
+                    i18n::t("watch.player.exit_fullscreen_f")
                 } else {
-                    "Full screen (F)"
+                    i18n::t("watch.player.fullscreen_f")
                 })
                 .clicked()
             {
@@ -1726,7 +1768,7 @@ impl YtApp {
                 paint_hover_circle(ui, pip_rect, &pip_resp, alpha);
                 draw_win_pip_icon(ui.painter(), pip_rect.center(), 16.0, white);
                 if pip_resp
-                    .on_hover_text("Windows PiP (float video-only window)")
+                    .on_hover_text(i18n::t("watch.player.win_pip_tip"))
                     .clicked()
                 {
                     any_interacted = true;
@@ -1744,16 +1786,11 @@ impl YtApp {
                 white,
                 self.dropboard_online,
             );
+            let ss_key = self.shortcuts.screenshot.display();
             let ss_tip = if self.dropboard_online {
-                format!(
-                    "Screenshot -> DropBoard ({})",
-                    self.shortcuts.screenshot.display()
-                )
+                i18n::tf("watch.player.screenshot_dropboard_tip", &[("key", &ss_key)])
             } else {
-                format!(
-                    "Screenshot to Clipboard ({})",
-                    self.shortcuts.screenshot.display()
-                )
+                i18n::tf("watch.player.screenshot_clipboard_tip", &[("key", &ss_key)])
             };
             if ss_resp.on_hover_text(ss_tip).clicked() {
                 any_interacted = true;
@@ -1771,7 +1808,7 @@ impl YtApp {
                     white,
                     self.theater_mode,
                 );
-                if th_resp.on_hover_text("Theater mode (T)").clicked() {
+                if th_resp.on_hover_text(i18n::t("watch.player.theater_tip")).clicked() {
                     any_interacted = true;
                     self.theater_mode = !self.theater_mode;
                 }
@@ -1804,8 +1841,8 @@ impl YtApp {
                 );
             }
             let sleep_tip = match self.sleep_timer_remaining_label() {
-                Some(rem) => format!("Sleep timer: {rem}"),
-                None => "Sleep timer".to_owned(),
+                Some(rem) => i18n::tf("watch.player.sleep_timer_rem", &[("rem", &rem)]),
+                None => i18n::t("watch.player.sleep_timer").to_owned(),
             };
             if sl_resp.on_hover_text(sleep_tip).clicked() {
                 any_interacted = true;
@@ -1862,7 +1899,7 @@ impl YtApp {
                     white,
                 );
             }
-            if gear_resp.on_hover_text("Settings").clicked() {
+            if gear_resp.on_hover_text(i18n::t("nav.settings")).clicked() {
                 any_interacted = true;
                 toggled_menu = true;
                 self.player_menu = if self.player_menu.is_settings_family() {
@@ -1904,7 +1941,7 @@ impl YtApp {
                         Stroke::new(2.0, theme::YT_RED.gamma_multiply(alpha)),
                     );
                 }
-                if cc_resp.on_hover_text("Subtitles/closed captions").clicked() {
+                if cc_resp.on_hover_text(i18n::t("watch.player.captions_tip")).clicked() {
                     any_interacted = true;
                     toggled_menu = true;
                     self.player_menu = if self.player_menu == PlayerMenu::Captions {
@@ -1956,9 +1993,9 @@ impl YtApp {
                 }
                 if ap_resp
                     .on_hover_text(if self.autoplay_next {
-                        "Autoplay is on"
+                        i18n::t("watch.player.autoplay_on_tip")
                     } else {
-                        "Autoplay is off"
+                        i18n::t("watch.player.autoplay_off_tip")
                     })
                     .clicked()
                 {
@@ -1968,10 +2005,17 @@ impl YtApp {
 
                 // YouTube "Jump ahead" pill (skips ahead to next Most Replayed peak or past sponsor)
                 if let Some((jump_to, reason)) = jump_ahead_target {
-                    if ui.available_width() >= 108.0 {
+                    let ja_lbl = i18n::t("watch.player.jump_ahead");
+                    let ja_tw = ui
+                        .painter()
+                        .layout_no_wrap(ja_lbl.to_owned(), theme::semibold(11.5), white)
+                        .size()
+                        .x;
+                    let ja_w = (26.0 + ja_tw + 14.0).max(104.0);
+                    if ui.available_width() >= ja_w + 4.0 {
                         ui.add_space(4.0);
                         let (ja_rect, ja_resp) =
-                            ui.allocate_exact_size(Vec2::new(104.0, 28.0), Sense::click());
+                            ui.allocate_exact_size(Vec2::new(ja_w, 28.0), Sense::click());
                         let ja_hover = ui.ctx().animate_bool_with_time(
                             ja_resp.id,
                             ja_resp.hovered(),
@@ -2010,7 +2054,7 @@ impl YtApp {
                         ui.painter().text(
                             pos2(ja_rect.left() + 26.0, gy),
                             Align2::LEFT_CENTER,
-                            "Jump ahead",
+                            ja_lbl,
                             theme::semibold(11.5),
                             white,
                         );
@@ -2022,7 +2066,10 @@ impl YtApp {
                                 self.playback.time_pos = jump_to;
                                 self.trigger_hud(
                                     HudIcon::SeekForward,
-                                    format!("Jumped to {}", format_duration(jump_to)),
+                                    i18n::tf(
+                                        "watch.player.jumped_to_toast",
+                                        &[("time", &format_duration(jump_to))],
+                                    ),
                                 );
                             }
                         }
@@ -2043,7 +2090,7 @@ impl YtApp {
             .selected_format_idx
             .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
             .map(|f| f.label())
-            .unwrap_or_else(|| "Auto".to_owned());
+            .unwrap_or_else(|| i18n::t("watch.popovers.auto").to_owned());
         let res_str = if self.playback.video_w > 0 {
             format!(
                 "{}x{} @ {:.1} fps ({fmt_lbl})",
@@ -2061,7 +2108,7 @@ impl YtApp {
                 self.playback.video_codec, self.playback.audio_codec
             ),
             (false, true) => self.playback.video_codec.clone(),
-            _ => "resolving...".to_owned(),
+            _ => i18n::t("watch.player.resolving").to_owned(),
         };
         let hwdec_str = if self.playback.hwdec.is_empty() {
             format!("{} (inactive)", self.hwdec_mode.mpv_value())
@@ -2069,32 +2116,44 @@ impl YtApp {
             self.playback.hwdec.clone()
         };
         let rows = [
-            ("Video ID", vid_id.to_owned()),
+            (i18n::t("watch.player.stats_video_id"), vid_id.to_owned()),
             (
-                "Viewport",
+                i18n::t("watch.player.stats_viewport"),
                 format!(
                     "{}x{}",
                     video_rect.width().round() as i32,
                     video_rect.height().round() as i32
                 ),
             ),
-            ("Stream", res_str),
-            ("Codecs", codecs_str),
-            ("Hardware Dec", hwdec_str),
-            ("Buffer", format!("{:.1}s readahead", self.playback.cache_duration)),
-            ("Dropped", format!("{} frames", self.playback.dropped_frames)),
+            (i18n::t("watch.player.stats_stream"), res_str),
+            (i18n::t("watch.player.stats_codecs"), codecs_str),
+            (i18n::t("watch.player.stats_hwdec"), hwdec_str),
             (
-                "Source",
+                i18n::t("watch.player.stats_buffer"),
+                i18n::tf(
+                    "watch.player.stats_buffer_val",
+                    &[("secs", &format!("{:.1}", self.playback.cache_duration))],
+                ),
+            ),
+            (
+                i18n::t("watch.player.stats_dropped"),
+                i18n::tf(
+                    "watch.player.stats_dropped_val",
+                    &[("count", &self.playback.dropped_frames.to_string())],
+                ),
+            ),
+            (
+                i18n::t("watch.player.stats_source"),
                 {
                     let base = if !self.stream_source.is_empty() {
                         self.stream_source.as_str()
                     } else if self.used_ytdlp {
-                        "yt-dlp fallback"
+                        i18n::t("watch.player.stats_ytdlp")
                     } else {
-                        "InnerTube"
+                        i18n::t("watch.player.stats_innertube")
                     };
                     if self.active_stream_urls.0.starts_with("http://127.0.0.1") {
-                        format!("{base} + Range Proxy")
+                        i18n::tf("watch.player.stats_range_proxy", &[("base", base)])
                     } else {
                         base.to_owned()
                     }
@@ -2124,7 +2183,7 @@ impl YtApp {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Stats for Nerds")
+                        RichText::new(i18n::t("watch.player.stats_title"))
                             .font(theme::semibold(12.5))
                             .color(Color32::WHITE),
                     );
@@ -2284,14 +2343,17 @@ impl YtApp {
                     };
                     let [r, g, b] = skip.category.color_rgb();
                     let dot_col = Color32::from_rgb(r, g, b).gamma_multiply(fade);
-                    let msg = format!("Skipped {}", skip.category.short_label());
+                    let msg = i18n::tf(
+                        "watch.player.sb_skipped",
+                        &[("cat", skip.category.short_label())],
+                    );
                     let msg_galley = ui.painter().layout_no_wrap(
                         msg,
                         theme::medium(12.0),
                         Color32::WHITE.gamma_multiply(fade),
                     );
                     let undo_galley = ui.painter().layout_no_wrap(
-                        "Undo".to_owned(),
+                        i18n::t("watch.player.sb_undo").to_owned(),
                         theme::semibold(12.0),
                         theme::yt_blue().gamma_multiply(fade),
                     );
@@ -2410,7 +2472,10 @@ impl YtApp {
         };
         let [r, g, b] = seg.category.color_rgb();
         let dot_col = Color32::from_rgb(r, g, b);
-        let label = format!("Skip {}", seg.category.short_label());
+        let label = i18n::tf(
+            "watch.player.sb_skip",
+            &[("cat", seg.category.short_label())],
+        );
         let galley = ui
             .painter()
             .layout_no_wrap(label, theme::semibold(12.0), Color32::WHITE);
@@ -2465,7 +2530,10 @@ impl YtApp {
         }
         let hovered = resp.hovered();
         if resp
-            .on_hover_text(format!("Skip to {}", format_duration(seg.end)))
+            .on_hover_text(i18n::tf(
+                "watch.player.sb_skip_to",
+                &[("time", &format_duration(seg.end))],
+            ))
             .clicked()
         {
             self.skip_sponsor_segment(seg, pos, dur, false);
@@ -2609,7 +2677,7 @@ pub(super) fn draw_buffering_overlay_with_reload(
         let font = theme::semibold(if compact { 10.5 } else { 11.5 });
         let galley = ui
             .painter()
-            .layout_no_wrap("Reload".to_owned(), font, Color32::WHITE);
+            .layout_no_wrap(i18n::t("common.reload").to_owned(), font, Color32::WHITE);
         let ico_sz = if compact { 10.5 } else { 11.5 };
         let gap = 6.0;
         let content_w = ico_sz + gap + galley.size().x;
@@ -2694,7 +2762,7 @@ pub(super) fn draw_waiting_room_overlay(
     cui.spacing_mut().item_spacing.y = if compact { 6.0 } else { 10.0 };
     if !compact {
         cui.horizontal(|ui| {
-            let lbl = format!("{}  Upcoming live stream", icon::RADIO);
+            let lbl = format!("{}  {}", icon::RADIO, i18n::t("watch.player.upcoming_live"));
             let galley = ui
                 .painter()
                 .layout_no_wrap(lbl.clone(), theme::semibold(14.0), Color32::WHITE);
@@ -2718,7 +2786,11 @@ pub(super) fn draw_waiting_room_overlay(
         .truncate(),
     );
 
-    let btn_label = if compact { "Refresh" } else { "Check now" };
+    let btn_label = if compact {
+        i18n::t("common.refresh")
+    } else {
+        i18n::t("watch.player.check_now")
+    };
     let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
     let btn_galley = cui
         .painter()
@@ -2867,11 +2939,11 @@ pub(super) fn draw_stream_error_overlay(
     );
 
     let btn_label = if compact {
-        "Retry"
+        i18n::t("common.retry")
     } else if info.kind == StreamNoticeKind::Network {
-        "Retry Connection"
+        i18n::t("watch.player.retry_connection")
     } else {
-        "Reload Stream"
+        i18n::t("watch.player.reload_stream")
     };
     let btn_font = theme::semibold(if compact { 11.0 } else { 12.5 });
     let btn_galley = cui
@@ -2883,7 +2955,7 @@ pub(super) fn draw_stream_error_overlay(
     let btn_w =
         (content_w + if compact { 26.0 } else { 32.0 }).max(if compact { 96.0 } else { 136.0 });
     let btn_h = if compact { 26.0 } else { 32.0 };
-    let tv_label = format!("{}  Link TV Playback", theme::icon::RADIO);
+    let tv_label = format!("{}  {}", theme::icon::RADIO, i18n::t("watch.player.link_tv_playback"));
     let tv_btn_w = if show_tv_btn {
         let g = cui.painter().layout_no_wrap(
             tv_label.clone(),
@@ -2942,9 +3014,7 @@ pub(super) fn draw_stream_error_overlay(
                     .min_size(vec2(tv_btn_w, btn_h)),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(
-                    "One-time link via youtube.com/activate for more reliable stream sessions",
-                );
+                .on_hover_text(i18n::t("watch.player.link_tv_tip"));
             if tv.clicked() {
                 action = StreamOverlayAction::LinkTv;
             }
@@ -3028,12 +3098,12 @@ pub(super) fn find_jump_ahead_target(
     for seg in segments {
         if seg.is_poi {
             if seg.start <= dur && seg.start > pos + 4.0 && seg.start < dur - 2.0 {
-                return Some((seg.start, "Jump to highlight"));
+                return Some((seg.start, i18n::t("watch.player.jump_highlight")));
             }
             continue;
         }
         if seg.end <= dur && pos >= seg.start - 4.0 && pos < seg.end - 2.0 && seg.end > pos + 2.0 {
-            return Some((seg.end, "Skip segment"));
+            return Some((seg.end, i18n::t("watch.player.skip_segment")));
         }
     }
     // 2. Next Most Replayed heatmap peak ahead of current position
@@ -3078,7 +3148,10 @@ pub(super) fn find_jump_ahead_target(
                 }
                 j += 1;
             }
-            return Some((best_t.min(dur - 1.0), "Jump to most replayed"));
+            return Some((
+                best_t.min(dur - 1.0),
+                i18n::t("watch.player.jump_most_replayed"),
+            ));
         }
         i += 1;
     }

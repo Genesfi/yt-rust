@@ -83,7 +83,7 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 ### Native Desktop Polish & Themes
 - **Windows 11 Window Materials (`DwmSetWindowAttribute`)**: Live-switchable **Solid Dark**, **Acrylic**, **Mica**, and **Mica Alt** translucent surfaces across the shell without restarting.
 - **Live Video Ambilight & Ambient Backdrop**: Choose **Video Ambilight (Live)** (real-time GPU frame-sampled perimeter glow & backdrop synced to playing video frames), **Soft Blur**, **Tiled Repeat**, or **Off** with adjustable intensity (`5%–70%`) and optional smooth glow around the player.
-- **Responsive Searchable Settings**: Elevated icon-badged category sidebar & group cards (`Account`, `Playback`, `Appearance`, `Downloads & Engine`, `Connections`, `Keyboard shortcuts`), instant global **and per-group** search filtering, subtle auto-fading scrollbars, and fluid vertical row stacking on narrow windows (`< 500px`).
+- **Responsive Searchable Settings**: Elevated icon-badged category sidebar & group cards (`General`, `Account`, `Playback`, `AI & Auto-Cut`, `Appearance`, `Engine & Downloads`, `Connections`, `Privacy`, `Backup & Data`, `Shortcuts`, `Diagnostics`, `About`), multi-language UI (`i18n`: English, Bahasa Indonesia, plus contributor-friendly single-JSON locales & live `<data_dir>/locales/` preview), instant global **and per-group** search filtering, subtle auto-fading scrollbars, and fluid vertical row stacking on narrow windows (`< 500px`).
 - **OS & Hardware Integration**: Windows SMTC media flyout & hardware media keys (`src/os_media.rs`), Windows System Tray (`Close`/`Minimize to tray`), Taskbar thumbnail transport controls (`ITaskbarList3`), customizable global/player shortcuts, and mouse `XButton1` / `XButton2` navigation.
 
 ### Google Account, Comments, Live Chat & Downloads
@@ -113,8 +113,9 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 | `src/auth.rs` & `src/login.rs` | Embedded WebView2 Google OAuth cookie capture & `SAPISIDHASH` request signing |
 | `src/sponsorblock.rs` | SponsorBlock segment skip, DeArrow branding, and Return YouTube Dislike lookups |
 | `src/images.rs` | Pooled HTTP image loader, bounded GPU texture cache with oversized thumbnail downscaling, and disk caching |
+| `src/i18n.rs` | Runtime multi-language localization (`en` / `id` + contributor `assets/locales/*.json` auto-discovery and `<data_dir>/locales/` live reload) |
 | `src/model.rs` & `src/theme.rs` | Data models, theme palette, translucent/acrylic surface helpers, bundled fonts, and crisp procedural/supersampled icons |
-| `build.rs` | Windows `.rc` icon resource & SegmentHeap manifest embedding (`winresource`) |
+| `build.rs` | Locale auto-discovery codegen (`assets/locales/*.json`) and Windows `.rc` icon resource & SegmentHeap manifest embedding (`winresource`) |
 
 ---
 
@@ -145,9 +146,10 @@ cargo build --release
 Contributions are welcome! Whether improving InnerTube resilience, polishing UI/UX, or tackling items in [ROADMAP.md](ROADMAP.md):
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, commit format, and PR guidelines (**one PR = one focused change**).
-2. Create a topic branch named after the area you're working on (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`).
-3. Use clear area-prefixed commit messages (e.g. `Playback: ...`, `Shorts: ...`, `Video: ...`, `Memory: ...`, `UI: ...`) instead of generic `feat:`/`fix:` labels.
-4. Make sure `cargo test --locked` and `cargo check --all-targets` pass cleanly before opening a Pull Request.
+2. Want to translate **yt-rust** into your language? Check [TRANSLATING.md](TRANSLATING.md) — you can test live without compiling and open a single-file PR adding `assets/locales/<code>.json`.
+3. Create a topic branch named after the area you're working on (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`, `i18n/...`).
+4. Use clear area-prefixed commit messages (e.g. `Playback: ...`, `Shorts: ...`, `Video: ...`, `Memory: ...`, `UI: ...`, `i18n: ...`) instead of generic `feat:`/`fix:` labels.
+5. Make sure `cargo test --locked` and `cargo check --all-targets` pass cleanly before opening a Pull Request.
 
 ## License
 

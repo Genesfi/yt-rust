@@ -38,7 +38,7 @@ impl YtApp {
         settings_group_frame(
             ui,
             group,
-            Some("Application info, links, and GitHub Releases update checker."),
+            Some(crate::i18n::t("settings.about.subtitle")),
             |ui| {
                 let mut count = 0usize;
 
@@ -59,32 +59,54 @@ impl YtApp {
                     });
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(
-                            "Lightweight native desktop YouTube client in Rust with egui and libmpv.",
-                        )
-                        .font(theme::regular(12.5))
-                        .color(theme::text_dim()),
+                        RichText::new(crate::i18n::t("settings.about.tagline"))
+                            .font(theme::regular(12.5))
+                            .color(theme::text_dim()),
                     );
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                        if settings_pill_btn(ui, "GitHub", Some(icon::LINK)).clicked() {
+                        if settings_pill_btn(
+                            ui,
+                            crate::i18n::t("settings.about.github"),
+                            Some(icon::LINK),
+                        )
+                        .clicked()
+                        {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_URL));
                         }
-                        if settings_pill_btn(ui, "Releases", Some(icon::DOWNLOAD)).clicked() {
+                        if settings_pill_btn(
+                            ui,
+                            crate::i18n::t("settings.about.releases"),
+                            Some(icon::DOWNLOAD),
+                        )
+                        .clicked()
+                        {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(RELEASES_URL));
                         }
-                        if settings_pill_btn(ui, "Report Issue", Some(icon::LINK)).clicked() {
+                        if settings_pill_btn(
+                            ui,
+                            crate::i18n::t("settings.about.report_issue"),
+                            Some(icon::LINK),
+                        )
+                        .clicked()
+                        {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(ISSUES_URL));
                         }
-                        if settings_pill_btn(ui, "Copy Version Info", Some(icon::COPY)).clicked() {
+                        if settings_pill_btn(
+                            ui,
+                            crate::i18n::t("settings.about.copy_version"),
+                            Some(icon::COPY),
+                        )
+                        .clicked()
+                        {
                             ui.ctx().copy_text(format!("yt-rust v{ver} ({platform})"));
-                            self.toast("Copied version info");
+                            self.toast(crate::i18n::t("settings.about.copied_version_toast"));
                         }
                     });
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Open-source project by Genesfi & contributors.")
+                        RichText::new(crate::i18n::t("settings.about.credits"))
                             .font(theme::regular(11.5))
                             .color(theme::text_faint()),
                     );
@@ -97,8 +119,8 @@ impl YtApp {
 
                     settings_row(
                         ui,
-                        "Check for updates on startup",
-                        Some("Automatically check GitHub Releases once when yt-rust launches."),
+                        crate::i18n::t("settings.about.check_startup"),
+                        Some(crate::i18n::t("settings.about.check_startup_desc")),
                         |ui| {
                             settings_toggle(
                                 ui,
@@ -112,29 +134,35 @@ impl YtApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(10.0, 6.0);
                         ui.label(
-                            RichText::new("Updates")
+                            RichText::new(crate::i18n::t("settings.about.updates"))
                                 .font(theme::semibold(13.5))
                                 .color(theme::text()),
                         );
                         if self.update_checking {
                             ui.spinner();
                             ui.label(
-                                RichText::new("Checking GitHub Releases...")
+                                RichText::new(crate::i18n::t("settings.about.checking"))
                                     .font(theme::regular(12.5))
                                     .color(theme::text_dim()),
                             );
                         } else if let Some(info) = &self.update_info {
                             if info.is_newer {
                                 ui.label(
-                                    RichText::new(format!("Update available: {}", info.tag_name))
-                                        .font(theme::semibold(12.5))
-                                        .color(theme::yt_blue()),
+                                    RichText::new(crate::i18n::tf(
+                                        "settings.about.update_available",
+                                        &[("tag", &info.tag_name)],
+                                    ))
+                                    .font(theme::semibold(12.5))
+                                    .color(theme::yt_blue()),
                                 );
                             } else {
                                 ui.label(
-                                    RichText::new(format!("Up to date ({})", info.tag_name))
-                                        .font(theme::medium(12.5))
-                                        .color(Color32::from_rgb(74, 222, 128)),
+                                    RichText::new(crate::i18n::tf(
+                                        "settings.about.up_to_date",
+                                        &[("tag", &info.tag_name)],
+                                    ))
+                                    .font(theme::medium(12.5))
+                                    .color(Color32::from_rgb(74, 222, 128)),
                                 );
                             }
                         } else if let Some(err) = &self.update_error {
@@ -147,8 +175,12 @@ impl YtApp {
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !self.update_checking
-                                && settings_pill_btn(ui, "Check for updates", Some(icon::RADIO))
-                                    .clicked()
+                                && settings_pill_btn(
+                                    ui,
+                                    crate::i18n::t("settings.about.check_updates_btn"),
+                                    Some(icon::RADIO),
+                                )
+                                .clicked()
                             {
                                 self.update_checking = true;
                                 self.update_error = None;
@@ -172,9 +204,12 @@ impl YtApp {
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new(format!("Latest release: {}", info.tag_name))
-                                            .font(theme::semibold(13.0))
-                                            .color(theme::text()),
+                                        RichText::new(crate::i18n::tf(
+                                            "settings.about.latest_release",
+                                            &[("tag", &info.tag_name)],
+                                        ))
+                                        .font(theme::semibold(13.0))
+                                        .color(theme::text()),
                                     );
                                     if !info.published_at.is_empty() {
                                         ui.label(
@@ -219,9 +254,9 @@ impl YtApp {
                                             (info.asset_url.clone(), info.asset_name.clone())
                                         {
                                             let label = if self.update_downloading {
-                                                "Downloading..."
+                                                crate::i18n::t("settings.about.downloading")
                                             } else {
-                                                "Download & Install"
+                                                crate::i18n::t("settings.about.download_install")
                                             };
                                             if settings_pill_btn(
                                                 ui,
@@ -249,7 +284,7 @@ impl YtApp {
                                         #[cfg(windows)]
                                         if settings_pill_btn(
                                             ui,
-                                            "Install & Restart",
+                                            crate::i18n::t("settings.about.install_restart"),
                                             Some(icon::CHECK),
                                         )
                                         .clicked()
@@ -258,7 +293,7 @@ impl YtApp {
                                         }
                                         if settings_pill_btn(
                                             ui,
-                                            "Open Downloaded Folder",
+                                            crate::i18n::t("settings.about.open_downloaded_folder"),
                                             Some(icon::FOLDER_OPEN),
                                         )
                                         .clicked()
@@ -269,7 +304,7 @@ impl YtApp {
                                     }
                                     if settings_pill_btn(
                                         ui,
-                                        "Open Release Page",
+                                        crate::i18n::t("settings.about.open_release_page"),
                                         Some(icon::LINK),
                                     )
                                     .clicked()
@@ -292,15 +327,19 @@ impl YtApp {
         } else {
             0.0
         };
+        let dl_str = format_bytes(dl);
         let label = if tot > 0 {
-            format!(
-                "Downloading update: {} / {} ({:.0}%)",
-                format_bytes(dl),
-                format_bytes(tot),
-                frac * 100.0
+            let tot_str = format_bytes(tot);
+            let pct_str = format!("{:.0}", frac * 100.0);
+            crate::i18n::tf(
+                "settings.about.downloading_progress",
+                &[("dl", &dl_str), ("total", &tot_str), ("pct", &pct_str)],
             )
         } else {
-            format!("Downloading update: {}...", format_bytes(dl))
+            crate::i18n::tf(
+                "settings.about.downloading_progress_indet",
+                &[("dl", &dl_str)],
+            )
         };
         ui.horizontal(|ui| {
             ui.spinner();
@@ -333,7 +372,11 @@ impl YtApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(e) => {
-                self.toast(format!("Auto-install failed: {e}"));
+                let err = e.to_string();
+                self.toast(crate::i18n::tf(
+                    "settings.about.auto_install_failed",
+                    &[("err", &err)],
+                ));
             }
         }
     }
@@ -349,7 +392,7 @@ impl YtApp {
                     .as_ref()
                     .map(|i| i.tag_name.as_str())
                     .unwrap_or("Update");
-                egui::Window::new("Update Ready to Install")
+                egui::Window::new(crate::i18n::t("settings.about.modal_ready_title"))
                     .open(&mut open)
                     .collapsible(false)
                     .resizable(false)
@@ -364,17 +407,18 @@ impl YtApp {
                     )
                     .show(ctx, |ui| {
                         ui.label(
-                            RichText::new(format!("{ver_label} downloaded"))
-                                .font(theme::semibold(15.0))
-                                .color(theme::text()),
+                            RichText::new(crate::i18n::tf(
+                                "settings.about.modal_downloaded",
+                                &[("tag", ver_label)],
+                            ))
+                            .font(theme::semibold(15.0))
+                            .color(theme::text()),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(
-                                "Restart yt-rust now to apply the update and relaunch automatically.",
-                            )
-                            .font(theme::regular(12.5))
-                            .color(theme::text_dim()),
+                            RichText::new(crate::i18n::t("settings.about.modal_restart_desc"))
+                                .font(theme::regular(12.5))
+                                .color(theme::text_dim()),
                         );
                         ui.add_space(16.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -382,7 +426,7 @@ impl YtApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Restart Now")
+                                        RichText::new(crate::i18n::t("settings.about.restart_now"))
                                             .font(theme::semibold(12.5))
                                             .color(Color32::BLACK),
                                     )
@@ -394,7 +438,13 @@ impl YtApp {
                             {
                                 restart_now = true;
                             }
-                            if settings_pill_btn(ui, "Restart Later", None).clicked() {
+                            if settings_pill_btn(
+                                ui,
+                                crate::i18n::t("settings.about.restart_later"),
+                                None,
+                            )
+                            .clicked()
+                            {
                                 later = true;
                             }
                         });
@@ -405,7 +455,7 @@ impl YtApp {
                 } else if later || !open {
                     self.update_restart_prompt_open = false;
                     self.install_update_on_exit = true;
-                    self.toast("Update will be installed automatically when you close yt-rust");
+                    self.toast(crate::i18n::t("settings.about.install_on_exit_toast"));
                 }
             } else {
                 self.update_restart_prompt_open = false;
@@ -430,7 +480,7 @@ impl YtApp {
         let mut skip_ver = false;
         let mut later = false;
 
-        egui::Window::new("Update Available")
+        egui::Window::new(crate::i18n::t("settings.about.modal_avail_title"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -445,10 +495,9 @@ impl YtApp {
             )
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "yt-rust {} is available (current: v{})",
-                        info.tag_name,
-                        env!("CARGO_PKG_VERSION")
+                    RichText::new(crate::i18n::tf(
+                        "settings.about.modal_avail_header",
+                        &[("tag", &info.tag_name), ("cur", env!("CARGO_PKG_VERSION"))],
                     ))
                     .font(theme::semibold(15.0))
                     .color(theme::text()),
@@ -456,9 +505,12 @@ impl YtApp {
                 if !info.published_at.is_empty() {
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new(format!("Released {}", info.published_at))
-                            .font(theme::regular(12.0))
-                            .color(theme::text_dim()),
+                        RichText::new(crate::i18n::tf(
+                            "settings.about.released_at",
+                            &[("date", &info.published_at)],
+                        ))
+                        .font(theme::regular(12.0))
+                        .color(theme::text_dim()),
                     );
                 }
                 ui.add_space(10.0);
@@ -487,7 +539,12 @@ impl YtApp {
 
                 ui.horizontal(|ui| {
                     if !self.update_downloading
-                        && settings_pill_btn(ui, "Skip This Version", None).clicked()
+                        && settings_pill_btn(
+                            ui,
+                            crate::i18n::t("settings.about.skip_version"),
+                            None,
+                        )
+                        .clicked()
                     {
                         skip_ver = true;
                     }
@@ -497,7 +554,7 @@ impl YtApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Update Now")
+                                        RichText::new(crate::i18n::t("settings.about.update_now"))
                                             .font(theme::semibold(12.5))
                                             .color(Color32::BLACK),
                                     )
@@ -510,16 +567,21 @@ impl YtApp {
                                 update_now = true;
                             }
                         } else if !self.update_downloading
-                            && settings_pill_btn(ui, "Open Release Page", Some(icon::LINK)).clicked()
+                            && settings_pill_btn(
+                                ui,
+                                crate::i18n::t("settings.about.open_release_page"),
+                                Some(icon::LINK),
+                            )
+                            .clicked()
                         {
                             ctx.open_url(egui::OpenUrl::new_tab(&info.html_url));
                         }
                         if settings_pill_btn(
                             ui,
                             if self.update_downloading {
-                                "Hide"
+                                crate::i18n::t("common.hide")
                             } else {
-                                "Remind Me Later"
+                                crate::i18n::t("settings.about.remind_later")
                             },
                             None,
                         )

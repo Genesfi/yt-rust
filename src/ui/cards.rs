@@ -4,6 +4,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::{ChannelNotificationParams, NotificationLevel, PlaylistOption, VideoItem};
 use crate::mpv::MpvRenderHandle;
 use crate::theme::{self, icon};
@@ -90,7 +91,7 @@ pub(super) fn draw_thumbnail_queue_btn(
         if compact { 13.0 } else { 15.0 },
         Color32::from_white_alpha((245.0 * alpha).round() as u8),
     );
-    let resp = resp.on_hover_text("Add to queue");
+    let resp = resp.on_hover_text(i18n::t("cards.add_to_queue"));
     let hot = resp.hovered() || resp.clicked();
     let clicked = resp.clicked();
     (hot, clicked)
@@ -190,7 +191,7 @@ impl YtApp {
         };
         let mut open = true;
         let mut close_now = false;
-        let win_resp = egui::Window::new("Save video to...")
+        let win_resp = egui::Window::new(i18n::t("cards.save_video_to"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -249,9 +250,9 @@ impl YtApp {
                     pos2(wl_rect.left() + 38.0, wl_rect.center().y),
                     Align2::LEFT_CENTER,
                     if in_wl {
-                        "Watch Later (Saved)"
+                        i18n::t("cards.watch_later_saved")
                     } else {
-                        "Watch Later"
+                        i18n::t("nav.watch_later")
                     },
                     theme::medium(13.0),
                     theme::text(),
@@ -265,10 +266,10 @@ impl YtApp {
                     }
                     if in_wl {
                         self.saved.retain(|x| x.id != video.id);
-                        self.toast("Removed from Watch Later");
+                        self.toast(i18n::t("cards.removed_watch_later"));
                     } else {
                         self.saved.insert(0, video.clone());
-                        self.toast("Saved to Watch Later");
+                        self.toast(i18n::t("cards.saved_watch_later"));
                     }
                 }
 
@@ -277,14 +278,14 @@ impl YtApp {
                     ui.add_sized(
                         Vec2::new(ui.available_width(), 28.0),
                         egui::TextEdit::singleline(&mut self.playlist_filter)
-                            .hint_text("Search playlists..."),
+                            .hint_text(i18n::t("cards.search_playlists")),
                     );
                     ui.add_space(6.0);
                     if self.playlist_options_loading {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(
-                                RichText::new("Loading your YouTube playlists...")
+                                RichText::new(i18n::t("cards.loading_playlists"))
                                     .font(theme::regular(12.5))
                                     .color(theme::text_dim()),
                             );
@@ -309,7 +310,7 @@ impl YtApp {
                                 .collect();
                             if non_wl.is_empty() && !self.playlist_options_loading {
                                 ui.label(
-                                    RichText::new("No matching playlists.")
+                                    RichText::new(i18n::t("cards.no_matching_playlists"))
                                         .font(theme::regular(12.5))
                                         .color(theme::text_dim()),
                                 );
@@ -407,14 +408,14 @@ impl YtApp {
                     ui.separator();
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Create new playlist")
+                        RichText::new(i18n::t("cards.create_new_playlist"))
                             .font(theme::semibold(12.5))
                             .color(theme::text_dim()),
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Visibility:")
+                            RichText::new(i18n::t("cards.visibility"))
                                 .font(theme::regular(11.5))
                                 .color(theme::text_dim()),
                         );
@@ -442,13 +443,13 @@ impl YtApp {
                         let resp = ui.add_sized(
                             Vec2::new((ui.available_width() - 78.0).max(120.0), 32.0),
                             egui::TextEdit::singleline(&mut self.new_playlist_title)
-                                .hint_text("Playlist title"),
+                                .hint_text(i18n::t("cards.playlist_title_placeholder")),
                         );
                         let submit = ui
                             .add_sized(
                                 Vec2::new(68.0, 32.0),
                                 egui::Button::new(
-                                    RichText::new("Create")
+                                    RichText::new(i18n::t("common.create"))
                                         .font(theme::semibold(12.5))
                                         .color(Color32::from_rgb(15, 15, 15)),
                                 )
@@ -473,7 +474,7 @@ impl YtApp {
                     });
                 } else {
                     ui.label(
-                        RichText::new("Sign in with Google to save to your YouTube playlists.")
+                        RichText::new(i18n::t("cards.sign_in_to_save_playlists"))
                             .font(theme::regular(12.5))
                             .color(theme::text_dim()),
                     );
@@ -593,9 +594,9 @@ pub(super) fn draw_history_feed(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let opts = [
-            (super::HistoryFilter::All, format!("All ({})", items.len())),
-            (super::HistoryFilter::Videos, format!("Videos ({})", videos.len())),
-            (super::HistoryFilter::Shorts, format!("Shorts ({})", shorts.len())),
+            (super::HistoryFilter::All, i18n::tf("cards.history_all", &[("count", &items.len().to_string())])),
+            (super::HistoryFilter::Videos, i18n::tf("cards.history_videos", &[("count", &videos.len().to_string())])),
+            (super::HistoryFilter::Shorts, i18n::tf("cards.history_shorts", &[("count", &shorts.len().to_string())])),
         ];
         for (opt, lbl) in opts {
             let active = *filter == opt;
@@ -631,7 +632,7 @@ pub(super) fn draw_history_feed(
 
     if items.is_empty() && !loading {
         ui.label(
-            RichText::new("No watch history yet.")
+            RichText::new(i18n::t("cards.history_empty"))
                 .font(theme::regular(14.0))
                 .color(theme::text_dim()),
         );
@@ -654,7 +655,7 @@ pub(super) fn draw_history_feed(
                         ui.add_space(16.0);
                         if !videos.is_empty() {
                             ui.label(
-                                RichText::new("Videos")
+                                RichText::new(i18n::t("common.videos"))
                                     .font(theme::bold(17.5))
                                     .color(theme::text()),
                             );
@@ -668,7 +669,7 @@ pub(super) fn draw_history_feed(
                 super::HistoryFilter::Videos => {
                     if videos.is_empty() && !loading {
                         ui.label(
-                            RichText::new("No regular videos in watch history.")
+                            RichText::new(i18n::t("cards.history_no_videos"))
                                 .font(theme::regular(14.0))
                                 .color(theme::text_dim()),
                         );
@@ -679,7 +680,7 @@ pub(super) fn draw_history_feed(
                 super::HistoryFilter::Shorts => {
                     if shorts.is_empty() && !loading {
                         ui.label(
-                            RichText::new("No Shorts in watch history.")
+                            RichText::new(i18n::t("cards.history_no_shorts"))
                                 .font(theme::regular(14.0))
                                 .color(theme::text_dim()),
                         );
@@ -715,7 +716,7 @@ pub(super) fn draw_history_feed(
                 ui.add_space(8.0);
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
+                        egui::Button::new(RichText::new(i18n::t("common.load_more")).font(theme::medium(13.0)))
                             .fill(theme::chip())
                             .corner_radius(18),
                     )
@@ -776,7 +777,7 @@ pub(super) fn draw_shorts_portrait_grid(
     }
     if items.is_empty() && !loading {
         ui.label(
-            RichText::new("No Shorts found.")
+            RichText::new(i18n::t("cards.no_shorts_found"))
                 .font(theme::regular(14.0))
                 .color(theme::text_dim()),
         );
@@ -810,7 +811,7 @@ pub(super) fn draw_shorts_portrait_grid_body(
     }
     if items.is_empty() && !loading {
         ui.label(
-            RichText::new("No Shorts found.")
+            RichText::new(i18n::t("cards.no_shorts_found"))
                 .font(theme::regular(14.0))
                 .color(theme::text_dim()),
         );
@@ -849,7 +850,7 @@ fn draw_shorts_portrait_rows(
             ui.spinner();
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Loading more...")
+                RichText::new(i18n::t("common.loading_more"))
                     .font(theme::regular(12.5))
                     .color(theme::text_dim()),
             );
@@ -858,7 +859,7 @@ fn draw_shorts_portrait_rows(
         ui.add_space(8.0);
         if ui
             .add(
-                egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
+                egui::Button::new(RichText::new(i18n::t("common.load_more")).font(theme::medium(13.0)))
                     .fill(theme::chip())
                     .corner_radius(18),
             )
@@ -885,7 +886,7 @@ pub(super) fn draw_video_grid_body_with_shorts(
 
     if items.is_empty() && !loading {
         ui.label(
-            RichText::new("No videos found.")
+            RichText::new(i18n::t("cards.no_videos_found"))
                 .font(theme::regular(14.0))
                 .color(theme::text_dim()),
         );
@@ -985,7 +986,7 @@ fn draw_feed_grid_body_inner(
             ui.spinner();
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Loading more...")
+                RichText::new(i18n::t("common.loading_more"))
                     .font(theme::regular(12.5))
                     .color(theme::text_dim()),
             );
@@ -994,7 +995,7 @@ fn draw_feed_grid_body_inner(
         ui.add_space(8.0);
         if ui
             .add(
-                egui::Button::new(RichText::new("Load more").font(theme::medium(13.0)))
+                egui::Button::new(RichText::new(i18n::t("common.load_more")).font(theme::medium(13.0)))
                     .fill(theme::chip())
                     .corner_radius(18),
             )
@@ -1195,7 +1196,7 @@ fn draw_feed_grid_inner(
 
     if items.is_empty() && !loading {
         ui.label(
-            RichText::new("No videos found.")
+            RichText::new(i18n::t("cards.no_videos_found"))
                 .font(theme::regular(14.0))
                 .color(theme::text_dim()),
         );
@@ -1262,7 +1263,7 @@ fn draw_grid_header_or_loading(
             ui.spinner();
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Loading videos...")
+                RichText::new(i18n::t("cards.loading_videos"))
                     .font(theme::regular(13.0))
                     .color(theme::text_dim()),
             );
@@ -1313,7 +1314,7 @@ fn draw_shorts_shelf(
             theme::draw_shorts_icon(ui.painter(), irec.center(), 18.0, theme::YT_RED);
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Shorts")
+                RichText::new(i18n::t("nav.shorts"))
                     .font(theme::bold(19.0))
                     .color(theme::text()),
             );
@@ -1322,7 +1323,7 @@ fn draw_shorts_shelf(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Play Shorts", icon::PLAY))
+                                RichText::new(format!("{}  {}", icon::PLAY, i18n::t("cards.play_shorts")))
                                     .font(theme::medium(12.5))
                                     .color(theme::text()),
                             )
@@ -1335,11 +1336,11 @@ fn draw_shorts_shelf(
                         *action = Some(GridAction::Open((*first).clone()));
                     }
                     ui.add_space(6.0);
-                    if icon_circle_button(ui, icon::CHEVRON_RIGHT, 15.0, "Scroll Shorts right") {
+                    if icon_circle_button(ui, icon::CHEVRON_RIGHT, 15.0, i18n::t("cards.scroll_shorts_right")) {
                         step_right = true;
                     }
                     ui.add_space(2.0);
-                    if icon_circle_button(ui, icon::CHEVRON_LEFT, 15.0, "Scroll Shorts left") {
+                    if icon_circle_button(ui, icon::CHEVRON_LEFT, 15.0, i18n::t("cards.scroll_shorts_left")) {
                         step_left = true;
                     }
                 });
@@ -2077,7 +2078,7 @@ fn draw_video_card_row(
                                     && draw_menu_action_row(
                                         ui,
                                         icon::TRASH_2,
-                                        "Remove from history",
+                                        i18n::t("cards.remove_from_history"),
                                         true,
                                     )
                                 {
@@ -2088,7 +2089,7 @@ fn draw_video_card_row(
                                     && draw_menu_action_row(
                                         ui,
                                         icon::TRASH_2,
-                                        "Remove from playlist",
+                                        i18n::t("cards.remove_from_playlist"),
                                         true,
                                     )
                                 {
@@ -2134,9 +2135,9 @@ fn draw_video_card_row(
                     ui.painter()
                         .rect_stroke(nrect, 16.0, stroke, egui::StrokeKind::Inside);
                     let label = if item.reminder_set {
-                        "Notification on"
+                        i18n::t("cards.notification_on")
                     } else {
-                        "Notify me"
+                        i18n::t("cards.notify_me")
                     };
                     let galley =
                         ui.painter()
@@ -2165,9 +2166,9 @@ fn draw_video_card_row(
                         fg,
                     );
                     let tip = if item.reminder_set {
-                        "Click to turn off reminder"
+                        i18n::t("cards.click_turn_off_reminder")
                     } else {
-                        "Notifications will be sent at the scheduled start time"
+                        i18n::t("cards.reminder_scheduled_tip")
                     };
                     let nresp = nresp.on_hover_text(tip);
                     if nresp.hovered() || nresp.clicked() {
@@ -2185,13 +2186,13 @@ fn draw_video_card_row(
                     draw_menu_divider(ui);
                 }
                 if show_remove_history
-                    && draw_menu_action_row(ui, icon::TRASH_2, "Remove from history", true)
+                    && draw_menu_action_row(ui, icon::TRASH_2, i18n::t("cards.remove_from_history"), true)
                 {
                     *action = Some(GridAction::RemoveFromHistory(item.clone()));
                     ui.close();
                 }
                 if show_remove_playlist
-                    && draw_menu_action_row(ui, icon::TRASH_2, "Remove from playlist", true)
+                    && draw_menu_action_row(ui, icon::TRASH_2, i18n::t("cards.remove_from_playlist"), true)
                 {
                     *action = Some(GridAction::RemoveFromPlaylist(item.clone()));
                     ui.close();
@@ -2428,7 +2429,7 @@ pub(super) fn draw_video_context_menu(
     ui.set_max_width(CONTEXT_MENU_WIDTH);
     ui.spacing_mut().item_spacing.y = 2.0;
     if item.mix_playlist_id.is_some() {
-        if draw_menu_action_row(ui, icon::RADIO, "Start Radio Mix", false) {
+        if draw_menu_action_row(ui, icon::RADIO, i18n::t("cards.start_radio_mix"), false) {
             *action = Some(GridAction::Open(item.clone()));
             ui.close();
         }
@@ -2436,9 +2437,9 @@ pub(super) fn draw_video_context_menu(
     }
     if item.is_upcoming {
         let lbl = if item.reminder_set {
-            "Turn off reminder"
+            i18n::t("cards.turn_off_reminder")
         } else {
-            "Notify me"
+            i18n::t("cards.notify_me")
         };
         let ico = if item.reminder_set {
             icon::CHECK
@@ -2451,31 +2452,31 @@ pub(super) fn draw_video_context_menu(
         }
         draw_menu_divider(ui);
     }
-    if show_play_next && draw_menu_action_row(ui, icon::PLAY, "Play next", false) {
+    if show_play_next && draw_menu_action_row(ui, icon::PLAY, i18n::t("cards.play_next"), false) {
         *action = Some(GridAction::PlayNext(item.clone()));
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::LIST_PLUS, "Add to queue", false) {
+    if draw_menu_action_row(ui, icon::LIST_PLUS, i18n::t("cards.add_to_queue"), false) {
         *action = Some(GridAction::AddQueue(item.clone()));
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::LIBRARY, "Save to Watch Later", false) {
+    if draw_menu_action_row(ui, icon::LIBRARY, i18n::t("cards.save_to_watch_later"), false) {
         *action = Some(GridAction::ToggleWatchLater(item.clone()));
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::LIST_MUSIC, "Save to playlist...", false) {
+    if draw_menu_action_row(ui, icon::LIST_MUSIC, i18n::t("cards.save_to_playlist"), false) {
         *action = Some(GridAction::OpenPlaylistPicker(item.clone()));
         ui.close();
     }
     if !item.is_short()
         && item.playlist_browse_id.is_none()
-        && draw_menu_action_row(ui, icon::PLAY, "Open in new tab", false)
+        && draw_menu_action_row(ui, icon::PLAY, i18n::t("cards.open_in_new_tab"), false)
     {
         *action = Some(GridAction::OpenInSecondTab(item.clone()));
         ui.close();
     }
     if let Some(cid) = item.channel_id.clone() {
-        if draw_menu_action_row(ui, icon::USER, "Go to channel", false) {
+        if draw_menu_action_row(ui, icon::USER, i18n::t("cards.go_to_channel"), false) {
             *action = Some(GridAction::OpenChannel {
                 channel_id: cid,
                 name: item.channel.clone(),
@@ -2484,21 +2485,21 @@ pub(super) fn draw_video_context_menu(
         }
     }
     draw_menu_divider(ui);
-    if draw_menu_action_row(ui, icon::DOWNLOAD, "Download MP4", false) {
+    if draw_menu_action_row(ui, icon::DOWNLOAD, i18n::t("cards.download_mp4"), false) {
         *action = Some(GridAction::Download {
             item: item.clone(),
             audio_only: false,
         });
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::HEADPHONES, "Download Audio", false) {
+    if draw_menu_action_row(ui, icon::HEADPHONES, i18n::t("cards.download_audio"), false) {
         *action = Some(GridAction::Download {
             item: item.clone(),
             audio_only: true,
         });
         ui.close();
     }
-    if draw_menu_action_row(ui, icon::COPY, "Copy link", false) {
+    if draw_menu_action_row(ui, icon::COPY, i18n::t("common.copy_link"), false) {
         *action = Some(GridAction::CopyUrl(item.id.clone()));
         ui.close();
     }
@@ -2515,21 +2516,21 @@ pub(super) fn draw_video_context_menu(
     if can_feedback || can_block {
         draw_menu_divider(ui);
         if can_feedback {
-            if draw_menu_action_row(ui, icon::THUMBS_DOWN, "Not interested", false) {
+            if draw_menu_action_row(ui, icon::THUMBS_DOWN, i18n::t("cards.not_interested"), false) {
                 *action = Some(GridAction::NotInterested(item.clone()));
                 ui.close();
             }
             if (!item.channel.is_empty()
                 || item.channel_id.is_some()
                 || item.dont_recommend_channel_token.is_some())
-                && draw_menu_action_row(ui, icon::X, "Don't recommend channel", false)
+                && draw_menu_action_row(ui, icon::X, i18n::t("cards.dont_recommend_channel"), false)
             {
                 *action = Some(GridAction::DontRecommendChannel(item.clone()));
                 ui.close();
             }
         }
         if can_block
-            && draw_menu_action_row(ui, icon::TRASH_2, "Block channel locally", true)
+            && draw_menu_action_row(ui, icon::TRASH_2, i18n::t("cards.block_channel_locally"), true)
         {
             *action = Some(GridAction::BlockChannel(item.clone()));
             ui.close();
@@ -2814,7 +2815,7 @@ pub(super) fn draw_members_badge(ui: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 theme::draw_icon(ui, icon::SPARKLES, 10.5, green);
                 ui.label(
-                    RichText::new("Members only")
+                    RichText::new(i18n::t("cards.members_only"))
                         .font(theme::semibold(10.5))
                         .color(green),
                 );
@@ -2871,7 +2872,14 @@ pub(super) fn draw_subscribe_bell_button(
     tx: &crossbeam_channel::Sender<Request>,
 ) {
     if !is_subscribed {
-        let (srect, sresp) = ui.allocate_exact_size(Vec2::new(96.0, 34.0), Sense::click());
+        let sub_label = i18n::t("common.subscribe");
+        let sub_galley = ui.painter().layout_no_wrap(
+            sub_label.to_owned(),
+            theme::semibold(13.0),
+            Color32::from_rgb(15, 15, 15),
+        );
+        let sub_w = (sub_galley.size().x + 28.0).ceil().max(96.0);
+        let (srect, sresp) = ui.allocate_exact_size(Vec2::new(sub_w, 34.0), Sense::click());
         if sresp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -2881,11 +2889,12 @@ pub(super) fn draw_subscribe_bell_button(
             Color32::from_rgb(241, 241, 241)
         };
         ui.painter().rect_filled(srect, 17.0, fill);
-        ui.painter().text(
-            srect.center(),
-            Align2::CENTER_CENTER,
-            "Subscribe",
-            theme::semibold(13.0),
+        ui.painter().galley(
+            pos2(
+                srect.center().x - sub_galley.size().x * 0.5,
+                srect.center().y - sub_galley.size().y * 0.5,
+            ),
+            sub_galley,
             Color32::from_rgb(15, 15, 15),
         );
         if sresp.clicked() {
@@ -2898,15 +2907,16 @@ pub(super) fn draw_subscribe_bell_button(
     }
 
     let label = match notifications.level {
-        NotificationLevel::All => "All",
-        NotificationLevel::Personalized => "Subscribed",
-        NotificationLevel::None => "Off",
+        NotificationLevel::All => i18n::t("common.all"),
+        NotificationLevel::Personalized => i18n::t("common.subscribed"),
+        NotificationLevel::None => i18n::t("common.off"),
     };
-    let pill_w = match notifications.level {
-        NotificationLevel::All => 88.0,
-        NotificationLevel::Personalized => 126.0,
-        NotificationLevel::None => 88.0,
-    };
+    let lbl_galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::semibold(13.0),
+        theme::text(),
+    );
+    let pill_w = (32.0 + lbl_galley.size().x + 24.0).ceil().max(88.0);
     let (srect, sresp) = ui.allocate_exact_size(Vec2::new(pill_w, 34.0), Sense::click());
     if sresp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2937,11 +2947,12 @@ pub(super) fn draw_subscribe_bell_button(
             Stroke::new(1.5, bell_col),
         );
     }
-    ui.painter().text(
-        pos2(srect.left() + 32.0, srect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        theme::semibold(13.0),
+    ui.painter().galley(
+        pos2(
+            srect.left() + 32.0,
+            srect.center().y - lbl_galley.size().y * 0.5,
+        ),
+        lbl_galley,
         theme::text(),
     );
     theme::draw_icon_centered(
@@ -2977,7 +2988,7 @@ pub(super) fn draw_subscribe_bell_button(
             }
             draw_menu_divider(ui);
         }
-        if draw_menu_action_row(ui, icon::X, "Unsubscribe", true) {
+        if draw_menu_action_row(ui, icon::X, i18n::t("common.unsubscribe"), true) {
             let _ = tx.send(Request::SetSubscribe {
                 channel_id: channel_id.clone(),
                 subscribe: false,

@@ -58,9 +58,9 @@ impl ExportFormat {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::YtRustJson => "yt-rust Portable Backup (.json)",
-            Self::Opml => "Subscriptions OPML (.opml)",
-            Self::NewPipeJson => "Subscriptions NewPipe (.json)",
+            Self::YtRustJson => crate::i18n::t("models.export_format.yt_rust_json"),
+            Self::Opml => crate::i18n::t("models.export_format.opml"),
+            Self::NewPipeJson => crate::i18n::t("models.export_format.newpipe_json"),
         }
     }
 
@@ -132,6 +132,7 @@ pub struct BackupSettings {
     pub ryd_enabled: bool,
 
     // Appearance & Shell
+    pub language: String,
     pub window_material: WindowMaterial,
     pub ambient_mode: AmbientMode,
     pub ambient_opacity: f32,
@@ -197,6 +198,7 @@ impl Default for BackupSettings {
             dearrow_thumbnails: true,
             dearrow_feed_cards: false,
             ryd_enabled: true,
+            language: "auto".to_owned(),
             window_material: WindowMaterial::default(),
             ambient_mode: AmbientMode::VideoAmbilight,
             ambient_opacity: 0.35,
@@ -265,15 +267,15 @@ pub enum ImportSourceFormat {
 impl ImportSourceFormat {
     pub fn label(self) -> &'static str {
         match self {
-            Self::YtRustBackup => "yt-rust Portable Backup (JSON)",
-            Self::Opml => "OPML Subscriptions",
-            Self::YouTubeTakeoutSubsCsv => "YouTube Takeout Subscriptions (CSV)",
-            Self::YouTubeTakeoutHistoryJson => "YouTube Takeout Watch History (JSON)",
-            Self::YouTubeTakeoutPlaylistCsv => "YouTube Takeout Playlist / Watch Later (CSV)",
-            Self::FreeTubeSubscriptions => "FreeTube Subscriptions",
-            Self::FreeTubePlaylists => "FreeTube Playlists",
-            Self::FreeTubeHistory => "FreeTube History",
-            Self::NewPipeJson => "NewPipe Subscriptions (JSON)",
+            Self::YtRustBackup => crate::i18n::t("models.import_format.yt_rust_backup"),
+            Self::Opml => crate::i18n::t("models.import_format.opml"),
+            Self::YouTubeTakeoutSubsCsv => crate::i18n::t("models.import_format.yt_takeout_subs"),
+            Self::YouTubeTakeoutHistoryJson => crate::i18n::t("models.import_format.yt_takeout_history"),
+            Self::YouTubeTakeoutPlaylistCsv => crate::i18n::t("models.import_format.yt_takeout_playlist"),
+            Self::FreeTubeSubscriptions => crate::i18n::t("models.import_format.freetube_subs"),
+            Self::FreeTubePlaylists => crate::i18n::t("models.import_format.freetube_playlists"),
+            Self::FreeTubeHistory => crate::i18n::t("models.import_format.freetube_history"),
+            Self::NewPipeJson => crate::i18n::t("models.import_format.newpipe_json"),
         }
     }
 }

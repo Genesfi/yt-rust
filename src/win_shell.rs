@@ -1202,19 +1202,19 @@ mod imp {
                 return;
             }
             let show_label = if st.is_visible.load(Ordering::Relaxed) {
-                wide_z("Hide to tray")
+                wide_z(crate::i18n::t("tray.hide_to_tray"))
             } else {
-                wide_z("Show YouTube")
+                wide_z(crate::i18n::t("tray.show_app"))
             };
             let play_label = if st.is_paused.load(Ordering::Relaxed) {
-                wide_z("Play")
+                wide_z(crate::i18n::t("tray.play"))
             } else {
-                wide_z("Pause")
+                wide_z(crate::i18n::t("tray.pause"))
             };
-            let prev_label = wide_z("Previous");
-            let next_label = wide_z("Next");
-            let top_label = wide_z("Keep on Top");
-            let quit_label = wide_z("Quit");
+            let prev_label = wide_z(crate::i18n::t("tray.previous"));
+            let next_label = wide_z(crate::i18n::t("tray.next"));
+            let top_label = wide_z(crate::i18n::t("tray.keep_on_top"));
+            let quit_label = wide_z(crate::i18n::t("tray.quit"));
 
             AppendMenuW(menu, MF_STRING, MENU_ID_SHOW, show_label.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());

@@ -52,7 +52,10 @@ impl YtApp {
         let heading = if search_active.is_empty() {
             String::new()
         } else {
-            format!("Results in channel for \"{search_active}\"")
+            crate::i18n::tf(
+                "pages.channel.results_in_channel",
+                &[("query", &search_active)],
+            )
         };
 
         let mut grid_action: Option<crate::ui::cards::GridAction> = None;
@@ -169,9 +172,13 @@ impl YtApp {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new(format!("{}  Play All", icon::PLAY))
-                                                    .font(theme::medium(12.5))
-                                                    .color(theme::text()),
+                                                RichText::new(format!(
+                                                    "{}  {}",
+                                                    icon::PLAY,
+                                                    crate::i18n::t("common.play_all")
+                                                ))
+                                                .font(theme::medium(12.5))
+                                                .color(theme::text()),
                                             )
                                             .fill(theme::chip())
                                             .corner_radius(18),
@@ -180,8 +187,19 @@ impl YtApp {
                                     {
                                         self.play_all(&items_snap, false, None);
                                     }
+                                    let sh_label = crate::i18n::t("common.shuffle");
+                                    let sh_text_w = ui.fonts_mut(|f| {
+                                        f.layout_no_wrap(
+                                            sh_label.to_owned(),
+                                            theme::medium(12.5),
+                                            theme::text(),
+                                        )
+                                        .size()
+                                        .x
+                                    });
+                                    let sh_w = (sh_text_w + 44.0).max(88.0);
                                     let (sh_rect, sh_resp) = ui.allocate_exact_size(
-                                        Vec2::new(88.0, 30.0),
+                                        Vec2::new(sh_w, 30.0),
                                         Sense::click(),
                                     );
                                     if sh_resp.hovered() {
@@ -205,7 +223,7 @@ impl YtApp {
                                     ui.painter().text(
                                         pos2(sh_rect.left() + 30.0, sh_rect.center().y),
                                         egui::Align2::LEFT_CENTER,
-                                        "Shuffle",
+                                        sh_label,
                                         theme::medium(12.5),
                                         theme::text(),
                                     );
@@ -453,16 +471,25 @@ impl YtApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if !self.channel_search_active.is_empty()
-                                && icon_circle_button(ui, icon::X, 13.0, "Clear channel search")
+                                && icon_circle_button(
+                                    ui,
+                                    icon::X,
+                                    13.0,
+                                    crate::i18n::t("pages.channel.clear_search_tip"),
+                                )
                             {
                                 clear_search_requested = true;
                             }
-                            let search_clicked =
-                                icon_circle_button(ui, icon::SEARCH, 14.0, "Search channel");
+                            let search_clicked = icon_circle_button(
+                                ui,
+                                icon::SEARCH,
+                                14.0,
+                                crate::i18n::t("pages.channel.search_tip"),
+                            );
                             let te = ui.add_sized(
                                 Vec2::new(190.0_f32.min(ui.available_width().max(90.0)), 28.0),
                                 egui::TextEdit::singleline(&mut self.channel_search_input)
-                                    .hint_text("Search channel..."),
+                                    .hint_text(crate::i18n::t("pages.channel.search_hint")),
                             );
                             if search_clicked
                                 || (te.lost_focus()
@@ -670,7 +697,7 @@ impl YtApp {
         let mut load_more = false;
         if posts.is_empty() && !loading {
             ui.label(
-                RichText::new("No community posts found on this channel.")
+                RichText::new(crate::i18n::t("pages.channel.no_posts"))
                     .font(theme::regular(13.5))
                     .color(theme::text_dim()),
             );
@@ -952,7 +979,11 @@ impl YtApp {
                                     like_col,
                                     post.is_liked,
                                 );
-                                if can_like && lresp.on_hover_text("Like post").clicked() {
+                                if can_like
+                    && lresp
+                        .on_hover_text(crate::i18n::t("pages.channel.like_post_tip"))
+                        .clicked()
+                {
                                     if let Some(act) = if post.is_liked {
                                         post.unlike_params.clone()
                                     } else {
@@ -971,12 +1002,15 @@ impl YtApp {
 
                                 let c_lbl = if post.comments_text.is_empty() {
                                     if is_expanded {
-                                        "Hide comments".to_owned()
+                                        crate::i18n::t("pages.channel.hide_comments").to_owned()
                                     } else {
-                                        "Comments".to_owned()
+                                        crate::i18n::t("pages.channel.comments").to_owned()
                                     }
                                 } else {
-                                    format!("Comments ({})", post.comments_text)
+                                    crate::i18n::tf(
+                                        "pages.channel.comments_count",
+                                        &[("count", &post.comments_text)],
+                                    )
                                 };
                                 let fill = if is_expanded {
                                     theme::yt_blue().gamma_multiply(0.22)
@@ -1027,7 +1061,10 @@ impl YtApp {
                         ui.add_space(8.0);
                         ui.spinner();
                     });
-                } else if has_more && settings_pill_btn(ui, "Load more posts", None).clicked() {
+                } else if has_more
+            && settings_pill_btn(ui, crate::i18n::t("pages.channel.load_more_posts"), None)
+                .clicked()
+        {
                     load_more = true;
                 }
             });

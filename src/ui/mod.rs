@@ -466,6 +466,7 @@ pub struct YtApp {
     pub(super) audio_spectrum_theme: SpectrumTheme,
     pub(super) audio_spectrum: AudioSpectrumHandle,
     pub(super) po_token_mode: PoTokenMode,
+    pub(super) language: String,
     pub(super) theme_mode: ThemeMode,
     pub(super) app_logo: AppLogo,
     pub(super) logo_icon_synced: bool,
@@ -555,13 +556,13 @@ pub struct YtApp {
 }
 
 pub(super) const GUEST_TOPICS: &[(&str, Option<&str>)] = &[
-    ("All", None),
-    ("Music", Some("official music video 2026")),
-    ("Gaming", Some("gaming gameplay highlights")),
-    ("Tech", Some("technology hardware review")),
-    ("Programming", Some("rust programming software engineering")),
-    ("Podcasts", Some("podcast full episode")),
-    ("Science", Some("science documentary explained")),
+    ("pages.home.topics.all", None),
+    ("pages.home.topics.music", Some("official music video 2026")),
+    ("pages.home.topics.gaming", Some("gaming gameplay highlights")),
+    ("pages.home.topics.tech", Some("technology hardware review")),
+    ("pages.home.topics.programming", Some("rust programming software engineering")),
+    ("pages.home.topics.podcasts", Some("podcast full episode")),
+    ("pages.home.topics.science", Some("science documentary explained")),
 ];
 
 impl YtApp {
@@ -618,6 +619,7 @@ impl YtApp {
         let mut audio_spectrum_enabled = true;
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
         let mut po_token_mode = PoTokenMode::Auto;
+        let mut language = String::from("auto");
         let mut theme_mode = ThemeMode::System;
         let mut app_logo = AppLogo::default();
         let mut show_topbar_brand_text = true;
@@ -806,6 +808,11 @@ impl YtApp {
                     "off" => PoTokenMode::Off,
                     _ => PoTokenMode::Auto,
                 };
+            }
+            if let Some(lang) = storage.get_string("language") {
+                if !lang.trim().is_empty() {
+                    language = lang;
+                }
             }
             if let Some(tm) = storage.get_string("theme_mode") {
                 theme_mode = ThemeMode::from_key(&tm);
@@ -1016,6 +1023,7 @@ impl YtApp {
             auth_epoch: backend.auth_epoch(),
         });
 
+        crate::i18n::init(&language, backend.data_dir());
         crate::ai_cut::load_or_migrate_private_keys(&backend.data_dir, &mut ai_cut_config);
 
         theme::sync_active_theme(&cc.egui_ctx, theme_mode);
@@ -1411,6 +1419,7 @@ impl YtApp {
             audio_spectrum_theme,
             audio_spectrum: AudioSpectrumHandle::start(),
             po_token_mode,
+            language,
             theme_mode,
             app_logo,
             logo_icon_synced: false,
@@ -2299,7 +2308,10 @@ impl YtApp {
 
     pub(super) fn block_channel_entry(&mut self, entry: BlockedChannel) {
         if self.blocked_channels.iter().any(|b| b.same_entry(&entry)) {
-            self.toast(format!("{} is already blocked", entry.name));
+            self.toast(crate::i18n::tf(
+                "settings.privacy.already_blocked_toast",
+                &[("name", &entry.name)],
+            ));
             return;
         }
         let label = entry.name.clone();
@@ -2316,7 +2328,10 @@ impl YtApp {
         if let Some(w) = &mut self.watch {
             purge(&mut w.related, &self.blocked_channels);
         }
-        self.toast(format!("Blocked channel locally: {label}"));
+        self.toast(crate::i18n::tf(
+            "settings.privacy.blocked_toast",
+            &[("name", &label)],
+        ));
     }
 
     pub(super) fn open_video(&mut self, mut item: VideoItem) {
@@ -3495,6 +3510,7 @@ impl eframe::App for YtApp {
             PoTokenMode::Off => "off",
         };
         storage.set_string("po_token_mode", pt.into());
+        storage.set_string("language", self.language.clone());
         storage.set_string("theme_mode", self.theme_mode.key().into());
         storage.set_string("app_logo", self.app_logo.key().into());
         storage.set_string(
@@ -3993,9 +4009,13 @@ impl eframe::App for YtApp {
                         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
                         let items = self.filter_visible_videos(&self.trending_items, true);
                         let loading = self.trending_loading;
-                        if let Some(act) =
-                            draw_video_grid(ui, "Trending", &items, loading, false)
-                        {
+                        if let Some(act) = draw_video_grid(
+                            ui,
+                            crate::i18n::t("nav.trending"),
+                            &items,
+                            loading,
+                            false,
+                        ) {
                             self.handle_grid_action(&ctx, act, |_| {});
                         }
                     }
@@ -4022,9 +4042,13 @@ impl eframe::App for YtApp {
                     Page::Saved => {
                         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PageOther);
                         let items = self.saved.clone();
-                        if let Some(act) =
-                            draw_video_grid(ui, "Watch Later", &items, false, false)
-                        {
+                        if let Some(act) = draw_video_grid(
+                            ui,
+                            crate::i18n::t("nav.watch_later"),
+                            &items,
+                            false,
+                            false,
+                        ) {
                             self.handle_grid_action(&ctx, act, |_| {});
                         }
                     }
@@ -4086,10 +4110,10 @@ impl YtApp {
             .account_name
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or("your account")
+            .unwrap_or(crate::i18n::t("modals.sign_out.your_account"))
             .to_owned();
 
-        egui::Window::new("Sign out")
+        egui::Window::new(crate::i18n::t("modals.sign_out.title"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -4104,30 +4128,31 @@ impl YtApp {
             )
             .show(ctx, |ui| {
                 ui.label(
-                    egui::RichText::new(format!("Sign out of {acct_label}?"))
-                        .font(theme::semibold(15.0))
-                        .color(theme::text()),
+                    egui::RichText::new(crate::i18n::tf(
+                        "modals.sign_out.prompt",
+                        &[("account", &acct_label)],
+                    ))
+                    .font(theme::semibold(15.0))
+                    .color(theme::text()),
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(
-                        "You will switch back to guest mode with signed-out feeds.",
-                    )
-                    .font(theme::regular(12.5))
-                    .color(theme::text_dim()),
+                    egui::RichText::new(crate::i18n::t("modals.sign_out.guest_notice"))
+                        .font(theme::regular(12.5))
+                        .color(theme::text_dim()),
                 );
                 ui.add_space(12.0);
                 ui.checkbox(
                     &mut self.sign_out_save_account,
-                    egui::RichText::new("Save account for next login")
+                    egui::RichText::new(crate::i18n::t("modals.sign_out.save_account"))
                         .font(theme::medium(13.0))
                         .color(theme::text()),
                 );
                 ui.add_space(3.0);
                 let hint = if self.sign_out_save_account {
-                    "Keeps your Google browser session so signing back in is 1-click (can be cleared anytime in Settings → Account)."
+                    crate::i18n::t("modals.sign_out.save_account_hint")
                 } else {
-                    "Also clears saved Google browser cookies so next Sign in asks for email and password."
+                    crate::i18n::t("modals.sign_out.clear_cookies_hint")
                 };
                 ui.label(
                     egui::RichText::new(hint)
@@ -4140,7 +4165,7 @@ impl YtApp {
                     let signout_btn = ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new("Sign out")
+                                egui::RichText::new(crate::i18n::t("topbar.sign_out"))
                                     .font(theme::semibold(13.0))
                                     .color(Color32::WHITE),
                             )
@@ -4155,7 +4180,7 @@ impl YtApp {
                     let cancel_btn = ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new("Cancel")
+                                egui::RichText::new(crate::i18n::t("common.cancel"))
                                     .font(theme::medium(13.0))
                                     .color(theme::text()),
                             )

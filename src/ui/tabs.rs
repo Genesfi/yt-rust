@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::{
     ChannelNotificationParams, PreferredQuality, ShortsFeedMode, UpNextFilterMode, VideoItem, WatchData,
 };
@@ -309,7 +310,10 @@ impl YtApp {
 
     pub(super) fn add_new_player_tab(&mut self) -> bool {
         if self.total_player_tabs() >= Self::MAX_PLAYER_TABS {
-            self.toast(format!("Maximum {} player tabs reached", Self::MAX_PLAYER_TABS));
+            self.toast(i18n::tf(
+                "playback.max_tabs_reached",
+                &[("max", &Self::MAX_PLAYER_TABS.to_string())],
+            ));
             return false;
         }
         if self.autocut.is_transitioning() {
@@ -351,10 +355,13 @@ impl YtApp {
                 self.switch_player_tab_to(last_tab);
             }
         }
-        let tab_num = self.active_player_tab + 1;
+        let tab_num = (self.active_player_tab + 1).to_string();
         let title = item.title.clone();
         self.open_video(item);
-        self.toast(format!("Opened in Tab {tab_num}: {title}"));
+        self.toast(i18n::tf(
+            "playback.opened_in_tab",
+            &[("num", &tab_num), ("title", &title)],
+        ));
     }
 
     pub(super) fn cancel_stream_pair(&self, urls: &(String, Option<String>)) {
@@ -618,7 +625,10 @@ impl YtApp {
             mode,
             auth_epoch: self.backend.auth_epoch(),
         });
-        self.toast(format!("Shorts feed: {}", mode.label()));
+        self.toast(i18n::tf(
+            "playback.shorts_feed_toast",
+            &[("mode", mode.label())],
+        ));
     }
 
     pub(super) fn maybe_fetch_more_shorts(&mut self, seed_video_id: &str) {
@@ -880,7 +890,7 @@ impl YtApp {
                 if !seed.is_empty() {
                     self.maybe_fetch_more_shorts(&seed);
                 }
-                self.toast("Loading more Shorts...");
+                self.toast(i18n::t("playback.loading_more_shorts"));
             }
         }
     }
@@ -1208,7 +1218,10 @@ impl YtApp {
         self.watch_started_at = Some(Instant::now());
         if !suppress_resume_toast {
             if let Some(s) = start_at {
-                self.toast(format!("Resumed at {}", format_duration(s)));
+                self.toast(i18n::tf(
+                    "playback.resumed_at",
+                    &[("time", &format_duration(s))],
+                ));
             }
         }
         let hist_item = VideoItem {
@@ -1220,7 +1233,7 @@ impl YtApp {
             views_text: data.views_text.clone(),
             published_text: data.published_text.clone(),
             duration_text: if is_shorts {
-                "Short".to_owned()
+                i18n::t("playback.short_badge").to_owned()
             } else {
                 format_duration(data.duration_secs)
             },
@@ -1276,10 +1289,13 @@ impl YtApp {
             let chip_title = matching_chip
                 .map(|c| c.title.clone())
                 .unwrap_or_else(|| match self.up_next_mode {
-                    UpNextFilterMode::All => "All".to_owned(),
-                    UpNextFilterMode::FromChannel => format!("From {}", data.channel),
-                    UpNextFilterMode::Related => "Related".to_owned(),
-                    UpNextFilterMode::ForYou => "For you".to_owned(),
+                    UpNextFilterMode::All => i18n::t("common.all").to_owned(),
+                    UpNextFilterMode::FromChannel => i18n::tf(
+                        "playback.upnext_from",
+                        &[("channel", &data.channel)],
+                    ),
+                    UpNextFilterMode::Related => i18n::t("playback.upnext_related").to_owned(),
+                    UpNextFilterMode::ForYou => i18n::t("playback.upnext_for_you").to_owned(),
                 });
             let cont = matching_chip.and_then(|c| c.continuation.clone());
             Some(Request::LoadRelatedChip {
@@ -1328,7 +1344,7 @@ impl YtApp {
         let title = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("Local Media")
+            .unwrap_or_else(|| i18n::t("playback.local_media"))
             .to_owned();
         let path_str = path.to_string_lossy().into_owned();
         self.page = Page::Watch;
@@ -1432,11 +1448,11 @@ impl YtApp {
         self.watch = Some(WatchData {
             id: format!("local:{}", title),
             title,
-            channel: "Offline Download".to_owned(),
+            channel: i18n::t("playback.offline_download").to_owned(),
             channel_id: None,
             channel_avatar_url: None,
             subscribers_text: String::new(),
-            views_text: "Local file".to_owned(),
+            views_text: i18n::t("playback.local_file").to_owned(),
             published_text: path_str.clone(),
             likes_text: String::new(),
             dislikes_text: None,

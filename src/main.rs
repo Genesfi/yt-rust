@@ -7,6 +7,7 @@ mod autocut;
 mod backend;
 mod backup;
 mod diag;
+mod i18n;
 mod images;
 mod innertube;
 mod jsc;

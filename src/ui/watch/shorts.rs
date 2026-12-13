@@ -6,6 +6,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::ShortsFeedMode;
 use crate::theme::{self, icon};
 use crate::ui::{PlayerSlot, YtApp};
@@ -82,7 +83,7 @@ impl YtApp {
             ui.horizontal(|ui| {
                 if let Some(vtitle) = resume_video_title {
                     let btn_label = if narrow_header {
-                        format!("{}  Back", icon::CHEVRON_LEFT)
+                        format!("{}  {}", icon::CHEVRON_LEFT, i18n::t("common.back"))
                     } else {
                         let short_v: String = if vtitle.chars().count() > 28 {
                             let s: String = vtitle.chars().take(27).collect();
@@ -90,7 +91,11 @@ impl YtApp {
                         } else {
                             vtitle.to_owned()
                         };
-                        format!("{}  Back to video: {short_v}", icon::CHEVRON_LEFT)
+                        format!(
+                            "{}  {}",
+                            icon::CHEVRON_LEFT,
+                            i18n::tf("watch.shorts.back_to_video", &[("title", &short_v)])
+                        )
                     };
                     if ui
                         .add(
@@ -102,7 +107,10 @@ impl YtApp {
                             .fill(theme::chip())
                             .corner_radius(16),
                         )
-                        .on_hover_text(format!("Return to video: {vtitle}"))
+                        .on_hover_text(i18n::tf(
+                            "watch.shorts.return_to_video_tip",
+                            &[("title", vtitle)],
+                        ))
                         .clicked()
                     {
                         action = ShortsUiAction::ReturnToVideo;
@@ -112,15 +120,19 @@ impl YtApp {
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(if narrow_header { "Grid" } else { "Grid View" })
-                                .font(theme::medium(12.0))
-                                .color(theme::text_dim()),
+                            RichText::new(if narrow_header {
+                                i18n::t("watch.shorts.grid")
+                            } else {
+                                i18n::t("watch.shorts.grid_view")
+                            })
+                            .font(theme::medium(12.0))
+                            .color(theme::text_dim()),
                         )
                         .fill(theme::surface())
                         .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(16),
                     )
-                    .on_hover_text("Browse Shorts in Grid View")
+                    .on_hover_text(i18n::t("watch.shorts.browse_grid_tip"))
                     .clicked()
                 {
                     action = ShortsUiAction::GridView;
@@ -142,10 +154,10 @@ impl YtApp {
                                 };
                                 let tip = match mode {
                                     ShortsFeedMode::Recommended => {
-                                        "YouTube Algorithm: evolving recommendations as you scroll"
+                                        i18n::t("pages.shorts.tip_recommended")
                                     }
                                     ShortsFeedMode::Subscriptions => {
-                                        "Subscriptions: prioritize Shorts from channels you subscribe to"
+                                        i18n::t("pages.shorts.tip_subscriptions")
                                     }
                                 };
                                 if ui
@@ -346,7 +358,12 @@ impl YtApp {
 
             if has_nav {
                 if can_prev
-                    && shorts_nav_circle_sized(&mut rail_ui, icon::CHEVRON_UP, "Previous (Up)", nav_sz)
+                    && shorts_nav_circle_sized(
+                        &mut rail_ui,
+                        icon::CHEVRON_UP,
+                        i18n::t("watch.shorts.previous_up"),
+                        nav_sz,
+                    )
                 {
                     action = ShortsUiAction::Step(-1);
                 }
@@ -354,7 +371,12 @@ impl YtApp {
                     rail_ui.add_space(nav_sp);
                 }
                 if can_next
-                    && shorts_nav_circle_sized(&mut rail_ui, icon::CHEVRON_DOWN, "Next (Down)", nav_sz)
+                    && shorts_nav_circle_sized(
+                        &mut rail_ui,
+                        icon::CHEVRON_DOWN,
+                        i18n::t("watch.shorts.next_down"),
+                        nav_sz,
+                    )
                 {
                     action = ShortsUiAction::Step(1);
                 }
@@ -372,7 +394,7 @@ impl YtApp {
                 }
 
                 let like_lbl = if w.likes_text.is_empty() {
-                    "Like"
+                    i18n::t("watch.actions.like")
                 } else {
                     w.likes_text.as_str()
                 };
@@ -380,7 +402,11 @@ impl YtApp {
                 if shorts_rail_button(
                     &mut rail_ui,
                     like_lbl,
-                    if liked { "Unlike" } else { "Like" },
+                    if liked {
+                        i18n::t("watch.actions.unlike")
+                    } else {
+                        i18n::t("watch.actions.like")
+                    },
                     liked,
                     |painter, c, col| {
                         theme::draw_thumbs_up(painter, c, 18.0, col, liked);
@@ -397,14 +423,14 @@ impl YtApp {
                     .dislikes_text
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Dislike");
+                    .unwrap_or_else(|| i18n::t("watch.actions.dislike"));
                 if shorts_rail_button(
                     &mut rail_ui,
                     dislike_lbl,
                     if w.is_disliked {
-                        "Remove dislike"
+                        i18n::t("watch.actions.remove_dislike")
                     } else {
-                        "Dislike"
+                        i18n::t("watch.actions.dislike")
                     },
                     w.is_disliked,
                     |painter, c, col| {
@@ -425,14 +451,14 @@ impl YtApp {
                 rail_ui.add_space(item_gap);
 
                 let c_label = if self.comments.is_empty() {
-                    "Comments".to_owned()
+                    i18n::t("watch.panels.comments").to_owned()
                 } else {
                     self.comments.len().to_string()
                 };
                 if shorts_rail_button(
                     &mut rail_ui,
                     &c_label,
-                    "Comments & Replies",
+                    i18n::t("watch.shorts.comments_replies"),
                     self.shorts_comments_open,
                     |painter, c, col| {
                         theme::draw_comment_icon(painter, c, 18.0, col);
@@ -457,22 +483,22 @@ impl YtApp {
 
                 if shorts_rail_button(
                     &mut rail_ui,
-                    "Share",
-                    "Copy Short URL",
+                    i18n::t("common.share"),
+                    i18n::t("watch.shorts.copy_short_url"),
                     false,
                     |painter, c, col| {
                         theme::draw_share_icon(painter, c, 18.0, col);
                     },
                 ) {
                     ctx.copy_text(format!("https://www.youtube.com/shorts/{}", w.id));
-                    self.toast("Copied Shorts URL");
+                    self.toast(i18n::t("watch.shorts.copied_url_toast"));
                 }
                 rail_ui.add_space(item_gap);
 
                 if shorts_rail_button(
                     &mut rail_ui,
-                    "Save",
-                    "Download MP4",
+                    i18n::t("watch.actions.save"),
+                    i18n::t("cards.download_mp4"),
                     false,
                     |painter, c, col| {
                         theme::draw_icon_centered(
@@ -687,7 +713,7 @@ impl YtApp {
                                             Color32::from_white_alpha(pill_alpha),
                                         );
                                         let _ = handle_resp
-                                            .on_hover_text("Drag to resize, pull down to close, or double-click to expand");
+                                            .on_hover_text(i18n::t("watch.shorts.resize_drawer_tip"));
                                         ui.add_space(2.0);
                                         self.draw_comments_header(ui, &w, true);
                                         ui.separator();

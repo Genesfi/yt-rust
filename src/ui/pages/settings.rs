@@ -4,6 +4,7 @@ use egui::{
 };
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::model::{
     AmbientMode, HwdecMode, PoTokenMode, PreferredQuality, ShortsFeedMode, SponsorAction,
     SponsorCategory, WindowMaterial,
@@ -71,7 +72,7 @@ impl YtApp {
 
     fn draw_settings_nav(&mut self, ui: &mut egui::Ui, vertical: bool) {
         ui.label(
-            RichText::new("Settings")
+            RichText::new(i18n::t("settings.title"))
                 .font(theme::bold(if vertical { 22.0 } else { 24.0 }))
                 .color(theme::text()),
         );
@@ -122,7 +123,7 @@ impl YtApp {
             inner.size(),
             egui::TextEdit::singleline(&mut self.settings_query)
                 .hint_text(
-                    RichText::new("Search settings")
+                    RichText::new(i18n::t("settings.search_placeholder"))
                         .font(theme::regular(12.5))
                         .color(theme::text_faint()),
                 )
@@ -171,7 +172,7 @@ impl YtApp {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                 for (in_group, lbl) in [
-                    (false, "All groups"),
+                    (false, i18n::t("settings.search_all_groups")),
                     (true, self.settings_tab.label()),
                 ] {
                     let active = self.settings_search_in_group == in_group;
@@ -511,7 +512,7 @@ impl YtApp {
     }
 
     fn draw_settings_groups(&mut self, ui: &mut egui::Ui) {
-        let raw_query = self.settings_query.trim().to_ascii_lowercase();
+        let raw_query = self.settings_query.trim().to_lowercase();
         let words: Vec<String> = raw_query
             .split_whitespace()
             .filter(|w| !w.is_empty())
@@ -529,6 +530,7 @@ impl YtApp {
         for tab in tabs_to_render {
             let group_name = tab.label();
             let rendered = match tab {
+                SettingsTab::General => self.draw_settings_general_group(ui, group_name, &words),
                 SettingsTab::Account => self.draw_settings_account_group(ui, group_name, &words),
                 SettingsTab::Playback => self.draw_settings_playback_group(ui, group_name, &words),
                 SettingsTab::Ai => self.draw_settings_ai_group(ui, group_name, &words),
@@ -550,29 +552,257 @@ impl YtApp {
         }
 
         if filtering && shown_groups == 0 {
-            settings_group_frame(ui, "No matching settings", None, |ui| {
+            settings_group_frame(ui, i18n::t("settings.no_matches_title"), None, |ui| {
                 ui.horizontal(|ui| {
+                    let msg = if self.settings_search_in_group {
+                        i18n::tf(
+                            "settings.no_matches_body_in_group",
+                            &[
+                                ("query", self.settings_query.trim()),
+                                ("group", self.settings_tab.label()),
+                            ],
+                        )
+                    } else {
+                        i18n::tf(
+                            "settings.no_matches_body",
+                            &[("query", self.settings_query.trim())],
+                        )
+                    };
                     ui.label(
-                        RichText::new(format!(
-                            "No settings found matching \"{}\"{}.",
-                            self.settings_query.trim(),
-                            if self.settings_search_in_group {
-                                format!(" in {}", self.settings_tab.label())
-                            } else {
-                                String::new()
-                            }
-                        ))
-                        .font(theme::regular(13.0))
-                        .color(theme::text_dim()),
+                        RichText::new(msg)
+                            .font(theme::regular(13.0))
+                            .color(theme::text_dim()),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if settings_pill_btn(ui, "Clear search", Some(icon::X)).clicked() {
+                        if settings_pill_btn(ui, i18n::t("settings.clear_search"), Some(icon::X)).clicked() {
                             self.settings_query.clear();
                         }
                     });
                 });
             });
         }
+    }
+
+    fn draw_settings_general_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &str,
+        words: &[String],
+    ) -> bool {
+        let m_lang = settings_match_keys(
+            words,
+            group,
+            &[
+                "settings.general.language",
+                "settings.general.language_desc",
+                "settings.general.language_open_folder",
+                "settings.general.language_help_translate",
+            ],
+            "Language bahasa indonesia english locale translation",
+        );
+        let m_aot = settings_match_keys(
+            words,
+            group,
+            &[
+                "settings.general.always_on_top",
+                "settings.general.always_on_top_desc",
+            ],
+            "Always on Top window pin",
+        );
+        let m_close_tray = settings_match_keys(
+            words,
+            group,
+            &[
+                "settings.general.close_to_tray",
+                "settings.general.close_to_tray_desc",
+            ],
+            "Close button system tray",
+        );
+        let m_min_tray = settings_match_keys(
+            words,
+            group,
+            &[
+                "settings.general.minimize_to_tray",
+                "settings.general.minimize_to_tray_desc",
+            ],
+            "Minimize button system tray",
+        );
+
+        if !m_lang && !m_aot && !m_close_tray && !m_min_tray {
+            return false;
+        }
+
+        let mut reset_clicked = false;
+        settings_group_frame_ex(
+            ui,
+            group,
+            None,
+            Some(i18n::t("common.reset_defaults")),
+            &mut reset_clicked,
+            |ui| {
+                let mut count = 0usize;
+                if m_lang {
+                    count += 1;
+                    let locales = i18n::available_locales();
+                    let sys_lang = i18n::system_resolved_locale_name();
+                    let auto_label = i18n::tf("settings.general.language_auto", &[("lang", &sys_lang)]);
+                    let mut items: Vec<(String, String)> = Vec::with_capacity(locales.len() + 1);
+                    items.push(("auto".to_owned(), auto_label.clone()));
+                    for loc in &locales {
+                        items.push((loc.code.clone(), i18n::locale_display_label(loc)));
+                    }
+
+                    let current_label = if self.language.eq_ignore_ascii_case("auto") {
+                        auto_label
+                    } else {
+                        locales
+                            .iter()
+                            .find(|l| l.code.eq_ignore_ascii_case(&self.language))
+                            .map(i18n::locale_display_label)
+                            .unwrap_or_else(|| self.language.clone())
+                    };
+
+                    let prev_lang = self.language.clone();
+                    settings_row(
+                        ui,
+                        i18n::t("settings.general.language"),
+                        Some(i18n::t("settings.general.language_desc")),
+                        |ui| {
+                            settings_dropdown_str(
+                                ui,
+                                "settings_language",
+                                268.0,
+                                &mut self.language,
+                                &current_label,
+                                &items,
+                            );
+                        },
+                    );
+                    if self.language != prev_lang {
+                        i18n::set_locale(&self.language);
+                        let active = i18n::active_locale_info();
+                        self.toast(i18n::tf(
+                            "settings.general.language_switched",
+                            &[("lang", &active.native_name)],
+                        ));
+                    }
+
+                    let active_info = i18n::active_locale_info();
+                    if !active_info.translators.is_empty() && active_info.code != "en" {
+                        ui.add_space(4.0);
+                        let translators = active_info.translators.join(", ");
+                        ui.label(
+                            RichText::new(i18n::tf(
+                                "settings.general.language_translators",
+                                &[("translators", &translators)],
+                            ))
+                            .font(theme::regular(11.5))
+                            .color(theme::text_faint()),
+                        );
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        if settings_pill_btn(
+                            ui,
+                            i18n::t("settings.general.language_open_folder"),
+                            Some(icon::FOLDER_OPEN),
+                        )
+                        .clicked()
+                        {
+                            let dir = i18n::custom_locales_dir()
+                                .unwrap_or_else(|| self.backend.data_dir.join("locales"));
+                            let _ = std::fs::create_dir_all(&dir);
+                            open_path_in_os(&dir);
+                        }
+                        if settings_pill_btn(
+                            ui,
+                            i18n::t("settings.general.language_reload"),
+                            Some(icon::RADIO),
+                        )
+                        .clicked()
+                        {
+                            let count = i18n::reload();
+                            self.toast(i18n::tf(
+                                "settings.general.language_reloaded",
+                                &[("count", &count.to_string())],
+                            ));
+                        }
+                        if settings_pill_btn(
+                            ui,
+                            i18n::t("settings.general.language_help_translate"),
+                            Some(icon::LINK),
+                        )
+                        .clicked()
+                        {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                                "https://github.com/Genesfi/yt-rust/blob/main/TRANSLATING.md",
+                            ));
+                        }
+                    });
+                }
+
+                if m_aot {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    let mut aot = self.always_on_top;
+                    let ctx = ui.ctx().clone();
+                    settings_row(
+                        ui,
+                        i18n::t("settings.general.always_on_top"),
+                        Some(i18n::t("settings.general.always_on_top_desc")),
+                        |ui| {
+                            if settings_toggle(ui, &mut aot, "always_on_top") {
+                                self.set_always_on_top(&ctx, aot);
+                            }
+                        },
+                    );
+                }
+
+                if m_close_tray {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    settings_row(
+                        ui,
+                        i18n::t("settings.general.close_to_tray"),
+                        Some(i18n::t("settings.general.close_to_tray_desc")),
+                        |ui| {
+                            settings_toggle(ui, &mut self.close_to_tray, "close_to_tray");
+                        },
+                    );
+                }
+
+                if m_min_tray {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    settings_row(
+                        ui,
+                        i18n::t("settings.general.minimize_to_tray"),
+                        Some(i18n::t("settings.general.minimize_to_tray_desc")),
+                        |ui| {
+                            settings_toggle(ui, &mut self.minimize_to_tray, "minimize_to_tray");
+                        },
+                    );
+                }
+            },
+        );
+
+        if reset_clicked {
+            let ctx = ui.ctx().clone();
+            self.language = "auto".to_owned();
+            i18n::set_locale("auto");
+            self.close_to_tray = false;
+            self.minimize_to_tray = false;
+            self.set_always_on_top(&ctx, false);
+            self.toast(i18n::t("settings.general.reset_toast"));
+        }
+        true
     }
 
     fn draw_settings_account_group(
@@ -614,7 +844,11 @@ impl YtApp {
             ui,
             group,
             None,
-            if self.signed_in { Some("Reset defaults") } else { None },
+            if self.signed_in {
+                Some(i18n::t("common.reset_defaults"))
+            } else {
+                None
+            },
             &mut reset_clicked,
             |ui| {
             if show_auth {
@@ -623,22 +857,34 @@ impl YtApp {
                     let name = self
                         .account_name
                         .as_deref()
-                        .unwrap_or("Google Account")
+                        .unwrap_or_else(|| i18n::t("topbar.google_account"))
                         .to_owned();
                     let own_cid = self.account_channel_id.clone();
                     settings_row_ex(
                         ui,
                         &name,
-                        Some("Signed in with Google. Home feed, subscriptions, playlists and likes come from this account."),
+                        Some(i18n::t("settings.account.signed_in_desc")),
                         580.0,
                         280.0,
                         |ui| {
                             if let Some(cid) = own_cid {
-                                if settings_pill_btn(ui, "View channel", Some(icon::USER)).clicked() {
+                                if settings_pill_btn(
+                                    ui,
+                                    i18n::t("settings.account.view_channel"),
+                                    Some(icon::USER),
+                                )
+                                .clicked()
+                                {
                                     self.open_channel(cid, name.clone());
                                 }
                             }
-                            if settings_pill_btn(ui, "Sign out", Some(icon::LOG_OUT)).clicked() {
+                            if settings_pill_btn(
+                                ui,
+                                i18n::t("topbar.sign_out"),
+                                Some(icon::LOG_OUT),
+                            )
+                            .clicked()
+                            {
                                 self.sign_out_modal_open = true;
                             }
                         },
@@ -648,15 +894,19 @@ impl YtApp {
                     let has_saved = first_saved.is_some();
                     settings_row_ex(
                         ui,
-                        "Not signed in",
-                        Some("Sign in with Google to access your Home feed, Subscriptions and synced history."),
+                        i18n::t("settings.account.not_signed_in"),
+                        Some(i18n::t("settings.account.not_signed_in_desc")),
                         if has_saved { 680.0 } else { 460.0 },
                         if has_saved { 365.0 } else { 175.0 },
                         |ui| {
                             if let Some(acct) = first_saved {
+                                let short = truncate_label(&acct.name, 16);
                                 if settings_pill_btn(
                                     ui,
-                                    &format!("Continue as {}", truncate_label(&acct.name, 16)),
+                                    &i18n::tf(
+                                        "settings.account.continue_as",
+                                        &[("name", &short)],
+                                    ),
                                     Some(icon::CIRCLE_USER),
                                 )
                                 .clicked()
@@ -668,7 +918,12 @@ impl YtApp {
                                     });
                                 }
                             }
-                            if settings_pill_btn(ui, "Sign in (Browser)", Some(icon::LINK)).clicked()
+                            if settings_pill_btn(
+                                ui,
+                                i18n::t("settings.account.sign_in_browser"),
+                                Some(icon::LINK),
+                            )
+                            .clicked()
                             {
                                 self.start_sign_in();
                             }
@@ -684,26 +939,37 @@ impl YtApp {
                 let has_any =
                     self.has_saved_browser_login || !self.saved_accounts.is_empty();
                 let desc = if has_any {
-                    "Saved account sessions & Google browser login data stay stored for 1-click re-login after Sign out. Clear to switch Google accounts or sign in fresh."
+                    i18n::t("settings.account.saved_accounts_some_desc")
                 } else {
-                    "No saved accounts or browser login data. Next Sign in will prompt for your Google email and password."
+                    i18n::t("settings.account.saved_accounts_empty_desc")
                 };
-                settings_row(ui, "Saved accounts & browser login", Some(desc), |ui| {
-                    if self.clearing_browser_login {
-                        ui.spinner();
-                    } else if has_any {
-                        if settings_pill_btn(ui, "Clear all saved", Some(icon::TRASH_2)).clicked() {
-                            self.clearing_browser_login = true;
-                            let _ = self.backend.tx.send(Request::ForgetLoginBrowser);
+                settings_row(
+                    ui,
+                    i18n::t("settings.account.saved_accounts_title"),
+                    Some(desc),
+                    |ui| {
+                        if self.clearing_browser_login {
+                            ui.spinner();
+                        } else if has_any {
+                            if settings_pill_btn(
+                                ui,
+                                i18n::t("settings.account.clear_all_saved"),
+                                Some(icon::TRASH_2),
+                            )
+                            .clicked()
+                            {
+                                self.clearing_browser_login = true;
+                                let _ = self.backend.tx.send(Request::ForgetLoginBrowser);
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(i18n::t("settings.account.cleared"))
+                                    .font(theme::medium(12.0))
+                                    .color(theme::text_dim()),
+                            );
                         }
-                    } else {
-                        ui.label(
-                            RichText::new("Cleared")
-                                .font(theme::medium(12.0))
-                                .color(theme::text_dim()),
-                        );
-                    }
-                });
+                    },
+                );
                 if !self.saved_accounts.is_empty() {
                     ui.add_space(6.0);
                     let accts = self.saved_accounts.clone();
@@ -726,7 +992,7 @@ impl YtApp {
                                     .min_size(Vec2::new(0.0, 24.0)),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text("Click to remove saved account");
+                                .on_hover_text(i18n::t("topbar.remove_saved_account"));
                             if chip.clicked() {
                                 let _ = self.backend.tx.send(Request::RemoveSavedAccount {
                                     channel_id: acct.channel_id,
@@ -745,10 +1011,16 @@ impl YtApp {
                 if self.tv_auth_linked {
                     settings_row(
                         ui,
-                        "TV Playback Link (Active)",
-                        Some("Fast in-process TVHTML5 playback is linked — skips bot-checks and yt-dlp on VODs & live streams."),
+                        i18n::t("settings.account.tv_active_title"),
+                        Some(i18n::t("settings.account.tv_active_desc")),
                         |ui| {
-                            if settings_pill_btn(ui, "Unlink", Some(icon::X)).clicked() {
+                            if settings_pill_btn(
+                                ui,
+                                i18n::t("settings.account.unlink"),
+                                Some(icon::X),
+                            )
+                            .clicked()
+                            {
                                 let _ = self.backend.tx.send(Request::UnlinkTvAuth);
                             }
                         },
@@ -758,27 +1030,35 @@ impl YtApp {
                     let url_opt = self.tv_link_url.clone();
                     settings_row_ex(
                         ui,
-                        "Linking TV Playback...",
-                        Some("Approve the code at youtube.com/activate in your browser."),
+                        i18n::t("settings.account.tv_linking_title"),
+                        Some(i18n::t("settings.account.tv_linking_desc")),
                         660.0,
                         360.0,
                         |ui| {
                             ui.spinner();
                             if let Some(ref code) = code_opt {
                                 if settings_pill_btn(ui, code, Some(icon::COPY))
-                                    .on_hover_text("Copy activation code")
+                                    .on_hover_text(i18n::t("settings.account.copy_code_tip"))
                                     .clicked()
                                 {
                                     ui.ctx().copy_text(code.clone());
-                                    self.toast("Copied TV activation code");
+                                    self.toast(i18n::t("settings.account.copied_code_toast"));
                                 }
                             }
                             if let Some(ref url) = url_opt {
-                                if settings_pill_btn(ui, "Open page", Some(icon::LINK)).clicked() {
+                                if settings_pill_btn(
+                                    ui,
+                                    i18n::t("settings.account.open_page"),
+                                    Some(icon::LINK),
+                                )
+                                .clicked()
+                                {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
                                 }
                             }
-                            if settings_pill_btn(ui, "Cancel", Some(icon::X)).clicked() {
+                            if settings_pill_btn(ui, i18n::t("common.cancel"), Some(icon::X))
+                                .clicked()
+                            {
                                 self.tv_link_pending = false;
                                 self.tv_link_code = None;
                                 self.tv_link_url = None;
@@ -788,15 +1068,19 @@ impl YtApp {
                     );
                 } else {
                     let sub = self.tv_link_error.clone().unwrap_or_else(|| {
-                        "Optional companion TV device-code link (youtube.com/activate) for fast in-process VOD & live playback on bot-checked IPs.".to_owned()
+                        i18n::t("settings.account.tv_desc").to_owned()
                     });
                     settings_row(
                         ui,
-                        "TV Playback Link (Anti-Bot)",
+                        i18n::t("settings.account.tv_title"),
                         Some(&sub),
                         |ui| {
-                            if settings_pill_btn(ui, "Link TV Playback", Some(icon::RADIO))
-                                .clicked()
+                            if settings_pill_btn(
+                                ui,
+                                i18n::t("settings.account.link_tv_btn"),
+                                Some(icon::RADIO),
+                            )
+                            .clicked()
                             {
                                 self.tv_link_pending = true;
                                 self.tv_link_error = None;
@@ -813,8 +1097,8 @@ impl YtApp {
                 any = true;
                 settings_row(
                     ui,
-                    "Show account name in top bar",
-                    Some("Display your profile name next to the avatar pill in the top bar."),
+                    i18n::t("settings.account.show_topbar_name"),
+                    Some(i18n::t("settings.account.show_topbar_name_desc")),
                     |ui| {
                         settings_toggle(
                             ui,
@@ -831,8 +1115,8 @@ impl YtApp {
                 any = true;
                 settings_row(
                     ui,
-                    "Sync watch history",
-                    Some("Report playback progress and watch history back to YouTube."),
+                    i18n::t("settings.account.sync_history"),
+                    Some(i18n::t("settings.account.sync_history_desc")),
                     |ui| {
                         settings_toggle(ui, &mut self.sync_history, "sync_history");
                     },
@@ -842,7 +1126,7 @@ impl YtApp {
         if reset_clicked {
             self.show_topbar_account_name = false;
             self.sync_history = true;
-            self.toast("Account preferences reset to defaults");
+            self.toast(i18n::t("settings.account.reset_toast"));
         }
         any
     }
@@ -903,7 +1187,7 @@ impl YtApp {
             ui,
             group,
             None,
-            Some("Reset defaults"),
+            Some(i18n::t("common.reset_defaults")),
             &mut reset_clicked,
             |ui| {
             let mut count = 0usize;
@@ -911,8 +1195,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Preferred quality",
-                    Some("Default resolution target when opening or auto-playing videos."),
+                    i18n::t("settings.playback.preferred_quality"),
+                    Some(i18n::t("settings.playback.preferred_quality_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -927,25 +1211,30 @@ impl YtApp {
                 settings_divider(ui);
                 let mode_desc = match self.quality_mode {
                     crate::model::QualitySelectionMode::Auto => {
-                        "Adapts quality automatically on buffering up to your preferred cap."
+                        i18n::t("settings.playback.quality_mode_auto_desc")
                     }
                     crate::model::QualitySelectionMode::RememberLast => {
-                        "Remembers the last resolution you pick in the player for subsequent & auto-play videos."
+                        i18n::t("settings.playback.quality_mode_remember_desc")
                     }
                     crate::model::QualitySelectionMode::Locked => {
-                        "Strictly enforces your preferred quality on every video and disables automatic downgrade."
+                        i18n::t("settings.playback.quality_mode_locked_desc")
                     }
                 };
-                settings_row(ui, "Quality mode", Some(mode_desc), |ui| {
-                    settings_dropdown(
-                        ui,
-                        "settings_quality_mode",
-                        214.0,
-                        &mut self.quality_mode,
-                        crate::model::QualitySelectionMode::ALL,
-                        crate::model::QualitySelectionMode::label,
-                    );
-                });
+                settings_row(
+                    ui,
+                    i18n::t("settings.playback.quality_mode"),
+                    Some(mode_desc),
+                    |ui| {
+                        settings_dropdown(
+                            ui,
+                            "settings_quality_mode",
+                            214.0,
+                            &mut self.quality_mode,
+                            crate::model::QualitySelectionMode::ALL,
+                            crate::model::QualitySelectionMode::label,
+                        );
+                    },
+                );
             }
             if m_hover {
                 if count > 0 {
@@ -955,8 +1244,8 @@ impl YtApp {
                 let prev_hover = self.hover_preview_quality;
                 settings_row(
                     ui,
-                    "Hover video preview",
-                    Some("Play an inline preview when hovering video cards on feeds (with mute/unmute toggle)."),
+                    i18n::t("settings.playback.hover_preview"),
+                    Some(i18n::t("settings.playback.hover_preview_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -981,8 +1270,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Autoplay next video",
-                    Some("Automatically play the next queued or Up Next video when playback ends."),
+                    i18n::t("settings.playback.autoplay_next"),
+                    Some(i18n::t("settings.playback.autoplay_next_desc")),
                     |ui| {
                         settings_toggle(ui, &mut self.autoplay_next, "autoplay_next");
                     },
@@ -996,8 +1285,8 @@ impl YtApp {
                 let prev_dao = self.default_audio_only;
                 settings_row(
                     ui,
-                    "Start playback in Audio-Only mode",
-                    Some("Automatically start and keep normal videos in Audio-Only mode with the spectrum visualizer."),
+                    i18n::t("settings.playback.audio_only_default"),
+                    Some(i18n::t("settings.playback.audio_only_default_desc")),
                     |ui| {
                         settings_toggle(ui, &mut self.default_audio_only, "default_audio_only");
                     },
@@ -1018,8 +1307,8 @@ impl YtApp {
                 let mut picked_mode = self.shorts_feed_mode;
                 settings_row(
                     ui,
-                    "Shorts recommendation feed",
-                    Some("Choose between YouTube's evolving recommendation algorithm (For You) or subscribed channels first."),
+                    i18n::t("settings.playback.shorts_feed"),
+                    Some(i18n::t("settings.playback.shorts_feed_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -1042,8 +1331,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Auto-resume on startup",
-                    Some("Reopen your last watched tab(s) and timestamps automatically when yt-rust starts."),
+                    i18n::t("settings.playback.auto_resume"),
+                    Some(i18n::t("settings.playback.auto_resume_desc")),
                     |ui| {
                         settings_toggle(
                             ui,
@@ -1057,11 +1346,12 @@ impl YtApp {
                 if count > 0 {
                     settings_divider(ui);
                 }
+                count += 1;
                 let prev_pot = self.po_token_mode;
                 settings_row(
                     ui,
-                    "BotGuard PO Token",
-                    Some("Mint Proof-of-Origin tokens on demand via hidden WebView2 when yt-dlp fallback hits bot checks or 403."),
+                    i18n::t("settings.playback.po_token"),
+                    Some(i18n::t("settings.playback.po_token_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -1078,7 +1368,10 @@ impl YtApp {
                         .backend
                         .tx
                         .send(Request::SetPoTokenMode(self.po_token_mode));
-                    self.toast(format!("BotGuard PO Token: {}", self.po_token_mode.label()));
+                    self.toast(i18n::tf(
+                        "settings.playback.po_token_toast",
+                        &[("mode", self.po_token_mode.label())],
+                    ));
                 }
             }
             if m_audio_dev {
@@ -1097,13 +1390,16 @@ impl YtApp {
                     .map(|(_, desc)| desc.clone())
                     .unwrap_or_else(|| {
                         if self.audio_device == "auto" {
-                            "System Default (Auto)".to_owned()
+                            i18n::t("settings.playback.audio_device_auto").to_owned()
                         } else {
                             self.audio_device.clone()
                         }
                     });
                 let mut dev_options: Vec<(String, String)> = Vec::with_capacity(devices.len() + 1);
-                dev_options.push(("auto".to_owned(), "System Default (Auto)".to_owned()));
+                dev_options.push((
+                    "auto".to_owned(),
+                    i18n::t("settings.playback.audio_device_auto").to_owned(),
+                ));
                 for (name, desc) in &devices {
                     if name != "auto" {
                         dev_options.push((name.clone(), desc.clone()));
@@ -1112,8 +1408,8 @@ impl YtApp {
                 let prev_dev = self.audio_device.clone();
                 settings_row(
                     ui,
-                    "Audio output device",
-                    Some("Follows Windows default output automatically when set to System Default (Auto)."),
+                    i18n::t("settings.playback.audio_device"),
+                    Some(i18n::t("settings.playback.audio_device_desc")),
                     |ui| {
                         settings_dropdown_str(
                             ui,
@@ -1123,18 +1419,18 @@ impl YtApp {
                             &current_label,
                             &dev_options,
                         );
-                        if settings_pill_btn(ui, "Reload", None)
-                            .on_hover_text("Rebind audio output to current Windows device")
+                        if settings_pill_btn(ui, i18n::t("common.reload"), None)
+                            .on_hover_text(i18n::t("settings.playback.audio_device_reload_tip"))
                             .clicked()
                         {
                             self.reload_audio_devices_all();
-                            self.toast("Audio output reloaded");
+                            self.toast(i18n::t("settings.playback.audio_device_reloaded_toast"));
                         }
                     },
                 );
                 if self.audio_device != prev_dev {
                     self.reload_audio_devices_all();
-                    self.toast("Audio output updated");
+                    self.toast(i18n::t("settings.playback.audio_device_updated_toast"));
                 }
             }
             if m_loudnorm {
@@ -1145,8 +1441,8 @@ impl YtApp {
                 let prev_eq = self.eq_preset;
                 settings_row(
                     ui,
-                    "Loudness normalization (loudnorm)",
-                    Some("Balance quiet speech and loud videos using libmpv EBU R128 loudness normalization."),
+                    i18n::t("settings.playback.loudnorm"),
+                    Some(i18n::t("settings.playback.loudnorm_desc")),
                     |ui| {
                         settings_toggle(ui, &mut self.loudnorm_enabled, "loudnorm_enabled");
                     },
@@ -1154,8 +1450,8 @@ impl YtApp {
                 settings_divider(ui);
                 settings_row(
                     ui,
-                    "Equalizer preset",
-                    Some("Multi-band audio EQ applied live across playback tabs."),
+                    i18n::t("settings.playback.eq_preset"),
+                    Some(i18n::t("settings.playback.eq_preset_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -1169,10 +1465,14 @@ impl YtApp {
                 );
                 if self.loudnorm_enabled != prev_ln || self.eq_preset != prev_eq {
                     self.apply_audio_filters_all();
-                    self.toast(format!(
-                        "Audio: {} · Loudnorm {}",
-                        self.eq_preset.label(),
-                        if self.loudnorm_enabled { "On" } else { "Off" }
+                    let ln_state = if self.loudnorm_enabled {
+                        i18n::t("common.on")
+                    } else {
+                        i18n::t("common.off")
+                    };
+                    self.toast(i18n::tf(
+                        "settings.playback.audio_toast",
+                        &[("eq", self.eq_preset.label()), ("state", ln_state)],
                     ));
                 }
             }
@@ -1200,7 +1500,7 @@ impl YtApp {
             self.loudnorm_enabled = false;
             self.eq_preset = crate::model::EqPreset::Flat;
             self.apply_audio_filters_all();
-            self.toast("Playback settings reset to defaults");
+            self.toast(i18n::t("settings.playback.reset_toast"));
         }
         true
     }
@@ -1248,9 +1548,6 @@ impl YtApp {
         );
         let m_sub_sz = settings_match(words, group, "Caption font size subtitles");
         let m_sub_op = settings_match(words, group, "Caption background opacity subtitles");
-        let m_aot = settings_match(words, group, "Always on Top window pin");
-        let m_close_tray = settings_match(words, group, "Close button system tray");
-        let m_min_tray = settings_match(words, group, "Minimize button system tray");
 
         if !m_theme
             && !m_logo
@@ -1262,9 +1559,6 @@ impl YtApp {
             && !m_spec
             && !m_sub_sz
             && !m_sub_op
-            && !m_aot
-            && !m_close_tray
-            && !m_min_tray
         {
             return false;
         }
@@ -1274,7 +1568,7 @@ impl YtApp {
             ui,
             group,
             None,
-            Some("Reset defaults"),
+            Some(i18n::t("common.reset_defaults")),
             &mut reset_clicked,
             |ui| {
             let mut count = 0usize;
@@ -1283,8 +1577,8 @@ impl YtApp {
                 let prev = self.theme_mode;
                 settings_row(
                     ui,
-                    "Theme",
-                    Some("Choose Dark, Light, or Follow System to match Windows 11 appearance."),
+                    i18n::t("settings.appearance.theme"),
+                    Some(i18n::t("settings.appearance.theme_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -1298,7 +1592,10 @@ impl YtApp {
                 );
                 if self.theme_mode != prev {
                     crate::theme::sync_active_theme(ui.ctx(), self.theme_mode);
-                    self.toast(format!("Theme: {}", self.theme_mode.label()));
+                    self.toast(i18n::tf(
+                        "settings.appearance.theme_toast",
+                        &[("theme", self.theme_mode.label())],
+                    ));
                 }
             }
             if m_logo {
@@ -1307,14 +1604,14 @@ impl YtApp {
                 }
                 count += 1;
                 ui.label(
-                    RichText::new("App logo")
+                    RichText::new(i18n::t("settings.appearance.app_logo"))
                         .font(theme::medium(13.5))
                         .color(theme::text()),
                 );
                 ui.add_space(2.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new("Choose the app badge style used in the top bar, window, Taskbar, and Task Manager.")
+                        RichText::new(i18n::t("settings.appearance.app_logo_desc"))
                             .font(theme::regular(12.0))
                             .color(theme::text_dim()),
                     )
@@ -1383,8 +1680,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Show \"YT rs\" text in top bar",
-                    Some("Turn off for a minimal logo-only top bar."),
+                    i18n::t("settings.appearance.topbar_brand"),
+                    Some(i18n::t("settings.appearance.topbar_brand_desc")),
                     |ui| {
                         settings_toggle(
                             ui,
@@ -1402,8 +1699,8 @@ impl YtApp {
                 let prev = self.window_material;
                 settings_row(
                     ui,
-                    "Window material",
-                    Some("Windows 11 translucent backdrop style (Acrylic / Mica) applied live."),
+                    i18n::t("settings.appearance.window_material"),
+                    Some(i18n::t("settings.appearance.window_material_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -1416,7 +1713,10 @@ impl YtApp {
                     },
                 );
                 if self.window_material != prev {
-                    self.toast(format!("Theme material: {}", self.window_material.label()));
+                    self.toast(i18n::tf(
+                        "settings.appearance.window_material_toast",
+                        &[("material", self.window_material.label())],
+                    ));
                 }
             }
             if m_amb {
@@ -1426,8 +1726,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Ambient background",
-                    Some("Video Ambilight syncs live to playing video frames; Soft Blur & Tiled use smooth artwork."),
+                    i18n::t("settings.appearance.ambient_bg"),
+                    Some(i18n::t("settings.appearance.ambient_bg_desc")),
                     |ui| {
                         settings_dropdown(
                             ui,
@@ -1447,8 +1747,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Ambient intensity",
-                    Some("How subtly the blurred artwork blends into the app backdrop."),
+                    i18n::t("settings.appearance.ambient_intensity"),
+                    Some(i18n::t("settings.appearance.ambient_intensity_desc")),
                     |ui| {
                         let mut pct = (self.ambient_opacity * 100.0).round() as u32;
                         if settings_slider_u32(
@@ -1471,8 +1771,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Player ambient light",
-                    Some("Soft animated YouTube-style ambient light bleeding smoothly behind the video player."),
+                    i18n::t("settings.appearance.player_ambient_light"),
+                    Some(i18n::t("settings.appearance.player_ambient_light_desc")),
                     |ui| {
                         settings_toggle(ui, &mut self.ambient_glow, "ambient_glow");
                     },
@@ -1485,8 +1785,8 @@ impl YtApp {
                 count += 1;
                 settings_row(
                     ui,
-                    "Audio-only spectrum visualizer",
-                    Some("Real-time audio spectrum visualizer over the dimmed thumbnail in Audio-Only mode."),
+                    i18n::t("settings.appearance.spectrum_viz"),
+                    Some(i18n::t("settings.appearance.spectrum_viz_desc")),
                     |ui| {
                         settings_toggle(ui, &mut self.audio_spectrum_enabled, "audio_spectrum_enabled");
                     },
@@ -1496,8 +1796,8 @@ impl YtApp {
                     count += 1;
                     settings_row(
                         ui,
-                        "Audio spectrum theme",
-                        Some("Visual style of the reactive spectrum in Audio-Only mode."),
+                        i18n::t("settings.appearance.spectrum_theme"),
+                        Some(i18n::t("settings.appearance.spectrum_theme_desc")),
                         |ui| {
                             settings_dropdown(
                                 ui,
@@ -1517,141 +1817,120 @@ impl YtApp {
                     settings_divider(ui);
                 }
                 count += 1;
-                settings_row(ui, "Caption font size", None, |ui| {
-                    if settings_slider_u32(
-                        ui,
-                        "settings_sub_font_size",
-                        &mut self.sub_font_size,
-                        24..=80,
-                        148.0,
-                        " px",
-                    ) {
-                        sub_changed = true;
-                    }
-                });
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.caption_font_size"),
+                    None,
+                    |ui| {
+                        if settings_slider_u32(
+                            ui,
+                            "settings_sub_font_size",
+                            &mut self.sub_font_size,
+                            24..=80,
+                            148.0,
+                            " px",
+                        ) {
+                            sub_changed = true;
+                        }
+                    },
+                );
             }
             if m_sub_op {
                 if count > 0 {
                     settings_divider(ui);
                 }
-                count += 1;
-                settings_row(ui, "Caption background opacity", None, |ui| {
-                    let mut pct = (self.sub_bg_opacity * 100.0).round() as u32;
-                    if settings_slider_u32(
-                        ui,
-                        "settings_sub_bg_opacity",
-                        &mut pct,
-                        0..=100,
-                        148.0,
-                        "%",
-                    ) {
-                        self.sub_bg_opacity = pct as f32 / 100.0;
-                        sub_changed = true;
-                    }
-                });
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.caption_bg_opacity"),
+                    None,
+                    |ui| {
+                        let mut pct = (self.sub_bg_opacity * 100.0).round() as u32;
+                        if settings_slider_u32(
+                            ui,
+                            "settings_sub_bg_opacity",
+                            &mut pct,
+                            0..=100,
+                            148.0,
+                            "%",
+                        ) {
+                            self.sub_bg_opacity = pct as f32 / 100.0;
+                            sub_changed = true;
+                        }
+                    },
+                );
                 settings_divider(ui);
                 let prev_c1 = self.sub_color;
-                settings_row(ui, "Primary caption color", None, |ui| {
-                    settings_dropdown(
-                        ui,
-                        "settings_sub_color",
-                        152.0,
-                        &mut self.sub_color,
-                        crate::model::SubtitleColorPreset::ALL,
-                        crate::model::SubtitleColorPreset::label,
-                    );
-                });
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.primary_caption_color"),
+                    None,
+                    |ui| {
+                        settings_dropdown(
+                            ui,
+                            "settings_sub_color",
+                            152.0,
+                            &mut self.sub_color,
+                            crate::model::SubtitleColorPreset::ALL,
+                            crate::model::SubtitleColorPreset::label,
+                        );
+                    },
+                );
                 if self.sub_color != prev_c1 {
                     sub_changed = true;
                 }
                 settings_divider(ui);
-                settings_row(ui, "Secondary caption font size (dual subs)", None, |ui| {
-                    if settings_slider_u32(
-                        ui,
-                        "settings_sec_sub_font_size",
-                        &mut self.sec_sub_font_size,
-                        20..=72,
-                        148.0,
-                        " px",
-                    ) {
-                        sub_changed = true;
-                    }
-                });
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.sec_caption_font_size"),
+                    None,
+                    |ui| {
+                        if settings_slider_u32(
+                            ui,
+                            "settings_sec_sub_font_size",
+                            &mut self.sec_sub_font_size,
+                            20..=72,
+                            148.0,
+                            " px",
+                        ) {
+                            sub_changed = true;
+                        }
+                    },
+                );
                 settings_divider(ui);
                 let prev_c2 = self.sec_sub_color;
-                settings_row(ui, "Secondary caption color & backdrop", None, |ui| {
-                    settings_dropdown(
-                        ui,
-                        "settings_sec_sub_color",
-                        140.0,
-                        &mut self.sec_sub_color,
-                        crate::model::SubtitleColorPreset::ALL,
-                        crate::model::SubtitleColorPreset::label,
-                    );
-                    let mut sec_pct = (self.sec_sub_bg_opacity * 100.0).round() as u32;
-                    if settings_slider_u32(
-                        ui,
-                        "settings_sec_sub_bg_opacity",
-                        &mut sec_pct,
-                        0..=100,
-                        110.0,
-                        "%",
-                    ) {
-                        self.sec_sub_bg_opacity = sec_pct as f32 / 100.0;
-                        sub_changed = true;
-                    }
-                });
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.sec_caption_color_bg"),
+                    None,
+                    |ui| {
+                        settings_dropdown(
+                            ui,
+                            "settings_sec_sub_color",
+                            140.0,
+                            &mut self.sec_sub_color,
+                            crate::model::SubtitleColorPreset::ALL,
+                            crate::model::SubtitleColorPreset::label,
+                        );
+                        let mut sec_pct = (self.sec_sub_bg_opacity * 100.0).round() as u32;
+                        if settings_slider_u32(
+                            ui,
+                            "settings_sec_sub_bg_opacity",
+                            &mut sec_pct,
+                            0..=100,
+                            110.0,
+                            "%",
+                        ) {
+                            self.sec_sub_bg_opacity = sec_pct as f32 / 100.0;
+                            sub_changed = true;
+                        }
+                    },
+                );
                 if self.sec_sub_color != prev_c2 {
                     sub_changed = true;
                 }
             }
             if sub_changed {
                 self.apply_subtitle_style_all();
-            }
-            if m_aot {
-                if count > 0 {
-                    settings_divider(ui);
-                }
-                count += 1;
-                let mut aot = self.always_on_top;
-                let ctx = ui.ctx().clone();
-                settings_row(
-                    ui,
-                    "Keep window Always on Top",
-                    Some("Pin the main yt-rust window above all other windows."),
-                    |ui| {
-                        if settings_toggle(ui, &mut aot, "always_on_top") {
-                            self.set_always_on_top(&ctx, aot);
-                        }
-                    },
-                );
-            }
-            if m_close_tray {
-                if count > 0 {
-                    settings_divider(ui);
-                }
-                count += 1;
-                settings_row(
-                    ui,
-                    "Close to system tray",
-                    Some("Close button hides window to tray (use tray menu -> Quit to exit)."),
-                    |ui| {
-                        settings_toggle(ui, &mut self.close_to_tray, "close_to_tray");
-                    },
-                );
-            }
-            if m_min_tray {
-                if count > 0 {
-                    settings_divider(ui);
-                }
-                settings_row(
-                    ui,
-                    "Minimize to system tray",
-                    Some("Minimize button sends window to the Windows notification area."),
-                    |ui| {
-                        settings_toggle(ui, &mut self.minimize_to_tray, "minimize_to_tray");
-                    },
-                );
             }
         });
         if reset_clicked {
@@ -1672,11 +1951,8 @@ impl YtApp {
             self.sec_sub_font_size = 38;
             self.sec_sub_bg_opacity = 0.70;
             self.sec_sub_color = crate::model::SubtitleColorPreset::Yellow;
-            self.close_to_tray = false;
-            self.minimize_to_tray = false;
-            self.set_always_on_top(&ctx, false);
             self.apply_subtitle_style_all();
-            self.toast("Appearance settings reset to defaults");
+            self.toast(i18n::t("settings.appearance.reset_toast"));
         }
         true
     }
@@ -1707,7 +1983,7 @@ impl YtApp {
             ui,
             group,
             None,
-            Some("Reset defaults"),
+            Some(i18n::t("common.reset_defaults")),
             &mut reset_clicked,
             |ui| {
             let mut count = 0usize;
@@ -1716,13 +1992,13 @@ impl YtApp {
                 let default_dir = ytdlp::default_downloads_dir(&self.backend.data_dir);
                 let active_dir = self.effective_download_dir();
                 ui.label(
-                    RichText::new("Download folder")
+                    RichText::new(i18n::t("settings.engine.download_folder"))
                         .font(theme::medium(13.5))
                         .color(theme::text()),
                 );
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("Leave empty to use the default app downloads directory.")
+                    RichText::new(i18n::t("settings.engine.download_folder_desc"))
                         .font(theme::regular(12.0))
                         .color(theme::text_dim()),
                 );
@@ -1730,7 +2006,7 @@ impl YtApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let has_custom = !self.download_dir.trim().is_empty();
-                    let btn_reserve = if has_custom { 222.0 } else { 130.0 };
+                    let btn_reserve = if has_custom { 235.0 } else { 145.0 };
                     let edit_w = (ui.available_width() - btn_reserve).max(160.0);
                     let input_fill = if theme::is_translucent() {
                         Color32::from_rgba_unmultiplied(255, 255, 255, 14)
@@ -1755,10 +2031,12 @@ impl YtApp {
                                     ),
                             );
                         });
-                    if has_custom && settings_pill_btn(ui, "Reset", None).clicked() {
+                    if has_custom && settings_pill_btn(ui, i18n::t("common.reset"), None).clicked() {
                         self.download_dir.clear();
                     }
-                    if settings_pill_btn(ui, "Open folder", Some(icon::FOLDER_OPEN)).clicked() {
+                    if settings_pill_btn(ui, i18n::t("common.open_folder"), Some(icon::FOLDER_OPEN))
+                        .clicked()
+                    {
                         let _ = std::fs::create_dir_all(&active_dir);
                         open_path_in_os(&active_dir);
                     }
@@ -1772,8 +2050,8 @@ impl YtApp {
                 let prev = self.hwdec_mode;
                 settings_row(
                     ui,
-                    "Hardware decoding (hwdec)",
-                    Some("Use GPU decoding when supported or fall back to CPU stability."),
+                    i18n::t("settings.engine.hwdec"),
+                    Some(i18n::t("settings.engine.hwdec_desc")),
                     |ui| {
                         const HWDEC_MODES: [HwdecMode; 2] =
                             [HwdecMode::AutoCopy, HwdecMode::Software];
@@ -1802,45 +2080,64 @@ impl YtApp {
                 let discovered_dll = crate::mpv::find_libmpv(&self.backend.data_dir);
                 let mpv_ready = self.mpv.is_some() || discovered_dll.is_some();
                 let status_desc = if let Some(mpv) = &self.mpv {
+                    let p = mpv.dll_path.display().to_string();
                     if mpv.is_audio_only() {
-                        format!("Active (Audio-Only headless): {}", mpv.dll_path.display())
+                        i18n::tf("settings.engine.libmpv_active_audio", &[("path", &p)])
                     } else {
-                        format!("Active: {}", mpv.dll_path.display())
+                        i18n::tf("settings.engine.libmpv_active", &[("path", &p)])
                     }
                 } else if let Some(path) = discovered_dll {
-                    format!("Standby (loaded on demand): {}", path.display())
+                    let p = path.display().to_string();
+                    i18n::tf("settings.engine.libmpv_standby", &[("path", &p)])
                 } else if self.downloading_mpv {
                     self.libmpv_download_progress_ui().1
                 } else {
                     self.mpv_error.as_deref().map(str::to_owned).unwrap_or_else(|| {
                         if crate::mpv::LIBMPV_AUTO_DOWNLOAD {
-                            "libmpv-2.dll is not installed yet.".to_owned()
+                            i18n::t("settings.engine.libmpv_not_installed").to_owned()
                         } else {
                             crate::mpv::libmpv_install_hint().to_owned()
                         }
                     })
                 };
-                settings_row(ui, "libmpv Engine", Some(&status_desc), |ui| {
-                    if mpv_ready {
-                        settings_status_badge(ui, "Ready", crate::diag::HealthLevel::Ok);
-                    } else if self.downloading_mpv {
-                        let (_, _, compact_lbl) = self.libmpv_download_progress_ui();
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(
-                                RichText::new(compact_lbl)
-                                    .font(theme::medium(12.0))
-                                    .color(theme::text_dim()),
+                settings_row(
+                    ui,
+                    i18n::t("settings.engine.libmpv_engine"),
+                    Some(&status_desc),
+                    |ui| {
+                        if mpv_ready {
+                            settings_status_badge(
+                                ui,
+                                i18n::t("settings.engine.ready"),
+                                crate::diag::HealthLevel::Ok,
                             );
-                        });
-                    } else if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
-                        settings_status_badge(ui, "Not found", crate::diag::HealthLevel::Warn);
-                    } else if settings_pill_btn(ui, "Download libmpv-2.dll", Some(icon::DOWNLOAD))
+                        } else if self.downloading_mpv {
+                            let (_, _, compact_lbl) = self.libmpv_download_progress_ui();
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new(compact_lbl)
+                                        .font(theme::medium(12.0))
+                                        .color(theme::text_dim()),
+                                );
+                            });
+                        } else if !crate::mpv::LIBMPV_AUTO_DOWNLOAD {
+                            settings_status_badge(
+                                ui,
+                                i18n::t("settings.engine.not_found"),
+                                crate::diag::HealthLevel::Warn,
+                            );
+                        } else if settings_pill_btn(
+                            ui,
+                            i18n::t("settings.engine.download_libmpv"),
+                            Some(icon::DOWNLOAD),
+                        )
                         .clicked()
-                    {
-                        self.start_libmpv_download();
-                    }
-                });
+                        {
+                            self.start_libmpv_download();
+                        }
+                    },
+                );
             }
             if m_tools {
                 if count > 0 {
@@ -1850,36 +2147,37 @@ impl YtApp {
                     .stream_tools_status
                     .clone()
                     .unwrap_or_else(|| {
-                        format!(
-                            "EJS solver: {} · yt-dlp: {}",
-                            crate::jsc::Solver::active_version_label(&self.backend.data_dir),
-                            ytdlp::installed_ytdlp_label(&self.backend.data_dir)
+                        let ejs = crate::jsc::Solver::active_version_label(&self.backend.data_dir);
+                        let ytdlp_lbl = ytdlp::installed_ytdlp_label(&self.backend.data_dir);
+                        i18n::tf(
+                            "settings.engine.stream_solver_desc",
+                            &[("ejs", &ejs), ("ytdlp", &ytdlp_lbl)],
                         )
                     });
                 settings_row(
                     ui,
-                    "Stream Solver & yt-dlp",
+                    i18n::t("settings.engine.stream_solver"),
                     Some(&tools_desc),
                     |ui| {
                         if self.updating_stream_tools {
                             ui.horizontal(|ui| {
                                 ui.spinner();
                                 ui.label(
-                                    RichText::new("Updating...")
+                                    RichText::new(i18n::t("settings.engine.updating"))
                                         .font(theme::regular(12.0))
                                         .color(theme::text_dim()),
                                 );
                             });
                         } else if settings_pill_btn(
                             ui,
-                            "Update yt-dlp & Solver",
+                            i18n::t("settings.engine.update_tools"),
                             Some(icon::DOWNLOAD),
                         )
                         .clicked()
                         {
                             self.updating_stream_tools = true;
                             self.stream_tools_status =
-                                Some("Downloading latest yt-dlp/ejs solver and yt-dlp...".to_owned());
+                                Some(i18n::t("settings.engine.updating_tools_status").to_owned());
                             let _ = self.backend.tx.send(Request::UpdateStreamTools);
                         }
                     },
@@ -1892,7 +2190,7 @@ impl YtApp {
             if let Some(mpv) = &self.mpv {
                 mpv.set_hwdec(self.hwdec_mode);
             }
-            self.toast("Downloads & Engine settings reset to defaults");
+            self.toast(i18n::t("settings.engine.reset_toast"));
         }
         true
     }
@@ -1921,8 +2219,8 @@ impl YtApp {
         settings_group_frame_ex(
             ui,
             group,
-            Some("Optional privacy-friendly third-party enhancements."),
-            Some("Reset defaults"),
+            Some(i18n::t("settings.connections.subtitle")),
+            Some(i18n::t("common.reset_defaults")),
             &mut reset_clicked,
             |ui| {
                 let mut count = 0usize;
@@ -1934,25 +2232,29 @@ impl YtApp {
                         .map(|w| w.id.clone())
                         .filter(|id| !id.starts_with("local:"));
                     let status_sub = if !self.sponsorblock_enabled {
-                        "Skip or highlight crowd-sourced sponsors, intros, outros, and reminders."
-                            .to_owned()
+                        i18n::t("settings.connections.sb_off_desc").to_owned()
                     } else {
                         let api_hint = match self.sponsorblock_last_ok {
-                            Some(true) => "API connected",
-                            Some(false) => "Last API fetch failed (click Retry)",
-                            None => "Ready",
+                            Some(true) => i18n::t("settings.connections.sb_api_connected"),
+                            Some(false) => i18n::t("settings.connections.sb_api_failed"),
+                            None => i18n::t("settings.engine.ready"),
                         };
                         let active_rules = SponsorCategory::ALL
                             .iter()
                             .filter(|&&c| self.sponsor_action(c) != SponsorAction::Off)
                             .count();
+                        let rules_s = active_rules.to_string();
                         if active_watch_id.is_some() {
-                            format!(
-                                "{api_hint} · {active_rules} categories active · {} segments on current video",
-                                self.sponsor_segments.len()
+                            let segs_s = self.sponsor_segments.len().to_string();
+                            i18n::tf(
+                                "settings.connections.sb_status_watch",
+                                &[("api", api_hint), ("rules", &rules_s), ("segs", &segs_s)],
                             )
                         } else {
-                            format!("{api_hint} · {active_rules} categories active")
+                            i18n::tf(
+                                "settings.connections.sb_status_idle",
+                                &[("api", api_hint), ("rules", &rules_s)],
+                            )
                         }
                     };
 
@@ -1962,7 +2264,7 @@ impl YtApp {
                         sb_toggled = settings_toggle(ui, &mut self.sponsorblock_enabled, "sb_enabled");
                         if self.sponsorblock_enabled && active_watch_id.is_some() {
                             ui.add_space(6.0);
-                            if settings_pill_btn(ui, "Retry", None).clicked() {
+                            if settings_pill_btn(ui, i18n::t("common.retry"), None).clicked() {
                                 sb_retry = true;
                             }
                         }
@@ -1971,7 +2273,7 @@ impl YtApp {
                         if let Some(vid) = active_watch_id.as_deref() {
                             self.request_community_meta(vid, true, false);
                             if sb_retry {
-                                self.toast("Refreshing SponsorBlock segments...");
+                                self.toast(i18n::t("settings.connections.sb_refresh_toast"));
                             }
                         }
                     }
@@ -1988,25 +2290,31 @@ impl YtApp {
                                 // Header + quick presets
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
-                                        RichText::new("Category rules")
+                                        RichText::new(i18n::t("settings.connections.sb_category_rules"))
                                             .font(theme::semibold(12.5))
                                             .color(theme::text()),
                                     );
                                     ui.add_space(6.0);
                                     ui.label(
-                                        RichText::new("Colors match seekbar markers")
+                                        RichText::new(i18n::t("settings.connections.sb_colors_hint"))
                                             .font(theme::regular(11.0))
                                             .color(theme::text_dim()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        if sb_preset_chip(ui, "Seekbar only") {
+                                        if sb_preset_chip(
+                                            ui,
+                                            i18n::t("settings.connections.sb_preset_seekbar"),
+                                        ) {
                                             for &cat in SponsorCategory::ALL {
                                                 self.sponsorblock_rules
                                                     .insert(cat, SponsorAction::SeekbarOnly);
                                             }
                                         }
-                                        if sb_preset_chip(ui, "All auto") {
+                                        if sb_preset_chip(
+                                            ui,
+                                            i18n::t("settings.connections.sb_preset_all_auto"),
+                                        ) {
                                             for &cat in SponsorCategory::ALL {
                                                 self.sponsorblock_rules.insert(
                                                     cat,
@@ -2018,7 +2326,10 @@ impl YtApp {
                                                 );
                                             }
                                         }
-                                        if sb_preset_chip(ui, "Recommended") {
+                                        if sb_preset_chip(
+                                            ui,
+                                            i18n::t("settings.connections.sb_preset_recommended"),
+                                        ) {
                                             self.sponsorblock_rules =
                                                 SponsorCategory::default_rules();
                                         }
@@ -2177,8 +2488,8 @@ impl YtApp {
                         ui.add_space(10.0);
                         settings_row(
                             ui,
-                            "Skip in background tabs",
-                            Some("Auto-skip matching segments in unpaused background tabs (podcasts & music)."),
+                            i18n::t("settings.connections.sb_skip_bg"),
+                            Some(i18n::t("settings.connections.sb_skip_bg_desc")),
                             |ui| {
                                 settings_toggle(ui, &mut self.sponsorblock_skip_bg, "sb_skip_bg");
                             },
@@ -2186,8 +2497,8 @@ impl YtApp {
                         ui.add_space(6.0);
                         settings_row(
                             ui,
-                            "On-player skip notice with Undo",
-                            Some("Show a floating Undo pill after skipping so you can jump back with one click."),
+                            i18n::t("settings.connections.sb_show_undo"),
+                            Some(i18n::t("settings.connections.sb_show_undo_desc")),
                             |ui| {
                                 settings_toggle(
                                     ui,
@@ -2206,17 +2517,21 @@ impl YtApp {
                             .map(|w| (w.channel_id.clone(), w.channel.clone()));
                         settings_row(
                             ui,
-                            "Whitelisted channels",
-                            Some("Skip nothing on channels you want to support directly."),
+                            i18n::t("settings.connections.sb_whitelist"),
+                            Some(i18n::t("settings.connections.sb_whitelist_desc")),
                             |ui| {
                                 if let Some((cid, cname)) = &cur_channel {
                                     let cid_str = cid.as_deref().unwrap_or("");
                                     let already =
                                         self.is_channel_whitelisted_for_sb(cid.as_deref(), cname);
+                                    let short_name = truncate_label(cname, 18);
                                     if already {
                                         if settings_pill_btn(
                                             ui,
-                                            &format!("Unwhitelist {}", truncate_label(cname, 18)),
+                                            &i18n::tf(
+                                                "settings.connections.sb_unwhitelist",
+                                                &[("name", &short_name)],
+                                            ),
                                             Some(icon::X),
                                         )
                                         .clicked()
@@ -2229,7 +2544,10 @@ impl YtApp {
                                         }
                                     } else if settings_pill_btn(
                                         ui,
-                                        &format!("+ Whitelist {}", truncate_label(cname, 18)),
+                                        &i18n::tf(
+                                            "settings.connections.sb_add_whitelist",
+                                            &[("name", &short_name)],
+                                        ),
                                         None,
                                     )
                                     .clicked()
@@ -2261,7 +2579,7 @@ impl YtApp {
                                             .min_size(Vec2::new(0.0, 24.0)),
                                         )
                                         .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text("Click to remove from whitelist");
+                                        .on_hover_text(i18n::t("settings.connections.sb_remove_whitelist_tip"));
                                     if chip.clicked() {
                                         remove_idx = Some(idx);
                                     }
@@ -2288,41 +2606,33 @@ impl YtApp {
                     let da_sub = if self.dearrow_enabled {
                         if let Some((vid, orig_title)) = &cur_vid {
                             if self.dearrow_inflight.contains(vid) {
-                                "Crowd-sourced non-clickbait branding · Fetching current video..."
-                                    .to_owned()
+                                i18n::t("settings.connections.da_fetching").to_owned()
                             } else if self.dearrow_has_title(vid, orig_title) {
                                 if self.dearrow_show_original.contains(vid) {
-                                    "Active · Showing original title for current video".to_owned()
+                                    i18n::t("settings.connections.da_showing_original").to_owned()
                                 } else {
-                                    "Active · Current video title replaced by DeArrow".to_owned()
+                                    i18n::t("settings.connections.da_replaced").to_owned()
                                 }
                             } else if !self.dearrow_cache.is_empty() {
-                                format!(
-                                    "Crowd-sourced non-clickbait branding · {} cached lookups",
-                                    self.dearrow_cache.len()
-                                )
+                                let c = self.dearrow_cache.len().to_string();
+                                i18n::tf("settings.connections.da_cached", &[("count", &c)])
                             } else {
-                                "Replace clickbait video titles & thumbnails via crowd-sourced branding."
-                                    .to_owned()
+                                i18n::t("settings.connections.da_desc").to_owned()
                             }
                         } else if !self.dearrow_cache.is_empty() {
-                            format!(
-                                "Crowd-sourced non-clickbait branding · {} cached lookups",
-                                self.dearrow_cache.len()
-                            )
+                            let c = self.dearrow_cache.len().to_string();
+                            i18n::tf("settings.connections.da_cached", &[("count", &c)])
                         } else {
-                            "Replace clickbait video titles & thumbnails via crowd-sourced branding."
-                                .to_owned()
+                            i18n::t("settings.connections.da_desc").to_owned()
                         }
                     } else {
-                        "Replace clickbait video titles & thumbnails via crowd-sourced branding."
-                            .to_owned()
+                        i18n::t("settings.connections.da_desc").to_owned()
                     };
                     settings_row(ui, "DeArrow", Some(&da_sub), |ui| {
                         changed = settings_toggle(ui, &mut self.dearrow_enabled, "dearrow");
                         if self.dearrow_enabled && cur_vid.is_some() {
                             ui.add_space(6.0);
-                            if settings_pill_btn(ui, "Refresh", None).clicked() {
+                            if settings_pill_btn(ui, i18n::t("common.refresh"), None).clicked() {
                                 refresh_da = true;
                             }
                         }
@@ -2332,8 +2642,8 @@ impl YtApp {
                         let mut sub_changed = false;
                         settings_row(
                             ui,
-                            "Replace titles",
-                            Some("Use crowd-sourced non-clickbait titles on Watch, tabs, and feeds."),
+                            i18n::t("settings.connections.da_replace_titles"),
+                            Some(i18n::t("settings.connections.da_replace_titles_desc")),
                             |ui| {
                                 sub_changed |=
                                     settings_toggle(ui, &mut self.dearrow_titles, "dearrow_titles");
@@ -2342,8 +2652,8 @@ impl YtApp {
                         ui.add_space(4.0);
                         settings_row(
                             ui,
-                            "Replace thumbnails",
-                            Some("Swap clickbait thumbnails with real video frames from DeArrow."),
+                            i18n::t("settings.connections.da_replace_thumbs"),
+                            Some(i18n::t("settings.connections.da_replace_thumbs_desc")),
                             |ui| {
                                 sub_changed |= settings_toggle(
                                     ui,
@@ -2355,8 +2665,8 @@ impl YtApp {
                         ui.add_space(4.0);
                         settings_row(
                             ui,
-                            "Apply on feed cards",
-                            Some("Look up DeArrow branding for visible cards on Home, Subscriptions, Search & Up Next."),
+                            i18n::t("settings.connections.da_feed_cards"),
+                            Some(i18n::t("settings.connections.da_feed_cards_desc")),
                             |ui| {
                                 sub_changed |= settings_toggle(
                                     ui,
@@ -2386,24 +2696,23 @@ impl YtApp {
                     let ryd_sub = if self.ryd_enabled {
                         if let Some((vid, cur_dislikes)) = &cur_vid {
                             if let Some(d) = cur_dislikes {
-                                format!("Showing estimated dislike counts · Current video: {d}")
+                                i18n::tf("settings.connections.ryd_current", &[("count", d)])
                             } else if self.ryd_inflight.contains(vid) {
-                                "Showing estimated dislike counts · Fetching current video..."
-                                    .to_owned()
+                                i18n::t("settings.connections.ryd_fetching").to_owned()
                             } else {
-                                "Show estimated dislike counts beside the Dislike button (works on Watch, Tabs & Shorts).".to_owned()
+                                i18n::t("settings.connections.ryd_desc_on").to_owned()
                             }
                         } else {
-                            "Show estimated dislike counts beside the Dislike button (works on Watch, Tabs & Shorts).".to_owned()
+                            i18n::t("settings.connections.ryd_desc_on").to_owned()
                         }
                     } else {
-                        "Show estimated dislike counts beside the Dislike button.".to_owned()
+                        i18n::t("settings.connections.ryd_desc_off").to_owned()
                     };
                     settings_row(ui, "Return YouTube Dislike", Some(&ryd_sub), |ui| {
                         changed = settings_toggle(ui, &mut self.ryd_enabled, "ryd");
                         if self.ryd_enabled && cur_vid.is_some() {
                             ui.add_space(6.0);
-                            if settings_pill_btn(ui, "Refresh", None).clicked() {
+                            if settings_pill_btn(ui, i18n::t("common.refresh"), None).clicked() {
                                 refresh_ryd = true;
                             }
                         }
@@ -2450,7 +2759,7 @@ impl YtApp {
                                 self.request_community_meta(&vid, false, true);
                             }
                             if refresh_ryd {
-                                self.toast("Refreshing dislike count...");
+                                self.toast(i18n::t("settings.connections.ryd_refresh_toast"));
                             }
                         } else {
                             if let Some(w) = &mut self.watch {
@@ -2491,7 +2800,7 @@ impl YtApp {
             if let Some(w) = &mut self.shorts_slot.watch {
                 w.dislikes_text = None;
             }
-            self.toast("Connections settings reset to defaults");
+            self.toast(i18n::t("settings.connections.reset_toast"));
         }
         true
     }
@@ -2529,8 +2838,8 @@ impl YtApp {
         settings_group_frame_ex(
             ui,
             group,
-            Some("Content filters, local channel blocklist & session Incognito Mode."),
-            Some("Reset filters"),
+            Some(i18n::t("settings.privacy.subtitle")),
+            Some(i18n::t("settings.privacy.reset_filters")),
             &mut reset_clicked,
             |ui| {
                 let mut count = 0usize;
@@ -2539,15 +2848,15 @@ impl YtApp {
                     let mut next = self.incognito_mode;
                     settings_row(
                         ui,
-                        "Incognito Mode (session)",
-                        Some("Pause local watch history, search history, resume positions, last-watched persistence & YouTube watchtime pings."),
+                        i18n::t("settings.privacy.incognito_session"),
+                        Some(i18n::t("settings.privacy.incognito_session_desc")),
                         |ui| {
                             if settings_toggle(ui, &mut next, "privacy_incognito") {
                                 self.incognito_mode = next;
                                 if next {
-                                    self.toast("Incognito Mode ON — history & pings paused");
+                                    self.toast(i18n::t("settings.privacy.incognito_on"));
                                 } else {
-                                    self.toast("Incognito Mode OFF — normal history resumed");
+                                    self.toast(i18n::t("settings.privacy.incognito_off"));
                                 }
                             }
                         },
@@ -2560,14 +2869,14 @@ impl YtApp {
                     count += 1;
                     settings_row(
                         ui,
-                        "Hide Shorts globally",
-                        Some("Hide Shorts shelves, sidebar link & Short cards across Home, Subscriptions, Trending, Search, Channel feeds, and Up Next."),
+                        i18n::t("settings.privacy.hide_shorts"),
+                        Some(i18n::t("settings.privacy.hide_shorts_desc")),
                         |ui| {
                             if settings_toggle(ui, &mut self.hide_shorts, "privacy_hide_shorts") {
                                 if self.hide_shorts {
-                                    self.toast("Shorts hidden globally");
+                                    self.toast(i18n::t("settings.privacy.shorts_hidden_toast"));
                                 } else {
-                                    self.toast("Shorts visible again");
+                                    self.toast(i18n::t("settings.privacy.shorts_visible_toast"));
                                 }
                             }
                         },
@@ -2580,8 +2889,8 @@ impl YtApp {
                     count += 1;
                     settings_row(
                         ui,
-                        "Title keyword spoiler filters",
-                        Some("Hide videos whose title matches any keyword (case-insensitive, comma-separated)."),
+                        i18n::t("settings.privacy.spoiler_filters"),
+                        Some(i18n::t("settings.privacy.spoiler_filters_desc")),
                         |ui| {
                             let mut submit = false;
                             ui.horizontal(|ui| {
@@ -2594,7 +2903,7 @@ impl YtApp {
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.title_filter_input)
-                                                .hint_text("e.g. finale, spoiler, leaked")
+                                                .hint_text(i18n::t("settings.privacy.spoiler_hint"))
                                                 .desired_width(176.0)
                                                 .frame(Frame::NONE),
                                         )
@@ -2605,7 +2914,7 @@ impl YtApp {
                                 {
                                     submit = true;
                                 }
-                                if settings_pill_btn(ui, "Add", None).clicked() {
+                                if settings_pill_btn(ui, i18n::t("common.add"), None).clicked() {
                                     submit = true;
                                 }
                             });
@@ -2626,10 +2935,13 @@ impl YtApp {
                                 }
                                 self.title_filter_input.clear();
                                 if added > 0 {
-                                    self.toast(format!(
-                                        "Added {added} spoiler keyword filter{}",
-                                        if added == 1 { "" } else { "s" }
-                                    ));
+                                    let c = added.to_string();
+                                    let key = if added == 1 {
+                                        "settings.privacy.added_keywords_one"
+                                    } else {
+                                        "settings.privacy.added_keywords_many"
+                                    };
+                                    self.toast(i18n::tf(key, &[("count", &c)]));
                                 }
                             }
                         },
@@ -2654,20 +2966,25 @@ impl YtApp {
                                         .min_size(Vec2::new(0.0, 24.0)),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text("Click to remove keyword filter");
+                                    .on_hover_text(i18n::t("settings.privacy.remove_keyword_tip"));
                                 if chip.clicked() {
                                     remove_idx = Some(idx);
                                 }
                             }
                             if self.title_filter_keywords.len() >= 2
-                                && settings_pill_btn(ui, "Clear all", Some(icon::TRASH_2)).clicked()
+                                && settings_pill_btn(
+                                    ui,
+                                    i18n::t("common.clear_all"),
+                                    Some(icon::TRASH_2),
+                                )
+                                .clicked()
                             {
                                 clear_all = true;
                             }
                         });
                         if clear_all {
                             self.title_filter_keywords.clear();
-                            self.toast("Cleared title keyword filters");
+                            self.toast(i18n::t("settings.privacy.cleared_keywords_toast"));
                         } else if let Some(i) = remove_idx {
                             self.title_filter_keywords.remove(i);
                         }
@@ -2679,8 +2996,8 @@ impl YtApp {
                     }
                     settings_row(
                         ui,
-                        "Blocked channels",
-                        Some("Locally blocked channels are hidden on Home, Subscriptions, Trending, Search, and Up Next (or use ⋮ on any video card)."),
+                        i18n::t("settings.privacy.blocked_channels"),
+                        Some(i18n::t("settings.privacy.blocked_channels_desc")),
                         |ui| {
                             let mut submit = false;
                             ui.horizontal(|ui| {
@@ -2693,7 +3010,7 @@ impl YtApp {
                                     .show(ui, |ui| {
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.block_channel_input)
-                                                .hint_text("Channel name or UC... ID")
+                                                .hint_text(i18n::t("settings.privacy.blocked_hint"))
                                                 .desired_width(176.0)
                                                 .frame(Frame::NONE),
                                         )
@@ -2704,7 +3021,7 @@ impl YtApp {
                                 {
                                     submit = true;
                                 }
-                                if settings_pill_btn(ui, "Block", None).clicked() {
+                                if settings_pill_btn(ui, i18n::t("common.block"), None).clicked() {
                                     submit = true;
                                 }
                             });
@@ -2731,7 +3048,7 @@ impl YtApp {
                     ui.add_space(6.0);
                     if self.blocked_channels.is_empty() {
                         ui.label(
-                            RichText::new("No blocked channels yet — right-click or open ⋮ on any card -> \"Block channel locally\".")
+                            RichText::new(i18n::t("settings.privacy.no_blocked_yet"))
                                 .font(theme::regular(11.5))
                                 .color(theme::text_dim()),
                         );
@@ -2741,10 +3058,14 @@ impl YtApp {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                             for (idx, ch) in self.blocked_channels.iter().enumerate() {
                                 let label = format!("{}  ×", truncate_label(&ch.name, 26));
-                                let tip = match &ch.channel_id {
-                                    Some(cid) => format!("{} ({cid}) — click to unblock", ch.name),
-                                    None => format!("{} — click to unblock", ch.name),
+                                let display = match &ch.channel_id {
+                                    Some(cid) => format!("{} ({cid})", ch.name),
+                                    None => ch.name.clone(),
                                 };
+                                let tip = i18n::tf(
+                                    "settings.privacy.unblock_tip",
+                                    &[("name", &display)],
+                                );
                                 let chip = ui
                                     .add(
                                         egui::Button::new(
@@ -2766,7 +3087,10 @@ impl YtApp {
                         });
                         if let Some(i) = remove_idx {
                             let removed = self.blocked_channels.remove(i);
-                            self.toast(format!("Unblocked {}", removed.name));
+                            self.toast(i18n::tf(
+                                "settings.privacy.unblocked_toast",
+                                &[("name", &removed.name)],
+                            ));
                         }
                     }
                 }
@@ -2779,7 +3103,7 @@ impl YtApp {
             self.title_filter_input.clear();
             self.blocked_channels.clear();
             self.block_channel_input.clear();
-            self.toast("Filters & privacy settings reset");
+            self.toast(i18n::t("settings.privacy.reset_toast"));
         }
         true
     }
@@ -2809,8 +3133,8 @@ impl YtApp {
         settings_group_frame_ex(
             ui,
             group,
-            Some("Click any shortcut pill and press a key combination (Esc cancels)."),
-            Some("Reset defaults"),
+            Some(i18n::t("settings.shortcuts.subtitle")),
+            Some(i18n::t("common.reset_defaults")),
             &mut reset_clicked,
             |ui| {
                 for (idx, slot) in slots.into_iter().enumerate() {
@@ -2820,7 +3144,7 @@ impl YtApp {
                     let listening = self.rebinding_shortcut == Some(slot);
                     settings_row_compact(ui, slot.label(), None, |ui| {
                         let label = if listening {
-                            "Press key...".to_owned()
+                            i18n::t("settings.shortcuts.press_key").to_owned()
                         } else {
                             self.shortcuts.get(slot).display()
                         };
@@ -2860,7 +3184,7 @@ impl YtApp {
         if reset_clicked {
             self.shortcuts = crate::model::ShortcutConfig::default();
             self.rebinding_shortcut = None;
-            self.toast("Keyboard shortcuts reset to defaults");
+            self.toast(i18n::t("settings.shortcuts.reset_toast"));
         }
         true
     }
@@ -2885,19 +3209,19 @@ impl YtApp {
         }
 
         let mut rerun_clicked = false;
+        let platform = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
         let sub = match &self.diagnostics_snapshot {
-            Some(snap) => format!(
-                "yt-rust v{} ({}/{}) · Last checked {}",
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                snap.checked_at
+            Some(snap) => i18n::tf(
+                "settings.diagnostics.subtitle_checked",
+                &[
+                    ("ver", env!("CARGO_PKG_VERSION")),
+                    ("platform", &platform),
+                    ("at", &snap.checked_at),
+                ],
             ),
-            None => format!(
-                "yt-rust v{} ({}/{}) · Checking local components & APIs...",
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH,
+            None => i18n::tf(
+                "settings.diagnostics.subtitle_checking",
+                &[("ver", env!("CARGO_PKG_VERSION")), ("platform", &platform)],
             ),
         };
 
@@ -2908,7 +3232,7 @@ impl YtApp {
             if self.diagnostics_loading {
                 None
             } else {
-                Some("Re-run checks")
+                Some(i18n::t("settings.diagnostics.rerun"))
             },
             &mut rerun_clicked,
             |ui| {
@@ -2917,7 +3241,7 @@ impl YtApp {
                         ui.spinner();
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("Running component & connectivity checks...")
+                            RichText::new(i18n::t("settings.diagnostics.running"))
                                 .font(theme::regular(13.0))
                                 .color(theme::text_dim()),
                         );
@@ -2933,9 +3257,9 @@ impl YtApp {
                 let mut mpv_item = snap.libmpv.clone();
                 if let Some(mpv) = &self.mpv {
                     mpv_item.status = if mpv.is_audio_only() {
-                        "Active (Audio-Only)".into()
+                        i18n::t("settings.diagnostics.mpv_active_audio").into()
                     } else {
-                        "Active".into()
+                        i18n::t("settings.diagnostics.mpv_active").into()
                     };
                     mpv_item.detail = format!(
                         "{} · hwdec={}",
@@ -2944,7 +3268,7 @@ impl YtApp {
                     );
                     mpv_item.level = crate::diag::HealthLevel::Ok;
                 } else if mpv_item.level == crate::diag::HealthLevel::Ok {
-                    mpv_item.status = "Standby".into();
+                    mpv_item.status = i18n::t("settings.diagnostics.mpv_standby").into();
                     mpv_item.detail = format!(
                         "{} · hwdec={}",
                         mpv_item.detail,
@@ -2954,10 +3278,12 @@ impl YtApp {
                 }
 
                 let mut wv_item = snap.webview.clone();
-                wv_item.detail = format!(
-                    "{} · PO Token mode: {}",
-                    wv_item.detail,
-                    self.po_token_mode.label()
+                wv_item.detail = i18n::tf(
+                    "settings.diagnostics.wv_pot_mode",
+                    &[
+                        ("detail", &wv_item.detail),
+                        ("mode", self.po_token_mode.label()),
+                    ],
                 );
 
                 let checks = [
@@ -2981,19 +3307,36 @@ impl YtApp {
 
                 // Cache & Storage Usage card
                 let cache = &snap.cache;
-                let cache_sub = format!(
-                    "Total app cache & logs: {} (excludes offline downloads folder)",
-                    crate::diag::format_bytes(cache.total_bytes)
+                let total_sz = crate::diag::format_bytes(cache.total_bytes);
+                let cache_sub = i18n::tf(
+                    "settings.diagnostics.cache_sub",
+                    &[("size", &total_sz)],
                 );
-                settings_row_ex(ui, "Cache & Storage", Some(&cache_sub), 620.0, 315.0, |ui| {
-                    if settings_pill_btn(ui, "Open data folder", Some(icon::FOLDER_OPEN)).clicked() {
+                settings_row_ex(
+                    ui,
+                    i18n::t("settings.diagnostics.cache_storage"),
+                    Some(&cache_sub),
+                    620.0,
+                    315.0,
+                    |ui| {
+                    if settings_pill_btn(
+                        ui,
+                        i18n::t("settings.diagnostics.open_data_folder"),
+                        Some(icon::FOLDER_OPEN),
+                    )
+                    .clicked()
+                    {
                         open_path_in_os(&self.backend.data_dir);
                     }
                     if self.diagnostics_clearing_cache {
                         ui.spinner();
-                    } else if settings_pill_btn(ui, "Clear temp cache", Some(icon::TRASH_2))
-                        .on_hover_text("Clears playback-cache and yt-dlp cache without signing you out")
-                        .clicked()
+                    } else if settings_pill_btn(
+                        ui,
+                        i18n::t("settings.diagnostics.clear_temp_cache"),
+                        Some(icon::TRASH_2),
+                    )
+                    .on_hover_text(i18n::t("settings.diagnostics.clear_temp_cache_tip"))
+                    .clicked()
                     {
                         self.diagnostics_clearing_cache = true;
                         let _ = self.backend.tx.send(Request::ClearTempCaches);
@@ -3008,22 +3351,39 @@ impl YtApp {
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        let log_sz = crate::diag::format_bytes(cache.logs_bytes);
+                        let stalls_s = cache.hang_log_lines.to_string();
+                        let crash_s = if cache.crash_log_exists {
+                            i18n::t("settings.diagnostics.crash_present")
+                        } else {
+                            ""
+                        };
                         let rows = [
-                            ("Playback cache", crate::diag::format_bytes(cache.playback_cache_bytes)),
-                            ("yt-dlp cache", crate::diag::format_bytes(cache.ytdlp_cache_bytes)),
-                            ("EJS cipher solver", crate::diag::format_bytes(cache.ejs_bytes)),
-                            ("WebView profiles", crate::diag::format_bytes(cache.webview_bytes)),
                             (
-                                "Logs (app / hang / crash)",
-                                format!(
-                                    "{} · {} stall(s){}",
-                                    crate::diag::format_bytes(cache.logs_bytes),
-                                    cache.hang_log_lines,
-                                    if cache.crash_log_exists {
-                                        " · crash.log present"
-                                    } else {
-                                        ""
-                                    }
+                                i18n::t("settings.diagnostics.row_playback_cache"),
+                                crate::diag::format_bytes(cache.playback_cache_bytes),
+                            ),
+                            (
+                                i18n::t("settings.diagnostics.row_ytdlp_cache"),
+                                crate::diag::format_bytes(cache.ytdlp_cache_bytes),
+                            ),
+                            (
+                                i18n::t("settings.diagnostics.row_ejs"),
+                                crate::diag::format_bytes(cache.ejs_bytes),
+                            ),
+                            (
+                                i18n::t("settings.diagnostics.row_webview"),
+                                crate::diag::format_bytes(cache.webview_bytes),
+                            ),
+                            (
+                                i18n::t("settings.diagnostics.row_logs"),
+                                i18n::tf(
+                                    "settings.diagnostics.logs_value",
+                                    &[
+                                        ("size", &log_sz),
+                                        ("stalls", &stalls_s),
+                                        ("crash", crash_s),
+                                    ],
                                 ),
                             ),
                         ];
@@ -3063,28 +3423,35 @@ impl YtApp {
                 // Logs & 1-click Copy Report
                 let log_path = self.backend.data_dir.join("app.log");
                 let log_sub = if cache.app_log_exists {
-                    format!("Log file: {}", log_path.display())
+                    let lp = log_path.display().to_string();
+                    i18n::tf("settings.diagnostics.log_file", &[("path", &lp)])
                 } else {
-                    "No app.log written yet.".to_owned()
+                    i18n::t("settings.diagnostics.no_app_log").to_owned()
                 };
                 settings_row_ex(
                     ui,
-                    "Diagnostics Report & Logs",
+                    i18n::t("settings.diagnostics.report_logs"),
                     Some(&log_sub),
                     740.0,
                     425.0,
                     |ui| {
-                    if settings_pill_btn(ui, "Copy report & logs", Some(icon::COPY)).clicked() {
+                    if settings_pill_btn(
+                        ui,
+                        i18n::t("settings.diagnostics.copy_report"),
+                        Some(icon::COPY),
+                    )
+                    .clicked()
+                    {
                         let open_tabs =
                             usize::from(self.watch.is_some()) + self.bg_player_tabs.len();
                         let runtime = vec![
-                            ("Signed in", self.signed_in.to_string()),
-                            ("TV Playback Link", self.tv_auth_linked.to_string()),
-                            ("Active player tabs", open_tabs.to_string()),
+                            (i18n::t("settings.diagnostics.signed_in"), self.signed_in.to_string()),
+                            (i18n::t("settings.diagnostics.tv_link"), self.tv_auth_linked.to_string()),
+                            (i18n::t("settings.diagnostics.active_tabs"), open_tabs.to_string()),
                             ("hwdec", self.hwdec_mode.mpv_value().to_owned()),
-                            ("PO Token mode", self.po_token_mode.label().to_owned()),
+                            (i18n::t("settings.diagnostics.po_token_mode"), self.po_token_mode.label().to_owned()),
                             (
-                                "SponsorBlock / DeArrow / RYD",
+                                i18n::t("settings.diagnostics.row_sb_da_ryd"),
                                 format!(
                                     "{} / {} / {}",
                                     self.sponsorblock_enabled,
@@ -3095,17 +3462,22 @@ impl YtApp {
                         ];
                         let report = crate::diag::build_diagnostics_report(&snap, &runtime);
                         ui.ctx().copy_text(report);
-                        self.toast("Copied diagnostics report & recent logs");
+                        self.toast(i18n::t("settings.diagnostics.copied_report_toast"));
                     }
                     if cache.app_log_exists
-                        && settings_pill_btn(ui, "Open app.log", Some(icon::LINK)).clicked()
+                        && settings_pill_btn(
+                            ui,
+                            i18n::t("settings.diagnostics.open_app_log"),
+                            Some(icon::LINK),
+                        )
+                        .clicked()
                     {
                         open_path_in_os(&log_path);
                     }
                     let log_toggle_lbl = if self.diagnostics_show_logs {
-                        "Hide logs"
+                        i18n::t("settings.diagnostics.hide_logs")
                     } else {
-                        "Preview logs"
+                        i18n::t("settings.diagnostics.preview_logs")
                     };
                     if settings_pill_btn(ui, log_toggle_lbl, None).clicked() {
                         self.diagnostics_show_logs = !self.diagnostics_show_logs;
@@ -3137,7 +3509,7 @@ impl YtApp {
                                 .show(ui, |ui| {
                                     ui.set_width((inner_w - 14.0).max(160.0));
                                     let text = if snap.recent_log_tail.trim().is_empty() {
-                                        "(No recent log entries in app.log)"
+                                        i18n::t("settings.diagnostics.no_recent_logs")
                                     } else {
                                         snap.recent_log_tail.trim()
                                     };
@@ -3159,7 +3531,7 @@ impl YtApp {
         if rerun_clicked {
             self.diagnostics_loading = true;
             let _ = self.backend.tx.send(Request::RunDiagnostics);
-            self.toast("Refreshing diagnostics...");
+            self.toast(i18n::t("settings.diagnostics.refreshing_toast"));
         }
         true
     }
@@ -3178,39 +3550,70 @@ pub(super) fn settings_match(words: &[String], group: &str, text: &str) -> bool 
     if words.is_empty() {
         return true;
     }
-    let hay = format!("{} {}", group.to_ascii_lowercase(), text.to_ascii_lowercase());
+    let hay = format!("{} {}", group.to_lowercase(), text.to_lowercase());
+    words.iter().all(|w| hay.contains(w.as_str()))
+}
+
+pub(super) fn settings_match_keys(
+    words: &[String],
+    group: &str,
+    keys: &[&'static str],
+    extra: &str,
+) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let mut hay = String::with_capacity(group.len() + extra.len() + keys.len() * 32);
+    hay.push_str(&group.to_lowercase());
+    for k in keys {
+        hay.push(' ');
+        hay.push_str(&i18n::t(k).to_lowercase());
+        hay.push(' ');
+        hay.push_str(&i18n::en_fallback(k).to_lowercase());
+    }
+    if !extra.is_empty() {
+        hay.push(' ');
+        hay.push_str(&extra.to_lowercase());
+    }
     words.iter().all(|w| hay.contains(w.as_str()))
 }
 
 fn settings_tab_icon(tab: SettingsTab) -> char {
     match tab {
+        SettingsTab::General => icon::SETTINGS,
         SettingsTab::Account => icon::CIRCLE_USER,
         SettingsTab::Playback => icon::PLAY,
         SettingsTab::Ai => icon::SPARKLES,
         SettingsTab::Appearance => icon::LIBRARY,
-        SettingsTab::Engine => icon::SETTINGS,
+        SettingsTab::Engine => icon::DOWNLOAD,
         SettingsTab::Connections => icon::LINK,
         SettingsTab::Privacy => icon::HISTORY,
         SettingsTab::Data => icon::FOLDER_OPEN,
         SettingsTab::Shortcuts => icon::COMPASS,
         SettingsTab::Diagnostics => icon::RADIO,
-        SettingsTab::About => icon::DOWNLOAD,
+        SettingsTab::About => icon::SPARKLES,
     }
 }
 
 fn settings_group_icon(title: &str) -> char {
+    for tab in SettingsTab::ALL {
+        if title == tab.label() {
+            return settings_tab_icon(tab);
+        }
+    }
     match title {
+        "General" => icon::SETTINGS,
         "Account" => icon::CIRCLE_USER,
         "Playback" => icon::PLAY,
         "AI & Auto-Cut" => icon::SPARKLES,
         "Appearance" => icon::LIBRARY,
-        "Downloads & Engine" | "Engine & Storage" | "Engine" => icon::SETTINGS,
+        "Downloads & Engine" | "Engine & Storage" | "Engine" => icon::DOWNLOAD,
         "Connections" => icon::LINK,
         "Filters & Privacy" => icon::HISTORY,
         "Backup & Data" => icon::FOLDER_OPEN,
         "Keyboard shortcuts" | "Shortcuts" => icon::COMPASS,
         "Health & Diagnostics" => icon::RADIO,
-        "About & Updates" => icon::DOWNLOAD,
+        "About & Updates" => icon::SPARKLES,
         _ => icon::SETTINGS,
     }
 }
@@ -3553,7 +3956,17 @@ pub(super) fn settings_dropdown<T: PartialEq + Copy>(
     let items = items.as_ref();
     ui.push_id(id_salt, |ui| {
         let trigger = paint_dropdown_trigger(ui, width, label_fn(*current));
-        let menu_w = width.max(196.0);
+        let max_item_w = items
+            .iter()
+            .map(|&item| {
+                ui.painter()
+                    .layout_no_wrap(label_fn(item).to_owned(), theme::regular(13.0), theme::text())
+                    .size()
+                    .x
+                    + 54.0
+            })
+            .fold(0.0_f32, f32::max);
+        let menu_w = width.max(196.0).max(max_item_w).min(340.0);
         egui::Popup::menu(&trigger).show(|ui| {
             ui.set_width(menu_w);
             ui.set_max_width(menu_w);
@@ -3584,7 +3997,17 @@ fn settings_dropdown_str(
     let mut changed = false;
     ui.push_id(id_salt, |ui| {
         let trigger = paint_dropdown_trigger(ui, width, current_label);
-        let menu_w = width.max(248.0);
+        let max_item_w = items
+            .iter()
+            .map(|(_, label)| {
+                ui.painter()
+                    .layout_no_wrap(label.clone(), theme::regular(13.0), theme::text())
+                    .size()
+                    .x
+                    + 54.0
+            })
+            .fold(0.0_f32, f32::max);
+        let menu_w = width.max(248.0).max(max_item_w).min(340.0);
         egui::Popup::menu(&trigger).show(|ui| {
             ui.set_width(menu_w);
             ui.set_max_width(menu_w);

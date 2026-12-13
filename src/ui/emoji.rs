@@ -30,13 +30,13 @@ impl StandardEmojiGroup {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Smileys => "Smileys & People",
-            Self::Gestures => "Gestures & Hands",
-            Self::Hearts => "Hearts & Reactions",
-            Self::Animals => "Animals & Nature",
-            Self::Food => "Food & Drink",
-            Self::Activities => "Activities & Gaming",
-            Self::Symbols => "Objects & Symbols",
+            Self::Smileys => crate::i18n::t("emoji.groups.smileys"),
+            Self::Gestures => crate::i18n::t("emoji.groups.gestures"),
+            Self::Hearts => crate::i18n::t("emoji.groups.hearts"),
+            Self::Animals => crate::i18n::t("emoji.groups.animals"),
+            Self::Food => crate::i18n::t("emoji.groups.food"),
+            Self::Activities => crate::i18n::t("emoji.groups.activities"),
+            Self::Symbols => crate::i18n::t("emoji.groups.symbols"),
         }
     }
 }
@@ -360,7 +360,7 @@ pub(crate) fn draw_emoji_picker_panel(
                 inner.size(),
                 egui::TextEdit::singleline(search)
                     .hint_text(
-                        RichText::new("Search emojis...")
+                        RichText::new(crate::i18n::t("emoji.search_placeholder"))
                             .font(theme::regular(11.5))
                             .color(theme::text_faint()),
                     )
@@ -414,10 +414,10 @@ pub(crate) fn draw_emoji_picker_panel(
                     ui.spacing_mut().item_spacing.x = 5.0;
                     ui.spacing_mut().button_padding = vec2(9.0, 2.0);
                     let tabs: &[(u8, &str, bool)] = &[
-                        (0, "All", true),
-                        (1, "Channel", has_ch),
-                        (2, "YouTube", has_yt),
-                        (3, "Emoji", true),
+                        (0, crate::i18n::t("emoji.tab_all"), true),
+                        (1, crate::i18n::t("emoji.tab_channel"), has_ch),
+                        (2, crate::i18n::t("emoji.tab_youtube"), has_yt),
+                        (3, crate::i18n::t("emoji.tab_emoji"), true),
                     ];
                     for &(id, lbl, show) in tabs {
                         if !show {
@@ -561,7 +561,10 @@ pub(crate) fn draw_emoji_picker_panel(
                             );
                         }
                         let tip = if em.is_locked {
-                            format!("{} (Channel Members only)", em.shortcut)
+                            crate::i18n::tf(
+                                "emoji.members_only_tip",
+                                &[("shortcut", &em.shortcut)],
+                            )
                         } else {
                             em.shortcut.clone()
                         };
@@ -596,7 +599,7 @@ pub(crate) fn draw_emoji_picker_panel(
                         || !std_builtin.is_empty();
                     if !total_any {
                         ui.label(
-                            RichText::new("No matching emojis")
+                            RichText::new(crate::i18n::t("emoji.no_matching"))
                                 .font(theme::regular(11.5))
                                 .color(theme::text_dim()),
                         );
@@ -606,21 +609,21 @@ pub(crate) fn draw_emoji_picker_panel(
                     let show_headers = *active_tab == 0 || *active_tab == 3;
                     if !ch_list.is_empty() {
                         if show_headers {
-                            section_hdr(ui, "CHANNEL");
+                            section_hdr(ui, crate::i18n::t("emoji.hdr_channel"));
                         }
                         draw_custom_grid(ui, &ch_list, &mut picked);
                         ui.add_space(6.0);
                     }
                     if !yt_list.is_empty() {
                         if show_headers {
-                            section_hdr(ui, "YOUTUBE");
+                            section_hdr(ui, crate::i18n::t("emoji.hdr_youtube"));
                         }
                         draw_custom_grid(ui, &yt_list, &mut picked);
                         ui.add_space(6.0);
                     }
                     if !std_remote.is_empty() {
                         if show_headers {
-                            section_hdr(ui, "STANDARD");
+                            section_hdr(ui, crate::i18n::t("emoji.hdr_standard"));
                         }
                         draw_custom_grid(ui, &std_remote, &mut picked);
                         ui.add_space(6.0);
@@ -636,7 +639,7 @@ pub(crate) fn draw_emoji_picker_panel(
                                 if grp_items.is_empty() {
                                     continue;
                                 }
-                                section_hdr(ui, &grp.label().to_ascii_uppercase());
+                                section_hdr(ui, &grp.label().to_uppercase());
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     for em in grp_items {
@@ -673,7 +676,7 @@ pub(crate) fn draw_emoji_picker_panel(
                             }
                         } else {
                             if show_headers {
-                                section_hdr(ui, "EMOJI");
+                                section_hdr(ui, crate::i18n::t("emoji.hdr_emoji"));
                             }
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);

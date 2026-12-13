@@ -19,15 +19,15 @@ impl AutoCutMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Hybrid => "Hybrid",
-            Self::FadeCut => "Fade-Cut",
+            Self::Hybrid => crate::i18n::t("models.autocut_mode.hybrid"),
+            Self::FadeCut => crate::i18n::t("models.autocut_mode.fade_cut"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Hybrid => "Speed up short pauses smoothly; fade-cut long pauses",
-            Self::FadeCut => "Smooth fade-out, seek, and fade-in on every detected pause",
+            Self::Hybrid => crate::i18n::t("models.autocut_mode.hybrid_desc"),
+            Self::FadeCut => crate::i18n::t("models.autocut_mode.fade_cut_desc"),
         }
     }
 }
@@ -45,9 +45,9 @@ impl AutoCutPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Relaxed => "Relaxed (4s)",
-            Self::Normal => "Normal (2.5s)",
-            Self::Tight => "Tight (1.5s)",
+            Self::Relaxed => crate::i18n::t("models.autocut_preset.relaxed"),
+            Self::Normal => crate::i18n::t("models.autocut_preset.normal"),
+            Self::Tight => crate::i18n::t("models.autocut_preset.tight"),
         }
     }
 
@@ -111,17 +111,17 @@ impl AutoRunMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::QueueOnly => "Queue Only",
-            Self::AllVods => "All VODs",
+            Self::Off => crate::i18n::t("models.autorun_mode.off"),
+            Self::QueueOnly => crate::i18n::t("models.autorun_mode.queue_only"),
+            Self::AllVods => crate::i18n::t("models.autorun_mode.all_vods"),
         }
     }
 
     pub fn pill_label(self) -> &'static str {
         match self {
-            Self::Off => "Auto: Off",
-            Self::QueueOnly => "Auto: Queue",
-            Self::AllVods => "Auto: Always",
+            Self::Off => crate::i18n::t("models.autorun_mode.pill_off"),
+            Self::QueueOnly => crate::i18n::t("models.autorun_mode.pill_queue"),
+            Self::AllVods => crate::i18n::t("models.autorun_mode.pill_always"),
         }
     }
 

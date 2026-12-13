@@ -19,8 +19,8 @@ impl AiProvider {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Gemini => "Google Gemini",
-            Self::OpenAiCompatible => "OpenAI-Compatible",
+            Self::Gemini => crate::i18n::t("models.ai_provider.gemini"),
+            Self::OpenAiCompatible => crate::i18n::t("models.ai_provider.openai_compatible"),
         }
     }
 }
@@ -44,19 +44,19 @@ impl AiCutPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::StorytellingOnly => "Storytelling Only",
-            Self::SkipDonationsAndBanter => "Skip Donations & Chat",
-            Self::HighlightsOnly => "Highlights Only",
-            Self::Custom => "Custom Prompt",
+            Self::StorytellingOnly => crate::i18n::t("models.ai_preset.storytelling"),
+            Self::SkipDonationsAndBanter => crate::i18n::t("models.ai_preset.skip_donations"),
+            Self::HighlightsOnly => crate::i18n::t("models.ai_preset.highlights"),
+            Self::Custom => crate::i18n::t("models.ai_preset.custom"),
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::StorytellingOnly => "Storytelling",
-            Self::SkipDonationsAndBanter => "No Donations",
-            Self::HighlightsOnly => "Highlights",
-            Self::Custom => "Custom",
+            Self::StorytellingOnly => crate::i18n::t("models.ai_preset.storytelling_short"),
+            Self::SkipDonationsAndBanter => crate::i18n::t("models.ai_preset.skip_donations_short"),
+            Self::HighlightsOnly => crate::i18n::t("models.ai_preset.highlights_short"),
+            Self::Custom => crate::i18n::t("models.ai_preset.custom_short"),
         }
     }
 

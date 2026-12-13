@@ -5,6 +5,7 @@ use egui::{
     ScrollArea, Sense, Stroke, Vec2, pos2, vec2,
 };
 
+use crate::i18n;
 use crate::theme::{self, icon};
 use crate::ui::{PlayerMenu, SleepTimer, YtApp, format_duration};
 
@@ -64,11 +65,15 @@ impl YtApp {
                         match self.player_menu {
                             PlayerMenu::Settings => {
                                 // YouTube-style compact main settings menu
-                                let audio_only_val = if self.audio_only_mode { "On" } else { "Off" };
+                                let audio_only_val = if self.audio_only_mode {
+                                    i18n::t("common.on")
+                                } else {
+                                    i18n::t("common.off")
+                                };
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::AudioOnly,
-                                    "Audio only (background)",
+                                    i18n::t("watch.popovers.audio_only_bg"),
                                     audio_only_val,
                                     self.audio_only_mode,
                                 ) {
@@ -79,16 +84,16 @@ impl YtApp {
                                 let eq_val = if self.eq_preset == crate::model::EqPreset::Flat
                                     && !self.loudnorm_enabled
                                 {
-                                    "Off".to_owned()
+                                    i18n::t("common.off").to_owned()
                                 } else if self.eq_preset == crate::model::EqPreset::Flat {
-                                    "Norm".to_owned()
+                                    i18n::t("watch.popovers.norm").to_owned()
                                 } else {
                                     self.eq_preset.label().to_owned()
                                 };
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Equalizer,
-                                    "Equalizer",
+                                    i18n::t("watch.popovers.equalizer"),
                                     &eq_val,
                                     self.eq_preset != crate::model::EqPreset::Flat,
                                 ) {
@@ -99,7 +104,7 @@ impl YtApp {
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Aspect,
-                                    "Aspect ratio",
+                                    i18n::t("watch.popovers.aspect_ratio"),
                                     self.aspect_mode.label(),
                                     self.aspect_mode != crate::model::AspectMode::Original,
                                 ) {
@@ -107,11 +112,15 @@ impl YtApp {
                                     interacted = true;
                                 }
 
-                                let amb_val = if self.ambient_glow { "On" } else { "Off" };
+                                let amb_val = if self.ambient_glow {
+                                    i18n::t("common.on")
+                                } else {
+                                    i18n::t("common.off")
+                                };
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Ambient,
-                                    "Ambient mode",
+                                    i18n::t("watch.popovers.ambient_mode"),
                                     amb_val,
                                     self.ambient_glow,
                                 ) {
@@ -135,11 +144,11 @@ impl YtApp {
                                                     s.to_owned()
                                                 }
                                             })
-                                            .unwrap_or_else(|| "Default".to_owned());
+                                            .unwrap_or_else(|| i18n::t("common.default").to_owned());
                                         if popover_yt_menu_row(
                                             ui,
                                             YtMenuIcon::AudioTrack,
-                                            "Audio track",
+                                            i18n::t("watch.popovers.audio_track"),
                                             &tr_lbl,
                                             false,
                                         ) {
@@ -152,11 +161,11 @@ impl YtApp {
                                             .selected_caption_idx
                                             .and_then(|i| w.captions.get(i))
                                             .map(|c| c.language_code.to_uppercase())
-                                            .unwrap_or_else(|| "Off".to_owned());
+                                            .unwrap_or_else(|| i18n::t("common.off").to_owned());
                                         if popover_yt_menu_row(
                                             ui,
                                             YtMenuIcon::Captions,
-                                            "Subtitles/CC",
+                                            i18n::t("watch.popovers.subtitles_cc"),
                                             &cc_val,
                                             self.selected_caption_idx.is_some(),
                                         ) {
@@ -168,7 +177,7 @@ impl YtApp {
 
                                 // Clean formatting like "Normal", "1.25x", "1.5x", "2x"
                                 let speed_val = if (self.speed - 1.0).abs() < 0.01 {
-                                    "Normal".to_owned()
+                                    i18n::t("watch.popovers.normal").to_owned()
                                 } else {
                                     let s = format!("{:.2}", self.speed);
                                     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
@@ -177,7 +186,7 @@ impl YtApp {
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Speed,
-                                    "Playback speed",
+                                    i18n::t("watch.popovers.playback_speed"),
                                     &speed_val,
                                     (self.speed - 1.0).abs() >= 0.01,
                                 ) {
@@ -213,14 +222,14 @@ impl YtApp {
                                     } else {
                                         144
                                     };
-                                    format!("Auto ({cls}p)")
+                                    i18n::tf("watch.popovers.auto_res", &[("res", &cls.to_string())])
                                 } else {
-                                    "Auto".to_owned()
+                                    i18n::t("watch.popovers.auto").to_owned()
                                 };
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Quality,
-                                    "Quality",
+                                    i18n::t("watch.popovers.quality"),
                                     &qual_val,
                                     false,
                                 ) {
@@ -229,14 +238,14 @@ impl YtApp {
                                 }
 
                                 let ab_val = match (self.ab_loop_a, self.ab_loop_b) {
-                                    (Some(_), Some(_)) => "Active",
-                                    (Some(_), None) => "A set",
-                                    _ => "Off",
+                                    (Some(_), Some(_)) => i18n::t("common.active"),
+                                    (Some(_), None) => i18n::t("watch.popovers.a_set"),
+                                    _ => i18n::t("common.off"),
                                 };
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Loop,
-                                    "A-B Loop & Frame",
+                                    i18n::t("watch.popovers.ab_loop_frame"),
                                     ab_val,
                                     self.ab_loop_a.is_some(),
                                 ) {
@@ -244,11 +253,15 @@ impl YtApp {
                                     interacted = true;
                                 }
 
-                                let stats_val = if self.show_stats_for_nerds { "On" } else { "Off" };
+                                let stats_val = if self.show_stats_for_nerds {
+                                    i18n::t("common.on")
+                                } else {
+                                    i18n::t("common.off")
+                                };
                                 if popover_yt_menu_row(
                                     ui,
                                     YtMenuIcon::Stats,
-                                    "Stats for Nerds",
+                                    i18n::t("watch.popovers.stats_for_nerds"),
                                     stats_val,
                                     self.show_stats_for_nerds,
                                 ) {
@@ -258,7 +271,7 @@ impl YtApp {
                                 }
                             }
                             PlayerMenu::SettingsQuality => {
-                                if popover_submenu_header(ui, "Quality") {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.quality")) {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
@@ -296,16 +309,19 @@ impl YtApp {
                                                 let auto_lbl = if self.selected_format_idx.is_none()
                                                     && self.playback.video_h > 0
                                                 {
-                                                    format!("Auto ({}p)", self.playback.video_h)
+                                                    i18n::tf(
+                                                        "watch.popovers.auto_res",
+                                                        &[("res", &self.playback.video_h.to_string())],
+                                                    )
                                                 } else {
-                                                    "Auto".to_owned()
+                                                    i18n::t("watch.popovers.auto").to_owned()
                                                 };
                                                 if popover_quality_row(
                                                     ui,
                                                     &auto_lbl,
                                                     None,
                                                     self.selected_format_idx.is_none(),
-                                                    "Adaptive bitrate (HLS)",
+                                                    i18n::t("watch.popovers.adaptive_hls"),
                                                 ) {
                                                     picked_auto = true;
                                                 }
@@ -324,7 +340,7 @@ impl YtApp {
                                 }
                             }
                             PlayerMenu::SettingsSpeed => {
-                                if popover_submenu_header(ui, "Playback speed") {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.playback_speed")) {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
@@ -332,7 +348,7 @@ impl YtApp {
                                 for s in speeds {
                                     let active = (self.speed - s).abs() < 0.01;
                                     let label = if (s - 1.0).abs() < 0.01 {
-                                        "Normal".to_owned()
+                                        i18n::t("watch.popovers.normal").to_owned()
                                     } else {
                                         let raw = format!("{s:.2}");
                                         let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
@@ -349,7 +365,7 @@ impl YtApp {
                                 }
                             }
                             PlayerMenu::SettingsAudioTrack => {
-                                if popover_submenu_header(ui, "Audio track") {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.audio_track")) {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
@@ -369,21 +385,21 @@ impl YtApp {
                                 }
                             }
                             PlayerMenu::SettingsEqualizer => {
-                                if popover_submenu_header(ui, "Equalizer") {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.equalizer")) {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
                                 if popover_toggle_row(
                                     ui,
-                                    "Loudness normalization",
+                                    i18n::t("watch.popovers.loudness_norm"),
                                     self.loudnorm_enabled,
                                 ) {
                                     self.loudnorm_enabled = !self.loudnorm_enabled;
                                     self.apply_audio_filters_all();
                                     self.toast(if self.loudnorm_enabled {
-                                        "Loudness normalization: On"
+                                        i18n::t("watch.popovers.loudnorm_on")
                                     } else {
-                                        "Loudness normalization: Off"
+                                        i18n::t("watch.popovers.loudnorm_off")
                                     });
                                     interacted = true;
                                 }
@@ -395,20 +411,28 @@ impl YtApp {
                                     if popover_quality_row(ui, preset.label(), None, active, "") {
                                         self.eq_preset = preset;
                                         self.apply_audio_filters_all();
-                                        self.toast(format!("Equalizer: {}", preset.label()));
+                                        self.toast(i18n::tf(
+                                            "watch.popovers.eq_toast",
+                                            &[("preset", preset.label())],
+                                        ));
                                         interacted = true;
                                     }
                                 }
                             }
                             PlayerMenu::SettingsAspect => {
-                                if popover_submenu_header(ui, "Aspect ratio") {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.aspect_ratio")) {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
                                 for &mode in &crate::model::AspectMode::ALL {
                                     let active = self.aspect_mode == mode;
-                                    if popover_quality_row(ui, mode.label(), None, active, "Shortcut: Z")
-                                    {
+                                    if popover_quality_row(
+                                        ui,
+                                        mode.label(),
+                                        None,
+                                        active,
+                                        i18n::t("watch.popovers.shortcut_z"),
+                                    ) {
                                         self.aspect_mode = mode;
                                         if let Some(m) = &self.mpv {
                                             m.set_aspect_mode(mode);
@@ -419,21 +443,26 @@ impl YtApp {
                                 }
                             }
                             PlayerMenu::SettingsTools => {
-                                if popover_submenu_header(ui, "A-B Loop & Frame Step") {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.ab_loop_frame_title")) {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
                                 ui.add_space(4.0);
                                 let ab_desc = match (self.ab_loop_a, self.ab_loop_b) {
-                                    (Some(a), Some(b)) => format!(
-                                        "Loop: {} -> {}",
-                                        format_duration(a),
-                                        format_duration(b)
+                                    (Some(a), Some(b)) => i18n::tf(
+                                        "watch.popovers.loop_range",
+                                        &[
+                                            ("a", &format_duration(a)),
+                                            ("b", &format_duration(b)),
+                                        ],
                                     ),
-                                    (Some(a), None) => format!("Point A: {}", format_duration(a)),
-                                    _ => format!(
-                                        "Press {} to mark A / B",
-                                        self.shortcuts.ab_loop.display()
+                                    (Some(a), None) => i18n::tf(
+                                        "watch.popovers.point_a",
+                                        &[("a", &format_duration(a))],
+                                    ),
+                                    _ => i18n::tf(
+                                        "watch.popovers.press_key_ab",
+                                        &[("key", &self.shortcuts.ab_loop.display())],
                                     ),
                                 };
                                 ui.horizontal(|ui| {
@@ -448,21 +477,45 @@ impl YtApp {
                                 ui.horizontal(|ui| {
                                     ui.add_space(8.0);
                                     ui.spacing_mut().item_spacing.x = 6.0;
-                                    if popover_pill_button(ui, vec2(62.0, 28.0), "Set A", false, false)
-                                    {
+                                    let set_a_lbl = i18n::t("watch.popovers.set_a");
+                                    let set_b_lbl = i18n::t("watch.popovers.set_b");
+                                    let clear_lbl = i18n::t("common.clear");
+                                    let painter = ui.painter().clone();
+                                    let pill_w = |s: &str, min_w: f32| -> f32 {
+                                        let tw = painter
+                                            .layout_no_wrap(s.to_owned(), theme::semibold(11.0), Color32::WHITE)
+                                            .size()
+                                            .x;
+                                        (tw + 20.0).max(min_w)
+                                    };
+                                    let set_a_w = pill_w(set_a_lbl, 62.0);
+                                    let set_b_w = pill_w(set_b_lbl, 62.0);
+                                    let clear_w = pill_w(clear_lbl, 54.0);
+                                    if popover_pill_button(
+                                        ui,
+                                        vec2(set_a_w, 28.0),
+                                        set_a_lbl,
+                                        false,
+                                        false,
+                                    ) {
                                         self.set_ab_loop_a(self.playback.time_pos);
                                         interacted = true;
                                     }
-                                    if popover_pill_button(ui, vec2(62.0, 28.0), "Set B", false, false)
-                                    {
+                                    if popover_pill_button(
+                                        ui,
+                                        vec2(set_b_w, 28.0),
+                                        set_b_lbl,
+                                        false,
+                                        false,
+                                    ) {
                                         self.set_ab_loop_b(self.playback.time_pos);
                                         interacted = true;
                                     }
                                     if (self.ab_loop_a.is_some() || self.ab_loop_b.is_some())
                                         && popover_pill_button(
                                             ui,
-                                            vec2(54.0, 28.0),
-                                            "Clear",
+                                            vec2(clear_w, 28.0),
+                                            clear_lbl,
                                             false,
                                             true,
                                         )
@@ -477,7 +530,7 @@ impl YtApp {
                                 ui.horizontal(|ui| {
                                     ui.add_space(8.0);
                                     ui.label(
-                                        RichText::new("Frame step")
+                                        RichText::new(i18n::t("watch.popovers.frame_step"))
                                             .font(theme::medium(11.5))
                                             .color(theme::text_dim()),
                                     );
@@ -504,7 +557,7 @@ impl YtApp {
                             PlayerMenu::Captions => {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Dual Subtitles / Auto-Translate")
+                                        RichText::new(i18n::t("watch.popovers.dual_subs_title"))
                                             .font(theme::semibold(13.5))
                                             .color(Color32::WHITE),
                                     );
@@ -522,14 +575,14 @@ impl YtApp {
                                         let mut subs_changed = false;
                                         if let Some(w) = self.watch.clone() {
                                             ui.label(
-                                                RichText::new("Primary subtitle (bottom)")
+                                                RichText::new(i18n::t("watch.popovers.primary_sub"))
                                                     .font(theme::medium(11.5))
                                                     .color(theme::text_dim()),
                                             );
                                             ui.add_space(3.0);
                                             if popover_option_row(
                                                 ui,
-                                                "Off",
+                                                i18n::t("common.off"),
                                                 self.selected_caption_idx.is_none(),
                                             ) {
                                                 self.selected_caption_idx = None;
@@ -537,7 +590,11 @@ impl YtApp {
                                                 interacted = true;
                                             }
                                             for (i, c) in w.captions.iter().enumerate() {
-                                                let suffix = if c.is_auto { " (auto)" } else { "" };
+                                                let suffix = if c.is_auto {
+                                                    i18n::t("watch.popovers.auto_suffix")
+                                                } else {
+                                                    ""
+                                                };
                                                 let lang = if c.language_code.is_empty() {
                                                     String::new()
                                                 } else {
@@ -557,7 +614,7 @@ impl YtApp {
                                             if self.selected_caption_idx.is_some() {
                                                 ui.add_space(4.0);
                                                 ui.label(
-                                                    RichText::new("Primary auto-translate (tlang=)")
+                                                    RichText::new(i18n::t("watch.popovers.primary_tlang"))
                                                         .font(theme::medium(11.0))
                                                         .color(theme::text_dim()),
                                                 );
@@ -566,7 +623,7 @@ impl YtApp {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                                     let orig_active = self.selected_caption_tlang.is_none();
-                                                    if tlang_chip(ui, "Original", orig_active) {
+                                                    if tlang_chip(ui, i18n::t("watch.popovers.original"), orig_active) {
                                                         self.selected_caption_tlang = None;
                                                         subs_changed = true;
                                                         interacted = true;
@@ -587,14 +644,14 @@ impl YtApp {
                                             ui.separator();
                                             ui.add_space(6.0);
                                             ui.label(
-                                                RichText::new("Secondary subtitle (top / dual)")
+                                                RichText::new(i18n::t("watch.popovers.secondary_sub"))
                                                     .font(theme::medium(11.5))
                                                     .color(theme::text_dim()),
                                             );
                                             ui.add_space(3.0);
                                             if popover_option_row(
                                                 ui,
-                                                "Off",
+                                                i18n::t("common.off"),
                                                 self.secondary_caption_idx.is_none(),
                                             ) {
                                                 self.secondary_caption_idx = None;
@@ -602,7 +659,11 @@ impl YtApp {
                                                 interacted = true;
                                             }
                                             for (i, c) in w.captions.iter().enumerate() {
-                                                let suffix = if c.is_auto { " (auto)" } else { "" };
+                                                let suffix = if c.is_auto {
+                                                    i18n::t("watch.popovers.auto_suffix")
+                                                } else {
+                                                    ""
+                                                };
                                                 let lang = if c.language_code.is_empty() {
                                                     String::new()
                                                 } else {
@@ -621,7 +682,7 @@ impl YtApp {
                                             if self.secondary_caption_idx.is_some() {
                                                 ui.add_space(4.0);
                                                 ui.label(
-                                                    RichText::new("Secondary auto-translate (tlang=)")
+                                                    RichText::new(i18n::t("watch.popovers.secondary_tlang"))
                                                         .font(theme::medium(11.0))
                                                         .color(theme::text_dim()),
                                                 );
@@ -630,7 +691,7 @@ impl YtApp {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                                     let orig_active = self.secondary_caption_tlang.is_none();
-                                                    if tlang_chip(ui, "Original", orig_active) {
+                                                    if tlang_chip(ui, i18n::t("watch.popovers.original"), orig_active) {
                                                         self.secondary_caption_tlang = None;
                                                         subs_changed = true;
                                                         interacted = true;
@@ -656,9 +717,12 @@ impl YtApp {
                                         ui.add_space(4.0);
                                         let mut style_changed = false;
                                         ui.label(
-                                            RichText::new(format!("Primary size ({}px)", self.sub_font_size))
-                                                .font(theme::medium(11.5))
-                                                .color(theme::text_dim()),
+                                            RichText::new(i18n::tf(
+                                                "watch.popovers.primary_size",
+                                                &[("px", &self.sub_font_size.to_string())],
+                                            ))
+                                            .font(theme::medium(11.5))
+                                            .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(
@@ -672,9 +736,12 @@ impl YtApp {
                                         }
                                         let mut pct = (self.sub_bg_opacity * 100.0).round() as u32;
                                         ui.label(
-                                            RichText::new(format!("Primary backdrop ({pct}%)"))
-                                                .font(theme::medium(11.5))
-                                                .color(theme::text_dim()),
+                                            RichText::new(i18n::tf(
+                                                "watch.popovers.primary_backdrop",
+                                                &[("pct", &pct.to_string())],
+                                            ))
+                                            .font(theme::medium(11.5))
+                                            .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(egui::Slider::new(&mut pct, 0..=100).show_value(false))
@@ -697,9 +764,12 @@ impl YtApp {
 
                                         ui.add_space(6.0);
                                         ui.label(
-                                            RichText::new(format!("Secondary size ({}px)", self.sec_sub_font_size))
-                                                .font(theme::medium(11.5))
-                                                .color(theme::text_dim()),
+                                            RichText::new(i18n::tf(
+                                                "watch.popovers.secondary_size",
+                                                &[("px", &self.sec_sub_font_size.to_string())],
+                                            ))
+                                            .font(theme::medium(11.5))
+                                            .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(
@@ -713,9 +783,12 @@ impl YtApp {
                                         }
                                         let mut sec_pct = (self.sec_sub_bg_opacity * 100.0).round() as u32;
                                         ui.label(
-                                            RichText::new(format!("Secondary backdrop ({sec_pct}%)"))
-                                                .font(theme::medium(11.5))
-                                                .color(theme::text_dim()),
+                                            RichText::new(i18n::tf(
+                                                "watch.popovers.secondary_backdrop",
+                                                &[("pct", &sec_pct.to_string())],
+                                            ))
+                                            .font(theme::medium(11.5))
+                                            .color(theme::text_dim()),
                                         );
                                         if ui
                                             .add(egui::Slider::new(&mut sec_pct, 0..=100).show_value(false))
@@ -743,7 +816,7 @@ impl YtApp {
                             PlayerMenu::SleepTimer => {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Sleep timer")
+                                        RichText::new(i18n::t("watch.player.sleep_timer"))
                                             .font(theme::semibold(13.5))
                                             .color(Color32::WHITE),
                                     );
@@ -764,14 +837,17 @@ impl YtApp {
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
                                                 let fade_tag = if self.sleep_fade_active {
-                                                    " (fading)"
+                                                    i18n::t("watch.popovers.fading_tag")
                                                 } else {
                                                     ""
                                                 };
                                                 ui.label(
-                                                    RichText::new(format!("Active · {rem}{fade_tag}"))
-                                                        .font(theme::medium(12.0))
-                                                        .color(theme::yt_blue()),
+                                                    RichText::new(i18n::tf(
+                                                        "watch.popovers.active_rem",
+                                                        &[("rem", &rem), ("fade", fade_tag)],
+                                                    ))
+                                                    .font(theme::medium(12.0))
+                                                    .color(theme::yt_blue()),
                                                 );
                                                 ui.with_layout(
                                                     Layout::right_to_left(Align::Center),
@@ -779,7 +855,7 @@ impl YtApp {
                                                         if ui
                                                             .add(
                                                                 egui::Button::new(
-                                                                    RichText::new("Turn off")
+                                                                    RichText::new(i18n::t("watch.popovers.turn_off"))
                                                                         .font(theme::medium(11.0))
                                                                         .color(Color32::WHITE),
                                                                 )
@@ -790,7 +866,7 @@ impl YtApp {
                                                         {
                                                             self.sleep_timer = SleepTimer::Off;
                                                             self.restore_sleep_volume();
-                                                            self.toast("Sleep timer turned off");
+                                                            self.toast(i18n::t("watch.popovers.sleep_off_toast"));
                                                             interacted = true;
                                                         }
                                                     },
@@ -803,9 +879,25 @@ impl YtApp {
                                 let preset_gap = 6.0_f32;
                                 let preset_w = (inner_w - preset_gap * 3.0) / 4.0;
                                 // 0 = Off, >0 = minutes, -1 = End of video
+                                let p10 = i18n::tf("watch.popovers.sleep_preset_min", &[("mins", "10")]);
+                                let p15 = i18n::tf("watch.popovers.sleep_preset_min", &[("mins", "15")]);
+                                let p20 = i18n::tf("watch.popovers.sleep_preset_min", &[("mins", "20")]);
+                                let p30 = i18n::tf("watch.popovers.sleep_preset_min", &[("mins", "30")]);
+                                let p45 = i18n::tf("watch.popovers.sleep_preset_min", &[("mins", "45")]);
+                                let p60 = i18n::tf("watch.popovers.sleep_preset_min", &[("mins", "60")]);
                                 let rows: [[(&str, i32); 4]; 2] = [
-                                    [("Off", 0), ("10 min", 10), ("15 min", 15), ("20 min", 20)],
-                                    [("30 min", 30), ("45 min", 45), ("60 min", 60), ("End of video", -1)],
+                                    [
+                                        (i18n::t("common.off"), 0),
+                                        (&p10, 10),
+                                        (&p15, 15),
+                                        (&p20, 20),
+                                    ],
+                                    [
+                                        (&p30, 30),
+                                        (&p45, 45),
+                                        (&p60, 60),
+                                        (i18n::t("watch.popovers.sleep_end_video"), -1),
+                                    ],
                                 ];
                                 for row in rows {
                                     ui.horizontal(|ui| {
@@ -828,11 +920,11 @@ impl YtApp {
                                                 match mins {
                                                     0 => {
                                                         self.sleep_timer = SleepTimer::Off;
-                                                        self.toast("Sleep timer turned off");
+                                                        self.toast(i18n::t("watch.popovers.sleep_off_toast"));
                                                     }
                                                     -1 => {
                                                         self.sleep_timer = SleepTimer::EndOfVideo;
-                                                        self.toast("Sleep timer: End of video");
+                                                        self.toast(i18n::t("watch.popovers.sleep_end_toast"));
                                                     }
                                                     m => {
                                                         let m_u = m as u32;
@@ -843,7 +935,10 @@ impl YtApp {
                                                             Instant::now()
                                                                 + Duration::from_secs(m as u64 * 60),
                                                         );
-                                                        self.toast(format!("Sleep timer: {m} min"));
+                                                        self.toast(i18n::tf(
+                                                            "watch.popovers.sleep_min_toast",
+                                                            &[("mins", &m.to_string())],
+                                                        ));
                                                     }
                                                 }
                                                 self.player_menu = PlayerMenu::None;
@@ -859,13 +954,13 @@ impl YtApp {
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("Custom timer")
+                                        RichText::new(i18n::t("watch.popovers.custom_timer"))
                                             .font(theme::medium(11.5))
                                             .color(theme::text_dim()),
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
-                                            RichText::new("Scroll, drag, or click to type")
+                                            RichText::new(i18n::t("watch.popovers.custom_timer_hint"))
                                                 .font(theme::regular(10.5))
                                                 .color(theme::text_dim().gamma_multiply(0.8)),
                                         );
@@ -873,7 +968,11 @@ impl YtApp {
                                 });
                                 ui.add_space(6.0);
 
-                                let seg_specs: [(&str, u32); 3] = [("hr", 23), ("min", 59), ("sec", 59)];
+                                let seg_specs: [(&str, u32); 3] = [
+                                    (i18n::t("watch.popovers.unit_hr"), 23),
+                                    (i18n::t("watch.popovers.unit_min"), 59),
+                                    (i18n::t("watch.popovers.unit_sec"), 59),
+                                ];
                                 let mut seg_vals =
                                     [self.sleep_pick_h, self.sleep_pick_m, self.sleep_pick_s];
                                 let mut nav_move: i32 = 0;
@@ -1058,9 +1157,12 @@ impl YtApp {
                                     self.sleep_pick_s,
                                 );
                                 let start_label = if total_secs == 0 {
-                                    "Set a duration above".to_owned()
+                                    i18n::t("watch.popovers.set_duration_above").to_owned()
                                 } else {
-                                    format!("Start timer · {}", format_duration(total_secs as f64))
+                                    i18n::tf(
+                                        "watch.popovers.start_timer",
+                                        &[("dur", &format_duration(total_secs as f64))],
+                                    )
                                 };
                                 let (btn_rect, btn_resp) = ui.allocate_exact_size(
                                     vec2(inner_w, 34.0),
@@ -1099,9 +1201,9 @@ impl YtApp {
                                         Instant::now() + Duration::from_secs(total_secs),
                                     );
                                     self.player_menu = PlayerMenu::None;
-                                    self.toast(format!(
-                                        "Sleep timer set for {}",
-                                        format_duration(total_secs as f64)
+                                    self.toast(i18n::tf(
+                                        "watch.popovers.sleep_set_for",
+                                        &[("dur", &format_duration(total_secs as f64))],
                                     ));
                                     interacted = true;
                                 }
@@ -1111,7 +1213,7 @@ impl YtApp {
                                 ui.add_space(4.0);
                                 if popover_toggle_row(
                                     ui,
-                                    "Fade audio gently (last 10s)",
+                                    i18n::t("watch.popovers.fade_audio_gentle"),
                                     self.sleep_fade_enabled,
                                 ) {
                                     self.sleep_fade_enabled = !self.sleep_fade_enabled;

@@ -119,9 +119,9 @@ pub enum NotificationLevel {
 impl NotificationLevel {
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Personalized => "Personalized",
-            Self::None => "None",
+            Self::All => crate::i18n::t("models.notification_level.all"),
+            Self::Personalized => crate::i18n::t("models.notification_level.personalized"),
+            Self::None => crate::i18n::t("models.notification_level.none"),
         }
     }
 }
@@ -205,9 +205,9 @@ impl SubscriptionsSort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::MostRelevant => "Most relevant",
-            Self::NewActivity => "New activity",
-            Self::AZ => "A–Z",
+            Self::MostRelevant => crate::i18n::t("models.subs_sort.most_relevant"),
+            Self::NewActivity => crate::i18n::t("models.subs_sort.new_activity"),
+            Self::AZ => crate::i18n::t("models.subs_sort.az"),
         }
     }
 
@@ -247,11 +247,11 @@ pub enum SearchTypeFilter {
 impl SearchTypeFilter {
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "All",
-            Self::Videos => "Videos",
-            Self::Channels => "Channels",
-            Self::Playlists => "Playlists",
-            Self::Live => "Live",
+            Self::All => crate::i18n::t("models.search_type.all"),
+            Self::Videos => crate::i18n::t("models.search_type.videos"),
+            Self::Channels => crate::i18n::t("models.search_type.channels"),
+            Self::Playlists => crate::i18n::t("models.search_type.playlists"),
+            Self::Live => crate::i18n::t("models.search_type.live"),
         }
     }
 }
@@ -270,12 +270,12 @@ pub enum SearchDateFilter {
 impl SearchDateFilter {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Anytime => "Anytime",
-            Self::LastHour => "Last hour",
-            Self::Today => "Today",
-            Self::ThisWeek => "This week",
-            Self::ThisMonth => "This month",
-            Self::ThisYear => "This year",
+            Self::Anytime => crate::i18n::t("models.search_date.anytime"),
+            Self::LastHour => crate::i18n::t("models.search_date.last_hour"),
+            Self::Today => crate::i18n::t("models.search_date.today"),
+            Self::ThisWeek => crate::i18n::t("models.search_date.this_week"),
+            Self::ThisMonth => crate::i18n::t("models.search_date.this_month"),
+            Self::ThisYear => crate::i18n::t("models.search_date.this_year"),
         }
     }
 }
@@ -292,10 +292,10 @@ pub enum SearchDurationFilter {
 impl SearchDurationFilter {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Any => "Any",
-            Self::Short => "Under 4 min",
-            Self::Medium => "4–20 min",
-            Self::Long => "Over 20 min",
+            Self::Any => crate::i18n::t("models.search_duration.any"),
+            Self::Short => crate::i18n::t("models.search_duration.short"),
+            Self::Medium => crate::i18n::t("models.search_duration.medium"),
+            Self::Long => crate::i18n::t("models.search_duration.long"),
         }
     }
 }
@@ -312,10 +312,10 @@ pub enum SearchSortBy {
 impl SearchSortBy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Relevance => "Relevance",
-            Self::UploadDate => "Upload date",
-            Self::ViewCount => "View count",
-            Self::Rating => "Rating",
+            Self::Relevance => crate::i18n::t("models.search_sort.relevance"),
+            Self::UploadDate => crate::i18n::t("models.search_sort.upload_date"),
+            Self::ViewCount => crate::i18n::t("models.search_sort.view_count"),
+            Self::Rating => crate::i18n::t("models.search_sort.rating"),
         }
     }
 }
@@ -403,10 +403,10 @@ impl PlaylistsLibraryFilter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::RecentlyAdded => "Recently added",
-            Self::Playlists => "Playlists",
-            Self::Owned => "Owned",
-            Self::Saved => "Saved",
+            Self::RecentlyAdded => crate::i18n::t("models.playlists_filter.recently_added"),
+            Self::Playlists => crate::i18n::t("models.playlists_filter.playlists"),
+            Self::Owned => crate::i18n::t("models.playlists_filter.owned"),
+            Self::Saved => crate::i18n::t("models.playlists_filter.saved"),
         }
     }
 }
@@ -425,23 +425,23 @@ impl PlaylistSortMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Manual => "Manual",
-            Self::DateAdded => "Date added",
-            Self::Name => "Name",
-            Self::Popular => "Popular",
+            Self::Manual => crate::i18n::t("models.playlist_sort.manual"),
+            Self::DateAdded => crate::i18n::t("models.playlist_sort.date_added"),
+            Self::Name => crate::i18n::t("models.playlist_sort.name"),
+            Self::Popular => crate::i18n::t("models.playlist_sort.popular"),
         }
     }
 
     pub fn direction_label(self, desc: bool) -> &'static str {
         match (self, desc) {
-            (Self::Manual, false) => "Default",
-            (Self::Manual, true) => "Reversed",
-            (Self::DateAdded, false) => "Older",
-            (Self::DateAdded, true) => "Newer",
-            (Self::Name, false) => "A-Z",
-            (Self::Name, true) => "Z-A",
-            (Self::Popular, false) => "High-Low",
-            (Self::Popular, true) => "Low-High",
+            (Self::Manual, false) => crate::i18n::t("models.playlist_sort.dir_default"),
+            (Self::Manual, true) => crate::i18n::t("models.playlist_sort.dir_reversed"),
+            (Self::DateAdded, false) => crate::i18n::t("models.playlist_sort.dir_older"),
+            (Self::DateAdded, true) => crate::i18n::t("models.playlist_sort.dir_newer"),
+            (Self::Name, false) => crate::i18n::t("models.playlist_sort.dir_az"),
+            (Self::Name, true) => crate::i18n::t("models.playlist_sort.dir_za"),
+            (Self::Popular, false) => crate::i18n::t("models.playlist_sort.dir_high_low"),
+            (Self::Popular, true) => crate::i18n::t("models.playlist_sort.dir_low_high"),
         }
     }
 }
@@ -467,9 +467,9 @@ impl PlaylistPrivacy {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Private => "Private",
-            Self::Unlisted => "Unlisted",
-            Self::Public => "Public",
+            Self::Private => crate::i18n::t("models.playlist_privacy.private"),
+            Self::Unlisted => crate::i18n::t("models.playlist_privacy.unlisted"),
+            Self::Public => crate::i18n::t("models.playlist_privacy.public"),
         }
     }
 
@@ -624,12 +624,12 @@ impl AspectMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Original => "Original",
-            Self::ZoomFill => "Zoom to fill",
-            Self::Stretch => "Stretch",
-            Self::Wide21x9 => "21:9 (Ultrawide)",
-            Self::Wide18x9 => "18:9 (2:1)",
-            Self::SuperWide32x9 => "32:9 (Superwide)",
+            Self::Original => crate::i18n::t("models.aspect_mode.original"),
+            Self::ZoomFill => crate::i18n::t("models.aspect_mode.zoom_fill"),
+            Self::Stretch => crate::i18n::t("models.aspect_mode.stretch"),
+            Self::Wide21x9 => crate::i18n::t("models.aspect_mode.wide_21_9"),
+            Self::Wide18x9 => crate::i18n::t("models.aspect_mode.wide_18_9"),
+            Self::SuperWide32x9 => crate::i18n::t("models.aspect_mode.super_wide_32_9"),
         }
     }
 
@@ -653,10 +653,10 @@ impl EqPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Flat => "Flat",
-            Self::VoiceClarity => "Voice Clarity",
-            Self::BassBoost => "Bass Boost",
-            Self::Music => "Music",
+            Self::Flat => crate::i18n::t("models.eq_preset.flat"),
+            Self::VoiceClarity => crate::i18n::t("models.eq_preset.voice_clarity"),
+            Self::BassBoost => crate::i18n::t("models.eq_preset.bass_boost"),
+            Self::Music => crate::i18n::t("models.eq_preset.music"),
         }
     }
 
@@ -691,10 +691,10 @@ impl SubtitleColorPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::White => "White",
-            Self::Yellow => "Yellow",
-            Self::Cyan => "Cyan",
-            Self::Green => "Mint Green",
+            Self::White => crate::i18n::t("models.subtitle_color.white"),
+            Self::Yellow => crate::i18n::t("models.subtitle_color.yellow"),
+            Self::Cyan => crate::i18n::t("models.subtitle_color.cyan"),
+            Self::Green => crate::i18n::t("models.subtitle_color.green"),
         }
     }
 
@@ -1019,8 +1019,8 @@ impl HwdecMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::AutoCopy => "Auto-copy (GPU H.264/HEVC + CPU VP9/AV1)",
-            Self::Software => "Software CPU (Maximum stability)",
+            Self::AutoCopy => crate::i18n::t("models.hwdec.auto_copy"),
+            Self::Software => crate::i18n::t("models.hwdec.software"),
         }
     }
 }
@@ -1063,10 +1063,10 @@ impl HoverPreviewQuality {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::P360 => "360p (Fastest)",
-            Self::P480 => "480p",
-            Self::P720 => "720p (HD)",
+            Self::Off => crate::i18n::t("models.hover_preview.off"),
+            Self::P360 => crate::i18n::t("models.hover_preview.p360"),
+            Self::P480 => crate::i18n::t("models.hover_preview.p480"),
+            Self::P720 => crate::i18n::t("models.hover_preview.p720"),
         }
     }
 
@@ -1108,12 +1108,12 @@ impl PreferredQuality {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Best4K => "4K (2160p)",
-            Self::P1440 => "1440p",
-            Self::P1080 => "1080p",
-            Self::P720 => "720p",
-            Self::P480 => "480p",
-            Self::P360 => "360p",
+            Self::Best4K => crate::i18n::t("models.preferred_quality.best_4k"),
+            Self::P1440 => crate::i18n::t("models.preferred_quality.p1440"),
+            Self::P1080 => crate::i18n::t("models.preferred_quality.p1080"),
+            Self::P720 => crate::i18n::t("models.preferred_quality.p720"),
+            Self::P480 => crate::i18n::t("models.preferred_quality.p480"),
+            Self::P360 => crate::i18n::t("models.preferred_quality.p360"),
         }
     }
 
@@ -1141,9 +1141,9 @@ pub enum QualitySelectionMode {
 impl QualitySelectionMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (Adaptive)",
-            Self::RememberLast => "Preferred (Remember last)",
-            Self::Locked => "Lock preferred quality",
+            Self::Auto => crate::i18n::t("models.quality_mode.auto"),
+            Self::RememberLast => crate::i18n::t("models.quality_mode.remember_last"),
+            Self::Locked => crate::i18n::t("models.quality_mode.locked"),
         }
     }
 
@@ -1179,9 +1179,9 @@ impl PoTokenMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (When blocked)",
-            Self::On => "Always On",
-            Self::Off => "Off",
+            Self::Auto => crate::i18n::t("models.po_token.auto"),
+            Self::On => crate::i18n::t("models.po_token.on"),
+            Self::Off => crate::i18n::t("models.po_token.off"),
         }
     }
 
@@ -1215,9 +1215,9 @@ impl ThemeMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::System => "Follow System",
-            Self::Dark => "Dark",
-            Self::Light => "Light",
+            Self::System => crate::i18n::t("models.theme_mode.system"),
+            Self::Dark => crate::i18n::t("models.theme_mode.dark"),
+            Self::Light => crate::i18n::t("models.theme_mode.light"),
         }
     }
 
@@ -1260,12 +1260,12 @@ impl AppLogo {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Classic => "Classic Play",
-            Self::GearPlay8 => "Gear 8 + Play",
-            Self::GearPure8 => "Gear 8 (Pure)",
-            Self::GearFine14 => "Gear 14 + Play",
-            Self::GearHub10 => "Gear 10 + Play Hub",
-            Self::GearChunky6 => "Gear 6 (Chunky)",
+            Self::Classic => crate::i18n::t("models.app_logo.classic"),
+            Self::GearPlay8 => crate::i18n::t("models.app_logo.gear_play_8"),
+            Self::GearPure8 => crate::i18n::t("models.app_logo.gear_pure_8"),
+            Self::GearFine14 => crate::i18n::t("models.app_logo.gear_fine_14"),
+            Self::GearHub10 => crate::i18n::t("models.app_logo.gear_hub_10"),
+            Self::GearChunky6 => crate::i18n::t("models.app_logo.gear_chunky_6"),
         }
     }
 
@@ -1302,10 +1302,10 @@ impl WindowMaterial {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::None => "Solid",
-            Self::Acrylic => "Acrylic",
-            Self::Mica => "Mica",
-            Self::MicaAlt => "Mica Alt",
+            Self::None => crate::i18n::t("models.window_material.none"),
+            Self::Acrylic => crate::i18n::t("models.window_material.acrylic"),
+            Self::Mica => crate::i18n::t("models.window_material.mica"),
+            Self::MicaAlt => crate::i18n::t("models.window_material.mica_alt"),
         }
     }
 
@@ -1345,10 +1345,10 @@ impl AmbientMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::SoftBlur => "Soft Blur",
-            Self::TiledBlur => "Tiled Repeat",
-            Self::VideoAmbilight => "Video Ambilight (Live)",
+            Self::Off => crate::i18n::t("models.ambient_mode.off"),
+            Self::SoftBlur => crate::i18n::t("models.ambient_mode.soft_blur"),
+            Self::TiledBlur => crate::i18n::t("models.ambient_mode.tiled_blur"),
+            Self::VideoAmbilight => crate::i18n::t("models.ambient_mode.video_ambilight"),
         }
     }
 
@@ -1392,12 +1392,12 @@ impl SpectrumTheme {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::WaveBars => "Wave Bars",
-            Self::SynthHorizon => "Horizon Wave",
-            Self::AuroraRibbon => "Aurora Wave",
-            Self::NeonBars => "Neon Bars",
-            Self::RadialHalo => "Radial Ring",
-            Self::DotMatrix => "Retro LED",
+            Self::WaveBars => crate::i18n::t("models.spectrum_theme.wave_bars"),
+            Self::SynthHorizon => crate::i18n::t("models.spectrum_theme.synth_horizon"),
+            Self::AuroraRibbon => crate::i18n::t("models.spectrum_theme.aurora_ribbon"),
+            Self::NeonBars => crate::i18n::t("models.spectrum_theme.neon_bars"),
+            Self::RadialHalo => crate::i18n::t("models.spectrum_theme.radial_halo"),
+            Self::DotMatrix => crate::i18n::t("models.spectrum_theme.dot_matrix"),
         }
     }
 
@@ -1445,19 +1445,19 @@ pub enum SponsorAction {
 impl SponsorAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::AutoSkip => "Auto-skip",
-            Self::ManualSkip => "Manual skip",
-            Self::SeekbarOnly => "Seekbar only",
-            Self::Off => "Off",
+            Self::AutoSkip => crate::i18n::t("models.sponsor_action.auto_skip"),
+            Self::ManualSkip => crate::i18n::t("models.sponsor_action.manual_skip"),
+            Self::SeekbarOnly => crate::i18n::t("models.sponsor_action.seekbar_only"),
+            Self::Off => crate::i18n::t("models.sponsor_action.off"),
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::AutoSkip => "Auto",
-            Self::ManualSkip => "Manual",
-            Self::SeekbarOnly => "Seekbar",
-            Self::Off => "Off",
+            Self::AutoSkip => crate::i18n::t("models.sponsor_action.auto_short"),
+            Self::ManualSkip => crate::i18n::t("models.sponsor_action.manual_short"),
+            Self::SeekbarOnly => crate::i18n::t("models.sponsor_action.seekbar_short"),
+            Self::Off => crate::i18n::t("models.sponsor_action.off_short"),
         }
     }
 
@@ -1503,43 +1503,43 @@ impl SponsorCategory {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Sponsor => "Sponsor",
-            Self::SelfPromo => "Unpaid / Self-Promo",
-            Self::Interaction => "Interaction Reminder",
-            Self::Intro => "Intermission / Intro",
-            Self::Outro => "Endcards / Outro",
-            Self::Preview => "Preview / Recap",
-            Self::Filler => "Filler / Tangent",
-            Self::MusicOfftopic => "Music: Non-Music",
-            Self::Highlight => "Highlight (POI)",
+            Self::Sponsor => crate::i18n::t("models.sponsor_category.sponsor"),
+            Self::SelfPromo => crate::i18n::t("models.sponsor_category.self_promo"),
+            Self::Interaction => crate::i18n::t("models.sponsor_category.interaction"),
+            Self::Intro => crate::i18n::t("models.sponsor_category.intro"),
+            Self::Outro => crate::i18n::t("models.sponsor_category.outro"),
+            Self::Preview => crate::i18n::t("models.sponsor_category.preview"),
+            Self::Filler => crate::i18n::t("models.sponsor_category.filler"),
+            Self::MusicOfftopic => crate::i18n::t("models.sponsor_category.music_offtopic"),
+            Self::Highlight => crate::i18n::t("models.sponsor_category.highlight"),
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Sponsor => "sponsor",
-            Self::SelfPromo => "self-promo",
-            Self::Interaction => "reminder",
-            Self::Intro => "intro",
-            Self::Outro => "outro",
-            Self::Preview => "recap",
-            Self::Filler => "filler",
-            Self::MusicOfftopic => "non-music",
-            Self::Highlight => "highlight",
+            Self::Sponsor => crate::i18n::t("models.sponsor_category.sponsor_short"),
+            Self::SelfPromo => crate::i18n::t("models.sponsor_category.self_promo_short"),
+            Self::Interaction => crate::i18n::t("models.sponsor_category.interaction_short"),
+            Self::Intro => crate::i18n::t("models.sponsor_category.intro_short"),
+            Self::Outro => crate::i18n::t("models.sponsor_category.outro_short"),
+            Self::Preview => crate::i18n::t("models.sponsor_category.preview_short"),
+            Self::Filler => crate::i18n::t("models.sponsor_category.filler_short"),
+            Self::MusicOfftopic => crate::i18n::t("models.sponsor_category.music_offtopic_short"),
+            Self::Highlight => crate::i18n::t("models.sponsor_category.highlight_short"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Sponsor => "Paid promotions, sponsorships, and direct referrals.",
-            Self::SelfPromo => "Unpaid merch plugs, Patreon mentions, or channel promos.",
-            Self::Interaction => "Reminders to like, subscribe, or follow on socials.",
-            Self::Intro => "Opening animations, title cards, or intermissions.",
-            Self::Outro => "Credits, end-screen cards, and sign-offs.",
-            Self::Preview => "Quick recaps or teasers of clips shown later.",
-            Self::Filler => "Tangential jokes or off-topic filler scenes.",
-            Self::MusicOfftopic => "Non-music intros, skits, or outros in music videos.",
-            Self::Highlight => "Jump marker for the main point of interest in a video.",
+            Self::Sponsor => crate::i18n::t("models.sponsor_category.sponsor_desc"),
+            Self::SelfPromo => crate::i18n::t("models.sponsor_category.self_promo_desc"),
+            Self::Interaction => crate::i18n::t("models.sponsor_category.interaction_desc"),
+            Self::Intro => crate::i18n::t("models.sponsor_category.intro_desc"),
+            Self::Outro => crate::i18n::t("models.sponsor_category.outro_desc"),
+            Self::Preview => crate::i18n::t("models.sponsor_category.preview_desc"),
+            Self::Filler => crate::i18n::t("models.sponsor_category.filler_desc"),
+            Self::MusicOfftopic => crate::i18n::t("models.sponsor_category.music_offtopic_desc"),
+            Self::Highlight => crate::i18n::t("models.sponsor_category.highlight_desc"),
         }
     }
 
@@ -1794,23 +1794,23 @@ impl ShortcutSlot {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::PlayPause => "Play / Pause",
-            Self::PlayPauseAlt => "Play / Pause (Alt)",
-            Self::SeekBack => "Seek Back (-5s)",
-            Self::SeekForward => "Seek Forward (+5s)",
-            Self::SeekBackBig => "Seek Back (-10s)",
-            Self::SeekForwardBig => "Seek Forward (+10s)",
-            Self::Mute => "Mute / Unmute",
-            Self::Theater => "Theater Mode",
-            Self::Fullscreen => "Fullscreen",
-            Self::VolumeUp => "Volume Up (+5%)",
-            Self::VolumeDown => "Volume Down (-5%)",
-            Self::StatsForNerds => "Stats for Nerds",
-            Self::ToggleCaptions => "Subtitles / Captions",
-            Self::Screenshot => "Screenshot (DropBoard / Clipboard)",
-            Self::FrameBack => "Previous Frame (paused)",
-            Self::FrameForward => "Next Frame (paused)",
-            Self::AbLoop => "A-B Loop (Set A -> Set B -> Clear)",
+            Self::PlayPause => crate::i18n::t("models.shortcuts.play_pause"),
+            Self::PlayPauseAlt => crate::i18n::t("models.shortcuts.play_pause_alt"),
+            Self::SeekBack => crate::i18n::t("models.shortcuts.seek_back"),
+            Self::SeekForward => crate::i18n::t("models.shortcuts.seek_forward"),
+            Self::SeekBackBig => crate::i18n::t("models.shortcuts.seek_back_big"),
+            Self::SeekForwardBig => crate::i18n::t("models.shortcuts.seek_forward_big"),
+            Self::Mute => crate::i18n::t("models.shortcuts.mute"),
+            Self::Theater => crate::i18n::t("models.shortcuts.theater"),
+            Self::Fullscreen => crate::i18n::t("models.shortcuts.fullscreen"),
+            Self::VolumeUp => crate::i18n::t("models.shortcuts.volume_up"),
+            Self::VolumeDown => crate::i18n::t("models.shortcuts.volume_down"),
+            Self::StatsForNerds => crate::i18n::t("models.shortcuts.stats_for_nerds"),
+            Self::ToggleCaptions => crate::i18n::t("models.shortcuts.toggle_captions"),
+            Self::Screenshot => crate::i18n::t("models.shortcuts.screenshot"),
+            Self::FrameBack => crate::i18n::t("models.shortcuts.frame_back"),
+            Self::FrameForward => crate::i18n::t("models.shortcuts.frame_forward"),
+            Self::AbLoop => crate::i18n::t("models.shortcuts.ab_loop"),
         }
     }
 }
@@ -1894,15 +1894,15 @@ impl ShortsFeedMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Recommended => "YouTube Algorithm",
-            Self::Subscriptions => "Subscriptions",
+            Self::Recommended => crate::i18n::t("models.shorts_feed.recommended"),
+            Self::Subscriptions => crate::i18n::t("models.shorts_feed.subscriptions"),
         }
     }
 
     pub fn short_label(self) -> &'static str {
         match self {
-            Self::Recommended => "For You",
-            Self::Subscriptions => "Subscribed",
+            Self::Recommended => crate::i18n::t("models.shorts_feed.recommended_short"),
+            Self::Subscriptions => crate::i18n::t("models.shorts_feed.subscriptions_short"),
         }
     }
 

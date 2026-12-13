@@ -346,15 +346,28 @@ pub fn install(ctx: &egui::Context) {
         .entry(FontFamily::Proportional)
         .or_default()
         .push("lucide".into());
-    fonts
+    let prop_fallbacks: Vec<String> = fonts
         .families
-        .insert(MEDIUM.clone(), vec!["inter_medium".into(), "inter_regular".into(), "lucide".into()]);
-    fonts
-        .families
-        .insert(SEMIBOLD.clone(), vec!["inter_semibold".into(), "inter_regular".into(), "lucide".into()]);
-    fonts
-        .families
-        .insert(BOLD.clone(), vec!["inter_bold".into(), "inter_semibold".into(), "lucide".into()]);
+        .get(&FontFamily::Proportional)
+        .map(|list| {
+            list.iter()
+                .filter(|name| name.as_str() != "inter_regular" && name.as_str() != "lucide")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut medium_list = vec!["inter_medium".into(), "inter_regular".into(), "lucide".into()];
+    medium_list.extend(prop_fallbacks.iter().cloned());
+    fonts.families.insert(MEDIUM.clone(), medium_list);
+
+    let mut semibold_list = vec!["inter_semibold".into(), "inter_regular".into(), "lucide".into()];
+    semibold_list.extend(prop_fallbacks.iter().cloned());
+    fonts.families.insert(SEMIBOLD.clone(), semibold_list);
+
+    let mut bold_list = vec!["inter_bold".into(), "inter_semibold".into(), "lucide".into()];
+    bold_list.extend(prop_fallbacks);
+    fonts.families.insert(BOLD.clone(), bold_list);
     fonts
         .families
         .insert(ICONS.clone(), vec!["lucide".into()]);

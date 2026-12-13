@@ -45,26 +45,24 @@ impl YtApp {
         settings_group_frame_ex(
             ui,
             group,
-            Some("Configure AI transcript cutting (storytelling mode) and silence Auto-Cut."),
-            Some("Reset defaults"),
+            Some(crate::i18n::t("settings.ai.subtitle")),
+            Some(crate::i18n::t("common.reset_defaults")),
             &mut reset_clicked,
             |ui| {
                 let mut count = 0usize;
                 if m_provider {
                     count += 1;
                     ui.label(
-                        RichText::new("AI Provider")
+                        RichText::new(crate::i18n::t("settings.ai.provider"))
                             .font(theme::medium(13.5))
                             .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "API keys are stored locally only and sent directly to your chosen provider.",
-                            )
-                            .font(theme::regular(12.0))
-                            .color(theme::text_dim()),
+                            RichText::new(crate::i18n::t("settings.ai.provider_desc"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -102,18 +100,16 @@ impl YtApp {
                     match self.ai_cut_config.provider {
                         AiProvider::Gemini => {
                             ui.label(
-                                RichText::new("Google Gemini API Key")
+                                RichText::new(crate::i18n::t("settings.ai.gemini_key"))
                                     .font(theme::medium(13.0))
                                     .color(theme::text()),
                             );
                             ui.add_space(2.0);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(
-                                        "Get a free or paid key from Google AI Studio. Gemini's 1M context handles 2-3 hour VODs in a single pass.",
-                                    )
-                                    .font(theme::regular(11.5))
-                                    .color(theme::text_dim()),
+                                    RichText::new(crate::i18n::t("settings.ai.gemini_key_desc"))
+                                        .font(theme::regular(11.5))
+                                        .color(theme::text_dim()),
                                 )
                                 .wrap(),
                             );
@@ -138,9 +134,9 @@ impl YtApp {
                                         );
                                     });
                                 let toggle_lbl = if self.ai_api_key_revealed {
-                                    "Hide"
+                                    crate::i18n::t("common.hide")
                                 } else {
-                                    "Show"
+                                    crate::i18n::t("common.show")
                                 };
                                 if settings_pill_btn(ui, toggle_lbl, None).clicked() {
                                     self.ai_api_key_revealed = !self.ai_api_key_revealed;
@@ -149,7 +145,7 @@ impl YtApp {
 
                             ui.add_space(10.0);
                             ui.label(
-                                RichText::new("Gemini Model")
+                                RichText::new(crate::i18n::t("settings.ai.gemini_model"))
                                     .font(theme::medium(13.0))
                                     .color(theme::text()),
                             );
@@ -174,9 +170,13 @@ impl YtApp {
                                     });
                                 if self.ai_models_loading {
                                     ui.spinner();
-                                } else if settings_pill_btn(ui, "Fetch models", Some(icon::SEARCH))
-                                    .on_hover_text("Query live models available to your API key")
-                                    .clicked()
+                                } else if settings_pill_btn(
+                                    ui,
+                                    crate::i18n::t("settings.ai.fetch_models"),
+                                    Some(icon::SEARCH),
+                                )
+                                .on_hover_text(crate::i18n::t("settings.ai.fetch_models_tip"))
+                                .clicked()
                                 {
                                     self.ai_models_loading = true;
                                     self.ai_models_error = None;
@@ -222,12 +222,15 @@ impl YtApp {
                             if !self.ai_fetched_models.is_empty() {
                                 ui.add_space(6.0);
                                 let combo_w = (ui.available_width() - 8.0).clamp(140.0, 320.0);
+                                let count_s = self.ai_fetched_models.len().to_string();
                                 egui::ComboBox::from_id_salt("ai_gemini_fetched_models")
                                     .width(combo_w)
-                                    .selected_text(format!(
-                                        "Live models ({}) — {}",
-                                        self.ai_fetched_models.len(),
-                                        self.ai_cut_config.gemini_model.trim()
+                                    .selected_text(crate::i18n::tf(
+                                        "settings.ai.live_models_selected",
+                                        &[
+                                            ("count", &count_s),
+                                            ("model", self.ai_cut_config.gemini_model.trim()),
+                                        ],
                                     ))
                                     .show_ui(ui, |ui| {
                                         for m in &self.ai_fetched_models {
@@ -247,7 +250,7 @@ impl YtApp {
                         }
                         AiProvider::OpenAiCompatible => {
                             ui.label(
-                                RichText::new("Quick Endpoint Presets")
+                                RichText::new(crate::i18n::t("settings.ai.endpoint_presets"))
                                     .font(theme::medium(12.5))
                                     .color(theme::text_dim()),
                             );
@@ -267,7 +270,11 @@ impl YtApp {
                                         "llama-3.3-70b-versatile",
                                     ),
                                     ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
-                                    ("Ollama (Local)", "http://127.0.0.1:11434/v1", "qwen2.5:7b"),
+                                    (
+                                        crate::i18n::t("settings.ai.ollama_local"),
+                                        "http://127.0.0.1:11434/v1",
+                                        "qwen2.5:7b",
+                                    ),
                                 ] {
                                     let btn = egui::Button::new(
                                         RichText::new(name)
@@ -285,7 +292,7 @@ impl YtApp {
 
                             ui.add_space(10.0);
                             ui.label(
-                                RichText::new("Base URL")
+                                RichText::new(crate::i18n::t("settings.ai.base_url"))
                                     .font(theme::medium(13.0))
                                     .color(theme::text()),
                             );
@@ -308,7 +315,7 @@ impl YtApp {
 
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("API Key (optional for local Ollama / LM Studio)")
+                                RichText::new(crate::i18n::t("settings.ai.openai_key"))
                                     .font(theme::medium(13.0))
                                     .color(theme::text()),
                             );
@@ -333,9 +340,9 @@ impl YtApp {
                                         );
                                     });
                                 let toggle_lbl = if self.ai_api_key_revealed {
-                                    "Hide"
+                                    crate::i18n::t("common.hide")
                                 } else {
-                                    "Show"
+                                    crate::i18n::t("common.show")
                                 };
                                 if settings_pill_btn(ui, toggle_lbl, None).clicked() {
                                     self.ai_api_key_revealed = !self.ai_api_key_revealed;
@@ -344,7 +351,7 @@ impl YtApp {
 
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("Model")
+                                RichText::new(crate::i18n::t("settings.ai.model"))
                                     .font(theme::medium(13.0))
                                     .color(theme::text()),
                             );
@@ -369,9 +376,13 @@ impl YtApp {
                                     });
                                 if self.ai_models_loading {
                                     ui.spinner();
-                                } else if settings_pill_btn(ui, "Fetch models", Some(icon::SEARCH))
-                                    .on_hover_text("Query live models from this endpoint")
-                                    .clicked()
+                                } else if settings_pill_btn(
+                                    ui,
+                                    crate::i18n::t("settings.ai.fetch_models"),
+                                    Some(icon::SEARCH),
+                                )
+                                .on_hover_text(crate::i18n::t("settings.ai.fetch_models_endpoint_tip"))
+                                .clicked()
                                 {
                                     self.ai_models_loading = true;
                                     self.ai_models_error = None;
@@ -394,12 +405,15 @@ impl YtApp {
                             if !self.ai_fetched_models.is_empty() {
                                 ui.add_space(6.0);
                                 let combo_w = (ui.available_width() - 8.0).clamp(140.0, 320.0);
+                                let count_s = self.ai_fetched_models.len().to_string();
                                 egui::ComboBox::from_id_salt("ai_openai_fetched_models")
                                     .width(combo_w)
-                                    .selected_text(format!(
-                                        "Live models ({}) — {}",
-                                        self.ai_fetched_models.len(),
-                                        self.ai_cut_config.openai_model.trim()
+                                    .selected_text(crate::i18n::tf(
+                                        "settings.ai.live_models_selected",
+                                        &[
+                                            ("count", &count_s),
+                                            ("model", self.ai_cut_config.openai_model.trim()),
+                                        ],
                                     ))
                                     .show_ui(ui, |ui| {
                                         for m in &self.ai_fetched_models {
@@ -421,8 +435,8 @@ impl YtApp {
                     ui.add_space(10.0);
                     settings_row_compact(
                         ui,
-                        "Auto-rotate models on high demand",
-                        Some("Automatically fall back to another model if the primary hits 503 high demand or 429 rate limits."),
+                        crate::i18n::t("settings.ai.auto_rotate"),
+                        Some(crate::i18n::t("settings.ai.auto_rotate_desc")),
                         |ui| {
                             settings_toggle(
                                 ui,
@@ -434,8 +448,8 @@ impl YtApp {
                     ui.add_space(8.0);
                     settings_row_compact(
                         ui,
-                        "Fallback to secondary provider",
-                        Some("If the primary provider fails completely, automatically try the other configured provider (Gemini <-> OpenAI-Compatible)."),
+                        crate::i18n::t("settings.ai.fallback_provider"),
+                        Some(crate::i18n::t("settings.ai.fallback_provider_desc")),
                         |ui| {
                             settings_toggle(
                                 ui,
@@ -448,7 +462,7 @@ impl YtApp {
                         ui.add_space(8.0);
                         ui.add(
                             egui::Label::new(
-                                RichText::new("Custom fallback models (optional, comma-separated)")
+                                RichText::new(crate::i18n::t("settings.ai.custom_fallback_models"))
                                     .font(theme::medium(12.5))
                                     .color(theme::text_dim()),
                             )
@@ -466,9 +480,7 @@ impl YtApp {
                                     egui::TextEdit::singleline(
                                         &mut self.ai_cut_config.fallback_models,
                                     )
-                                    .hint_text(
-                                        "Leave empty for built-in fallbacks (gemini-3.5-flash-lite, gemini-3.8-flash, ...)",
-                                    )
+                                    .hint_text(crate::i18n::t("settings.ai.custom_fallback_hint"))
                                     .frame(Frame::NONE),
                                 );
                             });
@@ -481,18 +493,16 @@ impl YtApp {
                     }
                     count += 1;
                     ui.label(
-                        RichText::new("Default AI Cut Preset")
+                        RichText::new(crate::i18n::t("settings.ai.default_preset"))
                             .font(theme::medium(13.5))
                             .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "Choose what the AI should keep or cut when analyzing a VOD transcript.",
-                            )
-                            .font(theme::regular(12.0))
-                            .color(theme::text_dim()),
+                            RichText::new(crate::i18n::t("settings.ai.default_preset_desc"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -520,7 +530,7 @@ impl YtApp {
                     if self.ai_cut_config.preset == AiCutPreset::Custom {
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("Custom AI Cut Instruction")
+                            RichText::new(crate::i18n::t("settings.ai.custom_instruction"))
                                 .font(theme::medium(12.5))
                                 .color(theme::text_dim()),
                         );
@@ -529,7 +539,7 @@ impl YtApp {
                             egui::TextEdit::multiline(&mut self.ai_cut_config.custom_prompt)
                                 .desired_rows(2)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("Describe what to keep and what to cut out..."),
+                                .hint_text(crate::i18n::t("settings.ai.custom_instruction_hint")),
                         );
                     }
                 }
@@ -539,18 +549,16 @@ impl YtApp {
                         settings_divider(ui);
                     }
                     ui.label(
-                        RichText::new("Automatic Run Mode")
+                        RichText::new(crate::i18n::t("settings.ai.autorun_mode"))
                             .font(theme::medium(13.5))
                             .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "Automatically fetch transcript and run Silence + AI Cut (if configured) on VODs.",
-                            )
-                            .font(theme::regular(12.0))
-                            .color(theme::text_dim()),
+                            RichText::new(crate::i18n::t("settings.ai.autorun_mode_desc"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -581,18 +589,16 @@ impl YtApp {
                     });
                     settings_divider(ui);
                     ui.label(
-                        RichText::new("Silence Auto-Cut Mode")
+                        RichText::new(crate::i18n::t("settings.ai.silence_mode"))
                             .font(theme::medium(13.5))
                             .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "Hybrid speeds through short pauses and fade-cuts long silences.",
-                            )
-                            .font(theme::regular(12.0))
-                            .color(theme::text_dim()),
+                            RichText::new(crate::i18n::t("settings.ai.silence_mode_desc"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -620,18 +626,16 @@ impl YtApp {
                     });
                     settings_divider(ui);
                     ui.label(
-                        RichText::new("Minimum Pause Threshold")
+                        RichText::new(crate::i18n::t("settings.ai.min_pause"))
                             .font(theme::medium(13.5))
                             .color(theme::text()),
                     );
                     ui.add_space(2.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "How long a silence gap must last before Auto-Cut acts on it.",
-                            )
-                            .font(theme::regular(12.0))
-                            .color(theme::text_dim()),
+                            RichText::new(crate::i18n::t("settings.ai.min_pause_desc"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -660,8 +664,8 @@ impl YtApp {
                     settings_divider(ui);
                     settings_row_ex(
                         ui,
-                        "Fade Transition Duration",
-                        Some("Audio & visual fade-out / fade-in ramp length in milliseconds."),
+                        crate::i18n::t("settings.ai.fade_duration"),
+                        Some(crate::i18n::t("settings.ai.fade_duration_desc")),
                         440.0,
                         224.0,
                         |ui| {
@@ -671,7 +675,7 @@ impl YtApp {
                                 &mut self.autocut_config.fade_ms,
                                 80..=360,
                                 148.0,
-                                " ms",
+                                crate::i18n::t("settings.ai.fade_ms_suffix"),
                                 20,
                             );
                         },
@@ -679,8 +683,8 @@ impl YtApp {
                     settings_divider(ui);
                     settings_row_compact(
                         ui,
-                        "Soft visual fade dip",
-                        Some("Briefly dim the video frame during fade-cuts to mask keyframe seeks."),
+                        crate::i18n::t("settings.ai.visual_fade"),
+                        Some(crate::i18n::t("settings.ai.visual_fade_desc")),
                         |ui| {
                             settings_toggle(
                                 ui,
@@ -703,7 +707,7 @@ impl YtApp {
             };
             self.autocut_config = AutoCutConfig::default();
             silence_changed = true;
-            self.toast("AI & Auto-Cut settings reset (API keys preserved)");
+            self.toast(crate::i18n::t("settings.ai.reset_toast"));
         }
         if silence_changed && !self.transcript.is_empty() {
             if self.autocut.is_transitioning() {

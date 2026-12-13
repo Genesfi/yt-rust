@@ -46,7 +46,7 @@ pub(in crate::ui) fn draw_folder_menu(
     ui.horizontal(|ui| {
         ui.add_space(10.0);
         ui.label(
-            RichText::new("Add to folder")
+            RichText::new(crate::i18n::t("pages.folders.add_to_folder"))
                 .font(theme::semibold(12.5))
                 .color(theme::text_dim()),
         );
@@ -56,7 +56,7 @@ pub(in crate::ui) fn draw_folder_menu(
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             ui.label(
-                RichText::new("No folders yet")
+                RichText::new(crate::i18n::t("pages.folders.no_folders_yet"))
                     .font(theme::regular(12.5))
                     .color(theme::text_faint()),
             );
@@ -75,7 +75,12 @@ pub(in crate::ui) fn draw_folder_menu(
             }
         });
     draw_menu_divider(ui);
-    if draw_menu_action_row(ui, icon::LIST_PLUS, "New folder...", false) {
+    if draw_menu_action_row(
+        ui,
+        icon::LIST_PLUS,
+        crate::i18n::t("pages.folders.new_folder_dots"),
+        false,
+    ) {
         action = Some(FolderMenuAction::NewFolder);
         ui.close();
     }
@@ -104,7 +109,7 @@ impl YtApp {
         match action {
             FolderMenuAction::Toggle(gid) => {
                 let display = if member.name.trim().is_empty() {
-                    "Channel".to_owned()
+                    crate::i18n::t("nav.channel").to_owned()
                 } else {
                     member.name.clone()
                 };
@@ -114,9 +119,15 @@ impl YtApp {
                 let added = g.toggle_channel(member);
                 let folder = g.name.clone();
                 if added {
-                    self.toast(format!("Added {display} to {folder}"));
+                    self.toast(crate::i18n::tf(
+                        "pages.folders.added_to",
+                        &[("channel", &display), ("folder", &folder)],
+                    ));
                 } else {
-                    self.toast(format!("Removed {display} from {folder}"));
+                    self.toast(crate::i18n::tf(
+                        "pages.folders.removed_from",
+                        &[("channel", &display), ("folder", &folder)],
+                    ));
                 }
                 self.subs_group_autoload = 0;
                 self.persist_channel_groups();
@@ -137,17 +148,17 @@ impl YtApp {
         member: Option<ChannelGroupMember>,
     ) -> Result<String, &'static str> {
         let Some(name) = sanitize_channel_group_name(raw_name) else {
-            return Err("Folder name cannot be empty");
+            return Err(crate::i18n::t("pages.folders.err_empty"));
         };
         if self
             .channel_groups
             .iter()
             .any(|g| g.name.eq_ignore_ascii_case(&name))
         {
-            return Err("A folder with that name already exists");
+            return Err(crate::i18n::t("pages.folders.err_exists"));
         }
         if self.channel_groups.len() >= CHANNEL_GROUPS_MAX {
-            return Err("Folder limit reached");
+            return Err(crate::i18n::t("pages.folders.err_limit"));
         }
         let id = new_channel_group_id(&self.channel_groups);
         let mut group = ChannelGroup {
@@ -169,14 +180,14 @@ impl YtApp {
         raw_name: &str,
     ) -> Result<(), &'static str> {
         let Some(name) = sanitize_channel_group_name(raw_name) else {
-            return Err("Folder name cannot be empty");
+            return Err(crate::i18n::t("pages.folders.err_empty"));
         };
         if self
             .channel_groups
             .iter()
             .any(|g| g.id != id && g.name.eq_ignore_ascii_case(&name))
         {
-            return Err("A folder with that name already exists");
+            return Err(crate::i18n::t("pages.folders.err_exists"));
         }
         if let Some(g) = self.channel_groups.iter_mut().find(|g| g.id == id) {
             g.name = name;
@@ -300,9 +311,12 @@ impl YtApp {
             resp
         } else {
             let label = match names.len() {
-                0 => "Add to folder".to_owned(),
+                0 => crate::i18n::t("pages.folders.add_to_folder").to_owned(),
                 1 => names[0].clone(),
-                n => format!("{n} folders"),
+                n => {
+                    let count = n.to_string();
+                    crate::i18n::tf("pages.folders.n_folders", &[("count", &count)])
+                }
             };
             ui.add(
                 egui::Button::new(
@@ -320,9 +334,13 @@ impl YtApp {
         };
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let resp = if in_any {
-            resp.on_hover_text(format!("Folders: {}", names.join(", ")))
+            let joined = names.join(", ");
+            resp.on_hover_text(crate::i18n::tf(
+                "pages.folders.folders_list",
+                &[("names", &joined)],
+            ))
         } else {
-            resp.on_hover_text("Add channel to a subscription folder")
+            resp.on_hover_text(crate::i18n::t("pages.folders.add_tip"))
         };
         let groups = self.channel_groups.clone();
         let cid = member.channel_id.clone();
@@ -376,39 +394,72 @@ impl YtApp {
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
             };
-            if chip(ui, "All channels".to_owned(), self.subs_group.is_none()).clicked() {
+            if chip(
+                ui,
+                crate::i18n::t("pages.folders.all_channels").to_owned(),
+                self.subs_group.is_none(),
+            )
+            .clicked()
+            {
                 select = Some(None);
             }
             for (idx, g) in self.channel_groups.iter().enumerate() {
                 let selected = self.subs_group.as_deref() == Some(g.id.as_str());
                 let resp = chip(ui, format!("{}  {}", g.name, g.channels.len()), selected)
-                    .on_hover_text("Click to filter · Right-click to rename, reorder, or delete");
+                    .on_hover_text(crate::i18n::t("pages.folders.chip_tip"));
                 if resp.clicked() {
                     select = Some(Some(g.id.clone()));
                 }
                 resp.context_menu(|ui| {
                     ui.set_width(210.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    if draw_menu_action_row(ui, icon::USER, "Manage channels...", false) {
+                    if draw_menu_action_row(
+                        ui,
+                        icon::USER,
+                        crate::i18n::t("pages.folders.manage_channels_dots"),
+                        false,
+                    ) {
                         manage_id = Some(g.id.clone());
                         ui.close();
                     }
-                    if draw_menu_action_row(ui, icon::SETTINGS, "Rename", false) {
+                    if draw_menu_action_row(
+                        ui,
+                        icon::SETTINGS,
+                        crate::i18n::t("common.rename"),
+                        false,
+                    ) {
                         rename = Some((g.id.clone(), g.name.clone()));
                         ui.close();
                     }
-                    if idx > 0 && draw_menu_action_row(ui, icon::CHEVRON_LEFT, "Move left", false) {
+                    if idx > 0
+                        && draw_menu_action_row(
+                            ui,
+                            icon::CHEVRON_LEFT,
+                            crate::i18n::t("pages.folders.move_left"),
+                            false,
+                        )
+                    {
                         move_req = Some((g.id.clone(), -1));
                         ui.close();
                     }
                     if idx + 1 < n_groups
-                        && draw_menu_action_row(ui, icon::CHEVRON_RIGHT, "Move right", false)
+                        && draw_menu_action_row(
+                            ui,
+                            icon::CHEVRON_RIGHT,
+                            crate::i18n::t("pages.folders.move_right"),
+                            false,
+                        )
                     {
                         move_req = Some((g.id.clone(), 1));
                         ui.close();
                     }
                     draw_menu_divider(ui);
-                    if draw_menu_action_row(ui, icon::TRASH_2, "Delete folder", true) {
+                    if draw_menu_action_row(
+                        ui,
+                        icon::TRASH_2,
+                        crate::i18n::t("pages.folders.delete_folder"),
+                        true,
+                    ) {
                         delete = Some((g.id.clone(), g.name.clone()));
                         ui.close();
                     }
@@ -418,7 +469,7 @@ impl YtApp {
                 && ui
                     .add(
                         egui::Button::new(
-                            RichText::new("+  New folder")
+                            RichText::new(crate::i18n::t("pages.folders.new_folder"))
                                 .font(theme::medium(12.8))
                                 .color(theme::yt_blue()),
                         )
@@ -427,7 +478,7 @@ impl YtApp {
                         .corner_radius(CornerRadius::same(8)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Create a local folder to group subscribed channels")
+                    .on_hover_text(crate::i18n::t("pages.folders.new_folder_tip"))
                     .clicked()
             {
                 create = true;
@@ -488,15 +539,22 @@ impl YtApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    let count_str = group.channels.len().to_string();
+                    let header_lbl = if group.channels.len() == 1 {
+                        crate::i18n::tf(
+                            "pages.folders.header_count_one",
+                            &[("name", &group.name), ("count", &count_str)],
+                        )
+                    } else {
+                        crate::i18n::tf(
+                            "pages.folders.header_count_many",
+                            &[("name", &group.name), ("count", &count_str)],
+                        )
+                    };
                     ui.label(
-                        RichText::new(format!(
-                            "{} · {} channel{}",
-                            group.name,
-                            group.channels.len(),
-                            if group.channels.len() == 1 { "" } else { "s" }
-                        ))
-                        .font(theme::semibold(12.8))
-                        .color(theme::text()),
+                        RichText::new(header_lbl)
+                            .font(theme::semibold(12.8))
+                            .color(theme::text()),
                     );
                     if !group.channels.is_empty() {
                         let chev = if members_open {
@@ -505,9 +563,9 @@ impl YtApp {
                             icon::CHEVRON_DOWN
                         };
                         let lbl = if members_open {
-                            format!("Hide channels  {chev}")
+                            format!("{}  {chev}", crate::i18n::t("pages.folders.hide_channels"))
                         } else {
-                            format!("Show channels  {chev}")
+                            format!("{}  {chev}", crate::i18n::t("pages.folders.show_channels"))
                         };
                         if ui
                             .add(
@@ -528,15 +586,19 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Manage channels", icon::LIST_PLUS))
-                                    .font(theme::medium(12.0))
-                                    .color(theme::yt_blue()),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::LIST_PLUS,
+                                    crate::i18n::t("pages.folders.manage_channels")
+                                ))
+                                .font(theme::medium(12.0))
+                                .color(theme::yt_blue()),
                             )
                             .fill(theme::yt_blue().gamma_multiply(0.14))
                             .corner_radius(14),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Add or remove channels in this folder")
+                        .on_hover_text(crate::i18n::t("pages.folders.manage_channels_tip"))
                         .clicked()
                     {
                         manage = true;
@@ -544,7 +606,7 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Rename")
+                                RichText::new(crate::i18n::t("common.rename"))
                                     .font(theme::medium(12.0))
                                     .color(theme::text_dim()),
                             )
@@ -559,9 +621,13 @@ impl YtApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Delete", icon::TRASH_2))
-                                    .font(theme::medium(12.0))
-                                    .color(Color32::from_rgb(240, 140, 140)),
+                                RichText::new(format!(
+                                    "{}  {}",
+                                    icon::TRASH_2,
+                                    crate::i18n::t("common.delete")
+                                ))
+                                .font(theme::medium(12.0))
+                                .color(Color32::from_rgb(240, 140, 140)),
                             )
                             .fill(Color32::from_rgba_unmultiplied(255, 72, 72, 22))
                             .corner_radius(14),
@@ -635,9 +701,9 @@ impl YtApp {
                             let resp = resp
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text(if x_hover {
-                                    "Remove from folder"
+                                    crate::i18n::t("pages.folders.remove_from_folder")
                                 } else {
-                                    "Open channel"
+                                    crate::i18n::t("pages.folders.open_channel")
                                 });
                             if resp.clicked() {
                                 if x_hover {
@@ -706,10 +772,10 @@ impl YtApp {
         let mut next: Option<Option<ChannelGroupModal>> = None;
         let mut open_manage_id: Option<String> = None;
         let title = match &modal {
-            ChannelGroupModal::Create { .. } => "New folder",
-            ChannelGroupModal::Rename { .. } => "Rename folder",
-            ChannelGroupModal::Manage { .. } => "Manage folder channels",
-            ChannelGroupModal::Delete { .. } => "Delete folder",
+            ChannelGroupModal::Create { .. } => crate::i18n::t("pages.folders.modal_create"),
+            ChannelGroupModal::Rename { .. } => crate::i18n::t("pages.folders.modal_rename"),
+            ChannelGroupModal::Manage { .. } => crate::i18n::t("pages.folders.modal_manage"),
+            ChannelGroupModal::Delete { .. } => crate::i18n::t("pages.folders.modal_delete"),
         };
         let screen_rect = ctx.content_rect();
         let (modal_w, modal_h) = match &modal {
@@ -740,10 +806,15 @@ impl YtApp {
             .show(ctx, |ui| match modal.clone() {
                 ChannelGroupModal::Create { mut name, member } => {
                     if let Some(m) = &member {
+                        let m_name = if m.name.is_empty() {
+                            &m.channel_id
+                        } else {
+                            &m.name
+                        };
                         ui.label(
-                            RichText::new(format!(
-                                "\"{}\" will be added to the new folder.",
-                                if m.name.is_empty() { &m.channel_id } else { &m.name }
+                            RichText::new(crate::i18n::tf(
+                                "pages.folders.will_be_added",
+                                &[("name", m_name)],
                             ))
                             .font(theme::regular(12.5))
                             .color(theme::text_dim()),
@@ -751,7 +822,7 @@ impl YtApp {
                         ui.add_space(8.0);
                     }
                     ui.label(
-                        RichText::new("Folder name")
+                        RichText::new(crate::i18n::t("pages.folders.folder_name"))
                             .font(theme::medium(12.5))
                             .color(theme::text_dim()),
                     );
@@ -760,7 +831,7 @@ impl YtApp {
                         Vec2::new(ui.available_width(), 30.0),
                         egui::TextEdit::singleline(&mut name)
                             .char_limit(crate::model::CHANNEL_GROUP_NAME_MAX)
-                            .hint_text("e.g. Tech, Music, Gaming, Podcasts"),
+                            .hint_text(crate::i18n::t("pages.folders.folder_hint")),
                     );
                     if !te.has_focus() && name.is_empty() {
                         te.request_focus();
@@ -769,8 +840,9 @@ impl YtApp {
                     let mut submit = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let mut cancel = false;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        submit |= primary_btn(ui, "Create").clicked();
-                        cancel = settings_pill_btn(ui, "Cancel", None).clicked();
+                        submit |= primary_btn(ui, crate::i18n::t("common.create")).clicked();
+                        cancel =
+                            settings_pill_btn(ui, crate::i18n::t("common.cancel"), None).clicked();
                     });
                     if cancel {
                         next = Some(None);
@@ -783,9 +855,15 @@ impl YtApp {
                                     .unwrap_or_default();
                                 match &member {
                                     Some(m) if !m.name.is_empty() => {
-                                        self.toast(format!("Added {} to {folder}", m.name))
+                                        self.toast(crate::i18n::tf(
+                                            "pages.folders.added_to",
+                                            &[("channel", &m.name), ("folder", &folder)],
+                                        ))
                                     }
-                                    _ => self.toast(format!("Created folder {folder}")),
+                                    _ => self.toast(crate::i18n::tf(
+                                        "pages.folders.created_folder",
+                                        &[("name", &folder)],
+                                    )),
                                 }
                                 if member.is_none() {
                                     if self.page == Page::Subscriptions {
@@ -808,7 +886,7 @@ impl YtApp {
                 }
                 ChannelGroupModal::Rename { id, mut name } => {
                     ui.label(
-                        RichText::new("Folder name")
+                        RichText::new(crate::i18n::t("pages.folders.folder_name"))
                             .font(theme::medium(12.5))
                             .color(theme::text_dim()),
                     );
@@ -822,8 +900,9 @@ impl YtApp {
                     let mut submit = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let mut cancel = false;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        submit |= primary_btn(ui, "Save").clicked();
-                        cancel = settings_pill_btn(ui, "Cancel", None).clicked();
+                        submit |= primary_btn(ui, crate::i18n::t("common.save")).clicked();
+                        cancel =
+                            settings_pill_btn(ui, crate::i18n::t("common.cancel"), None).clicked();
                     });
                     if cancel {
                         next = Some(None);
@@ -861,10 +940,14 @@ impl YtApp {
                                 .font(theme::semibold(15.0))
                                 .color(theme::text()),
                         );
+                        let sel_count = group.channels.len().to_string();
                         ui.label(
-                            RichText::new(format!("({} selected)", group.channels.len()))
-                                .font(theme::regular(12.5))
-                                .color(theme::text_dim()),
+                            RichText::new(crate::i18n::tf(
+                                "pages.folders.selected_count",
+                                &[("count", &sel_count)],
+                            ))
+                            .font(theme::regular(12.5))
+                            .color(theme::text_dim()),
                         );
                         if self.all_subs_loading {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -879,10 +962,15 @@ impl YtApp {
                         ui.add_sized(
                             Vec2::new(w, 30.0),
                             egui::TextEdit::singleline(&mut search)
-                                .hint_text("Filter subscribed channels..."),
+                                .hint_text(crate::i18n::t("pages.folders.filter_subs_hint")),
                         );
                         if !search.is_empty()
-                            && crate::ui::cards::icon_circle_button(ui, icon::X, 13.0, "Clear")
+                            && crate::ui::cards::icon_circle_button(
+                                ui,
+                                icon::X,
+                                13.0,
+                                crate::i18n::t("common.clear"),
+                            )
                         {
                             search.clear();
                         }
@@ -899,11 +987,11 @@ impl YtApp {
                             ui.centered_and_justified(|ui| {
                                 ui.label(
                                     RichText::new(if self.all_subs_loading {
-                                        "Loading subscribed channels..."
+                                        crate::i18n::t("pages.folders.loading_subs_channels")
                                     } else if !q.is_empty() {
-                                        "No matching channels."
+                                        crate::i18n::t("pages.folders.no_matching_channels")
                                     } else {
-                                        "No subscribed channels found yet."
+                                        crate::i18n::t("pages.folders.no_subs_channels")
                                     })
                                     .font(theme::regular(13.0))
                                     .color(theme::text_dim()),
@@ -1012,12 +1100,18 @@ impl YtApp {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if self.all_subs_continuation.is_some() && !self.all_subs_loading {
-                            if settings_pill_btn(ui, "Load more channels", None).clicked() {
+                            if settings_pill_btn(
+                                ui,
+                                crate::i18n::t("pages.folders.load_more_channels"),
+                                None,
+                            )
+                            .clicked()
+                            {
                                 load_more = true;
                             }
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if primary_btn(ui, "Done").clicked() {
+                            if primary_btn(ui, crate::i18n::t("common.done")).clicked() {
                                 done = true;
                             }
                         });
@@ -1048,8 +1142,9 @@ impl YtApp {
                 }
                 ChannelGroupModal::Delete { id, name } => {
                     ui.label(
-                        RichText::new(format!(
-                            "Delete folder \"{name}\"? Channels stay subscribed; only the local folder is removed."
+                        RichText::new(crate::i18n::tf(
+                            "pages.folders.delete_confirm",
+                            &[("name", &name)],
                         ))
                         .font(theme::regular(13.0))
                         .color(theme::text()),
@@ -1059,7 +1154,7 @@ impl YtApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Delete")
+                                    RichText::new(crate::i18n::t("common.delete"))
                                         .font(theme::semibold(13.0))
                                         .color(theme::text()),
                                 )
@@ -1071,10 +1166,13 @@ impl YtApp {
                             .clicked()
                         {
                             self.delete_channel_group(&id);
-                            self.toast(format!("Deleted folder {name}"));
+                            self.toast(crate::i18n::tf(
+                                "pages.folders.deleted_folder",
+                                &[("name", &name)],
+                            ));
                             next = Some(None);
                         }
-                        if settings_pill_btn(ui, "Cancel", None).clicked() {
+                        if settings_pill_btn(ui, crate::i18n::t("common.cancel"), None).clicked() {
                             next = Some(None);
                         }
                     });

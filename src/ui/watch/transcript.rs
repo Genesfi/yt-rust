@@ -5,6 +5,7 @@ use egui::{
 
 use crate::ai_cut::AiCutPreset;
 use crate::autocut::{AutoCutKind, AutoCutMode, AutoCutPreset, AutoCutSource, AutoRunMode};
+use crate::i18n;
 use crate::theme::{self, icon};
 use crate::ui::cards::icon_circle_button;
 use crate::ui::state::{Page, SettingsTab};
@@ -27,13 +28,15 @@ impl YtApp {
                     ui.add_sized(
                         Vec2::new(input_w, 28.0),
                         egui::TextEdit::singleline(&mut self.transcript_query)
-                            .hint_text("Search transcript..."),
+                            .hint_text(i18n::t("watch.transcript.search_hint")),
                     );
-                    if !self.transcript_query.is_empty() && icon_circle_button(ui, icon::X, 12.0, "Clear") {
+                    if !self.transcript_query.is_empty()
+                        && icon_circle_button(ui, icon::X, 12.0, i18n::t("common.clear"))
+                    {
                         self.transcript_query.clear();
                     }
                     let follow_btn = egui::Button::new(
-                        RichText::new("Follow")
+                        RichText::new(i18n::t("watch.transcript.follow"))
                             .font(theme::medium(11.5))
                             .color(if self.transcript_auto_scroll {
                                 Color32::from_rgb(15, 15, 15)
@@ -49,7 +52,7 @@ impl YtApp {
                     .corner_radius(8);
                     if ui
                         .add(follow_btn)
-                        .on_hover_text("Auto-scroll transcript with current playback time")
+                        .on_hover_text(i18n::t("watch.transcript.follow_tip"))
                         .clicked()
                     {
                         self.transcript_auto_scroll = !self.transcript_auto_scroll;
@@ -67,7 +70,7 @@ impl YtApp {
                             .captions
                             .get(self.transcript_caption_idx)
                             .map(|c| c.name.as_str())
-                            .unwrap_or("Track");
+                            .unwrap_or_else(|| i18n::t("watch.transcript.track_default"));
                         let mut switch_cap: Option<usize> = None;
                         egui::ComboBox::from_id_salt("transcript_lang_pick")
                             .width(120.0)
@@ -93,7 +96,7 @@ impl YtApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Copy").font(theme::medium(11.0)),
+                                    RichText::new(i18n::t("common.copy")).font(theme::medium(11.0)),
                                 )
                                 .fill(theme::chip())
                                 .corner_radius(7),
@@ -103,12 +106,12 @@ impl YtApp {
                             ctx.copy_text(crate::innertube::format_transcript_txt(
                                 &self.transcript,
                             ));
-                            self.toast("Copied transcript to clipboard");
+                            self.toast(i18n::t("watch.transcript.copied_toast"));
                         }
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Export .txt").font(theme::medium(11.0)),
+                                    RichText::new(i18n::t("watch.transcript.export_txt")).font(theme::medium(11.0)),
                                 )
                                 .fill(theme::chip())
                                 .corner_radius(7),
@@ -120,7 +123,7 @@ impl YtApp {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Export .srt").font(theme::medium(11.0)),
+                                    RichText::new(i18n::t("watch.transcript.export_srt")).font(theme::medium(11.0)),
                                 )
                                 .fill(theme::chip())
                                 .corner_radius(7),
@@ -133,7 +136,7 @@ impl YtApp {
                         && ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Reload").font(theme::medium(11.0)),
+                                    RichText::new(i18n::t("common.reload")).font(theme::medium(11.0)),
                                 )
                                 .fill(theme::chip())
                                 .corner_radius(7),
@@ -165,12 +168,15 @@ impl YtApp {
                         let est = self.autocut.silence_saved_secs;
                         let lbl = if est >= 5.0 {
                             format!(
-                                "{} Auto-Cut · -{}",
+                                "{} {}",
                                 icon::SPARKLES,
-                                format_duration(est)
+                                i18n::tf(
+                                    "watch.transcript.autocut_badge",
+                                    &[("saved", &format_duration(est))],
+                                )
                             )
                         } else {
-                            format!("{} Auto-Cut", icon::SPARKLES)
+                            format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.autocut_title"))
                         };
                         let cut_btn = egui::Button::new(
                             RichText::new(lbl)
@@ -188,9 +194,9 @@ impl YtApp {
                         })
                         .corner_radius(7);
                         let hover_tip = if self.autocut.enabled {
-                            "Silence Auto-Cut is ON — skips or speeds through silent pauses"
+                            i18n::t("watch.transcript.silence_on_tip")
                         } else {
-                            "Turn on Silence Auto-Cut to fade-cut or speed past silent pauses"
+                            i18n::t("watch.transcript.silence_off_tip")
                         };
                         let resp = ui.add(cut_btn).on_hover_text(hover_tip);
                         if resp.hovered() {
@@ -203,15 +209,18 @@ impl YtApp {
                         // AI Cut pill (Storytelling / Skip Donations / Custom)
                         let has_ai = !self.autocut.ai_segments.is_empty();
                         let ai_lbl = if self.autocut.ai_loading {
-                            format!("{} AI Cutting...", icon::SPARKLES)
+                            format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.ai_cutting"))
                         } else if has_ai && self.autocut.ai_saved_secs >= 1.0 {
                             format!(
-                                "{} AI Cut · -{}",
+                                "{} {}",
                                 icon::SPARKLES,
-                                format_duration(self.autocut.ai_saved_secs)
+                                i18n::tf(
+                                    "watch.transcript.aicut_badge",
+                                    &[("saved", &format_duration(self.autocut.ai_saved_secs))],
+                                )
                             )
                         } else {
-                            format!("{} AI Cut", icon::SPARKLES)
+                            format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.aicut_title"))
                         };
                         let ai_btn = egui::Button::new(
                             RichText::new(ai_lbl)
@@ -230,7 +239,7 @@ impl YtApp {
                             theme::chip()
                         })
                         .corner_radius(7);
-                        let ai_tip = "Use an AI API (Gemini / OpenAI-compatible) to keep storytelling and cut donations or off-topic chat";
+                        let ai_tip = i18n::t("watch.transcript.ai_tip");
                         let ai_resp = ui.add(ai_btn).on_hover_text(ai_tip);
                         if ai_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -265,7 +274,7 @@ impl YtApp {
                         .corner_radius(7);
                         let tune_resp = ui
                             .add(tune_btn)
-                            .on_hover_text("Configure Silence Auto-Cut mode, sensitivity, and fade");
+                            .on_hover_text(i18n::t("watch.transcript.configure_autocut_tip"));
                         if tune_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -291,7 +300,7 @@ impl YtApp {
                         .corner_radius(7);
                         let auto_resp = ui
                             .add(auto_btn)
-                            .on_hover_text("Cycle automatic Silence + AI Cut on open: Off -> Queue -> Always");
+                            .on_hover_text(i18n::t("watch.transcript.autorun_cycle_tip"));
                         if auto_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -302,7 +311,10 @@ impl YtApp {
                                 self.autocut.auto_ran_for_video = false;
                                 self.maybe_auto_run_autocut();
                             }
-                            self.toast(format!("Auto-Cut: {}", next.label()));
+                            self.toast(i18n::tf(
+                                "watch.transcript.autocut_toast",
+                                &[("mode", next.label())],
+                            ));
                         }
                     });
 
@@ -353,9 +365,7 @@ impl YtApp {
                                         )
                                         .desired_rows(2)
                                         .desired_width(f32::INFINITY)
-                                        .hint_text(
-                                            "e.g. Keep only the main story; cut donations and chat...",
-                                        ),
+                                        .hint_text(i18n::t("watch.transcript.custom_prompt_hint")),
                                     );
                                 }
 
@@ -365,9 +375,9 @@ impl YtApp {
                                     if self.autocut.ai_loading {
                                         ui.spinner();
                                         ui.label(
-                                            RichText::new(format!(
-                                                "Analyzing with {}...",
-                                                self.ai_cut_config.active_model()
+                                            RichText::new(i18n::tf(
+                                                "watch.transcript.analyzing_with",
+                                                &[("model", self.ai_cut_config.active_model())],
                                             ))
                                             .font(theme::medium(11.0))
                                             .color(ai_accent),
@@ -377,9 +387,9 @@ impl YtApp {
                                             self.ai_cut_config.has_any_provider_configured();
                                         let has_results = !self.autocut.ai_segments.is_empty();
                                         let run_lbl = if has_results {
-                                            "Re-analyze"
+                                            i18n::t("watch.transcript.reanalyze")
                                         } else {
-                                            "Analyze with AI"
+                                            i18n::t("watch.transcript.analyze_ai")
                                         };
                                         let run_btn = egui::Button::new(
                                             RichText::new(format!("{} {run_lbl}", icon::SPARKLES))
@@ -401,9 +411,9 @@ impl YtApp {
                                             let en = self.autocut.ai_enabled;
                                             let active_btn = egui::Button::new(
                                                 RichText::new(if en {
-                                                    "Active: ON"
+                                                    i18n::t("watch.transcript.active_on")
                                                 } else {
-                                                    "Active: OFF"
+                                                    i18n::t("watch.transcript.active_off")
                                                 })
                                                 .font(theme::medium(10.5))
                                                 .color(if en {
@@ -420,9 +430,9 @@ impl YtApp {
                                         }
 
                                         let key_lbl = if configured {
-                                            format!("{} API", icon::SETTINGS)
+                                            format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.api_short"))
                                         } else {
-                                            format!("{} Set API Key", icon::SETTINGS)
+                                            format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.set_api_key"))
                                         };
                                         let key_btn = egui::Button::new(
                                             RichText::new(key_lbl)
@@ -433,7 +443,7 @@ impl YtApp {
                                         .corner_radius(7);
                                         if ui
                                             .add(key_btn)
-                                            .on_hover_text("Open Settings -> AI & Auto-Cut")
+                                            .on_hover_text(i18n::t("watch.transcript.open_ai_settings_tip"))
                                             .clicked()
                                         {
                                             open_ai_settings = true;
@@ -451,11 +461,9 @@ impl YtApp {
                                 } else if !self.ai_cut_config.has_any_provider_configured() {
                                     ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new(
-                                            "Add a Gemini or OpenAI-compatible API key in Settings -> AI & Auto-Cut.",
-                                        )
-                                        .font(theme::regular(10.5))
-                                        .color(theme::text_dim()),
+                                        RichText::new(i18n::t("watch.transcript.add_api_key_hint"))
+                                            .font(theme::regular(10.5))
+                                            .color(theme::text_dim()),
                                     );
                                 }
 
@@ -474,14 +482,20 @@ impl YtApp {
                                         .as_deref()
                                         .unwrap_or("AI");
                                     let cache_tag = if self.autocut.ai_from_cache {
-                                        " · cached"
+                                        i18n::t("watch.transcript.cached_tag")
                                     } else {
                                         ""
                                     };
                                     ui.label(
-                                        RichText::new(format!(
-                                            "{active_cnt}/{total_cnt} cuts active · -{} ({model_str}{cache_tag})",
-                                            format_duration(self.autocut.ai_saved_secs)
+                                        RichText::new(i18n::tf(
+                                            "watch.transcript.cuts_summary",
+                                            &[
+                                                ("active", &active_cnt.to_string()),
+                                                ("total", &total_cnt.to_string()),
+                                                ("saved", &format_duration(self.autocut.ai_saved_secs)),
+                                                ("model", model_str),
+                                                ("cache", cache_tag),
+                                            ],
                                         ))
                                         .font(theme::regular(10.5))
                                         .color(theme::text_dim()),
@@ -516,7 +530,7 @@ impl YtApp {
                                                             )
                                                             .sense(Sense::click()),
                                                         )
-                                                        .on_hover_text("Jump to segment start");
+                                                        .on_hover_text(i18n::t("watch.transcript.jump_segment_tip"));
                                                     if ts_resp.hovered() {
                                                         ui.ctx().set_cursor_icon(
                                                             CursorIcon::PointingHand,
@@ -591,7 +605,7 @@ impl YtApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     ui.label(
-                                        RichText::new("Mode:")
+                                        RichText::new(i18n::t("watch.transcript.mode_label"))
                                             .font(theme::medium(11.0))
                                             .color(theme::text_dim()),
                                     );
@@ -622,7 +636,7 @@ impl YtApp {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     ui.label(
-                                        RichText::new("Pause:")
+                                        RichText::new(i18n::t("watch.transcript.pause_label"))
                                             .font(theme::medium(11.0))
                                             .color(theme::text_dim()),
                                     );
@@ -651,7 +665,7 @@ impl YtApp {
                                 if ui
                                     .checkbox(
                                         &mut self.autocut_config.skip_non_speech_cues,
-                                        RichText::new("Skip non-speech tags ([Music], [Applause], ...)")
+                                        RichText::new(i18n::t("watch.transcript.skip_non_speech"))
                                             .font(theme::regular(11.0))
                                             .color(theme::text()),
                                     )
@@ -661,7 +675,7 @@ impl YtApp {
                                 }
                                 ui.checkbox(
                                     &mut self.autocut_config.visual_fade,
-                                    RichText::new("Soft visual fade dip during cut")
+                                    RichText::new(i18n::t("watch.transcript.visual_fade_dip"))
                                         .font(theme::regular(11.0))
                                         .color(theme::text()),
                                 );
@@ -674,23 +688,29 @@ impl YtApp {
                                     .filter(|s| s.kind == AutoCutKind::FadeCut)
                                     .count();
                                 let speed_count = seg_count.saturating_sub(fade_count);
+                                let saved_est = format_duration(self.autocut.silence_saved_secs);
                                 let mut summary = if seg_count == 0 {
-                                    "No pauses above threshold detected".to_owned()
+                                    i18n::t("watch.transcript.no_pauses").to_owned()
                                 } else if speed_count > 0 {
-                                    format!(
-                                        "{seg_count} pauses ({fade_count} fade-cut, {speed_count} speed-up) · est. -{}",
-                                        format_duration(self.autocut.silence_saved_secs)
+                                    i18n::tf(
+                                        "watch.transcript.pauses_hybrid",
+                                        &[
+                                            ("count", &seg_count.to_string()),
+                                            ("fade", &fade_count.to_string()),
+                                            ("speed", &speed_count.to_string()),
+                                            ("saved", &saved_est),
+                                        ],
                                     )
                                 } else {
-                                    format!(
-                                        "{seg_count} fade-cuts · est. -{}",
-                                        format_duration(self.autocut.silence_saved_secs)
+                                    i18n::tf(
+                                        "watch.transcript.pauses_fadecut",
+                                        &[("count", &seg_count.to_string()), ("saved", &saved_est)],
                                     )
                                 };
                                 if self.autocut.cuts_done > 0 {
-                                    summary.push_str(&format!(
-                                        " · saved {}",
-                                        format_duration(self.autocut.saved_so_far_secs)
+                                    summary.push_str(&i18n::tf(
+                                        "watch.transcript.saved_tag",
+                                        &[("saved", &format_duration(self.autocut.saved_so_far_secs))],
                                     ));
                                 }
                                 ui.label(
@@ -717,7 +737,7 @@ impl YtApp {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
-                            RichText::new("Loading transcript...")
+                            RichText::new(i18n::t("watch.transcript.loading_transcript"))
                                 .font(theme::regular(12.5))
                                 .color(theme::text_dim()),
                         );
@@ -734,7 +754,7 @@ impl YtApp {
                 }
                 if self.transcript.is_empty() {
                     ui.label(
-                        RichText::new("No transcript available for this video.")
+                        RichText::new(i18n::t("watch.transcript.no_transcript"))
                             .font(theme::regular(12.5))
                             .color(theme::text_dim()),
                     );
@@ -883,11 +903,12 @@ impl YtApp {
                                                     let reason = seg
                                                         .reason
                                                         .as_deref()
-                                                        .unwrap_or("AI Cut");
+                                                        .unwrap_or_else(|| i18n::t("watch.transcript.aicut_title"));
                                                     (
                                                         format!(
-                                                            "{} AI Cut · {reason} (-{})",
+                                                            "{} {} · {reason} (-{})",
                                                             icon::SPARKLES,
+                                                            i18n::t("watch.transcript.aicut_title"),
                                                             format_duration(seg.duration())
                                                         ),
                                                         Color32::from_rgb(168, 132, 255),
@@ -895,15 +916,22 @@ impl YtApp {
                                                 }
                                                 AutoCutSource::Silence => {
                                                     let kind_str = match seg.kind {
-                                                        AutoCutKind::FadeCut => "fade-cut",
-                                                        AutoCutKind::SpeedUp => "speed-up",
+                                                        AutoCutKind::FadeCut => i18n::t("watch.transcript.fade_cut_word"),
+                                                        AutoCutKind::SpeedUp => i18n::t("watch.transcript.speed_up_word"),
                                                     };
                                                     let secs =
                                                         seg.duration().round().max(1.0) as u64;
                                                     (
                                                         format!(
-                                                            "{} {secs}s pause · {kind_str}",
-                                                            icon::SPARKLES
+                                                            "{} {}",
+                                                            icon::SPARKLES,
+                                                            i18n::tf(
+                                                                "watch.transcript.pause_badge",
+                                                                &[
+                                                                    ("secs", &secs.to_string()),
+                                                                    ("kind", kind_str),
+                                                                ],
+                                                            )
                                                         ),
                                                         Color32::from_rgb(56, 208, 176),
                                                     )
@@ -1014,7 +1042,10 @@ impl YtApp {
     fn export_transcript_file(&mut self, title: &str, as_srt: bool) {
         let dir = self.effective_download_dir();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.toast(format!("Export failed: {e}"));
+            self.toast(i18n::tf(
+                "watch.transcript.export_failed",
+                &[("err", &e.to_string())],
+            ));
             return;
         }
         let clean = crate::ui::sanitize_filename(title);
@@ -1026,11 +1057,17 @@ impl YtApp {
             crate::innertube::format_transcript_txt(&self.transcript)
         };
         match std::fs::write(&path, content) {
-            Ok(()) => self.toast(format!(
-                "Exported {}",
-                path.file_name().and_then(|s| s.to_str()).unwrap_or(ext)
+            Ok(()) => self.toast(i18n::tf(
+                "watch.transcript.exported_toast",
+                &[(
+                    "file",
+                    path.file_name().and_then(|s| s.to_str()).unwrap_or(ext),
+                )],
             )),
-            Err(e) => self.toast(format!("Export failed: {e}")),
+            Err(e) => self.toast(i18n::tf(
+                "watch.transcript.export_failed",
+                &[("err", &e.to_string())],
+            )),
         }
     }
 }

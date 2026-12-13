@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use egui::ViewportCommand;
 
 use crate::backend::Request;
+use crate::i18n;
 use crate::innertube;
 use crate::model::{
     HwdecMode, PreferredQuality, SponsorAction, SponsorSegment, UpNextFilterMode, VideoItem,
@@ -68,7 +69,7 @@ impl YtApp {
                     self.pending_hls_target_height = None;
                     self.selected_format_idx = Some(idx);
                     if notify_toast {
-                        self.toast(format!("Quality: {label}"));
+                        self.toast(i18n::tf("playback.quality_toast", &[("label", &label)]));
                     }
                     return;
                 }
@@ -96,7 +97,7 @@ impl YtApp {
             self.active_stream_urls = (proxied, None);
             self.selected_format_idx = Some(idx);
             if notify_toast {
-                self.toast(format!("Quality: {label}"));
+                self.toast(i18n::tf("playback.quality_toast", &[("label", &label)]));
             }
             return;
         }
@@ -128,7 +129,7 @@ impl YtApp {
         self.active_stream_urls = (video_url, audio);
         self.selected_format_idx = Some(idx);
         if notify_toast {
-            self.toast(format!("Quality: {label}"));
+            self.toast(i18n::tf("playback.quality_toast", &[("label", &label)]));
         }
     }
 
@@ -173,7 +174,10 @@ impl YtApp {
         self.pending_hls_target_height = None;
         self.selected_format_idx = None;
         if notify_toast {
-            self.toast("Quality: Auto");
+            self.toast(i18n::tf(
+                "playback.quality_toast",
+                &[("label", i18n::t("watch.popovers.auto"))],
+            ));
         }
     }
 
@@ -234,7 +238,7 @@ impl YtApp {
                 self.active_stream_urls = (video_url, Some(audio));
             }
         }
-        self.toast(format!("Audio: {label}"));
+        self.toast(i18n::tf("playback.audio_toast", &[("label", &label)]));
     }
 
     pub(super) fn cycle_aspect_mode(&mut self) {
@@ -242,7 +246,10 @@ impl YtApp {
         if let Some(m) = &self.mpv {
             m.set_aspect_mode(self.aspect_mode);
         }
-        self.toast(format!("Aspect: {}", self.aspect_mode.label()));
+        self.toast(i18n::tf(
+            "playback.aspect_toast",
+            &[("label", self.aspect_mode.label())],
+        ));
     }
 
     pub(super) fn step_playback_speed(&mut self, faster: bool) {
@@ -257,7 +264,7 @@ impl YtApp {
             m.set_speed(next);
         }
         let lbl = if (next - 1.0).abs() < 0.01 {
-            "Normal (1x)".to_owned()
+            i18n::t("playback.normal_1x").to_owned()
         } else {
             format!("{next:.2}x")
                 .trim_end_matches('0')
@@ -318,7 +325,7 @@ impl YtApp {
             format_duration(secs),
         );
         if !title.is_empty() {
-            self.toast(format!("Chapter: {title}"));
+            self.toast(i18n::tf("playback.chapter_toast", &[("title", &title)]));
         }
     }
 
@@ -438,9 +445,9 @@ impl YtApp {
                 }
             }
             self.toast(if next {
-                "Audio-Only mode: On (lightweight headless audio)"
+                i18n::t("playback.audio_only_on_toast")
             } else {
-                "Audio-Only mode: Off"
+                i18n::t("playback.audio_only_off_toast")
             });
             return;
         }
@@ -494,7 +501,7 @@ impl YtApp {
                 self.playing_hls_master = false;
                 self.active_stream_urls = (proxied, None);
             }
-            self.toast("Audio-Only mode: On (lightweight headless audio)");
+            self.toast(i18n::t("playback.audio_only_on_toast"));
         } else {
             self.cancel_stream_pair(&self.active_stream_urls);
             self.active_stream_urls = (String::new(), None);
@@ -516,7 +523,7 @@ impl YtApp {
                     mpv.set_paused(true);
                 }
             }
-            self.toast("Video mode restored");
+            self.toast(i18n::t("playback.video_restored_toast"));
         }
     }
 
@@ -535,7 +542,10 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
         }
-        self.toast(format!("Loop A set at {}", format_duration(a)));
+        self.toast(i18n::tf(
+            "playback.loop_a_toast",
+            &[("time", &format_duration(a))],
+        ));
     }
 
     pub(super) fn set_ab_loop_b(&mut self, pos: f64) {
@@ -549,17 +559,16 @@ impl YtApp {
             return;
         };
         if b <= a + 0.15 {
-            self.toast("Loop B must be after Loop A");
+            self.toast(i18n::t("playback.loop_b_after_a"));
             return;
         }
         self.ab_loop_b = Some(b);
         if let Some(mpv) = &self.mpv {
             mpv.set_ab_loop(Some(a), Some(b));
         }
-        self.toast(format!(
-            "A-B loop: {} -> {}",
-            format_duration(a),
-            format_duration(b)
+        self.toast(i18n::tf(
+            "playback.ab_loop_toast",
+            &[("a", &format_duration(a)), ("b", &format_duration(b))],
         ));
     }
 
@@ -569,7 +578,7 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.set_ab_loop(None, None);
         }
-        self.toast("A-B loop cleared");
+        self.toast(i18n::t("playback.ab_loop_cleared"));
     }
 
     pub(super) fn cycle_ab_loop(&mut self) {
@@ -589,7 +598,7 @@ impl YtApp {
             self.transcript.clear();
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
-            self.transcript_error = Some("Transcript is unavailable for local files".to_owned());
+            self.transcript_error = Some(i18n::t("playback.transcript_unavail_local").to_owned());
             return;
         }
         let chosen_idx = caption_idx
@@ -611,7 +620,7 @@ impl YtApp {
             self.transcript.clear();
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
-            self.transcript_error = Some("No transcript or captions found for this video".to_owned());
+            self.transcript_error = Some(i18n::t("playback.transcript_not_found").to_owned());
             return;
         }
         self.transcript_loading = true;
@@ -664,9 +673,9 @@ impl YtApp {
             egui::WindowLevel::Normal
         }));
         self.toast(if on {
-            "Keep on Top: On"
+            i18n::t("playback.keep_on_top_on")
         } else {
-            "Keep on Top: Off"
+            i18n::t("playback.keep_on_top_off")
         });
     }
 
@@ -703,7 +712,7 @@ impl YtApp {
             if let Some(target_tab) = self.first_bg_watch_tab_idx() {
                 self.switch_player_tab_to(target_tab);
             } else {
-                self.toast("Play a video first to pop out Windows PiP");
+                self.toast(i18n::t("playback.play_video_first_pip"));
                 return;
             }
         }
@@ -881,7 +890,7 @@ impl YtApp {
                     ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(cw, ch)));
                 }
             }
-            self.toast("Display changed — moved PiP to active screen");
+            self.toast(i18n::t("playback.pip_display_moved"));
         }
     }
 
@@ -1000,7 +1009,7 @@ impl YtApp {
                     self.apply_active_subtitles();
                 }
                 self.watch_started_at = Some(Instant::now());
-                self.toast("Reloaded local media");
+                self.toast(i18n::t("playback.reloaded_local"));
                 return;
             }
             let resume_secs = if w.is_live {
@@ -1042,11 +1051,11 @@ impl YtApp {
                 resume_secs,
                 bypass_anon,
             });
-            self.toast("Reloading stream...");
+            self.toast(i18n::t("watch.player.reloading_stream"));
         } else if let Some(vid_id) = self.active_watch_id.clone() {
             if !vid_id.starts_with("local:") {
                 self.open_video_id(&vid_id);
-                self.toast("Reloading video...");
+                self.toast(i18n::t("playback.reloading_video"));
             }
         }
     }
@@ -1054,7 +1063,7 @@ impl YtApp {
     pub(super) fn sleep_timer_remaining_label(&self) -> Option<String> {
         match self.sleep_timer {
             SleepTimer::Off => None,
-            SleepTimer::EndOfVideo => Some("End of video".to_owned()),
+            SleepTimer::EndOfVideo => Some(i18n::t("watch.popovers.sleep_end_video").to_owned()),
             SleepTimer::Until(deadline) => {
                 let rem = deadline
                     .saturating_duration_since(Instant::now())
@@ -1102,7 +1111,7 @@ impl YtApp {
         self.sleep_fade_active = false;
         self.apply_sleep_fade_volume(1.0);
         self.toast(msg);
-        self.trigger_hud(HudIcon::Pause, "Sleep timer");
+        self.trigger_hud(HudIcon::Pause, i18n::t("playback.sleep_hud"));
     }
 
     pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context) {
@@ -1139,7 +1148,7 @@ impl YtApp {
             self.open_video(seed);
             self.right_tab = RightTab::Queue;
         } else {
-            self.toast(format!("Loading {title}..."));
+            self.toast(i18n::tf("playback.loading_title", &[("title", &title)]));
         }
         let _ = self.backend.tx.send(Request::LoadMixQueue {
             playlist_id: mix_id,
@@ -1257,7 +1266,7 @@ impl YtApp {
         if self.playback.time_pos > 5.0 || self.history.len() < 2 {
             if let Some(m) = &self.mpv {
                 m.seek_abs(0.0);
-                self.trigger_hud(HudIcon::SeekBack, "Restart");
+                self.trigger_hud(HudIcon::SeekBack, i18n::t("playback.restart_hud"));
             }
         } else {
             let prev = self.history[1].clone();
@@ -1275,9 +1284,9 @@ impl YtApp {
                     HudIcon::Pause
                 },
                 if self.playback.paused {
-                    "Playing"
+                    i18n::t("playback.playing")
                 } else {
-                    "Paused"
+                    i18n::t("playback.paused")
                 },
             );
         }
@@ -1368,7 +1377,7 @@ impl YtApp {
         {
             self.watch_loading = false;
             self.watch_loading_since = None;
-            self.fail_active_stream("Loading video timed out. Click Reload to try again.");
+            self.fail_active_stream(i18n::t("playback.loading_timeout"));
             return;
         }
         if self.stream_recovering.is_some()
@@ -1376,7 +1385,7 @@ impl YtApp {
                 .stream_recovering_since
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(24))
         {
-            self.fail_active_stream("Reloading stream timed out. Click Reload to try again.");
+            self.fail_active_stream(i18n::t("playback.reloading_timeout"));
             return;
         }
 
@@ -1489,14 +1498,14 @@ impl YtApp {
             if live_eof_drop {
                 self.live_rejoin_attempts += 1;
                 self.stream_recovery_attempts = 0;
-                self.trigger_stream_recovery("Live stream interrupted — rejoining...", false);
+                self.trigger_stream_recovery(i18n::t("playback.live_rejoining"), false);
                 return;
             }
             let bypass_anon = proxy_403
                 && !self.used_ytdlp
                 && !self.stream_source.contains("WEB")
                 && !self.stream_source.contains("TVHTML5");
-            if !self.trigger_stream_recovery("Stream interrupted — refreshing...", bypass_anon) {
+            if !self.trigger_stream_recovery(i18n::t("playback.stream_refreshing"), bypass_anon) {
                 log::warn!(
                     "stream failed: proxy_403={proxy_403} proxy_failed={proxy_failed} start_stalled={start_stalled} mid_eof={mid_eof_drop} idle={} vh={} dur={:.1} pos={:.1} src={}",
                     self.playback.idle,
@@ -1506,11 +1515,11 @@ impl YtApp {
                     self.stream_source
                 );
                 let msg = if proxy_403 {
-                    "YouTube closed this stream link (HTTP 403). Click Reload or switch quality."
+                    i18n::t("playback.err_403")
                 } else if start_stalled {
-                    "Connection timed out starting playback. Checking network..."
+                    i18n::t("playback.err_start_timeout")
                 } else {
-                    "Connection interrupted while streaming. Checking network..."
+                    i18n::t("playback.err_conn_interrupted")
                 };
                 self.fail_active_stream(msg);
             }
@@ -1556,13 +1565,11 @@ impl YtApp {
                     };
                     if stalled_for >= hard_limit {
                         if !self.trigger_stream_recovery(
-                            "Buffering stalled — refreshing stream...",
+                            i18n::t("playback.buffering_refresh"),
                             false,
                         )
                         {
-                            self.fail_active_stream(
-                                "Playback stalled while buffering. Click Reload or switch quality.",
-                            );
+                            self.fail_active_stream(i18n::t("playback.buffering_stalled"));
                         }
                         return;
                     }
@@ -1663,9 +1670,7 @@ impl YtApp {
 
         self.frame_stall_since = None;
         if self.hwdec_fallback_tried {
-            self.fail_active_stream(
-                "Video decoder stopped producing frames. Click Reload to retry.",
-            );
+            self.fail_active_stream(i18n::t("playback.decoder_stalled"));
             return;
         }
 
@@ -1681,7 +1686,7 @@ impl YtApp {
             }
             self.apply_active_subtitles();
             self.watch_started_at = Some(Instant::now());
-            self.toast("GPU video decoder froze — switched to software decode");
+            self.toast(i18n::t("playback.gpu_freeze_sw"));
         }
     }
 
@@ -1811,16 +1816,16 @@ impl YtApp {
                 }
                 self.switch_quality_inner(idx, false, false);
                 let msg = if same_height_codec_swap {
-                    format!("Buffering >5s — switched to {label}")
+                    i18n::tf("playback.buf_switch_quality", &[("label", &label)])
                 } else {
-                    format!("Buffering >5s — Auto lowered to {label}")
+                    i18n::tf("playback.buf_auto_lower", &[("label", &label)])
                 };
                 self.toast(msg);
             }
             AbrFallbackAction::SwitchHlsAuto => {
                 self.abr_downgraded = true;
                 self.switch_quality_auto_inner(false, false);
-                self.toast("Buffering >5s — switched to Auto");
+                self.toast(i18n::t("playback.buf_auto"));
             }
         }
     }
@@ -1885,9 +1890,12 @@ impl YtApp {
         self.switch_quality_inner(idx, false, false);
         if measured_bps >= 1_000_000 {
             let mbps = measured_bps as f64 / 1_000_000.0;
-            self.toast(format!("Fast network ({mbps:.0} Mbps) — restored {label}"));
+            self.toast(i18n::tf(
+                "playback.fast_net_restore",
+                &[("mbps", &format!("{mbps:.0}")), ("label", &label)],
+            ));
         } else {
-            self.toast(format!("Network recovered — restored {label}"));
+            self.toast(i18n::tf("playback.net_restore", &[("label", &label)]));
         }
     }
 
@@ -1936,7 +1944,7 @@ impl YtApp {
             SleepTimer::Until(deadline) => {
                 let now = Instant::now();
                 if now >= deadline {
-                    self.pause_all_for_sleep("Sleep timer ended — playback paused");
+                    self.pause_all_for_sleep(i18n::t("playback.sleep_ended_paused"));
                 } else {
                     let rem = deadline.saturating_duration_since(now).as_secs_f64();
                     if self.sleep_fade_enabled && rem <= 10.0 {
@@ -2236,7 +2244,7 @@ impl YtApp {
                 .watch_started_at
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
         {
-            self.pause_all_for_sleep("Sleep timer: paused at end of video");
+            self.pause_all_for_sleep(i18n::t("playback.sleep_end_video_paused"));
             true
         } else {
             false
@@ -2337,8 +2345,13 @@ impl YtApp {
             at: Instant::now(),
         });
         if !self.sponsorblock_show_undo || self.page != Page::Watch || self.win_pip_mode {
-            let verb = if from_auto { "Skipped" } else { "Jumped past" };
-            self.toast(format!("{verb} {}", seg.category.short_label()));
+            let cat = seg.category.short_label();
+            let msg = if from_auto {
+                i18n::tf("watch.player.sb_skipped", &[("cat", cat)])
+            } else {
+                i18n::tf("playback.sb_jumped_past", &[("cat", cat)])
+            };
+            self.toast(msg);
         }
     }
 
@@ -2357,7 +2370,10 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             mpv.seek_abs(skip.from_pos.max(0.0));
         }
-        self.toast(format!("Unskipped {}", skip.category.short_label()));
+        self.toast(i18n::tf(
+            "playback.sb_unskipped",
+            &[("cat", skip.category.short_label())],
+        ));
     }
 }
 
