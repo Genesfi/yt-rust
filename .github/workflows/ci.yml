@@ -163,7 +163,7 @@ jobs:
             echo "### Quick Start"
             echo "- **Windows (x64)**: Extract \`yt-rust-*-windows-x86_64.zip\` and run \`yt-rust.exe\`. If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
             echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), extract the \`.tar.gz\`, then run \`./yt-rust\` (if Gatekeeper blocks an unsigned binary, run \`xattr -cr yt-rust\`)."
-            echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu, or \`mpv\` on Arch/Fedora), extract the \`.tar.gz\`, then run \`./yt-rust\`. Or download the \`.AppImage\`, \`chmod +x\` it and run it (\`libmpv\`, GTK 3 and WebKitGTK 4.1 are still required)."
+            echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu 24.04+, or \`mpv\` on Arch/Fedora; note that stock Ubuntu 22.04 ships \`libmpv1\` so a newer \`libmpv.so.2\` is required), extract the \`.tar.gz\`, then run \`./yt-rust\`. Or download the \`.AppImage\`, \`chmod +x\` it and run it (host \`libmpv\`, GTK 3, and WebKitGTK 4.1 are still required)."
             echo ""
             echo "---"
             echo ""

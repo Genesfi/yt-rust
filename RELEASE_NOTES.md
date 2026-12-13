@@ -1,5 +1,24 @@
 # Release Notes
 
+## v0.3.5
+
+### New Features & Improvements
+- **Multi-Language UI (`i18n`), YouTube Content Location & Explore Hubs**: Added runtime UI localization (**English** & **Bahasa Indonesia**, plus live `<data_dir>/locales/` contributor preview), a searchable **YouTube Location (`gl`)** picker in **Settings › General** covering 109 countries/regions, locale-aware YouTube metadata & compact number formatting (e.g., `4K` → `4 rb`, `1.2M` → `1,2 jt`, `2mo ago` → `2 bulan yang lalu`), and replaced the retired Trending feed with regional **Explore** hubs (*All*, *Music*, *Gaming*, *Live*, *News*, *Sports*).
+- **Theme Modes & Visual Polish**: Added **Follow System**, **Dark**, and **Light** themes with Windows 11 DWM sync, selectable gear app logos + brand text toggle, smooth translucent tab-bar overflow fade, draggable browser-style tab reordering with persistent tab order, theater-like side-by-side panels on narrow/1:1 watch windows, and compact icon-only queue header buttons when narrow.
+- **Built-in Updater & Backup/Data**: Added **Settings › About & Updates** with GitHub release checking, update/restart modals, download progress, and Windows install-on-exit, plus **Backup & Import/Export Data** support.
+- **Queue, Playlists & Live Chat**: Isolated per-tab queues with continuous numbering, preserved queue history, hover add-to-queue buttons, persistent per-tab volume & mute on session resume, Playlist Name sort & ascending/descending toggle, Channel Podcasts & Albums lockup parsing, and a floating **"Jump to latest"** pill in Live Chat.
+
+### Bug Fixes & Memory
+- **Memory & Leak Fixes**: Fixed mpv/OpenGL/PiP and stream-proxy leaks, added viewport culling for grid images, purged closed-tab data & idle HLS proxy buffers, and bounded/trimmed QuickJS working set RAM.
+- **Playback & Network Stability**: Fixed long-VOD seek stalls (prefer VP9 + seeking spinner), increased mpv audio buffer to prevent seek dropouts, fixed live-stream seekbar jumping back to live edge, fixed hover video preview failing on re-hover after proxy cancellation, and added native transient DNS retries.
+
+### Linux & Cross-Platform
+- **First Official Linux AppImage Release**: Added automated `x86_64` `.AppImage` packaging (`yt-rust-v0.3.5-linux-x86_64.AppImage`) built on Ubuntu 22.04 alongside the `.tar.gz` archive, plus `rustls` TLS support.
+- **Linux Runtime Note**: The AppImage uses host `libmpv` (`libmpv.so.2`), GTK 3, and WebKitGTK 4.1 (same as the tarball). Stock Ubuntu 22.04 only ships `libmpv1` (`libmpv.so.1`), so Ubuntu 22.04 users will need a newer `libmpv2` package for video playback.
+
+### Thanks to Contributors
+- **@ayyogz** — Linux AppImage packaging, `rustls` support, and Ubuntu 22.04 CI release workflow (#8).
+
 ## v0.3.4
 
 ### New Features & Improvements
