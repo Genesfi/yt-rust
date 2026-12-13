@@ -37,6 +37,8 @@ struct TabBarScrollState {
     reorder_active: bool,
     reorder_moved: bool,
     panning: bool,
+    prev_bar_span: (f32, f32),
+    prev_pill_spans: [(f32, f32); 8],
 }
 
 struct DraggedTabGhost {
@@ -660,6 +662,25 @@ impl YtApp {
                                             if is_dragged {
                                                 // Reserve exact layout space while the real tab floats above.
                                                 ui.set_opacity(0.0);
+                                            } else if show_arrows
+                                                && tab_idx < 8
+                                                && state.prev_bar_span.1 > state.prev_bar_span.0
+                                            {
+                                                let (p_min_x, p_max_x) =
+                                                    state.prev_pill_spans[tab_idx];
+                                                let pill_w = p_max_x - p_min_x;
+                                                if pill_w > 1.0 {
+                                                    let (bar_min_x, bar_max_x) =
+                                                        state.prev_bar_span;
+                                                    let vis_w = (p_max_x.min(bar_max_x)
+                                                        - p_min_x.max(bar_min_x))
+                                                    .max(0.0);
+                                                    if vis_w < pill_w - 0.5 {
+                                                        let t = (vis_w / pill_w).clamp(0.0, 1.0);
+                                                        let alpha = t * t * (3.0 - 2.0 * t);
+                                                        ui.set_opacity(alpha);
+                                                    }
+                                                }
                                             }
                                             Frame::new()
                                                 .fill(fill)
@@ -924,10 +945,17 @@ impl YtApp {
 
                 let scroll_out = bar_out.inner;
                 let bar_rect = scroll_out.inner_rect;
+                state.prev_bar_span = (bar_rect.min.x, bar_rect.max.x);
+                state.prev_pill_spans = [(0.0, 0.0); 8];
+                for &(idx, rect) in &pill_rects {
+                    if idx < 8 {
+                        state.prev_pill_spans[idx] = (rect.min.x, rect.max.x);
+                    }
+                }
                 let max_scroll =
                     (scroll_out.content_size.x - scroll_out.inner_rect.width()).max(0.0);
 
-                if show_arrows && max_scroll > 0.5 {
+                if show_arrows && max_scroll > 0.5 && !theme::is_translucent() {
                     paint_tab_bar_edge_fade(
                         ui.painter(),
                         bar_rect,

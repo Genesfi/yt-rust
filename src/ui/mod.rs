@@ -1282,7 +1282,11 @@ impl YtApp {
             shorts_paused_video: false,
             active_player_tab: 0,
             bg_player_tabs: Vec::new(),
-            shorts_slot: Box::new(PlayerSlot::new(1.0)),
+            shorts_slot: {
+                let mut s = Box::new(PlayerSlot::new(1.0));
+                s.volume = volume;
+                s
+            },
             shorts_feed_mode,
             shorts_sequence_continuation: None,
             shorts_sequence_loading: false,
@@ -1787,6 +1791,15 @@ impl YtApp {
             self.retire_mpv(bg.mpv.take());
         }
         self.active_player_tab = 0;
+        let default_vol = self.volume;
+        if let Some(v) = lw.volume {
+            self.volume = v.clamp(0.0, 100.0);
+        }
+        self.muted = lw.muted;
+        if let Some(mpv) = &self.mpv {
+            mpv.set_volume(self.volume);
+            mpv.set_mute(self.muted);
+        }
         self.queue = lw.queue;
         self.queue_history = lw.queue_history;
         if !self.queue.is_empty() || !self.queue_history.is_empty() {
@@ -1824,6 +1837,8 @@ impl YtApp {
         let mut kept_before_active = 0usize;
         for (extra_idx, bg_lw) in extra_list.drain(..).enumerate() {
             let mut slot = Box::new(PlayerSlot::new(self.speed));
+            slot.volume = bg_lw.volume.map_or(default_vol, |v| v.clamp(0.0, 100.0));
+            slot.muted = bg_lw.muted;
             slot.queue = bg_lw.queue;
             slot.queue_history = bg_lw.queue_history;
             if !slot.queue.is_empty() || !slot.queue_history.is_empty() {
@@ -1833,7 +1848,7 @@ impl YtApp {
                 &self.backend.data_dir,
                 &self.get_proc_address,
                 ctx,
-                self.volume,
+                slot.volume,
                 self.hwdec_mode,
                 self.sub_font_size,
                 self.sub_bg_opacity,
@@ -1989,6 +2004,8 @@ impl YtApp {
             playback: &PlaybackState,
             queue: &[VideoItem],
             queue_history: &[VideoItem],
+            volume: f64,
+            muted: bool,
             keep_finished: bool,
         ) -> Option<LastWatched> {
             let pos = playback.time_pos.max(0.0);
@@ -2018,12 +2035,16 @@ impl YtApp {
                 active_tab: 0,
                 queue: queue.to_vec(),
                 queue_history: queue_history.to_vec(),
+                volume: Some(volume.clamp(0.0, 100.0)),
+                muted,
             })
         }
         fn build_lw_loading(
             active_watch_id: Option<&str>,
             queue: &[VideoItem],
             queue_history: &[VideoItem],
+            volume: f64,
+            muted: bool,
         ) -> Option<LastWatched> {
             let vid = active_watch_id?.trim();
             if vid.is_empty() || vid.starts_with("local:") {
@@ -2041,6 +2062,8 @@ impl YtApp {
                 active_tab: 0,
                 queue: queue.to_vec(),
                 queue_history: queue_history.to_vec(),
+                volume: Some(volume.clamp(0.0, 100.0)),
+                muted,
             })
         }
 
@@ -2053,6 +2076,8 @@ impl YtApp {
                     &self.playback,
                     &self.queue,
                     &self.queue_history,
+                    self.volume,
+                    self.muted,
                     has_multiple_tabs,
                 )
             })
@@ -2061,6 +2086,8 @@ impl YtApp {
                     self.active_watch_id.as_deref(),
                     &self.queue,
                     &self.queue_history,
+                    self.volume,
+                    self.muted,
                 )
             });
 
@@ -2070,12 +2097,24 @@ impl YtApp {
             let lw_opt = bg
                 .watch
                 .as_ref()
-                .and_then(|w| build_lw(w, &bg.playback, &bg.queue, &bg.queue_history, true))
+                .and_then(|w| {
+                    build_lw(
+                        w,
+                        &bg.playback,
+                        &bg.queue,
+                        &bg.queue_history,
+                        bg.volume,
+                        bg.muted,
+                        true,
+                    )
+                })
                 .or_else(|| {
                     build_lw_loading(
                         bg.active_watch_id.as_deref(),
                         &bg.queue,
                         &bg.queue_history,
+                        bg.volume,
+                        bg.muted,
                     )
                 });
             if let Some(lw) = lw_opt {

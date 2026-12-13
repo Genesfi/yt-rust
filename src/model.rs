@@ -1940,6 +1940,10 @@ pub struct LastWatched {
     pub queue: Vec<VideoItem>,
     #[serde(default)]
     pub queue_history: Vec<VideoItem>,
+    #[serde(default)]
+    pub volume: Option<f64>,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// Locally blocked channel entry persisted in user settings.

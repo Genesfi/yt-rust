@@ -54,6 +54,7 @@ impl YtApp {
         std::mem::swap(&mut self.abr_upgrade_attempts, &mut slot.abr_upgrade_attempts);
         std::mem::swap(&mut self.abr_tried_formats, &mut slot.abr_tried_formats);
         std::mem::swap(&mut self.seeking_pos, &mut slot.seeking_pos);
+        std::mem::swap(&mut self.volume, &mut slot.volume);
         std::mem::swap(&mut self.muted, &mut slot.muted);
         std::mem::swap(&mut self.speed, &mut slot.speed);
         std::mem::swap(&mut self.selected_format_idx, &mut slot.selected_format_idx);
@@ -335,6 +336,7 @@ impl YtApp {
             self.cancel_autocut_transition(true);
         }
         let mut slot = Box::new(PlayerSlot::new(1.0));
+        slot.volume = self.volume;
         self.swap_active_with(&mut slot);
         let insert_idx = self.active_player_tab.min(self.bg_player_tabs.len());
         self.bg_player_tabs.insert(insert_idx, slot);
