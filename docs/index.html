@@ -1,0 +1,2096 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>yt-rust — a fast, lightweight native YouTube client in Rust</title>
+    <meta name="description" content="yt-rust is a free, open-source desktop YouTube client built in Rust with egui + libmpv. ~200–300 MB RAM, 8-tab player, audio-only mode with spectrum visualizer, Shorts, floating PiP, Ambilight and SponsorBlock. Zero Electron." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+      body { padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)); }
+
+      /* ============ yt-rust's own palette — src/theme.rs, "YouTube Dark Palette" ============
+         BG #0F0F0F · SURFACE #181818 · CHIP #272727 · CHIP_HOVER #383838 · BORDER #303030
+         TEXT #F1F1F1 · TEXT_DIM #AAAAAA · TEXT_FAINT #717171 · YT_RED #FF0033 · YT_BLUE #3EA6FF
+         The page is dark-only because the app is: these are its exact UI colors. */
+      :root {
+        --bg: #0f0f0f;
+        --surface: #181818;
+        --chip: #272727;
+        --chip-hover: #383838;
+        --line: #303030;
+        --ink: #f1f1f1;
+        --muted: #aaaaaa;
+        --faint: #717171;
+        --red: #ff0033;
+        --red-hover: #ff2b52;
+        --blue: #3ea6ff;
+        --violet: #8b7bff;
+        --code-bg: #181818;
+        --shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.8);
+        --radius: 12px;
+        --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 16px;
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+      }
+      ::selection { background: var(--blue); color: #0f0f0f; }
+      a { color: var(--blue); }
+      a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+      .mono { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+      img { max-width: 100%; }
+
+      .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+
+      /* ---------- top bar — mirrors the app's own header: flat #0F0F0F, hairline border ---------- */
+      .topbar {
+        position: sticky; top: 0; z-index: 50;
+        background: rgba(15, 15, 15, 0.92);
+        backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+        border-bottom: 1px solid var(--line);
+      }
+      .topbar-in { display: flex; align-items: center; gap: 20px; height: 56px; }
+      .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-weight: 700; font-size: 1.05rem; letter-spacing: -0.01em; }
+      .brand-mark {
+        width: 30px; height: 21px; border-radius: 6px; flex: none;
+        background: var(--red); color: #fff;
+        display: grid; place-items: center;
+      }
+      .brand-mark svg { width: 11px; height: 11px; display: block; }
+      .brand .mono { font-weight: 500; font-size: 0.72rem; color: var(--muted); background: var(--chip); border-radius: 999px; padding: 2px 8px; margin-left: 2px; }
+      .topnav { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+      .topnav a { color: var(--muted); text-decoration: none; font-size: 0.92rem; font-weight: 500; padding: 8px 12px; border-radius: 8px; }
+      .topnav a:hover { color: var(--ink); background: var(--chip); }
+      .topnav a.gh { color: var(--blue); border: 1px solid var(--line); border-radius: 999px; display: inline-flex; align-items: center; gap: 7px; margin-left: 8px; padding: 7px 14px; }
+      .topnav a.gh:hover { background: var(--chip); color: var(--blue); }
+      .topnav a.gh svg { width: 16px; height: 16px; }
+      @media (max-width: 640px) { .topnav a:not(.gh) { display: none; } }
+
+      /* ---------- hero ---------- */
+      .hero { padding: 60px 0 26px; }
+      .hero-copy { max-width: 46rem; }
+      .hero h1 { font-size: clamp(2.3rem, 5.2vw, 3.5rem); line-height: 1.05; letter-spacing: -0.03em; margin: 0 0 18px; font-weight: 800; }
+      .hero h1 .hl { color: var(--red); }
+      .hero p.lede { font-size: 1.13rem; color: var(--muted); margin: 0 0 26px; max-width: 40rem; }
+      .hero p.lede strong { color: var(--ink); font-weight: 600; }
+      .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+      .btn {
+        display: inline-flex; align-items: center; gap: 9px;
+        min-height: 48px; padding: 10px 22px; border-radius: 999px;
+        font-size: 1rem; font-weight: 600; text-decoration: none; border: 1px solid transparent;
+        cursor: pointer; font-family: inherit;
+      }
+      .btn svg { width: 18px; height: 18px; flex: none; }
+      .btn-primary { background: var(--red); color: #fff; }
+      .btn-primary:hover { background: var(--red-hover); }
+      .btn-ghost { background: var(--chip); color: var(--ink); }
+      .btn-ghost:hover { background: var(--chip-hover); }
+      .hero-meta { margin-top: 18px; font-size: 0.86rem; color: var(--faint); display: flex; flex-wrap: wrap; gap: 6px 16px; }
+      .hero-meta .mono { font-size: 0.82rem; }
+
+      /* ---------- material switcher — the app's chips, verbatim styling ----------
+         Unselected: #272727 chip. Selected: white chip, black text — YouTube's own selected state. */
+      .mat-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 40px 0 14px; }
+      .mat-label { font-size: 0.85rem; font-weight: 600; color: var(--muted); }
+      .mat-switch { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+      .mat-switch button {
+        font-family: inherit; font-size: 0.85rem; font-weight: 500; cursor: pointer;
+        border: 0; background: var(--chip); color: var(--ink);
+        padding: 7px 14px; border-radius: 8px; min-height: 36px;
+      }
+      .mat-switch button:hover { background: var(--chip-hover); }
+      .mat-switch button[aria-pressed="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .mat-note { font-size: 0.82rem; color: var(--faint); }
+
+      /* ---------- live demo stage ----------
+         A working replica of the yt-rust window, rebuilt in HTML/CSS with the
+         app's own palette and layout: titlebar, tab strip, topbar, sidebar,
+         home feed, watch page, live chat and settings. The material switcher
+         changes the demo window's shell material, like Settings → Appearance. */
+      .stage { position: relative; border-radius: 16px; padding: clamp(10px, 2.4vw, 26px); overflow: hidden; background: var(--bg); border: 1px solid var(--line); }
+      .stage .wallpaper {
+        position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.4s ease;
+        background:
+          radial-gradient(46% 56% at 20% 28%, rgba(62, 166, 255, 0.5), transparent 70%),
+          radial-gradient(44% 54% at 80% 20%, rgba(255, 0, 51, 0.38), transparent 70%),
+          radial-gradient(52% 56% at 58% 88%, rgba(139, 123, 255, 0.42), transparent 70%);
+        filter: blur(28px);
+      }
+      .stage.mat-acrylic .wallpaper, .stage.mat-mica .wallpaper, .stage.mat-micaalt .wallpaper { opacity: 0.55; }
+      .stage.d-max { padding: 0; border-radius: 0; }
+      .stage.d-max .demo { border-radius: 0; border: 0; }
+
+      .demo {
+        position: relative; border-radius: 10px; overflow: hidden;
+        background: var(--surface); border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+        font-size: 13.5px; line-height: 1.45; color: var(--ink);
+        transition: background-color 0.4s ease, border-color 0.4s ease;
+      }
+      /* Acrylic — theme.rs chrome_bg(): rgba(16,16,20,115) + blur of what's behind */
+      .stage.mat-acrylic .demo {
+        background: rgba(16, 16, 20, 0.45); border-color: rgba(255, 255, 255, 0.1);
+        backdrop-filter: blur(26px) saturate(1.6); -webkit-backdrop-filter: blur(26px) saturate(1.6);
+      }
+      /* Mica — opaque, subtly tinted with the wallpaper, fine grain */
+      .stage.mat-mica .demo {
+        background-color: #1b1e26;
+        background-image: linear-gradient(155deg, rgba(62, 166, 255, 0.08), rgba(139, 123, 255, 0.05) 60%, rgba(255, 0, 51, 0.04)), var(--noise);
+        background-blend-mode: normal, soft-light;
+        border-color: #333845;
+      }
+      /* Mica Alt — the deeper tint */
+      .stage.mat-micaalt .demo {
+        background-color: #17141f;
+        background-image: linear-gradient(155deg, rgba(139, 123, 255, 0.15), rgba(16, 13, 28, 0) 62%), var(--noise);
+        background-blend-mode: normal, soft-light;
+        border-color: #332c47;
+      }
+      .demo button { min-height: 0; font-family: inherit; }
+      .demo [role="button"] { min-height: 0; }
+      .demo input, .demo select { min-height: 0; }
+      .demo [hidden] { display: none !important; }
+      /* the page's own `section { padding: 64px 0 8px }` must not leak into the
+         demo: its views are <section> elements too, and the leaked padding was
+         the empty band between the demo topbar and the chips/feed below it */
+      .demo section { padding: 0; }
+
+      /* titlebar + window controls */
+      .d-titlebar { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px; background: rgba(0,0,0,0.25); border-bottom: 1px solid var(--line); }
+      .d-appid { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 12.5px; letter-spacing: -0.01em; }
+      .d-appid .brand-mark { width: 24px; height: 17px; border-radius: 5px; }
+      .d-appid .brand-mark svg { width: 9px; height: 9px; }
+      .d-appid .ver { color: var(--faint); font-weight: 500; font-family: "IBM Plex Mono", monospace; font-size: 11px; }
+      .d-winbtns { margin-left: auto; display: flex; gap: 2px; }
+      .d-winbtns button { width: 38px; height: 26px; display: grid; place-items: center; background: transparent; border: 0; border-radius: 6px; color: var(--muted); cursor: pointer; }
+      .d-winbtns button:hover { background: var(--chip); color: var(--ink); }
+      .d-winbtns button.d-close:hover { background: var(--red); color: #fff; }
+      .d-winbtns svg { width: 13px; height: 13px; }
+      .demo.d-collapsed .d-tabstrip, .demo.d-collapsed .d-topbar, .demo.d-collapsed .d-body { display: none; }
+      .demo.d-is-closed .d-titlebar, .demo.d-is-closed .d-tabstrip, .demo.d-is-closed .d-topbar, .demo.d-is-closed .d-body { display: none; }
+
+      /* tab strip */
+      .d-tabstrip { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px 0; background: rgba(0,0,0,0.18); }
+      .d-tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; }
+      .d-tabs::-webkit-scrollbar { display: none; }
+      .d-tab { display: flex; align-items: center; gap: 7px; max-width: 190px; min-width: 0; padding: 7px 8px 7px 11px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12.5px; white-space: nowrap; }
+      .d-tab:hover { background: rgba(255,255,255,0.05); }
+      .d-tab.on { background: var(--bg); color: var(--ink); border-color: var(--line); }
+      .d-tab .d-tab-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
+      .d-tab.playing .d-tab-dot { background: var(--red); }
+      .d-tab .d-tab-title { overflow: hidden; text-overflow: ellipsis; }
+      .d-tab .d-tab-x { flex: none; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; color: var(--faint); }
+      .d-tab .d-tab-x:hover { background: var(--chip-hover); color: var(--ink); }
+      .d-tab .d-tab-x svg { width: 10px; height: 10px; pointer-events: none; }
+      .d-newtab { flex: none; width: 28px; height: 28px; margin-bottom: 3px; display: grid; place-items: center; background: transparent; border: 0; border-radius: 7px; color: var(--muted); cursor: pointer; }
+      .d-newtab:hover { background: var(--chip); color: var(--ink); }
+      .d-newtab:disabled { opacity: 0.35; cursor: default; }
+      .d-newtab svg { width: 14px; height: 14px; }
+
+      /* topbar */
+      .d-topbar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg); border-bottom: 1px solid var(--line); }
+      .d-iconbtn { position: relative; width: 34px; height: 34px; flex: none; display: grid; place-items: center; background: transparent; border: 0; border-radius: 50%; color: var(--ink); cursor: pointer; }
+      .d-iconbtn:hover { background: var(--chip); }
+      .d-iconbtn svg { width: 19px; height: 19px; }
+      .d-badge { position: absolute; top: 2px; right: 1px; background: var(--red); color: #fff; font-size: 9.5px; font-weight: 700; border-radius: 999px; padding: 0 4px; line-height: 15px; }
+      .d-logo { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 14.5px; letter-spacing: -0.02em; flex: none; background: transparent; border: 0; color: var(--ink); cursor: pointer; padding: 2px; }
+      .d-logo .brand-mark { width: 27px; height: 19px; border-radius: 5px; }
+      .d-logo .brand-mark svg { width: 10px; height: 10px; }
+      .d-search { flex: 1; display: flex; justify-content: center; min-width: 0; }
+      .d-search-in { display: flex; width: min(430px, 100%); }
+      .d-search input { flex: 1; min-width: 0; background: #121212; border: 1px solid var(--line); border-right: 0; border-radius: 999px 0 0 999px; color: var(--ink); font-family: inherit; font-size: 13px; padding: 7px 14px; outline: none; }
+      .d-search input:focus { border-color: var(--blue); }
+      .d-search-btn { flex: none; width: 52px; background: var(--chip); border: 1px solid var(--line); border-radius: 0 999px 999px 0; color: var(--ink); cursor: pointer; display: grid; place-items: center; }
+      .d-search-btn:hover { background: var(--chip-hover); }
+      .d-search-btn svg { width: 17px; height: 17px; }
+      .d-avatar { width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--blue); color: #0f0f0f; font-weight: 700; font-size: 13px; display: grid; place-items: center; border: 0; cursor: pointer; font-family: inherit; }
+
+      /* body / sidebar */
+      .d-body { display: flex; align-items: stretch; background: var(--bg); position: relative; min-height: 440px; }
+      .d-sidebar { width: 172px; flex: none; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); background: rgba(255,255,255,0.015); }
+      .demo.side-mini .d-sidebar { width: 58px; }
+      .demo.side-mini .d-sidebar .d-nav-label, .demo.side-mini .d-nav-count, .demo.side-mini .d-side-foot { display: none; }
+      .demo.side-mini .d-nav { justify-content: center; padding: 9px 0; }
+      .d-nav { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; text-align: left; }
+      .d-nav:hover { background: var(--chip); }
+      .d-nav.on { background: var(--chip); font-weight: 600; }
+      .d-nav svg { width: 18px; height: 18px; flex: none; }
+      .d-nav .d-nav-count { margin-left: auto; font-size: 11px; color: var(--faint); font-family: "IBM Plex Mono", monospace; }
+      .d-side-foot { margin-top: auto; padding: 10px; color: var(--faint); font-size: 11px; line-height: 1.5; }
+      .d-main { flex: 1; min-width: 0; padding: 14px 16px 18px; }
+      .d-view-head { display: flex; align-items: baseline; gap: 10px; margin: 2px 0 12px; flex-wrap: wrap; }
+      .d-view-head h3 { margin: 0; font-size: 16px; letter-spacing: -0.01em; }
+      .d-view-head span { color: var(--faint); font-size: 12px; }
+
+      /* topic chips + video grid */
+      .d-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+      .d-chips button { background: var(--chip); color: var(--ink); border: 0; border-radius: 8px; padding: 6px 11px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+      .d-chips button:hover { background: var(--chip-hover); }
+      .d-chips button.on { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .d-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px 12px; }
+      @media (max-width: 900px) { .d-grid { grid-template-columns: repeat(2, 1fr); } }
+      .d-card { background: transparent; border: 0; padding: 0; text-align: left; cursor: pointer; color: var(--ink); font-family: inherit; display: block; width: 100%; }
+      .d-card .d-thumb { display: block; position: relative; border-radius: 9px; overflow: hidden; aspect-ratio: 16/9; background: var(--chip); }
+      .d-card .d-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.35s ease; }
+      .d-card:hover .d-thumb img { transform: scale(1.04); }
+      .d-dur { position: absolute; right: 5px; bottom: 5px; background: rgba(0,0,0,0.82); color: #fff; font-size: 11px; font-weight: 600; padding: 1px 5px; border-radius: 4px; font-family: "IBM Plex Mono", monospace; }
+      .d-live-tag { position: absolute; left: 5px; bottom: 5px; background: var(--red); color: #fff; font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px; }
+      .d-card-meta { display: flex; gap: 9px; margin-top: 8px; }
+      .d-card-ava { width: 30px; height: 30px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: #0f0f0f; }
+      .d-card h4 { margin: 0 0 2px; font-size: 13px; line-height: 1.35; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .d-card p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+      .d-empty { color: var(--muted); font-size: 13px; padding: 26px 0; text-align: center; }
+
+      /* watch view + player */
+      .d-watch { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+      @media (max-width: 900px) { .d-watch { grid-template-columns: 1fr; } }
+      .d-player { position: relative; border-radius: 10px; overflow: hidden; background: #000; aspect-ratio: 16/9; box-shadow: 0 0 0 1px var(--line); }
+      .d-player.d-full { position: absolute; inset: 0; z-index: 40; aspect-ratio: auto; border-radius: 0; }
+      .d-player > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.92; }
+      .d-player.playing > img { animation: dkenburns 24s ease-in-out infinite alternate; }
+      @keyframes dkenburns { from { transform: scale(1); } to { transform: scale(1.07); } }
+      .d-ambi { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 60px 18px rgba(62,166,255,0.22), inset 0 0 120px 40px rgba(255,0,51,0.12); opacity: 0; transition: opacity 0.5s ease; }
+      .d-player.playing.ambi-on .d-ambi { opacity: 1; }
+      .d-bigplay { position: absolute; top: 50%; left: 50%; transform: translate(-50%,-50%); width: 62px; height: 62px; border-radius: 50%; border: 0; background: rgba(15,15,15,0.78); color: #fff; cursor: pointer; display: grid; place-items: center; z-index: 5; }
+      .d-bigplay:hover { background: var(--red); }
+      .d-bigplay svg { width: 26px; height: 26px; }
+      .d-player.playing .d-bigplay { display: none; }
+      .d-caption-line { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); max-width: 86%; background: rgba(0,0,0,0.75); color: #fff; font-size: 13.5px; font-weight: 600; padding: 3px 10px; border-radius: 4px; text-align: center; pointer-events: none; z-index: 4; }
+      .d-live-pill { position: absolute; top: 10px; left: 10px; background: var(--red); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; padding: 2px 8px; border-radius: 5px; z-index: 4; }
+      .d-controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 10px 6px; background: linear-gradient(transparent, rgba(0,0,0,0.85) 55%); z-index: 6; }
+      .d-seek { position: relative; padding: 9px 0 3px; cursor: pointer; touch-action: none; }
+      .d-heat { display: block; width: 100%; height: 15px; }
+      .d-seek-track { position: relative; height: 4px; border-radius: 99px; background: rgba(255,255,255,0.28); }
+      .d-seek-buf { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255,255,255,0.35); border-radius: 99px; width: 0%; }
+      .d-seek-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: var(--red); border-radius: 99px; }
+      .d-seek-dot { position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%; background: var(--red); transform: translate(-50%,-50%); left: 0%; }
+      .d-seek-tip { position: absolute; bottom: 34px; transform: translateX(-50%); background: rgba(0,0,0,0.88); color: #fff; font-size: 11px; font-family: "IBM Plex Mono", monospace; padding: 2px 6px; border-radius: 4px; pointer-events: none; white-space: nowrap; }
+      .d-ctrl-row { display: flex; align-items: center; gap: 2px; }
+      .d-cbtn { width: 34px; height: 34px; display: grid; place-items: center; background: transparent; border: 0; border-radius: 50%; color: #fff; cursor: pointer; flex: none; }
+      .d-cbtn:hover { background: rgba(255,255,255,0.14); }
+      .d-cbtn.on { color: var(--blue); }
+      .d-cbtn svg { width: 20px; height: 20px; }
+      .d-cbtn.txt { width: auto; padding: 0 8px; border-radius: 7px; font-size: 11.5px; font-weight: 700; font-family: "IBM Plex Mono", monospace; }
+      .d-cbtn.txt.set { color: var(--bg); background: var(--ink); }
+      .d-vol { display: flex; align-items: center; gap: 2px; }
+      .d-vol input[type="range"] { width: 62px; accent-color: #fff; cursor: pointer; }
+      .d-time { color: #fff; font-size: 12px; font-family: "IBM Plex Mono", monospace; margin-left: 6px; white-space: nowrap; }
+      .d-time .dim { color: rgba(255,255,255,0.6); }
+      .d-live-btn { margin-left: 8px; background: transparent; border: 0; color: rgba(255,255,255,0.6); font-size: 11.5px; font-weight: 700; cursor: pointer; padding: 4px 6px; border-radius: 5px; font-family: inherit; white-space: nowrap; }
+      .d-live-btn.at-live { color: #fff; }
+      .d-live-btn .dot { color: var(--red); }
+      .d-ctrl-spacer { flex: 1; }
+      .d-pmenu { position: absolute; right: 10px; bottom: 60px; width: 232px; background: rgba(24,24,24,0.97); border: 1px solid var(--line); border-radius: 10px; padding: 6px; z-index: 30; box-shadow: var(--shadow); }
+      .d-pmenu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; background: transparent; border: 0; border-radius: 7px; color: var(--ink); font-size: 12.5px; cursor: pointer; text-align: left; }
+      .d-pmenu button:hover { background: var(--chip); }
+      .d-pmenu button .val { margin-left: auto; color: var(--muted); font-size: 12px; }
+      .d-pmenu button .chk { width: 15px; flex: none; color: var(--blue); font-weight: 700; }
+      .d-pmenu .d-pmenu-head { padding: 6px 9px; color: var(--muted); font-size: 12px; font-weight: 600; }
+      .d-switch { position: relative; width: 34px; height: 19px; flex: none; border-radius: 999px; background: var(--chip-hover); border: 0; cursor: pointer; padding: 0; margin-left: auto; }
+      .d-switch::after { content: ""; position: absolute; top: 2.5px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left 0.18s ease; }
+      .d-switch[aria-checked="true"] { background: var(--blue); }
+      .d-switch[aria-checked="true"]::after { left: 17px; }
+
+      .d-vtitle { font-size: 16.5px; margin: 12px 0 8px; letter-spacing: -0.01em; line-height: 1.3; }
+      .d-channel-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .d-chan { display: flex; align-items: center; gap: 10px; margin-right: auto; }
+      .d-chan-ava { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #0f0f0f; font-size: 14px; flex: none; }
+      .d-chan-name { font-weight: 600; font-size: 13.5px; line-height: 1.25; }
+      .d-chan-subs { color: var(--muted); font-size: 11.5px; }
+      .d-sub-btn { background: var(--ink); color: var(--bg); border: 0; font-weight: 600; font-size: 12.5px; padding: 8px 15px; border-radius: 999px; cursor: pointer; }
+      .d-sub-btn.subbed { background: var(--chip); color: var(--ink); }
+      .d-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+      .d-like-group { display: flex; background: var(--chip); border-radius: 999px; overflow: hidden; }
+      .d-like-group button { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: 0; color: var(--ink); padding: 7px 13px; font-size: 12.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+      .d-like-group button:hover { background: var(--chip-hover); }
+      .d-like-group button.on { color: var(--blue); }
+      .d-like-group button svg { width: 16px; height: 16px; }
+      .d-like-group .sep { width: 1px; background: var(--line); margin: 6px 0; }
+      .d-pill-btn { display: inline-flex; align-items: center; gap: 6px; background: var(--chip); color: var(--ink); border: 0; padding: 7px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+      .d-pill-btn:hover { background: var(--chip-hover); }
+      .d-pill-btn.on { background: var(--ink); color: var(--bg); }
+      .d-pill-btn svg { width: 16px; height: 16px; }
+      .d-desc { margin-top: 12px; background: var(--chip); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; }
+      .d-desc .meta { font-weight: 600; margin-bottom: 3px; }
+      .d-desc p { margin: 0; color: var(--muted); }
+
+      /* comments */
+      .d-comments { margin-top: 20px; }
+      .d-comments h4 { margin: 0 0 14px; font-size: 14px; }
+      .d-comments h4 span { font-family: "IBM Plex Mono", monospace; font-weight: 500; }
+      .d-addcomment { display: flex; gap: 10px; margin-bottom: 18px; }
+      .d-addcomment .grow { flex: 1; min-width: 0; }
+      .d-addcomment input { width: 100%; background: transparent; border: 0; border-bottom: 1px solid var(--line); color: var(--ink); font-family: inherit; font-size: 13px; padding: 5px 1px; outline: none; }
+      .d-addcomment input:focus { border-color: var(--muted); }
+      .d-addcomment .row { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+      .d-comment { display: flex; gap: 10px; margin-bottom: 16px; }
+      .d-comment .body { min-width: 0; }
+      .d-comment .who { font-size: 12px; margin-bottom: 2px; }
+      .d-comment .who b { font-weight: 600; }
+      .d-comment .who span { color: var(--faint); margin-left: 6px; }
+      .d-comment p { margin: 0 0 5px; font-size: 12.5px; }
+      .d-comment .cact { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 11.5px; }
+      .d-comment .cact button { background: transparent; border: 0; color: var(--muted); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 3px 6px; border-radius: 6px; font-family: inherit; }
+      .d-comment .cact button:hover { background: var(--chip); color: var(--ink); }
+      .d-comment .cact button.on { color: var(--blue); }
+      .d-comment .cact svg { width: 13px; height: 13px; }
+
+      /* side panel: up next / queue + live chat */
+      .d-side-panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; max-height: 660px; }
+      .d-panel-tabs { display: flex; gap: 4px; padding: 8px; border-bottom: 1px solid var(--line); }
+      .d-panel-tabs button { flex: 1; background: var(--chip); color: var(--ink); border: 0; border-radius: 8px; padding: 7px 6px; font-size: 12.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+      .d-panel-tabs button.on { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .d-upnext { overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+      .d-autoplay { display: flex; align-items: center; gap: 8px; padding: 4px 6px 8px; font-size: 11.5px; color: var(--muted); font-weight: 700; letter-spacing: 0.05em; }
+      .d-qitem { display: flex; gap: 9px; padding: 6px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; text-align: left; color: var(--ink); font-family: inherit; width: 100%; }
+      .d-qitem:hover { background: var(--chip); }
+      .d-qitem.now { background: var(--chip); }
+      .d-qitem .th { position: relative; width: 106px; flex: none; aspect-ratio: 16/9; border-radius: 6px; overflow: hidden; background: var(--chip); }
+      .d-qitem .th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .d-qitem h5 { margin: 0 0 2px; font-size: 12.5px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .d-qitem p { margin: 0; color: var(--muted); font-size: 11.5px; }
+      .d-qitem .nowtag { color: var(--red); font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; }
+      .d-chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
+      .d-chat-msgs { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 9px; min-height: 190px; }
+      .d-msg { font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+      .d-msg .nm { font-weight: 600; margin-right: 6px; }
+      .d-msg .tx { color: #e6e6e6; }
+      .d-msg.me .nm { color: var(--blue); }
+      .d-emoji-panel { border-top: 1px solid var(--line); padding: 8px; display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+      .d-emoji-panel button { background: transparent; border: 0; font-size: 17px; padding: 5px 0; border-radius: 7px; cursor: pointer; line-height: 1.25; font-family: inherit; }
+      .d-emoji-panel button:hover { background: var(--chip); }
+      .d-chat-bar { display: flex; align-items: center; gap: 4px; padding: 8px; border-top: 1px solid var(--line); }
+      .d-chat-bar input { flex: 1; min-width: 0; background: var(--chip); border: 1px solid transparent; border-radius: 999px; color: var(--ink); font-family: inherit; font-size: 12.5px; padding: 8px 13px; outline: none; }
+      .d-chat-bar input:focus { border-color: var(--blue); }
+      .d-send { background: var(--red); color: #fff; border: 0; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; flex: none; }
+      .d-send:hover { background: var(--red-hover); }
+      .d-send svg { width: 16px; height: 16px; }
+
+      /* playlists / downloads */
+      .d-pl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 12px; }
+      @media (max-width: 900px) { .d-pl-grid { grid-template-columns: repeat(2, 1fr); } }
+      .d-pl-card { text-align: left; background: transparent; border: 0; padding: 0; cursor: pointer; color: var(--ink); font-family: inherit; display: block; width: 100%; }
+      .d-pl-card .th { display: block; position: relative; border-radius: 9px; overflow: hidden; aspect-ratio: 16/9; background: var(--chip); }
+      .d-pl-card .th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .d-pl-card .count { position: absolute; right: 0; top: 0; bottom: 0; width: 34%; background: rgba(0,0,0,0.72); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-weight: 700; font-size: 14px; color: #fff; }
+      .d-pl-card .count svg { width: 16px; height: 16px; }
+      .d-pl-card h4 { margin: 8px 0 1px; font-size: 13px; }
+      .d-pl-card p { margin: 0; color: var(--muted); font-size: 12px; }
+      .d-dl-row { display: flex; gap: 12px; align-items: center; padding: 11px 4px; border-bottom: 1px solid var(--line); }
+      .d-dl-row .th { width: 120px; flex: none; aspect-ratio: 16/9; border-radius: 7px; overflow: hidden; background: var(--chip); }
+      .d-dl-row .th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .d-dl-row h4 { margin: 0 0 3px; font-size: 13px; }
+      .d-dl-row p { margin: 0; color: var(--muted); font-size: 11.5px; font-family: "IBM Plex Mono", monospace; }
+      .d-dl-bar { display: block; height: 4px; border-radius: 99px; background: var(--chip); margin-top: 7px; overflow: hidden; }
+      .d-dl-bar i { display: block; height: 100%; background: var(--blue); border-radius: 99px; }
+      .d-dl-row .grow { flex: 1; min-width: 0; }
+      .d-dl-state { font-size: 11.5px; font-weight: 600; color: var(--muted); flex: none; }
+      .d-dl-state.done { color: var(--blue); }
+
+      /* settings */
+      .d-settings { display: grid; grid-template-columns: 182px minmax(0, 1fr); gap: 18px; align-items: start; }
+      .d-set-cats { display: flex; flex-direction: column; gap: 2px; }
+      .d-set-cats button { display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: transparent; border: 0; border-radius: 8px; color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; text-align: left; font-family: inherit; }
+      .d-set-cats button:hover { background: var(--chip); }
+      .d-set-cats button.on { background: var(--chip); font-weight: 600; }
+      .d-set-cats svg { width: 17px; height: 17px; flex: none; }
+      @media (max-width: 720px) { .d-settings { grid-template-columns: 1fr; } .d-set-cats { flex-direction: row; flex-wrap: wrap; } }
+      .d-set-panel h3 { margin: 2px 0 4px; font-size: 15.5px; }
+      .d-set-panel .sub { color: var(--muted); font-size: 12.5px; margin: 0 0 14px; }
+      .d-set-row { display: flex; align-items: center; gap: 12px; padding: 11px 2px; border-bottom: 1px solid var(--line); }
+      .d-set-row .lab { flex: 1; min-width: 0; }
+      .d-set-row .lab b { display: block; font-size: 13px; font-weight: 600; }
+      .d-set-row .lab span { color: var(--muted); font-size: 12px; }
+      .d-set-row .d-switch { margin-left: 0; }
+      .d-set-row select { background: var(--chip); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; font-family: inherit; font-size: 12.5px; padding: 7px 9px; }
+      .d-set-row input[type="range"] { width: 130px; accent-color: var(--blue); }
+      .d-set-btn { background: var(--chip); color: var(--ink); border: 0; border-radius: 999px; padding: 8px 15px; font-size: 12.5px; font-weight: 600; cursor: pointer; font-family: inherit; flex: none; }
+      .d-set-btn:hover { background: var(--chip-hover); }
+      .d-set-btn.primary { background: var(--red); color: #fff; }
+      .d-set-btn.primary:hover { background: var(--red-hover); }
+      .d-set-btn:disabled { opacity: 0.6; cursor: default; }
+      .d-mat-group { display: flex; flex-wrap: wrap; gap: 6px; }
+      .d-mat-group button { background: var(--chip); color: var(--ink); border: 0; border-radius: 8px; padding: 7px 13px; font-size: 12.5px; font-weight: 500; cursor: pointer; font-family: inherit; }
+      .d-mat-group button:hover { background: var(--chip-hover); }
+      .d-mat-group button[aria-pressed="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .d-kbd-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 2px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+      .d-kbd-row kbd { font-family: "IBM Plex Mono", monospace; font-size: 11px; background: var(--chip); color: var(--ink); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; white-space: nowrap; }
+
+      /* mini player */
+      .d-mini { position: absolute; right: 12px; bottom: 12px; width: 308px; max-width: calc(100% - 24px); background: #101010; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: var(--shadow); z-index: 35; }
+      .d-mini .th { position: relative; aspect-ratio: 16/9; background: #000; }
+      .d-mini .th img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0.9; }
+      .d-mini .th .d-bigplay { width: 46px; height: 46px; display: grid; }
+      .d-mini .th .d-bigplay svg { width: 19px; height: 19px; }
+      .d-mini.playing .th .d-bigplay { display: none; }
+      .d-mini-bar { display: flex; align-items: center; gap: 4px; padding: 7px 9px; }
+      .d-mini-bar .t { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .d-mini-bar button { width: 28px; height: 28px; display: grid; place-items: center; background: transparent; border: 0; border-radius: 50%; color: var(--ink); cursor: pointer; flex: none; }
+      .d-mini-bar button:hover { background: var(--chip); }
+      .d-mini-bar svg { width: 15px; height: 15px; }
+      .d-mini-prog { height: 3px; background: var(--chip); }
+      .d-mini-prog i { display: block; height: 100%; background: var(--red); width: 0%; }
+
+      /* closed splash */
+      .d-closed { padding: 64px 20px; text-align: center; background: var(--bg); }
+      .d-closed .brand-mark { width: 46px; height: 33px; border-radius: 8px; margin: 0 auto 14px; }
+      .d-closed .brand-mark svg { width: 16px; height: 16px; }
+      .d-closed h3 { margin: 0 0 6px; font-size: 17px; }
+      .d-closed p { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+
+      .shot-caption { margin-top: 14px; color: var(--faint); font-size: 0.84rem; }
+      .shot-caption b { color: var(--muted); font-weight: 600; }
+      @media (max-width: 720px) {
+        .d-sidebar { width: 58px; }
+        .d-sidebar .d-nav-label, .d-sidebar .d-nav-count, .d-side-foot { display: none; }
+        .d-nav { justify-content: center; padding: 9px 0; }
+        .d-main { padding: 12px 10px 16px; }
+        .d-logo .word { display: none; }
+        .d-vol input[type="range"] { display: none; }
+        .d-grid { grid-template-columns: repeat(2, 1fr); }
+        /* player controls: the full desktop row is ~470px wide, far wider than
+           a phone's player — let it wrap to two rows instead of spilling out */
+        .d-ctrl-row { flex-wrap: wrap; row-gap: 2px; }
+        .d-cbtn { width: 30px; height: 30px; }
+        .d-cbtn svg { width: 18px; height: 18px; }
+        .d-cbtn.txt { padding: 0 5px; font-size: 11px; }
+        .d-live-btn { margin-left: 2px; padding: 4px 2px; font-size: 11px; }
+        .d-live-pill { z-index: 7; }
+        .d-time { margin-left: 2px; font-size: 11px; }
+        .d-caption-line { bottom: 112px; font-size: 12px; }
+        .d-bigplay { width: 52px; height: 52px; }
+        .d-bigplay svg { width: 22px; height: 22px; }
+        .d-pmenu { width: min(232px, calc(100% - 20px)); }
+        /* downloads rows + emoji grid get room to breathe */
+        .d-dl-row .th { width: 84px; }
+        .d-emoji-panel { grid-template-columns: repeat(6, 1fr); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .d-player.playing > img { animation: none; }
+        .d-card .d-thumb img { transition: none; }
+      }
+
+      /* ---------- stat strip ---------- */
+      .stats { margin: 46px 0 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+      .stats-in { display: grid; grid-template-columns: repeat(4, 1fr); }
+      @media (max-width: 720px) { .stats-in { grid-template-columns: repeat(2, 1fr); } }
+      .stat { padding: 22px 18px; border-left: 1px solid var(--line); }
+      .stat:first-child { border-left: none; }
+      @media (max-width: 720px) { .stat:nth-child(3) { border-left: none; } .stat:nth-child(n+3) { border-top: 1px solid var(--line); } }
+      .stat .num { font-size: 1.7rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+      .stat .num em { font-style: normal; color: var(--red); }
+      .stat .lbl { color: var(--muted); font-size: 0.88rem; margin-top: 4px; }
+
+      /* ---------- sections ---------- */
+      section { padding: 64px 0 8px; }
+      .sec-head { max-width: 42rem; margin-bottom: 30px; }
+      .sec-head h2 { font-size: clamp(1.6rem, 3.4vw, 2.2rem); letter-spacing: -0.025em; line-height: 1.12; margin: 0 0 10px; font-weight: 700; }
+      .sec-head p { color: var(--muted); margin: 0; font-size: 1.05rem; }
+
+      /* ---------- screenshot gallery ---------- */
+      .gallery { columns: 2; column-gap: 14px; }
+      @media (max-width: 720px) { .gallery { columns: 1; } }
+      .shot {
+        break-inside: avoid; margin: 0 0 14px;
+        background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+        overflow: hidden;
+      }
+      .shot img { display: block; width: 100%; height: auto; }
+      .shot figcaption { padding: 13px 16px 15px; }
+      .shot figcaption b { display: block; font-size: 0.97rem; margin-bottom: 2px; }
+      .shot figcaption span { color: var(--muted); font-size: 0.88rem; }
+
+      /* ---------- feature bento ---------- */
+      .bento { display: grid; grid-template-columns: repeat(6, 1fr); gap: 14px; }
+      .cell { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; overflow: hidden; }
+      .cell h3 { margin: 0 0 8px; font-size: 1.13rem; letter-spacing: -0.01em; }
+      .cell p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+      .cell .ic { width: 38px; height: 38px; border-radius: 10px; background: var(--chip); color: var(--ink); display: grid; place-items: center; margin-bottom: 14px; }
+      .cell .ic svg { width: 20px; height: 20px; }
+      .c-wide { grid-column: span 4; } .c-half { grid-column: span 3; } .c-third { grid-column: span 2; }
+      @media (max-width: 860px) { .c-wide, .c-half { grid-column: span 6; } .c-third { grid-column: span 3; } }
+      @media (max-width: 560px) { .c-third { grid-column: span 6; } }
+      .tabviz { display: flex; gap: 5px; margin-top: 18px; flex-wrap: wrap; }
+      .tabviz span { font-size: 11px; font-family: "IBM Plex Mono", monospace; background: var(--chip); color: var(--muted); padding: 5px 10px; border-radius: 8px; }
+      .tabviz span.on { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .eq { display: flex; align-items: flex-end; gap: 3px; height: 44px; margin-top: 18px; }
+      .eq i { flex: 1; border-radius: 2px 2px 0 0; animation: eqbounce 1.15s ease-in-out infinite alternate; transform-origin: bottom; }
+      .eq i:nth-child(odd) { background: var(--blue); }
+      .eq i:nth-child(even) { background: var(--violet); }
+      @keyframes eqbounce { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+      .chiprow { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 16px; }
+      .chiprow span { font-size: 0.8rem; font-weight: 500; background: var(--chip); border-radius: 8px; padding: 5px 11px; color: var(--ink); }
+
+      /* ---------- visualizer demo ---------- */
+      .viz-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+      .viz-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+      .viz-head .now { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .viz-thumb { width: 44px; height: 44px; border-radius: 9px; flex: none; background: var(--chip); display: grid; place-items: center; }
+      .viz-thumb svg { width: 16px; height: 16px; }
+      .viz-head .t1 { font-weight: 600; font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .viz-head .t2 { color: var(--muted); font-size: 0.8rem; }
+      .viz-modes { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+      .viz-modes button, .viz-play {
+        font-family: inherit; font-size: 0.82rem; font-weight: 500; cursor: pointer;
+        background: var(--chip); color: var(--ink); border: 0;
+        border-radius: 8px; padding: 7px 13px; min-height: 36px;
+      }
+      .viz-modes button:hover, .viz-play:hover { background: var(--chip-hover); }
+      .viz-modes button[aria-pressed="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .viz-play { background: var(--red); color: #fff; font-weight: 600; min-width: 96px; border-radius: 999px; }
+      .viz-play:hover { background: var(--red-hover); }
+      #vizCanvas { display: block; width: 100%; height: 230px; background: var(--bg); }
+      .viz-foot { padding: 12px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+      .viz-foot .mono { color: var(--ink); font-size: 0.8rem; }
+
+      /* ---------- performance ---------- */
+      .perf-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 30px; align-items: start; }
+      @media (max-width: 860px) { .perf-grid { grid-template-columns: 1fr; } }
+      .chart-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 22px 14px; }
+      .chart-card h3 { margin: 0 0 4px; font-size: 1.02rem; }
+      .chart-card .sub { color: var(--muted); font-size: 0.86rem; margin: 0 0 10px; }
+      .chart-card svg { width: 100%; height: auto; display: block; }
+      .chart-note { color: var(--faint); font-size: 0.8rem; margin-top: 10px; }
+      .why-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+      .why-list li { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+      .why-list b { display: block; margin-bottom: 3px; font-size: 0.98rem; }
+      .why-list span { color: var(--muted); font-size: 0.92rem; }
+      .why-list .mono { font-size: 0.8rem; color: var(--blue); }
+
+      /* ---------- download ---------- */
+      .dl-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+      .os-tabs { display: flex; gap: 6px; padding: 12px 12px 0; flex-wrap: wrap; }
+      .os-tabs button {
+        font-family: inherit; font-size: 0.95rem; font-weight: 500; cursor: pointer;
+        background: var(--chip); border: 0; border-radius: 8px;
+        color: var(--ink); padding: 9px 16px; min-height: 40px;
+        display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+      }
+      .os-tabs button svg { width: 18px; height: 18px; }
+      .os-tabs button:hover { background: var(--chip-hover); }
+      .os-tabs button[aria-selected="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
+      .os-panel { padding: 24px 26px 26px; display: none; }
+      .os-panel.on { display: block; }
+      .os-panel ol { margin: 0 0 20px; padding-left: 1.25rem; color: var(--muted); display: grid; gap: 8px; }
+      .os-panel ol b { color: var(--ink); font-weight: 600; }
+      .os-panel code { font-family: "IBM Plex Mono", monospace; font-size: 0.86em; background: var(--chip); border-radius: 6px; padding: 1px 6px; color: var(--ink); }
+      .dl-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+      .dl-note { color: var(--faint); font-size: 0.85rem; }
+
+      /* ---------- stack ---------- */
+      .stack-row { display: flex; flex-wrap: wrap; gap: 10px; }
+      .stack-item { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 18px; flex: 1 1 150px; }
+      .stack-item .mono { font-size: 0.95rem; font-weight: 600; color: var(--ink); display: block; }
+      .stack-item span { color: var(--muted); font-size: 0.85rem; }
+
+      /* ---------- faq ---------- */
+      .faq { display: grid; gap: 10px; max-width: 46rem; }
+      .faq details { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+      .faq summary { cursor: pointer; font-weight: 600; padding: 15px 18px; list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+      .faq summary::-webkit-details-marker { display: none; }
+      .faq summary::after { content: "+"; color: var(--muted); font-size: 1.25rem; font-weight: 500; line-height: 1; }
+      .faq details[open ] summary::after { content: "–"; }
+      .faq details p { margin: 0; padding: 0 18px 16px; color: var(--muted); font-size: 0.95rem; }
+
+      footer { margin-top: 76px; border-top: 1px solid var(--line); padding: 30px 0 40px; }
+      .foot-in { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: space-between; }
+      footer .links { display: flex; gap: 20px; flex-wrap: wrap; }
+      footer a { color: var(--muted); text-decoration: none; font-size: 0.92rem; font-weight: 500; padding: 6px 2px; }
+      footer a:hover { color: var(--ink); }
+      footer .fine { color: var(--faint); font-size: 0.82rem; max-width: 44rem; margin-top: 14px; }
+
+      @media (prefers-reduced-motion: reduce) {
+        html { scroll-behavior: auto; }
+        .eq i { animation: none; }
+        .stage .wallpaper, .demo { transition: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="wrap topbar-in">
+        <a class="brand" href="#top" aria-label="yt-rust home">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/></svg></span>
+          yt-rust
+          <span class="mono">v0.3.4</span>
+        </a>
+        <nav class="topnav" aria-label="Sections">
+          <a href="#demo">Live demo</a>
+          <a href="#screenshots">Screenshots</a>
+          <a href="#features">Features</a>
+          <a href="#performance">Performance</a>
+          <a href="#download">Download</a>
+          <a href="#faq">FAQ</a>
+          <a class="gh" href="https://github.com/Genesfi/yt-rust" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.2.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0C17.3 4.7 18.3 5 18.3 5c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.7-2.8 5.7-5.5 6 .4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3Z"/></svg>
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- ================= HERO ================= -->
+      <div class="hero">
+        <div class="wrap">
+          <div class="hero-copy">
+            <h1>YouTube, minus the <span class="hl">browser tax.</span></h1>
+            <p class="lede">yt-rust is a free, open-source desktop YouTube client written in <strong>Rust</strong> — a native <strong>egui</strong> interface over hardware-accelerated <strong>libmpv</strong> playback. No Electron, and no Chromium rendering your videos — the interface and the player are fully native code. Just a fast player that idles around <strong>223&nbsp;MB of RAM</strong>.</p>
+            <div class="cta-row">
+              <a class="btn btn-primary" href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15 7.5 10.5M4 20h16"/></svg>
+                Download v0.3.4
+              </a>
+              <a class="btn btn-ghost" href="https://github.com/Genesfi/yt-rust" target="_blank" rel="noopener">View source</a>
+            </div>
+            <div class="hero-meta">
+              <span>Windows · macOS · Linux</span>
+              <span class="mono">GPL-3.0</span>
+              <span class="mono">Rust · egui · libmpv</span>
+              <span>Rolling beta channel available</span>
+            </div>
+          </div>
+
+          <div class="mat-bar">
+            <span class="mat-label">Window material</span>
+            <div class="mat-switch" role="group" aria-label="Window material — switches the screenshot frame's material live">
+              <button type="button" data-mat="mat-solid" aria-pressed="false">Solid Dark</button>
+              <button type="button" data-mat="mat-acrylic" aria-pressed="true">Acrylic</button>
+              <button type="button" data-mat="mat-mica" aria-pressed="false">Mica</button>
+              <button type="button" data-mat="mat-micaalt" aria-pressed="false">Mica Alt</button>
+            </div>
+            <span class="mat-note">The same four materials as Settings → Appearance in the app — applied live, no restart.</span>
+          </div>
+
+          <div class="stage mat-acrylic" id="stage">
+            <div class="wallpaper" aria-hidden="true"></div>
+
+            <!-- ================= LIVE DEMO — a working replica of the app window ================= -->
+            <div class="demo" id="demoApp">
+              <div class="d-titlebar">
+                <span class="d-appid">
+                  <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/></svg></span>
+                  yt-rust <span class="ver">v0.3.4</span>
+                </span>
+                <div class="d-winbtns">
+                  <button type="button" data-win="min" aria-label="Minimize window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
+                  <button type="button" data-win="max" aria-label="Maximize window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5.5" y="5.5" width="13" height="13" rx="1.5"/></svg></button>
+                  <button type="button" class="d-close" data-win="close" aria-label="Close window"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                </div>
+              </div>
+
+              <div class="d-tabstrip">
+                <div class="d-tabs" id="dTabs" role="tablist" aria-label="Player tabs"></div>
+                <button type="button" class="d-newtab" id="dNewTab" aria-label="Open a new tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+              </div>
+
+              <div class="d-topbar">
+                <button type="button" class="d-iconbtn" id="dBurger" aria-label="Collapse sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+                <button type="button" class="d-logo" id="dLogo" aria-label="yt-rust home">
+                  <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/></svg></span>
+                  <span class="word">yt-rust</span>
+                </button>
+                <div class="d-search">
+                  <div class="d-search-in">
+                    <input type="text" id="dSearch" placeholder="Search" aria-label="Search videos" autocomplete="off" />
+                    <button type="button" class="d-search-btn" id="dSearchBtn" aria-label="Search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-3.8-3.8"/></svg></button>
+                  </div>
+                </div>
+                <button type="button" class="d-iconbtn" id="dBell" aria-label="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9.5a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15.5 18 9.5"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg><span class="d-badge" id="dBellBadge">3</span></button>
+                <button type="button" class="d-avatar" id="dAvatar" aria-label="Account">G</button>
+              </div>
+
+              <div class="d-body" id="dBody">
+                <nav class="d-sidebar" id="dSidebar" aria-label="Demo navigation">
+                  <button type="button" class="d-nav on" data-nav="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.8 12 3l9 7.8"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span class="d-nav-label">Home</span></button>
+                  <button type="button" class="d-nav" data-nav="subs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M8.5 3h7"/><path d="M10.3 9.7v5.6L15.2 12.5z" fill="currentColor" stroke="none"/></svg><span class="d-nav-label">Subscriptions</span></button>
+                  <button type="button" class="d-nav" data-nav="library"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V4H6.5A2.5 2.5 0 0 0 4 6.5z"/><path d="M4 19.5V6.5"/><path d="M8 8h8"/></svg><span class="d-nav-label">Library</span></button>
+                  <button type="button" class="d-nav" data-nav="history"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 12a8.2 8.2 0 1 1 2.4 5.8"/><path d="M3.8 21v-4.2h4.2"/><path d="M12 7.8V12l3 1.9"/></svg><span class="d-nav-label">History</span><span class="d-nav-count" id="dHistCount"></span></button>
+                  <button type="button" class="d-nav" data-nav="playlists"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h11M4 11h11M4 16h7"/><path d="M16.8 14.2v6.3l5.2-3.15z" fill="currentColor" stroke="none"/></svg><span class="d-nav-label">Playlists</span></button>
+                  <button type="button" class="d-nav" data-nav="downloads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10.5m0 0 4-4m-4 4-4-4"/><path d="M4 16.5V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></svg><span class="d-nav-label">Downloads</span></button>
+                  <button type="button" class="d-nav" data-nav="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"/></svg><span class="d-nav-label">Settings</span></button>
+                  <div class="d-side-foot">Native egui UI · libmpv playback<br />Idle ≈ 223 MB RAM</div>
+                </nav>
+
+                <div class="d-main" id="dMain">
+                  <!-- HOME -->
+                  <section class="d-view" data-view="home">
+                    <div class="d-chips" id="dChips" role="group" aria-label="Topic filters"></div>
+                    <div class="d-grid" id="gridHome"></div>
+                    <p class="d-empty" id="homeEmpty" hidden>No videos match that topic in this demo catalog.</p>
+                  </section>
+
+                  <!-- GENERIC LIST (subscriptions / library / history / search) -->
+                  <section class="d-view" data-view="list" hidden>
+                    <div class="d-view-head"><h3 id="listTitle">Library</h3><span id="listSub"></span></div>
+                    <div class="d-grid" id="gridList"></div>
+                    <p class="d-empty" id="listEmpty" hidden></p>
+                  </section>
+
+                  <!-- PLAYLISTS -->
+                  <section class="d-view" data-view="playlists" hidden>
+                    <div class="d-view-head"><h3>Playlists</h3><span>Synced from your account</span></div>
+                    <div class="d-pl-grid" id="plGrid"></div>
+                  </section>
+
+                  <!-- DOWNLOADS -->
+                  <section class="d-view" data-view="downloads" hidden>
+                    <div class="d-view-head"><h3>Downloads</h3><span>yt-dlp manager · playable offline</span></div>
+                    <div id="dlList"></div>
+                  </section>
+
+                  <!-- WATCH -->
+                  <section class="d-view" data-view="watch" hidden>
+                    <div class="d-watch">
+                      <div class="d-watch-main">
+                        <div class="d-player ambi-on" id="dPlayer">
+                          <img id="pThumb" src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/watch-ambilight.jpg" alt="" />
+                          <div class="d-ambi" aria-hidden="true"></div>
+                          <span class="d-live-pill" id="pLivePill" hidden>LIVE</span>
+                          <p class="d-caption-line" id="pCaption" hidden></p>
+                          <button type="button" class="d-bigplay" id="pBigPlay" aria-label="Play"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+                          <div class="d-pmenu" id="pMenu" hidden></div>
+                          <div class="d-controls">
+                            <div class="d-seek" id="pSeek" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+                              <svg class="d-heat" viewBox="0 0 100 15" preserveAspectRatio="none" aria-hidden="true"><path d="M0,15 L0,11 C6,10 8,6 13,7 C18,8 20,3 26,4 C32,5 34,9 40,9 C46,9 48,2 55,3 C62,4 64,8 70,8 C76,8 78,5 84,6 C90,7 94,10 100,9 L100,15 Z" fill="rgba(255,255,255,0.32)"/></svg>
+                              <div class="d-seek-track"><div class="d-seek-buf" id="pBuf"></div><div class="d-seek-fill" id="pFill"></div><div class="d-seek-dot" id="pDot"></div></div>
+                              <div class="d-seek-tip" id="pTip" hidden>0:00</div>
+                            </div>
+                            <div class="d-ctrl-row">
+                              <button type="button" class="d-cbtn" id="pPlayBtn" aria-label="Play or pause"></button>
+                              <button type="button" class="d-cbtn" id="pNextBtn" aria-label="Next video"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6.2 14.5 12 6 17.8zM16 6h2.2v12H16z"/></svg></button>
+                              <div class="d-vol">
+                                <button type="button" class="d-cbtn" id="pMuteBtn" aria-label="Mute or unmute"></button>
+                                <input type="range" id="pVol" min="0" max="100" value="80" aria-label="Volume" />
+                              </div>
+                              <span class="d-time"><span id="pCur">0:00</span> <span class="dim">/ <span id="pDur">0:00</span></span></span>
+                              <button type="button" class="d-live-btn" id="pLiveBtn" hidden><span class="dot">●</span> Live</button>
+                              <span class="d-ctrl-spacer"></span>
+                              <button type="button" class="d-cbtn txt" id="pABtn" aria-label="Set A-B loop start">A</button>
+                              <button type="button" class="d-cbtn txt" id="pBBtn" aria-label="Set A-B loop end">B</button>
+                              <button type="button" class="d-cbtn" id="pSubsBtn" aria-label="Toggle subtitles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M10.5 10.2a2.4 2.4 0 1 0 0 3.6M17.5 10.2a2.4 2.4 0 1 0 0 3.6" stroke-linecap="round"/></svg></button>
+                              <button type="button" class="d-cbtn" id="pGearBtn" aria-label="Player settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.2 5.2l2.1 2.1M16.7 16.7l2.1 2.1M18.8 5.2l-2.1 2.1M7.3 16.7l-2.1 2.1"/></svg></button>
+                              <button type="button" class="d-cbtn" id="pMiniBtn" aria-label="Mini player"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12.5" y="12" width="6" height="4.5" rx="1" fill="currentColor" stroke="none"/></svg></button>
+                              <button type="button" class="d-cbtn" id="pFullBtn" aria-label="Fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <h3 class="d-vtitle" id="wTitle"></h3>
+                        <div class="d-channel-row">
+                          <div class="d-chan">
+                            <span class="d-chan-ava" id="wAva">L</span>
+                            <div><div class="d-chan-name" id="wChan"></div><div class="d-chan-subs" id="wSubs"></div></div>
+                          </div>
+                          <button type="button" class="d-sub-btn" id="wSubBtn">Subscribe</button>
+                          <div class="d-actions">
+                            <div class="d-like-group">
+                              <button type="button" id="wLikeBtn" aria-label="Like this video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4.5A.5.5 0 0 1 4 19.5v-8A.5.5 0 0 1 4.5 11z"/><path d="M7 11l3.6-6.6c1.3 0 2.2 1 2 2.3L12 10h6.9a2 2 0 0 1 2 2.5l-1 5.5a2 2 0 0 1-2 1.6H7"/></svg><span id="wLikeCount"></span></button>
+                              <span class="sep" aria-hidden="true"></span>
+                              <button type="button" id="wDislikeBtn" aria-label="Dislike this video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 13V4h2.5a.5.5 0 0 1 .5.5v8a.5.5 0 0 1-.5.5z"/><path d="M17 13l-3.6 6.6c-1.3 0-2.2-1-2-2.3L12 14H5.1a2 2 0 0 1-2-2.5l1-5.5A2 2 0 0 1 6.1 4.4H17"/></svg></button>
+                            </div>
+                            <button type="button" class="d-pill-btn" id="wShareBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 5.5 20 12l-6.5 6.5v-4C7 14.5 4.5 17 3.5 19.5 3.5 12 6.5 6.8 13.5 9.8z"/></svg><span>Share</span></button>
+                            <button type="button" class="d-pill-btn" id="wSaveBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h11V21L12 16.8 6.5 21z"/></svg><span>Save</span></button>
+                          </div>
+                        </div>
+                        <div class="d-desc"><div class="meta" id="wMeta"></div><p id="wDesc"></p></div>
+
+                        <div class="d-comments">
+                          <h4><span id="cCount">0</span> Comments</h4>
+                          <div class="d-addcomment">
+                            <span class="d-avatar" aria-hidden="true">G</span>
+                            <div class="grow">
+                              <input type="text" id="cInput" placeholder="Add a comment…" aria-label="Add a comment" autocomplete="off" />
+                              <div class="row" id="cRow" hidden>
+                                <button type="button" class="d-pill-btn" id="cCancel">Cancel</button>
+                                <button type="button" class="d-pill-btn on" id="cPost">Comment</button>
+                              </div>
+                            </div>
+                          </div>
+                          <div id="cList"></div>
+                        </div>
+                      </div>
+
+                      <aside class="d-side-panel" aria-label="Up next and live chat">
+                        <div class="d-panel-tabs" role="group" aria-label="Side panel">
+                          <button type="button" data-panel="upnext" class="on">Up next</button>
+                          <button type="button" data-panel="chat">Live chat</button>
+                        </div>
+                        <div class="d-upnext" id="upNext"></div>
+                        <div class="d-chat" id="chatPanel" hidden>
+                          <div class="d-chat-msgs" id="chatMsgs" aria-live="polite"></div>
+                          <div class="d-emoji-panel" id="emojiPanel" hidden></div>
+                          <div class="d-chat-bar">
+                            <button type="button" class="d-iconbtn" id="emojiBtn" aria-label="Open emoji picker"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.2a4.6 4.6 0 0 0 7 0"/><path d="M9 9.6h.01M15 9.6h.01" stroke-width="2.6"/></svg></button>
+                            <input type="text" id="chatInput" placeholder="Chat…" aria-label="Type a chat message" autocomplete="off" maxlength="200" />
+                            <button type="button" class="d-send" id="chatSend" aria-label="Send chat message"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4 21.8 12 3.4 3.6l-.01 6.53L14.05 12 3.39 13.87z"/></svg></button>
+                          </div>
+                        </div>
+                      </aside>
+                    </div>
+                  </section>
+
+                  <!-- SETTINGS -->
+                  <section class="d-view" data-view="settings" hidden>
+                    <div class="d-settings">
+                      <nav class="d-set-cats" aria-label="Settings categories">
+                        <button type="button" data-cat="account" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.8"/><path d="M5 20c1.4-3.4 4-5 7-5s5.6 1.6 7 5"/></svg>Account</button>
+                        <button type="button" data-cat="playback"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>Playback</button>
+                        <button type="button" data-cat="appearance"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 3.5 12 12 20.5 20.5 12z"/><circle cx="12" cy="12" r="2.6"/></svg>Appearance</button>
+                        <button type="button" data-cat="downloads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v10.5m0 0 4-4m-4 4-4-4"/><path d="M4 16.5V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></svg>Downloads &amp; Engine</button>
+                        <button type="button" data-cat="connections"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14.5a4.2 4.2 0 0 0 6 0l2.3-2.3a4.24 4.24 0 1 0-6-6l-1.2 1.2"/><path d="M14 9.5a4.2 4.2 0 0 0-6 0L5.7 11.8a4.24 4.24 0 1 0 6 6l1.2-1.2"/></svg>Connections</button>
+                        <button type="button" data-cat="shortcuts"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M17.5 10h.01M7 14h.01M17 14h.01M10 14h4"/></svg>Keyboard shortcuts</button>
+                      </nav>
+                      <div>
+                        <div class="d-set-panel" data-panel="account">
+                          <h3>Account</h3>
+                          <p class="sub">Sign-in is optional — everything except sync works signed out.</p>
+                          <div class="d-set-row"><span class="d-chan-ava" style="background:var(--blue)">G</span><div class="lab"><b id="accState">Guest session</b><span id="accSub">History and subscriptions stay on this device.</span></div><button type="button" class="d-set-btn primary" id="accBtn">Sign in with Google</button></div>
+                          <div class="d-set-row"><div class="lab"><b>Incognito mode</b><span>Pause history, watch tracking and sync.</span></div><button type="button" class="d-switch" role="switch" aria-checked="false" data-set="incognito" aria-label="Incognito mode"></button></div>
+                          <div class="d-set-row"><div class="lab"><b>Credential storage</b><span>Tokens live in the OS keyring, never in plain files.</span></div><span class="d-dl-state done">OS keyring</span></div>
+                        </div>
+                        <div class="d-set-panel" data-panel="playback" hidden>
+                          <h3>Playback</h3>
+                          <p class="sub">Applied to every tab's libmpv instance.</p>
+                          <div class="d-set-row"><div class="lab"><b>Autoplay next</b><span>Keep playing through the Up next queue.</span></div><button type="button" class="d-switch" role="switch" aria-checked="true" data-set="autoplay" aria-label="Autoplay next"></button></div>
+                          <div class="d-set-row"><div class="lab"><b>SponsorBlock auto-skip</b><span>Skip sponsors, intros and self-promos automatically.</span></div><button type="button" class="d-switch" role="switch" aria-checked="true" data-set="sponsorblock" aria-label="SponsorBlock auto-skip"></button></div>
+                          <div class="d-set-row"><div class="lab"><b>Default quality</b><span>Highest available up to this cap.</span></div><select id="setQuality" aria-label="Default quality"><option>Auto (up to 4K)</option><option>1080p</option><option>720p</option><option>480p</option><option>Audio only</option></select></div>
+                          <div class="d-set-row"><div class="lab"><b>Default speed</b><span>New tabs start at this playback rate.</span></div><select id="setSpeed" aria-label="Default speed"><option>0.5×</option><option>0.75×</option><option selected>1×</option><option>1.25×</option><option>1.5×</option><option>2×</option></select></div>
+                          <div class="d-set-row"><div class="lab"><b>Suspend hidden tabs</b><span>Release the video decoder (vid=no) in background tabs.</span></div><button type="button" class="d-switch" role="switch" aria-checked="true" data-set="suspend" aria-label="Suspend hidden tabs"></button></div>
+                        </div>
+                        <div class="d-set-panel" data-panel="appearance" hidden>
+                          <h3>Appearance</h3>
+                          <p class="sub">Window materials apply live — watch this demo window change.</p>
+                          <div class="d-set-row"><div class="lab"><b>Window material</b><span>Solid, or a Windows 11 material for the shell.</span></div><div class="d-mat-group" role="group" aria-label="Window material"><button type="button" data-mat="mat-solid" aria-pressed="false">Solid Dark</button><button type="button" data-mat="mat-acrylic" aria-pressed="true">Acrylic</button><button type="button" data-mat="mat-mica" aria-pressed="false">Mica</button><button type="button" data-mat="mat-micaalt" aria-pressed="false">Mica Alt</button></div></div>
+                          <div class="d-set-row"><div class="lab"><b>Ambilight</b><span>Perimeter glow sampled from the playing video.</span></div><button type="button" class="d-switch" role="switch" aria-checked="true" data-set="ambilight" aria-label="Ambilight"></button></div>
+                          <div class="d-set-row"><div class="lab"><b>Ambilight intensity</b><span id="ambiVal">70%</span></div><input type="range" id="ambiRange" min="10" max="100" value="70" aria-label="Ambilight intensity" /></div>
+                          <div class="d-set-row"><div class="lab"><b>Ambient background</b><span>Soft-blur artwork backdrop behind the player.</span></div><button type="button" class="d-switch" role="switch" aria-checked="false" data-set="ambient" aria-label="Ambient background"></button></div>
+                        </div>
+                        <div class="d-set-panel" data-panel="downloads" hidden>
+                          <h3>Downloads &amp; Engine</h3>
+                          <p class="sub">Playback engine status for this machine.</p>
+                          <div class="d-set-row"><div class="lab"><b>libmpv-2.dll</b><span id="mpvState">Not downloaded yet — required for playback.</span></div><button type="button" class="d-set-btn primary" id="mpvBtn">Download libmpv-2.dll</button></div>
+                          <div class="d-set-row"><div class="lab"><b>yt-dlp</b><span>Downloads manager backend.</span></div><span class="d-dl-state done">Bundled · up to date</span></div>
+                          <div class="d-set-row"><div class="lab"><b>Download folder</b><span class="mono" style="font-family:'IBM Plex Mono',monospace">~/Videos/yt-rust</span></div><button type="button" class="d-set-btn" id="folderBtn">Change…</button></div>
+                        </div>
+                        <div class="d-set-panel" data-panel="connections" hidden>
+                          <h3>Connections</h3>
+                          <p class="sub">Optional community integrations — all off by default upstream, your call here.</p>
+                          <div class="d-set-row"><div class="lab"><b>Return YouTube Dislike</b><span>Show estimated dislike counts on videos.</span></div><button type="button" class="d-switch" role="switch" aria-checked="true" data-set="ryd" aria-label="Return YouTube Dislike"></button></div>
+                          <div class="d-set-row"><div class="lab"><b>DeArrow</b><span>Crowdsourced, less clickbaity titles and thumbnails.</span></div><button type="button" class="d-switch" role="switch" aria-checked="false" data-set="dearrow" aria-label="DeArrow"></button></div>
+                          <div class="d-set-row"><div class="lab"><b>SponsorBlock API</b><span>sponsor.ajay.app — segment database.</span></div><span class="d-dl-state done">Connected</span></div>
+                        </div>
+                        <div class="d-set-panel" data-panel="shortcuts" hidden>
+                          <h3>Keyboard shortcuts</h3>
+                          <p class="sub">The essentials — try Space right here in the demo.</p>
+                          <div class="d-kbd-row"><span>Play / pause</span><kbd>Space</kbd></div>
+                          <div class="d-kbd-row"><span>Seek ±10 seconds</span><kbd>J</kbd> <kbd>L</kbd></div>
+                          <div class="d-kbd-row"><span>Fullscreen</span><kbd>F</kbd></div>
+                          <div class="d-kbd-row"><span>Mini player</span><kbd>I</kbd></div>
+                          <div class="d-kbd-row"><span>Mute</span><kbd>M</kbd></div>
+                          <div class="d-kbd-row"><span>New tab</span><kbd>Ctrl T</kbd></div>
+                          <div class="d-kbd-row"><span>Close tab</span><kbd>Ctrl W</kbd></div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                <!-- mini player -->
+                <div class="d-mini" id="dMini" hidden>
+                  <div class="th">
+                    <img id="mThumb" src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/watch-ambilight.jpg" alt="" />
+                    <button type="button" class="d-bigplay" id="mPlayBtn" aria-label="Play or pause mini player"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+                  </div>
+                  <div class="d-mini-prog"><i id="mProg"></i></div>
+                  <div class="d-mini-bar">
+                    <span class="t" id="mTitle"></span>
+                    <button type="button" id="mExpand" aria-label="Expand mini player"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button>
+                    <button type="button" id="mClose" aria-label="Close mini player"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="d-closed" id="dClosed" hidden>
+                <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/></svg></span>
+                <h3>yt-rust closed</h3>
+                <p>Session saved — all your tabs would be restored at their exact timestamps.</p>
+                <button type="button" class="btn btn-primary" id="dRelaunch">Relaunch yt-rust</button>
+              </div>
+            </div>
+          </div>
+          <p class="shot-caption"><b>A live replica of the app, running in your browser</b> — same layout, same palette from <span class="mono">src/theme.rs</span> (background <span class="mono">#0F0F0F</span>, chips <span class="mono">#272727</span>, red <span class="mono">#FF0033</span>, blue <span class="mono">#3EA6FF</span>), rebuilt interactively: click a video to open the watch page, open up to 8 tabs, seek with the Most Replayed heatmap, send a chat message, or flip the window material above. The app itself is a native desktop binary, so the video area shows the app's real screenshots — everything around the player responds. For the unedited captures, see the screenshot gallery below.</p>
+
+          <div class="stats">
+            <div class="stats-in">
+              <div class="stat"><div class="num">~223<em> MB</em></div><div class="lbl">Working set at idle, measured on the developer's machine</div></div>
+              <div class="stat"><div class="num">8<em> tabs</em></div><div class="lbl">Concurrent player tabs — hidden ones release their video decoder</div></div>
+              <div class="stat"><div class="num">144p–<em>4K</em></div><div class="lbl">Hardware-accelerated OpenGL playback via libmpv</div></div>
+              <div class="stat"><div class="num">0<em> MB</em></div><div class="lbl">Of Electron in the player — interface and playback are native code</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================= SCREENSHOTS ================= -->
+      <section id="screenshots">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>The app, as it actually looks</h2>
+            <p>Real captures from yt-rust — the same dark interface, chips and player you get when you run it. No mockups, no redesigns.</p>
+          </div>
+          <div class="gallery">
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/home-mini-player.jpg" alt="yt-rust home feed with recommended videos and the mini-player docked at the bottom right" width="1024" height="614" loading="lazy" />
+              <figcaption><b>Home feed &amp; mini-player</b><span>Recommended &amp; Trending grid with filter chips, and the mini-player docked over the feed with its Up Next queue.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/audio-visualizer.jpg" alt="yt-rust in Audio-Only mode showing the Radial Ring spectrum visualizer over the dimmed Lofi Girl artwork" width="1024" height="618" loading="lazy" />
+              <figcaption><b>Audio-Only mode &amp; spectrum visualizer</b><span>Headless audio playback with the Radial Ring visualizer drawn live over the dimmed artwork.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/playlists-hero.jpg" alt="yt-rust playlists view showing the Watch Later playlist with its video list" width="1024" height="606" loading="lazy" />
+              <figcaption><b>Playlists</b><span>Your Watch Later playlist with Play all, Shuffle, Share and Download — synced from your account.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/shorts-reel.jpg" alt="yt-rust Shorts reel with a vertical video centered and the comments drawer open on the right" width="1024" height="604" loading="lazy" />
+              <figcaption><b>Shorts reel</b><span>Center-locked vertical reel with the comments drawer open — likes, replies and save, all native.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/transcript-ai-cut.jpg" alt="yt-rust watch page with the interactive transcript and AI Auto-Cut panel" width="1024" height="620" loading="lazy" />
+              <figcaption><b>Transcript &amp; AI Auto-Cut</b><span>Interactive transcript beside the player, with Auto-Cut tools for skipping dead air.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/windows-floating-pip.jpg" alt="yt-rust floating picture-in-picture window playing over a Windows desktop wallpaper" width="1024" height="537" loading="lazy" />
+              <figcaption><b>Floating PiP on Windows</b><span>The borderless always-on-top window (bottom right) playing over the desktop — resizable from any edge.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/live-chat.jpg" alt="yt-rust live chat panel showing scrolling chat messages" width="401" height="795" loading="lazy" />
+              <figcaption><b>Live chat</b><span>The chat panel up close — the same chat you can read and send from during a live stream.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/player-settings.jpg" alt="yt-rust player settings panel" width="963" height="598" loading="lazy" />
+              <figcaption><b>Player settings</b><span>Playback options in the app's own settings surface — #181818 panels, #272727 controls.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/settings-appearance.jpg" alt="yt-rust Appearance settings showing the Window material dropdown set to Acrylic, Ambient background, sliders and toggles" width="1024" height="738" loading="lazy" />
+              <figcaption><b>Settings → Appearance</b><span>Where the material switcher above comes from: Window material (Acrylic / Mica), Ambient background, Ambilight intensity, caption styling — all applied live.</span></figcaption>
+            </figure>
+            <figure class="shot">
+              <img src="https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/settings-diagnostics.jpg" alt="yt-rust Health and Diagnostics settings page" width="1024" height="740" loading="lazy" />
+              <figcaption><b>Health &amp; Diagnostics</b><span>Engine status and diagnostics, built into Settings.</span></figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= FEATURES ================= -->
+      <section id="features">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>A full YouTube client, not a wrapper</h2>
+            <p>Everything is rendered natively and driven by an event-driven async core — feeds, search, channels, comments, live chat and downloads, with no browser engine anywhere in the playback path.</p>
+          </div>
+          <div class="bento">
+            <article class="cell c-wide">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7 5v4"/></svg></div>
+              <h3>Up to 8 player tabs</h3>
+              <p>Open videos across a scrollable tab strip — middle-click any card to open it in a new tab. Background tabs can be played, paused or muted in place, and hidden tabs automatically suspend their video decoder (<span class="mono">vid=no</span>) so they stop costing GPU RAM. Empty tabs cost nothing at all, and a crash-safe session resume restores every tab at its exact timestamp.</p>
+              <div class="tabviz" aria-hidden="true"><span class="on">lofi radio</span><span>keynote</span><span>city pop mix</span><span>news live</span><span>podcast ep. 42</span><span>+ new tab</span></div>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 14v3M8 10v7M12 6v11M16 9v8M20 12v5"/></svg></div>
+              <h3>Headless Audio-Only mode</h3>
+              <p>Flip a stream to audio-only and the OpenGL video pipeline retires — a headless libmpv keeps playing over the dimmed artwork, with an optional real-time spectrum visualizer in six styles.</p>
+              <div class="eq" aria-hidden="true">
+                <i style="height:38%;animation-delay:0s"></i><i style="height:64%;animation-delay:.12s"></i><i style="height:88%;animation-delay:.24s"></i><i style="height:52%;animation-delay:.06s"></i><i style="height:96%;animation-delay:.3s"></i><i style="height:70%;animation-delay:.18s"></i><i style="height:44%;animation-delay:.36s"></i><i style="height:80%;animation-delay:.09s"></i><i style="height:58%;animation-delay:.27s"></i><i style="height:34%;animation-delay:.15s"></i>
+              </div>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5Z"/><path d="M8.5 11h.01M12 11h.01M15.5 11h.01"/></svg></div>
+              <h3>Live chat you can actually use</h3>
+              <p>Read and <em>send</em> live chat with member badges, moderator colors and a full searchable emoji picker — plus live polls and a "jump to latest" pill. Replay chat works too.</p>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="13" height="10" rx="2"/><path d="M13 19h8v-8h-4"/></svg></div>
+              <h3>Floating PiP &amp; mini-player</h3>
+              <p>Pop any video into a borderless, always-on-top window that resizes from any edge, remembers its spot across monitors, and survives a monitor being unplugged. Or dock it as an in-app mini-player with a full Up Next queue.</p>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z"/></svg></div>
+              <h3>Sleep timer with fade-out</h3>
+              <p>Set an exact HH : MM : SS countdown or a preset — including "end of video" — and the volume fades smoothly over the final 10 seconds instead of cutting out mid-sentence.</p>
+            </article>
+            <article class="cell c-half">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1M7.7 16.3l-2.1 2.1"/><circle cx="12" cy="12" r="3.2"/></svg></div>
+              <h3>Ambilight &amp; Windows 11 materials</h3>
+              <p>A live perimeter glow sampled from the playing video's frames in real time, or a soft-blur ambient backdrop — your pick, with adjustable intensity. The shell itself switches live between Solid Dark, Acrylic, Mica and Mica Alt window materials, no restart needed — try it in the live demo at the top of this page.</p>
+            </article>
+            <article class="cell c-half">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 12h10M4 19h13"/><path d="m19 15 2 2-2 2"/></svg></div>
+              <h3>The good browser extensions, built in</h3>
+              <p>No extension store required — the community integrations ship inside the app and are all optional, per-category toggles.</p>
+              <div class="chiprow"><span>SponsorBlock auto-skip</span><span>DeArrow titles &amp; thumbnails</span><span>Return YouTube Dislike</span><span>yt-dlp downloads</span><span>Auto-Cut &amp; AI Cut</span><span>Interactive transcript</span></div>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18.5h2"/></svg></div>
+              <h3>A real Shorts reel</h3>
+              <p>Center-locked vertical reel with comments drawer, two-ahead preloading and zero old-frame flash between clips — plus Shorts shelves on Home and Search.</p>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l-3 2"/></svg></div>
+              <h3>DVR live streams</h3>
+              <p>Scrub back into a live broadcast with rewind hover timestamps, then snap back with the <span class="mono">● Live</span> badge. Streams rejoin automatically if the connection drops.</p>
+            </article>
+            <article class="cell c-third">
+              <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.8"/><path d="M5 20c1.4-3.4 4-5 7-5s5.6 1.6 7 5"/></svg></div>
+              <h3>Your account, synced</h3>
+              <p>Optional Google sign-in (credentials in the OS keyring) syncs subscriptions, history, playlists and notifications. Incognito mode pauses all of it with one click.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= VISUALIZER DEMO ================= -->
+      <section id="visualizer">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>Try the spectrum visualizer</h2>
+            <p>In Audio-Only mode, yt-rust captures your system audio with a WASAPI loopback FFT and draws it live over the artwork — the Radial Ring style is in the screenshots above. This is a small simulated taste of the six built-in styles, drawn in the app's own colors:</p>
+          </div>
+          <div class="viz-card">
+            <div class="viz-head">
+              <div class="now">
+                <span class="viz-thumb" aria-hidden="true"><svg viewBox="0 0 24 24" fill="#fff"><path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/></svg></span>
+                <div>
+                  <div class="t1">midnight drive — synthwave mix</div>
+                  <div class="t2">Audio-Only · headless libmpv · vo=null, vid=no</div>
+                </div>
+              </div>
+              <div class="viz-modes" role="group" aria-label="Visualizer style">
+                <button type="button" data-mode="bars" aria-pressed="true">Wave Bars</button>
+                <button type="button" data-mode="neon" aria-pressed="false">Neon Bars</button>
+                <button type="button" data-mode="wave" aria-pressed="false">Horizon Wave</button>
+                <button type="button" data-mode="aurora" aria-pressed="false">Aurora Wave</button>
+                <button type="button" data-mode="ring" aria-pressed="false">Radial Ring</button>
+                <button type="button" data-mode="led" aria-pressed="false">Retro LED</button>
+              </div>
+              <button type="button" class="viz-play" id="vizToggle" aria-pressed="true">Pause</button>
+            </div>
+            <canvas id="vizCanvas" width="1060" height="230" aria-label="Animated spectrum visualizer demo"></canvas>
+            <div class="viz-foot">
+              <span>Pipeline: <span class="mono">vo=null · vid=no · 4 MiB cache</span></span>
+              <span>Six styles in the app: Wave Bars, Horizon Wave, Aurora Wave, Neon Bars, Radial Ring, Retro LED</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PERFORMANCE ================= -->
+      <section id="performance">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>Light because it's native — and measured, not vibes</h2>
+            <p>There is no browser engine to feed. The interface is immediate-mode egui, playback is one libmpv instance per active tab, and every cache in the app has a hard budget.</p>
+          </div>
+          <div class="perf-grid">
+            <div class="chart-card">
+              <h3>Working set, measured</h3>
+              <p class="sub">RAM used by yt-rust in real sessions — the heavier the session, the more honest the number.</p>
+              <svg viewBox="0 0 640 238" role="img" aria-label="Bar chart of yt-rust memory use: idle 223 megabytes, typical 1 to 2 tabs 200 to 300 megabytes, 5 tabs average 356 megabytes, 5 tabs peak 529 megabytes">
+                <g font-family="IBM Plex Mono, monospace" font-size="11">
+                  <line x1="150" y1="8" x2="150" y2="196" stroke="#303030"/>
+                  <line x1="307" y1="8" x2="307" y2="196" stroke="#303030" stroke-dasharray="3 4"/>
+                  <line x1="463" y1="8" x2="463" y2="196" stroke="#303030" stroke-dasharray="3 4"/>
+                  <line x1="620" y1="8" x2="620" y2="196" stroke="#303030"/>
+                  <text x="150" y="214" fill="#717171" text-anchor="middle">0</text>
+                  <text x="307" y="214" fill="#717171" text-anchor="middle">200 MB</text>
+                  <text x="463" y="214" fill="#717171" text-anchor="middle">400 MB</text>
+                  <text x="620" y="214" fill="#717171" text-anchor="middle">600 MB</text>
+                </g>
+                <g font-family="Inter, sans-serif" font-size="12.5">
+                  <text x="140" y="37" fill="#f1f1f1" text-anchor="end" font-weight="600">Idle</text>
+                  <rect x="150" y="20" width="175" height="24" rx="5" fill="#ff0033"/>
+                  <text x="333" y="37" fill="#aaaaaa" font-family="IBM Plex Mono, monospace" font-size="12">223 MB</text>
+
+                  <text x="140" y="85" fill="#f1f1f1" text-anchor="end" font-weight="600">1–2 tabs, typical</text>
+                  <rect x="307" y="68" width="78" height="24" rx="5" fill="#383838"/>
+                  <text x="393" y="85" fill="#aaaaaa" font-family="IBM Plex Mono, monospace" font-size="12">200–300 MB</text>
+
+                  <text x="140" y="133" fill="#f1f1f1" text-anchor="end" font-weight="600">5 tabs, average</text>
+                  <rect x="150" y="116" width="279" height="24" rx="5" fill="#ff0033"/>
+                  <text x="437" y="133" fill="#aaaaaa" font-family="IBM Plex Mono, monospace" font-size="12">356 MB</text>
+
+                  <text x="140" y="181" fill="#f1f1f1" text-anchor="end" font-weight="600">5 tabs, peak</text>
+                  <rect x="150" y="164" width="414" height="24" rx="5" fill="#ff0033"/>
+                  <text x="572" y="181" fill="#aaaaaa" font-family="IBM Plex Mono, monospace" font-size="12">529 MB</text>
+                </g>
+              </svg>
+              <p class="chart-note">Measured by the developer on 8 Dec 2026 — Windows 11 laptop, RTX 3050 + 40 GB RAM, Working Set in Task Manager. Idle and minimized states trim further as hidden tabs release their decoders.</p>
+            </div>
+            <ul class="why-list">
+              <li><b>No embedded browser</b><span>Playback never renders a web page. The only WebView in the building is a tiny on-demand process for Google sign-in and PO Token minting — <span class="mono">0 MB</span> when idle.</span></li>
+              <li><b>Lazy, suspendable decoders</b><span>libmpv initializes on first play. Minimized, in the tray, or in a background tab, the video decoder suspends (<span class="mono">vid=no</span>) while audio continues cleanly.</span></li>
+              <li><b>Hard cache budgets</b><span>Bounded everywhere: <span class="mono">4 MiB</span> Shorts demuxer, <span class="mono">10 MiB</span> proxy cache, <span class="mono">14 MiB</span> texture cache — plus oversized thumbnail downscaling and OS working-set trimming.</span></li>
+              <li><b>Event-driven, not polling</b><span>Async <span class="mono">mpv_observe_property</span> events and a Tokio backend mean the UI idles instead of spinning timers — including a frozen-GPU detector with software fallback.</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= DOWNLOAD ================= -->
+      <section id="download">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>Download yt-rust</h2>
+            <p>Latest stable release is <strong>v0.3.4</strong>. Every build is on the GitHub releases page — pick your platform for the two-minute version:</p>
+          </div>
+          <div class="dl-card">
+            <div class="os-tabs" role="tablist" aria-label="Choose your platform">
+              <button type="button" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="true">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM11.6 4.2 21 3v8.5h-9.4zM3 12.5h7.5v7.1L3 18.5zM11.6 12.5H21V21l-9.4-1.3z"/></svg>
+                Windows
+              </button>
+              <button type="button" role="tab" id="tab-mac" aria-controls="panel-mac" aria-selected="false">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.05 12.54c-.03-2.89 2.36-4.27 2.47-4.34-1.35-1.97-3.44-2.24-4.18-2.27-1.78-.18-3.47 1.05-4.37 1.05-.9 0-2.29-1.02-3.77-1-1.94.03-3.72 1.13-4.72 2.86-2.01 3.49-.51 8.66 1.45 11.5.96 1.39 2.1 2.94 3.6 2.88 1.45-.06 2-.93 3.74-.93s2.24.93 3.77.9c1.56-.02 2.55-1.41 3.5-2.8 1.1-1.61 1.56-3.17 1.58-3.25-.03-.01-3.04-1.17-3.07-4.66ZM14.16 4.06c.8-.97 1.34-2.31 1.19-3.65-1.15.05-2.55.77-3.38 1.74-.74.86-1.39 2.23-1.22 3.55 1.29.1 2.6-.65 3.41-1.64Z"/></svg>
+                macOS
+              </button>
+              <button type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a5 5 0 0 1 5 5c0 1.5.6 2.4 1.2 3.4.7 1.2 1.3 2.4 1.3 4.1 0 2.5-1.7 3.7-3.4 4.6-.4.2-.5.6-.3 1 .3.8.2 1.4-.3 1.9H8.6c-.5-.5-.6-1.1-.3-1.9.2-.4.1-.8-.3-1C6.2 18.2 4.5 17 4.5 14.5c0-1.7.6-2.9 1.3-4.1C6.4 9.4 7 8.5 7 7a5 5 0 0 1 5-5Zm-2.2 6.2a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm4.4 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2ZM12 11c-.9 0-1.9.5-1.9 1.2 0 .5.6.7 1.9.7s1.9-.2 1.9-.7c0-.7-1-1.2-1.9-1.2Z"/></svg>
+                Linux
+              </button>
+            </div>
+            <div class="os-panel on" id="panel-win" role="tabpanel" aria-labelledby="tab-win">
+              <ol>
+                <li>Download the <b>Windows x64 .zip</b> from the releases page and extract it anywhere.</li>
+                <li>Run <code>yt-rust.exe</code> — no installer, no admin rights.</li>
+                <li>First run needs <code>libmpv-2.dll</code>: open <b>Settings → Downloads &amp; Engine</b> and click <b>Download libmpv-2.dll</b>, or place the DLL next to the .exe.</li>
+              </ol>
+              <div class="dl-actions">
+                <a class="btn btn-primary" href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">Get v0.3.4 for Windows</a>
+                <span class="dl-note">Windows 10 / 11 · x64 · WebView2 runtime (pre-installed) is used only for sign-in</span>
+              </div>
+            </div>
+            <div class="os-panel" id="panel-mac" role="tabpanel" aria-labelledby="tab-mac">
+              <ol>
+                <li>Install mpv with Homebrew: <code>brew install mpv</code></li>
+                <li>Download the <b>macOS .tar.gz</b> (Apple Silicon or Intel) from the releases page and extract it.</li>
+                <li>Run <code>./yt-rust</code>. If Gatekeeper blocks the unsigned binary, clear the quarantine flag once: <code>xattr -cr yt-rust</code></li>
+              </ol>
+              <div class="dl-actions">
+                <a class="btn btn-primary" href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">Get v0.3.4 for macOS</a>
+                <span class="dl-note">Apple Silicon &amp; Intel builds</span>
+              </div>
+            </div>
+            <div class="os-panel" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux">
+              <ol>
+                <li>Install libmpv: <code>sudo apt install libmpv2</code> on Debian/Ubuntu, or the <code>mpv</code> package on Arch/Fedora.</li>
+                <li>Download the <b>Linux x64 .tar.gz</b> from the releases page, extract it, and run <code>./yt-rust</code>.</li>
+                <li>Prefer portable? The rolling beta channel also ships an <b>.AppImage</b> — <code>chmod +x</code> it and run (libmpv, GTK 3 and WebKitGTK 4.1 still required).</li>
+              </ol>
+              <div class="dl-actions">
+                <a class="btn btn-primary" href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">Get v0.3.4 for Linux</a>
+                <span class="dl-note">First official Linux release landed in v0.3.4 · MPRIS media controls included</span>
+              </div>
+            </div>
+          </div>
+          <p class="dl-note" style="margin-top:14px">Building from source instead? You'll need the Rust toolchain (Edition 2024) — <span class="mono">cargo build --release</span> and you're off. Full instructions are in the repo README.</p>
+        </div>
+      </section>
+
+      <!-- ================= STACK ================= -->
+      <section id="stack">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>Under the hood</h2>
+            <p>A small, deliberate stack — each piece chosen because it's native and fast.</p>
+          </div>
+          <div class="stack-row">
+            <div class="stack-item"><span class="mono">Rust · Edition 2024</span><span>Memory-safe systems language, single native binary</span></div>
+            <div class="stack-item"><span class="mono">egui / eframe</span><span>Immediate-mode GUI rendered in OpenGL</span></div>
+            <div class="stack-item"><span class="mono">libmpv</span><span>Hardware-accelerated playback, 144p–4K, HLS &amp; DVR</span></div>
+            <div class="stack-item"><span class="mono">Tokio</span><span>Async backend for feeds, prefetch and live chat</span></div>
+            <div class="stack-item"><span class="mono">yt-dlp</span><span>Optional downloads manager with offline playback</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= FAQ ================= -->
+      <section id="faq">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2>Questions</h2>
+          </div>
+          <div class="faq">
+            <details>
+              <summary>Is yt-rust free?</summary>
+              <p>Yes — completely. It's open source under the GPL-3.0 license: no paid tier, no locked features, no ads of its own. You can read, build and modify the source on GitHub.</p>
+            </details>
+            <details>
+              <summary>Do I need a Google account to use it?</summary>
+              <p>No. Browsing, search, playback, Shorts and downloads all work signed out. Signing in is optional and only adds your subscriptions, synced history, playlists, notifications and the ability to post comments and live chat. Credentials are stored in your OS keyring.</p>
+            </details>
+            <details>
+              <summary>Why is it so much lighter than YouTube in a browser?</summary>
+              <p>A browser tab carries a full Chromium engine before a single frame plays. yt-rust is a native binary: an immediate-mode egui interface plus libmpv for decoding, with lazy decoder startup, decoder suspension for hidden tabs, hard budgets on every cache, and working-set trimming when idle. That's how it holds ~200–300 MB in typical 1–2 tab use.</p>
+            </details>
+            <details>
+              <summary>Which platforms are supported?</summary>
+              <p>Windows 10/11 is the primary platform (x64). macOS (Apple Silicon and Intel) and Linux x64 builds ship in the same releases — Linux got its first official release in v0.3.4, and a beta AppImage is available on the rolling beta channel.</p>
+            </details>
+            <details>
+              <summary>Can it download videos for offline watching?</summary>
+              <p>Yes — a built-in yt-dlp downloads manager shows live progress and keeps downloads playable offline inside the app.</p>
+            </details>
+            <details>
+              <summary>Is yt-rust affiliated with YouTube or Google?</summary>
+              <p>No. yt-rust is an independent, unofficial open-source client and is not affiliated with, endorsed by, or sponsored by YouTube or Google LLC. All trademarks belong to their respective owners.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <div class="foot-in">
+          <a class="brand" href="#top" style="font-size:1rem">
+            <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.8v14.4c0 .9 1 1.5 1.8 1L20 13a1.15 1.15 0 0 0 0-2L8.8 3.9C8 3.4 7 4 7 4.8Z"/></svg></span>
+            yt-rust
+          </a>
+          <nav class="links" aria-label="Footer">
+            <a href="https://github.com/Genesfi/yt-rust" target="_blank" rel="noopener">GitHub</a>
+            <a href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">Releases</a>
+            <a href="#features">Features</a>
+            <a href="#download">Download</a>
+          </nav>
+          <span class="mono" style="color:var(--faint);font-size:0.82rem">GPL-3.0 · Built with Rust, egui &amp; libmpv</span>
+        </div>
+        <p class="fine">yt-rust is an independent, unofficial open-source desktop client and is not affiliated with, endorsed by, or sponsored by YouTube or Google LLC. Memory figures were measured by the developer on 8 December 2026; your mileage will vary with hardware and content.</p>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        "use strict";
+
+        /* ---------- Window material switcher — same four materials as the app's shell ---------- */
+        var stage = document.getElementById("stage");
+        var matBtns = Array.prototype.slice.call(document.querySelectorAll(".mat-switch button"));
+        var mats = ["mat-solid", "mat-acrylic", "mat-mica", "mat-micaalt"];
+        matBtns.forEach(function (b) {
+          b.addEventListener("click", function () {
+            mats.forEach(function (m) { stage.classList.remove(m); });
+            stage.classList.add(b.getAttribute("data-mat"));
+            /* Sync every material button on the page (hero bar + demo Settings → Appearance) */
+            Array.prototype.forEach.call(document.querySelectorAll("[data-mat]"), function (x) {
+              x.setAttribute("aria-pressed", x.getAttribute("data-mat") === b.getAttribute("data-mat") ? "true" : "false");
+            });
+          });
+        });
+
+        /* ---------- OS download tabs ---------- */
+        var tabBtns = Array.prototype.slice.call(document.querySelectorAll(".os-tabs [role='tab']"));
+        var panels = {};
+        tabBtns.forEach(function (b) { panels[b.id] = document.getElementById(b.getAttribute("aria-controls")); });
+        function selectTab(btn) {
+          tabBtns.forEach(function (b) {
+            var on = b === btn;
+            b.setAttribute("aria-selected", on ? "true" : "false");
+            panels[b.id].classList.toggle("on", on);
+          });
+        }
+        tabBtns.forEach(function (b, i) {
+          b.addEventListener("click", function () { selectTab(b); });
+          b.addEventListener("keydown", function (e) {
+            var j = null;
+            if (e.key === "ArrowRight") j = (i + 1) % tabBtns.length;
+            if (e.key === "ArrowLeft") j = (i - 1 + tabBtns.length) % tabBtns.length;
+            if (j !== null) { e.preventDefault(); selectTab(tabBtns[j]); tabBtns[j].focus(); }
+          });
+        });
+        var ua = navigator.userAgent || "";
+        if (/Mac/i.test(ua)) selectTab(document.getElementById("tab-mac"));
+        else if (/Linux/i.test(ua) && !/Android/i.test(ua)) selectTab(document.getElementById("tab-linux"));
+
+        /* ---------- Spectrum visualizer demo — app palette only: #FF0033, #3EA6FF, violet ring, white ---------- */
+        var canvas = document.getElementById("vizCanvas");
+        var ctx = canvas.getContext("2d");
+        var mode = "bars";
+        var playing = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var toggle = document.getElementById("vizToggle");
+        var modeBtns = Array.prototype.slice.call(document.querySelectorAll(".viz-modes button"));
+        var t = 0, raf = null;
+
+        function syncToggle() {
+          toggle.textContent = playing ? "Pause" : "Play";
+          toggle.setAttribute("aria-pressed", playing ? "true" : "false");
+        }
+        toggle.addEventListener("click", function () {
+          playing = !playing;
+          syncToggle();
+          if (playing) loop(); else if (raf) cancelAnimationFrame(raf);
+        });
+        modeBtns.forEach(function (b) {
+          b.addEventListener("click", function () {
+            mode = b.getAttribute("data-mode");
+            modeBtns.forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+            if (!playing) draw();
+          });
+        });
+
+        function fitCanvas() {
+          var r = canvas.getBoundingClientRect();
+          var dpr = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.max(300, Math.round(r.width * dpr));
+          canvas.height = Math.round(230 * dpr);
+        }
+        window.addEventListener("resize", function () { fitCanvas(); if (!playing) draw(); });
+
+        function level(i, n) {
+          var x = i / n;
+          var v = 0.42
+            + 0.30 * Math.sin(t * 1.7 + i * 0.55)
+            + 0.20 * Math.sin(t * 0.9 - i * 0.23 + 1.7)
+            + 0.16 * Math.sin(t * 3.1 + i * 1.31);
+          var shape = 1 - x * 0.45 + 0.25 * Math.sin(x * 9 + t * 0.6);
+          v *= shape;
+          var beat = 0.14 * Math.max(0, Math.sin(t * 2.4)) * (1 - x);
+          return Math.max(0.04, Math.min(1, v + beat));
+        }
+
+        function draw() {
+          var W = canvas.width, H = canvas.height;
+          ctx.clearRect(0, 0, W, H);
+          ctx.fillStyle = "#0f0f0f";
+          ctx.fillRect(0, 0, W, H);
+          var N = 56, i, v;
+
+          if (mode === "bars" || mode === "neon" || mode === "led") {
+            var gap = W * 0.004, bw = (W - gap * (N + 1)) / N;
+            for (i = 0; i < N; i++) {
+              v = level(i, N);
+              var h = v * (H * 0.86);
+              var x = gap + i * (bw + gap), y = H - h - H * 0.05;
+              if (mode === "led") {
+                var segH = H * 0.055, segGap = H * 0.016, segs = Math.max(1, Math.round(h / (segH + segGap)));
+                for (var s = 0; s < segs; s++) {
+                  var sy = H - H * 0.05 - (s + 1) * segH - s * segGap;
+                  ctx.fillStyle = s > segs - 3 && segs > 5 ? "#ff0033" : (s > segs * 0.62 ? "#f1f1f1" : "#3ea6ff");
+                  ctx.fillRect(x, sy, bw, segH);
+                }
+              } else {
+                var grad = ctx.createLinearGradient(0, y, 0, H);
+                if (mode === "neon") {
+                  grad.addColorStop(0, "#8b7bff"); grad.addColorStop(0.55, "#3ea6ff"); grad.addColorStop(1, "#ff0033");
+                  ctx.shadowColor = "rgba(62,166,255,0.6)"; ctx.shadowBlur = W * 0.012;
+                } else {
+                  grad.addColorStop(0, "#ff0033"); grad.addColorStop(1, "#3ea6ff");
+                  ctx.shadowBlur = 0;
+                }
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.roundRect(x, y, bw, h, bw * 0.35);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+              }
+            }
+          } else if (mode === "wave") {
+            for (var layer = 0; layer < 3; layer++) {
+              ctx.beginPath();
+              for (var px = 0; px <= W; px += 6) {
+                var idx = Math.floor((px / W) * N);
+                var lv = level(idx, N);
+                var yy = H * (0.62 - layer * 0.13) - lv * H * 0.30 + Math.sin(px * 0.02 + t * 2 + layer) * H * 0.02;
+                if (px === 0) ctx.moveTo(px, yy); else ctx.lineTo(px, yy);
+              }
+              ctx.strokeStyle = ["#ff0033", "#3ea6ff", "#8b7bff"][layer];
+              ctx.globalAlpha = 0.9 - layer * 0.25;
+              ctx.lineWidth = Math.max(2, W * 0.0028);
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+          } else if (mode === "aurora") {
+            for (var band = 0; band < 3; band++) {
+              var gradA = ctx.createLinearGradient(0, 0, 0, H);
+              var cols = [
+                ["rgba(62,166,255,0)", "rgba(62,166,255,0.5)", "rgba(62,166,255,0)"],
+                ["rgba(139,123,255,0)", "rgba(139,123,255,0.42)", "rgba(139,123,255,0)"],
+                ["rgba(255,0,51,0)", "rgba(255,0,51,0.32)", "rgba(255,0,51,0)"]
+              ][band];
+              gradA.addColorStop(0, cols[0]); gradA.addColorStop(0.5, cols[1]); gradA.addColorStop(1, cols[2]);
+              ctx.beginPath();
+              for (var ax = 0; ax <= W; ax += 8) {
+                var aidx = Math.floor((ax / W) * N);
+                var alv = level(aidx, N);
+                var ay = H * (0.30 + band * 0.17) + Math.sin(ax * 0.012 + t * (1.1 + band * 0.35) + band * 2) * H * 0.10 - alv * H * 0.12;
+                if (ax === 0) ctx.moveTo(ax, ay); else ctx.lineTo(ax, ay);
+              }
+              for (var bx = W; bx >= 0; bx -= 8) {
+                var bidx = Math.floor((bx / W) * N);
+                var blv = level(bidx, N);
+                var by = H * (0.52 + band * 0.17) + Math.sin(bx * 0.012 + t * (1.1 + band * 0.35) + band * 2) * H * 0.10 - blv * H * 0.12;
+                ctx.lineTo(bx, by);
+              }
+              ctx.closePath();
+              ctx.fillStyle = gradA;
+              ctx.fill();
+            }
+          } else if (mode === "ring") {
+            var cx = W / 2, cy = H / 2, base = H * 0.26;
+            for (i = 0; i < N; i++) {
+              v = level(i, N);
+              var a = (i / N) * Math.PI * 2;
+              var r1 = base, r2 = base + v * H * 0.30;
+              /* Violet-blue ring, like the Radial Ring in the real screenshot. */
+              var hue = 222 + v * 38;
+              ctx.strokeStyle = "hsl(" + hue + ",90%,68%)";
+              ctx.lineWidth = Math.max(2, W * 0.004);
+              ctx.lineCap = "round";
+              ctx.beginPath();
+              ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+              ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+              ctx.stroke();
+            }
+            ctx.beginPath();
+            ctx.arc(cx, cy, base * 0.82, 0, Math.PI * 2);
+            ctx.strokeStyle = "rgba(241,241,241,0.3)";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+        }
+
+        function loop() {
+          t += 0.045;
+          draw();
+          if (playing) raf = requestAnimationFrame(loop);
+        }
+
+        fitCanvas();
+        syncToggle();
+        if (playing) loop(); else draw();
+      })();
+    </script>
+
+    <script>
+      /* ================= Live demo — a working replica of the yt-rust window =================
+         Same layout and palette as the app (theme.rs). The video area uses the app's
+         real screenshots as thumbnails; everything around the player is interactive. */
+      (function () {
+        "use strict";
+        var $ = function (s, r) { return (r || document).querySelector(s); };
+        var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+        function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+        function fmt(s) { s = Math.max(0, Math.floor(s)); var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60; return (h > 0 ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(ss).padStart(2, "0"); }
+        function fmtCount(n) { if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M"; if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K"; return String(n); }
+
+        var VIDEOS = [
+          { id: "lofi", title: "lofi hip hop radio — beats to relax/study to", channel: "Lofi Girl", subs: "15.2M subscribers", views: "38K watching", age: "", dur: 10800, start: 10680, live: true, likes: 412000, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/watch-ambilight.jpg", tags: ["music", "live", "ambient"], desc: "Beats to relax and study to, streaming around the clock. In the app, Audio-Only mode retires the video pipeline entirely and keeps just the headless stream plus the spectrum visualizer." },
+          { id: "synth", title: "midnight drive — synthwave / retrowave mix", channel: "Night Drive FM", subs: "842K subscribers", views: "1.2M views", age: "3 days ago", dur: 3725, start: 0, live: false, likes: 86400, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/audio-visualizer.jpg", tags: ["music"], desc: "One hour of night-drive synthwave. Flip on Audio-Only in the app and the Radial Ring visualizer draws over the artwork in real time." },
+          { id: "citypop", title: "City Pop Essentials — 80s Japanese funk & soul, full playlist", channel: "Vinyl Archives", subs: "391K subscribers", views: "856K views", age: "2 weeks ago", dur: 2844, start: 0, live: false, likes: 51200, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/home-mini-player.jpg", tags: ["music"], desc: "A full evening of city pop staples, ripped from vinyl. Dock it in the mini-player and keep browsing the feed." },
+          { id: "devlog", title: "Building a native YouTube client in Rust — devlog #4: tabs & decoders", channel: "Genesfi", subs: "18.4K subscribers", views: "48K views", age: "5 days ago", dur: 754, start: 0, live: false, likes: 3900, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/transcript-ai-cut.jpg", tags: ["rust"], desc: "How the 8-tab player suspends hidden decoders (vid=no), plus the interactive transcript and AI Auto-Cut panel." },
+          { id: "keynote", title: "Keynote: The future of native desktop apps", channel: "RustConf", subs: "210K subscribers", views: "210K views", age: "1 month ago", dur: 2418, start: 0, live: false, likes: 12400, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/player-settings.jpg", tags: ["rust"], desc: "Why immediate-mode GUIs and native playback pipelines are eating the Electron stack, one app at a time." },
+          { id: "rain", title: "Rainy window ambience — 1 hour of focus", channel: "Still Room", subs: "1.1M subscribers", views: "3.4M views", age: "4 months ago", dur: 3600, start: 0, live: false, likes: 98000, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/windows-floating-pip.jpg", tags: ["ambient", "music"], desc: "Rain on glass, nothing else. Pop it into the floating PiP window and it floats over your work, always on top." },
+          { id: "shorts", title: "Shorts: a 60-second desk setup tour", channel: "Migi Works", subs: "96K subscribers", views: "920K views", age: "1 week ago", dur: 58, start: 0, live: false, likes: 44100, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/shorts-reel.jpg", tags: ["shorts"], desc: "The full setup in under a minute. In the app this opens in the center-locked Shorts reel with the comments drawer." },
+          { id: "gamenight", title: "Community game night — come hang out", channel: "Migi Works", subs: "96K subscribers", views: "1.8K watching", age: "", dur: 5400, start: 2310, live: true, likes: 6200, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/live-chat.jpg", tags: ["live", "gaming"], desc: "Weekly community night. Chat is fully live in yt-rust — read it, send to it, open the emoji picker, vote in polls." },
+          { id: "mica", title: "Windows 11 Mica & Acrylic, explained visually", channel: "Design Systems", subs: "322K subscribers", views: "67K views", age: "2 weeks ago", dur: 1123, start: 0, live: false, likes: 4800, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/settings-appearance.jpg", tags: ["design"], desc: "What the four window materials actually do, frame by frame — the same materials waiting in this demo's Settings → Appearance." },
+          { id: "gpu", title: "Diagnosing GPU stutter in native apps", channel: "Genesfi", subs: "18.4K subscribers", views: "12K views", age: "3 weeks ago", dur: 987, start: 0, live: false, likes: 1500, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/settings-diagnostics.jpg", tags: ["rust"], desc: "A walkthrough of the built-in Health & Diagnostics page: engine status, decoder state and the frozen-GPU detector." },
+          { id: "jazz", title: "Late night jazz — a vinyl rip session", channel: "Vinyl Archives", subs: "391K subscribers", views: "445K views", age: "1 month ago", dur: 1980, start: 0, live: false, likes: 27800, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/playlists-hero.jpg", tags: ["music"], desc: "Side A, side B, no talking. Saved to Watch Later — find it under Playlists in the sidebar." }
+        ];
+        var byId = {}; VIDEOS.forEach(function (v) { byId[v.id] = v; });
+        var AVA = ["#3ea6ff", "#ff0033", "#8b7bff", "#f1f1f1", "#aaaaaa", "#5ec8e6", "#e6c85e"];
+        function avaColor(name) { var h = 0; for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0; return AVA[h % AVA.length]; }
+
+        var BASE_COMMENTS = [
+          { who: "rendra.wav", when: "2 days ago", text: "The fact that this runs at ~223 MB while a browser tab eats three times that… native apps are so back.", likes: 842 },
+          { who: "kaelix_d", when: "1 day ago", text: "Background tabs releasing their decoder is the feature I didn't know I needed. My laptop fans finally rest.", likes: 391 },
+          { who: "sora.edits", when: "18 hours ago", text: "Tried the A-B loop for practicing a transition, works exactly like it should. The seek heatmap is a nice touch too.", likes: 128 },
+          { who: "mika.wav", when: "3 hours ago", text: "Sent three messages in live chat from the app itself and they showed up instantly. Sending chat from a desktop client still feels illegal.", likes: 96 }
+        ];
+        var CAPTIONS = ["♪ lo-fi beats playing softly ♪", "[ gentle vinyl crackle ]", "♪ warm chords, tape hiss underneath ♪", "[ distant rain on the window ]", "♪ the melody loops back around ♪", "[ page turns, pencil on paper ]"];
+        var CHAT_POOL = [
+          ["hana", "#3ea6ff", "this stream is so cozy"], ["bimo", "#ff0033", "hello from Jakarta!"],
+          ["yuki", "#8b7bff", "the visualizer on this is gorgeous"], ["dimas", "#aaaaaa", "been studying for 3 hours straight now"],
+          ["laras", "#5ec8e6", "that transition just now 🔥"], ["reno", "#e6c85e", "anyone else here from the last stream?"],
+          ["sinta", "#f1f1f1", "audio-only mode is saving my battery rn"], ["galih", "#8b7bff", "W stream"],
+          ["hana", "#3ea6ff", "the bass on this track…"], ["putri", "#ff0033", "greetings from Surabaya!"],
+          ["dimas", "#aaaaaa", "this client uses less RAM than my browser tab lol"], ["yuki", "#8b7bff", "song name please?"],
+          ["laras", "#5ec8e6", "lofi + rain outside = perfect"], ["bimo", "#ff0033", "first time catching this live!"]
+        ];
+        var EMOJIS = ["😀", "😂", "😍", "😴", "🤯", "🔥", "🎉", "👍", "❤️", "🎶", "🚀", "✨", "💯", "🌙", "⭐", "🎧", "🧠", "💡", "🎮", "☕", "🌧️", "📚", "💤", "🙏"];
+        var PLAYLISTS = [
+          { name: "Watch Later", count: 23, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/playlists-hero.jpg", first: "jazz" },
+          { name: "Chill / focus", count: 41, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/watch-ambilight.jpg", first: "lofi" },
+          { name: "Dev talks", count: 12, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/transcript-ai-cut.jpg", first: "devlog" },
+          { name: "Design references", count: 9, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/settings-appearance.jpg", first: "mica" },
+          { name: "Live replays", count: 6, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/live-chat.jpg", first: "gamenight" },
+          { name: "Ambient hours", count: 15, thumb: "https://raw.githubusercontent.com/Genesfi/yt-rust/main/assets/screenshots/windows-floating-pip.jpg", first: "rain" }
+        ];
+        var DOWNLOADS = [
+          { vid: "synth", pct: 100, size: "412 MB · 1080p", done: true },
+          { vid: "citypop", pct: 100, size: "268 MB · 720p", done: true },
+          { vid: "devlog", pct: 64, size: "151 MB · 1080p", done: false },
+          { vid: "rain", pct: 100, size: "38 MB · audio only", done: true }
+        ];
+        var CHIPS = ["All", "Music", "Live", "Gaming", "Rust", "Design", "Ambient", "Shorts"];
+
+        /* ---------- state ---------- */
+        var tabSeq = 0;
+        function newTabState() {
+          return { uid: ++tabSeq, view: "home", listKind: null, listTitle: "", query: "", chip: "All",
+            video: null, playing: false, time: 0, volume: 0.8, muted: false, speed: 1, quality: "Auto 1080p",
+            subs: false, ambient: true, a: null, b: null, liked: 0, panel: "upnext", autoplay: true, mini: false };
+        }
+        var tabs = [newTabState()];
+        var active = 0;
+        var subbed = { "Lofi Girl": true, "Genesfi": true };
+        var history = [];
+        var savedVideos = {};
+        var extraComments = {};
+        var likedComments = {};
+        var chatSeeded = {};
+        function cur() { return tabs[active]; }
+
+        /* ---------- element refs ---------- */
+        var demo = $("#demoApp"), stage = $("#stage");
+        var tabsEl = $("#dTabs"), newTabBtn = $("#dNewTab");
+        var gridHome = $("#gridHome"), gridList = $("#gridList");
+        var player = $("#dPlayer"), pThumb = $("#pThumb"), pFill = $("#pFill"), pBuf = $("#pBuf"), pDot = $("#pDot"),
+          pCur = $("#pCur"), pDur = $("#pDur"), playBtn = $("#pPlayBtn"), seekEl = $("#pSeek"), seekTip = $("#pTip"),
+          caption = $("#pCaption"), menu = $("#pMenu"), volSlider = $("#pVol"), muteBtn = $("#pMuteBtn"),
+          liveBtn = $("#pLiveBtn"), subsBtn = $("#pSubsBtn"), aBtn = $("#pABtn"), bBtn = $("#pBBtn");
+        var chatMsgs = $("#chatMsgs"), chatInput = $("#chatInput"), emojiPanel = $("#emojiPanel");
+        var mini = $("#dMini");
+        var ICON_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+        var ICON_PAUSE = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.6v14H7zM13.4 5H17v14h-3.6z"/></svg>';
+        var ICON_VOL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z" fill="currentColor" stroke="none"/><path d="M15.5 9.5a3.6 3.6 0 0 1 0 5M18 7a7 7 0 0 1 0 10"/></svg>';
+        var ICON_MUTE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 19V5L7.5 9.5z" fill="currentColor" stroke="none"/><path d="m16 9.5 5 5m0-5-5 5"/></svg>';
+        var ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+        var ICON_THUMB = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4.5A.5.5 0 0 1 4 19.5v-8A.5.5 0 0 1 4.5 11z"/><path d="M7 11l3.6-6.6c1.3 0 2.2 1 2 2.3L12 10h6.9a2 2 0 0 1 2 2.5l-1 5.5a2 2 0 0 1-2 1.6H7"/></svg>';
+
+        /* ---------- cards & grids ---------- */
+        function cardHTML(v) {
+          return '<button type="button" class="d-card" data-vid="' + v.id + '">' +
+            '<span class="d-thumb"><img src="' + v.thumb + '" alt="" loading="lazy" />' +
+            (v.live ? '<span class="d-live-tag">LIVE</span>' : '<span class="d-dur">' + fmt(v.dur) + '</span>') + '</span>' +
+            '<span class="d-card-meta"><span class="d-card-ava" style="background:' + avaColor(v.channel) + '">' + esc(v.channel.charAt(0)) + '</span>' +
+            '<span><h4>' + esc(v.title) + '</h4><p>' + esc(v.channel) + '</p><p>' + (v.live ? esc(v.views) + " · live now" : esc(v.views) + (v.age ? " · " + esc(v.age) : "")) + '</p></span></span></button>';
+        }
+        function renderHome(t) {
+          $("#dChips").innerHTML = CHIPS.map(function (c) {
+            return '<button type="button" data-chip="' + c + '" class="' + (t.chip === c ? "on" : "") + '" aria-pressed="' + (t.chip === c) + '">' + c + '</button>';
+          }).join("");
+          var list = VIDEOS.filter(function (v) {
+            if (t.chip === "All") return true;
+            if (t.chip === "Live") return v.live;
+            return v.tags.indexOf(t.chip.toLowerCase()) !== -1;
+          });
+          gridHome.innerHTML = list.map(cardHTML).join("");
+          $("#homeEmpty").hidden = list.length > 0;
+        }
+        function renderList(t) {
+          var items = [], sub = "", empty = "";
+          if (t.listKind === "subs") { items = VIDEOS.filter(function (v) { return subbed[v.channel]; }); sub = "Latest from channels you follow"; empty = "Nothing here yet — hit Subscribe on any watch page and its channel lands here."; }
+          else if (t.listKind === "library") { items = VIDEOS; sub = "Your whole library, stored locally"; empty = ""; }
+          else if (t.listKind === "history") { items = history.map(function (id) { return byId[id]; }); sub = "From this demo session"; empty = "Videos you open in this demo will show up here."; }
+          else if (t.listKind === "search") { var q = t.query.toLowerCase(); items = VIDEOS.filter(function (v) { return (v.title + " " + v.channel).toLowerCase().indexOf(q) !== -1; }); sub = items.length + " result" + (items.length === 1 ? "" : "s"); empty = "No results for “" + t.query + "” in the demo catalog."; }
+          $("#listTitle").textContent = t.listTitle;
+          $("#listSub").textContent = sub;
+          gridList.innerHTML = items.map(cardHTML).join("");
+          var e = $("#listEmpty"); e.hidden = items.length > 0; e.textContent = empty;
+        }
+        function renderPlaylists() {
+          $("#plGrid").innerHTML = PLAYLISTS.map(function (p) {
+            return '<button type="button" class="d-pl-card" data-vid="' + p.first + '"><span class="th"><img src="' + p.thumb + '" alt="" loading="lazy" /><span class="count">' + p.count + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h13M4 11h13M4 16h8"/></svg></span></span><h4>' + esc(p.name) + '</h4><p>' + p.count + ' videos · Play all starts with “' + esc(byId[p.first].title.split("—")[0].trim()) + '”</p></button>';
+          }).join("");
+        }
+        function renderDownloads() {
+          $("#dlList").innerHTML = DOWNLOADS.map(function (d, i) {
+            var v = byId[d.vid];
+            return '<div class="d-dl-row" data-vid="' + d.vid + '" role="button" tabindex="0" style="cursor:pointer"><span class="th"><img src="' + v.thumb + '" alt="" loading="lazy" /></span>' +
+              '<span class="grow"><h4>' + esc(v.title) + '</h4><p>' + d.size + '</p><span class="d-dl-bar"><i data-dlbar="' + i + '" style="width:' + d.pct + '%"></i></span></span>' +
+              '<span class="d-dl-state' + (d.done ? " done" : "") + '" data-dlstate="' + i + '">' + (d.done ? "Downloaded" : "Downloading · " + Math.floor(d.pct) + "%") + '</span></div>';
+          }).join("");
+        }
+
+        /* ---------- tabs ---------- */
+        function tabTitle(t) {
+          if (t.view === "watch" && t.video) return byId[t.video].title;
+          if (t.view === "home") return "Home";
+          if (t.view === "settings") return "Settings";
+          if (t.view === "playlists") return "Playlists";
+          if (t.view === "downloads") return "Downloads";
+          return t.listTitle || "Library";
+        }
+        function renderTabs() {
+          tabsEl.innerHTML = tabs.map(function (t, i) {
+            return '<button type="button" role="tab" class="d-tab' + (i === active ? " on" : "") + (t.playing ? " playing" : "") + '" data-tab="' + i + '" aria-selected="' + (i === active) + '"><span class="d-tab-dot"></span><span class="d-tab-title">' + esc(tabTitle(t)) + '</span><span class="d-tab-x" data-close="' + i + '" role="button" aria-label="Close tab">' + ICON_X + '</span></button>';
+          }).join("");
+          newTabBtn.disabled = tabs.length >= 8;
+        }
+        function syncTabDots() {
+          $$(".d-tab", tabsEl).forEach(function (el, i) { if (tabs[i]) el.classList.toggle("playing", !!tabs[i].playing); });
+        }
+        tabsEl.addEventListener("click", function (e) {
+          var x = e.target.closest("[data-close]");
+          if (x) { e.stopPropagation(); closeTab(parseInt(x.getAttribute("data-close"), 10)); return; }
+          var tb = e.target.closest("[data-tab]");
+          if (tb) { active = parseInt(tb.getAttribute("data-tab"), 10); renderAll(); }
+        });
+        newTabBtn.addEventListener("click", function () {
+          if (tabs.length >= 8) return;
+          tabs.push(newTabState()); active = tabs.length - 1; renderAll();
+        });
+        function closeTab(i) {
+          tabs.splice(i, 1);
+          if (!tabs.length) tabs.push(newTabState());
+          if (active >= tabs.length) active = tabs.length - 1;
+          else if (i < active) active--;
+          renderAll();
+        }
+
+        /* ---------- views ---------- */
+        function navKey(t) {
+          if (t.view === "list") return t.listKind === "search" ? "" : t.listKind;
+          if (t.view === "watch") return "";
+          return t.view;
+        }
+        function showView(t) {
+          $$(".d-view", demo).forEach(function (s) { s.hidden = s.getAttribute("data-view") !== t.view; });
+          $$(".d-nav", demo).forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-nav") === navKey(t)); });
+          if (t.view === "home") renderHome(t);
+          else if (t.view === "list") renderList(t);
+          else if (t.view === "watch") renderWatch();
+        }
+        function goNav(kind) {
+          var t = cur();
+          if (kind === "home") { t.view = "home"; }
+          else if (kind === "playlists") { t.view = "playlists"; }
+          else if (kind === "downloads") { t.view = "downloads"; }
+          else if (kind === "settings") { t.view = "settings"; }
+          else { t.view = "list"; t.listKind = kind; t.listTitle = kind === "subs" ? "Subscriptions" : kind === "history" ? "Watch history" : "Library"; }
+          closeMenu();
+          renderAll();
+        }
+        $$(".d-nav", demo).forEach(function (b) { b.addEventListener("click", function () { goNav(b.getAttribute("data-nav")); }); });
+        $("#dLogo").addEventListener("click", function () { goNav("home"); });
+        $("#dBurger").addEventListener("click", function () { demo.classList.toggle("side-mini"); });
+        $("#dBell").addEventListener("click", function () { $("#dBellBadge").hidden = true; });
+        $("#dAvatar").addEventListener("click", function () { goNav("settings"); setCat("account"); });
+
+        function doSearch() {
+          var q = $("#dSearch").value.trim(); if (!q) return;
+          var t = cur(); t.view = "list"; t.listKind = "search"; t.query = q; t.listTitle = "Results for “" + q + "”";
+          renderAll();
+        }
+        $("#dSearchBtn").addEventListener("click", doSearch);
+        $("#dSearch").addEventListener("keydown", function (e) { if (e.key === "Enter") doSearch(); });
+        $("#dChips").addEventListener("click", function (e) {
+          var b = e.target.closest("[data-chip]"); if (!b) return;
+          cur().chip = b.getAttribute("data-chip"); renderHome(cur());
+        });
+
+        /* ---------- watch ---------- */
+        function loadIntoTab(t, id) {
+          var v = byId[id];
+          t.video = id; t.time = v.start || 0; t.playing = true;
+          t.a = null; t.b = null; t.liked = 0; t.subs = false;
+          t.panel = v.live ? "chat" : "upnext";
+          if (history[0] !== id) { history = [id].concat(history.filter(function (h) { return h !== id; })); }
+          $("#dHistCount").textContent = history.length ? String(history.length) : "";
+        }
+        function openVideo(id) {
+          var t = cur(); t.view = "watch"; t.mini = false; loadIntoTab(t, id); renderAll();
+        }
+        function nextVideo(t) {
+          var i = VIDEOS.indexOf(byId[t.video]);
+          return VIDEOS[(i + 1) % VIDEOS.length].id;
+        }
+        function setPanel(name) {
+          var t = cur(); t.panel = name;
+          $$(".d-panel-tabs button", demo).forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-panel") === name); });
+          $("#upNext").hidden = name !== "upnext";
+          $("#chatPanel").hidden = name !== "chat";
+        }
+        $$(".d-panel-tabs button", demo).forEach(function (b) { b.addEventListener("click", function () { setPanel(b.getAttribute("data-panel")); }); });
+
+        function buildUpNext(t) {
+          var v = byId[t.video]; var idx = VIDEOS.indexOf(v);
+          var items = VIDEOS.slice(idx + 1).concat(VIDEOS.slice(0, idx));
+          $("#upNext").innerHTML =
+            '<div class="d-autoplay">AUTOPLAY <button type="button" class="d-switch" id="autoSwitch" role="switch" aria-checked="' + t.autoplay + '" aria-label="Autoplay"></button></div>' +
+            items.map(function (x) {
+              return '<button type="button" class="d-qitem" data-vid="' + x.id + '"><span class="th"><img src="' + x.thumb + '" alt="" loading="lazy" />' +
+                (x.live ? '<span class="d-live-tag">LIVE</span>' : '<span class="d-dur">' + fmt(x.dur) + '</span>') + '</span>' +
+                '<span><h5>' + esc(x.title) + '</h5><p>' + esc(x.channel) + '</p><p>' + esc(x.views) + '</p></span></button>';
+            }).join("");
+        }
+        $("#upNext").addEventListener("click", function (e) {
+          if (e.target.closest("#autoSwitch")) {
+            var t = cur(); t.autoplay = !t.autoplay;
+            e.target.closest("#autoSwitch").setAttribute("aria-checked", String(t.autoplay));
+            var ss = $('.d-switch[data-set="autoplay"]'); if (ss) ss.setAttribute("aria-checked", String(t.autoplay));
+          }
+        });
+
+        function allComments(vid) { return (extraComments[vid] || []).concat(BASE_COMMENTS); }
+        function buildComments() {
+          var t = cur(); var v = byId[t.video];
+          $("#cCount").textContent = (1204 + (extraComments[v.id] || []).length).toLocaleString("en-US");
+          $("#cList").innerHTML = allComments(v.id).map(function (c, i) {
+            var on = likedComments[v.id + ":" + i];
+            return '<div class="d-comment"><span class="d-card-ava" style="background:' + avaColor(c.who) + '">' + esc(c.who.charAt(0).toUpperCase()) + '</span>' +
+              '<div class="body"><div class="who"><b>@' + esc(c.who) + '</b><span>' + esc(c.when) + '</span></div><p>' + esc(c.text) + '</p>' +
+              '<div class="cact"><button type="button" data-clike="' + i + '" class="' + (on ? "on" : "") + '">' + ICON_THUMB + (c.likes + (on ? 1 : 0)) + '</button><button type="button" data-creply="' + i + '">Reply</button></div></div></div>';
+          }).join("");
+        }
+        $("#cList").addEventListener("click", function (e) {
+          var t = cur(); if (!t.video) return;
+          var lk = e.target.closest("[data-clike]");
+          if (lk) { var k = t.video + ":" + lk.getAttribute("data-clike"); likedComments[k] = !likedComments[k]; buildComments(); return; }
+          var rp = e.target.closest("[data-creply]");
+          if (rp) { var c = allComments(t.video)[parseInt(rp.getAttribute("data-creply"), 10)]; var inp = $("#cInput"); inp.value = "@" + c.who + " "; $("#cRow").hidden = false; inp.focus(); }
+        });
+        $("#cInput").addEventListener("focus", function () { $("#cRow").hidden = false; });
+        $("#cCancel").addEventListener("click", function () { $("#cInput").value = ""; $("#cRow").hidden = true; });
+        $("#cPost").addEventListener("click", postComment);
+        $("#cInput").addEventListener("keydown", function (e) { if (e.key === "Enter") postComment(); });
+        function postComment() {
+          var t = cur(); if (!t.video) return;
+          var txt = $("#cInput").value.trim(); if (!txt) return;
+          (extraComments[t.video] = extraComments[t.video] || []).unshift({ who: "You", when: "just now", text: txt, likes: 0 });
+          $("#cInput").value = ""; $("#cRow").hidden = true; buildComments();
+        }
+
+        function renderWatch() {
+          var t = cur(); var v = byId[t.video]; if (!v) return;
+          pThumb.src = v.thumb;
+          $("#wTitle").textContent = v.title;
+          var ava = $("#wAva"); ava.textContent = v.channel.charAt(0); ava.style.background = avaColor(v.channel);
+          $("#wChan").textContent = v.channel;
+          $("#wSubs").textContent = v.subs;
+          var sb = $("#wSubBtn"); var isSub = !!subbed[v.channel];
+          sb.textContent = isSub ? "Subscribed" : "Subscribe"; sb.classList.toggle("subbed", isSub);
+          $("#wMeta").textContent = v.live ? v.views + " · started streaming 3 hours ago" : v.views + (v.age ? " · " + v.age : "");
+          $("#wDesc").textContent = v.desc;
+          syncLikeUI(); syncSaveUI();
+          buildUpNext(t); buildComments(); setPanel(t.panel);
+          $("#cInput").value = ""; $("#cRow").hidden = true;
+          closeMenu(); syncPlayer();
+          if (v.live && !chatSeeded[v.id]) {
+            chatSeeded[v.id] = true;
+            addChat("hana", "#3ea6ff", "welcome in everyone 👋");
+            addChat("bimo", "#ff0033", "audio quality on this client is unreal");
+            addChat("yuki", "#8b7bff", "studying with this on in the background");
+            addChat("laras", "#5ec8e6", "that last track 🔥🔥");
+            addChat("dimas", "#aaaaaa", "hello from Bandung!");
+          }
+        }
+        function syncLikeUI() {
+          var t = cur(); var v = byId[t.video]; if (!v) return;
+          $("#wLikeBtn").classList.toggle("on", t.liked === 1);
+          $("#wDislikeBtn").classList.toggle("on", t.liked === -1);
+          $("#wLikeCount").textContent = fmtCount(v.likes + (t.liked === 1 ? 1 : 0));
+        }
+        function syncSaveUI() {
+          var t = cur(); if (!t.video) return;
+          var on = !!savedVideos[t.video]; var b = $("#wSaveBtn");
+          b.classList.toggle("on", on); b.querySelector("span").textContent = on ? "Saved" : "Save";
+        }
+        $("#wLikeBtn").addEventListener("click", function () { var t = cur(); t.liked = t.liked === 1 ? 0 : 1; syncLikeUI(); });
+        $("#wDislikeBtn").addEventListener("click", function () { var t = cur(); t.liked = t.liked === -1 ? 0 : -1; syncLikeUI(); });
+        $("#wSubBtn").addEventListener("click", function () {
+          var t = cur(); var v = byId[t.video]; subbed[v.channel] = !subbed[v.channel]; renderWatch();
+        });
+        $("#wSaveBtn").addEventListener("click", function () { var t = cur(); savedVideos[t.video] = !savedVideos[t.video]; syncSaveUI(); });
+        $("#wShareBtn").addEventListener("click", function () {
+          var b = this; var s = b.querySelector("span"); var old = s.textContent;
+          s.textContent = "Link copied"; setTimeout(function () { s.textContent = old; }, 1600);
+        });
+
+        /* ---------- player controls ---------- */
+        function togglePlay() {
+          var t = cur(); if (!t.video) return; var v = byId[t.video];
+          if (!t.playing && t.time >= v.dur) t.time = 0;
+          t.playing = !t.playing; syncPlayer(); syncTabDots();
+        }
+        function syncPlayer() {
+          var t = cur(); if (!t.video) return; var v = byId[t.video];
+          var pct = v.dur ? (t.time / v.dur) * 100 : 0;
+          pFill.style.width = pct + "%"; pDot.style.left = pct + "%";
+          pBuf.style.width = Math.min(100, pct + 12) + "%";
+          pCur.textContent = fmt(t.time); pDur.textContent = fmt(v.dur);
+          seekEl.setAttribute("aria-valuenow", String(Math.round(pct)));
+          player.classList.toggle("playing", t.playing);
+          player.classList.toggle("ambi-on", t.ambient);
+          playBtn.innerHTML = t.playing ? ICON_PAUSE : ICON_PLAY;
+          playBtn.setAttribute("aria-label", t.playing ? "Pause" : "Play");
+          if (t.subs) { caption.hidden = false; caption.textContent = CAPTIONS[Math.floor(t.time / 5) % CAPTIONS.length]; }
+          else caption.hidden = true;
+          aBtn.classList.toggle("set", t.a !== null); bBtn.classList.toggle("set", t.b !== null);
+          aBtn.textContent = t.a !== null ? "A " + fmt(t.a) : "A";
+          bBtn.textContent = t.b !== null ? "B " + fmt(t.b) : "B";
+          $("#pLivePill").hidden = !v.live;
+          liveBtn.hidden = !v.live;
+          if (v.live) liveBtn.classList.toggle("at-live", v.dur - t.time < 20);
+          subsBtn.classList.toggle("on", t.subs);
+          muteBtn.innerHTML = (t.muted || t.volume === 0) ? ICON_MUTE : ICON_VOL;
+          if (document.activeElement !== volSlider) volSlider.value = String(Math.round((t.muted ? 0 : t.volume) * 100));
+        }
+        playBtn.addEventListener("click", togglePlay);
+        $("#pBigPlay").addEventListener("click", togglePlay);
+        pThumb.addEventListener("click", togglePlay);
+        $("#pNextBtn").addEventListener("click", function () { var t = cur(); if (t.video) openVideo(nextVideo(t)); });
+        liveBtn.addEventListener("click", function () { var t = cur(); var v = byId[t.video]; t.time = Math.max(0, v.dur - 2); syncPlayer(); });
+        subsBtn.addEventListener("click", function () { var t = cur(); t.subs = !t.subs; syncPlayer(); });
+        aBtn.addEventListener("click", function () { var t = cur(); if (t.a !== null && t.b !== null) { t.a = t.time; t.b = null; } else t.a = t.time; syncPlayer(); });
+        bBtn.addEventListener("click", function () { var t = cur(); if (t.b !== null) t.b = null; else if (t.a !== null && t.time > t.a) t.b = t.time; syncPlayer(); });
+        muteBtn.addEventListener("click", function () { var t = cur(); t.muted = !t.muted; syncPlayer(); });
+        volSlider.addEventListener("input", function () { var t = cur(); t.volume = parseInt(volSlider.value, 10) / 100; t.muted = t.volume === 0; syncPlayer(); });
+
+        var seeking = false;
+        function seekFrac(e) { var r = seekEl.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); }
+        function applySeek(e) { var t = cur(); if (!t.video) return; t.time = seekFrac(e) * byId[t.video].dur; syncPlayer(); }
+        function showTip(e) { var t = cur(); if (!t.video) return; var f = seekFrac(e); seekTip.hidden = false; seekTip.style.left = (f * 100) + "%"; seekTip.textContent = fmt(f * byId[t.video].dur) + (f > 0.47 && f < 0.58 ? " · Most replayed" : ""); }
+        seekEl.addEventListener("pointerdown", function (e) { seeking = true; try { seekEl.setPointerCapture(e.pointerId); } catch (err) {} applySeek(e); showTip(e); });
+        seekEl.addEventListener("pointermove", function (e) { if (seeking) { applySeek(e); showTip(e); } });
+        seekEl.addEventListener("pointerup", function () { seeking = false; seekTip.hidden = true; });
+        seekEl.addEventListener("pointerleave", function () { if (!seeking) seekTip.hidden = true; });
+        seekEl.addEventListener("keydown", function (e) {
+          var t = cur(); if (!t.video) return; var v = byId[t.video];
+          if (e.key === "ArrowRight") { t.time = Math.min(v.dur, t.time + 10); syncPlayer(); e.preventDefault(); }
+          if (e.key === "ArrowLeft") { t.time = Math.max(0, t.time - 10); syncPlayer(); e.preventDefault(); }
+        });
+
+        /* player popup menu: ambient, subtitles, A-B status, speed, quality */
+        var menuMode = null;
+        function closeMenu() { menuMode = null; menu.hidden = true; }
+        function openMenu(mode) {
+          menuMode = mode; var t = cur(); var h = "";
+          if (mode === "main") {
+            h = '<button type="button" data-m="ambient"><span>Ambient mode</span><span class="d-switch" role="switch" aria-checked="' + t.ambient + '"></span></button>' +
+              '<button type="button" data-m="subs"><span>Subtitles</span><span class="val">' + (t.subs ? "On" : "Off") + '</span></button>' +
+              '<button type="button" data-m="ab"><span>A-B loop</span><span class="val">' + (t.a !== null ? fmt(t.a) + " → " + (t.b !== null ? fmt(t.b) : "…") : "Off") + '</span></button>' +
+              '<button type="button" data-m="speed"><span>Playback speed</span><span class="val">' + t.speed + '×</span></button>' +
+              '<button type="button" data-m="quality"><span>Quality</span><span class="val">' + esc(t.quality) + '</span></button>' +
+              '<button type="button" data-m="gotosettings"><span>All playback settings</span><span class="val">→</span></button>';
+          } else if (mode === "speed") {
+            h = '<div class="d-pmenu-head">Playback speed</div>' + [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(function (s) {
+              return '<button type="button" data-speed="' + s + '"><span class="chk">' + (t.speed === s ? "✓" : "") + '</span>' + (s === 1 ? "Normal" : s + "×") + '</button>';
+            }).join("");
+          } else if (mode === "quality") {
+            h = '<div class="d-pmenu-head">Quality</div>' + ["Auto 1080p", "1080p HD", "720p", "480p", "360p", "Audio only"].map(function (q) {
+              return '<button type="button" data-quality="' + q + '"><span class="chk">' + (t.quality === q ? "✓" : "") + '</span>' + q + '</button>';
+            }).join("");
+          }
+          menu.innerHTML = h; menu.hidden = false;
+        }
+        $("#pGearBtn").addEventListener("click", function (e) { e.stopPropagation(); if (menuMode) closeMenu(); else openMenu("main"); });
+        menu.addEventListener("click", function (e) {
+          var t = cur();
+          var sp = e.target.closest("[data-speed]");
+          if (sp) { t.speed = parseFloat(sp.getAttribute("data-speed")); openMenu("main"); syncPlayer(); return; }
+          var ql = e.target.closest("[data-quality]");
+          if (ql) { t.quality = ql.getAttribute("data-quality"); openMenu("main"); return; }
+          var b = e.target.closest("[data-m]"); if (!b) return;
+          var m = b.getAttribute("data-m");
+          if (m === "ambient") { t.ambient = !t.ambient; openMenu("main"); syncPlayer(); }
+          else if (m === "subs") { t.subs = !t.subs; openMenu("main"); syncPlayer(); }
+          else if (m === "ab") { if (t.a !== null) { t.a = null; t.b = null; } closeMenu(); syncPlayer(); }
+          else if (m === "speed") openMenu("speed");
+          else if (m === "quality") openMenu("quality");
+          else if (m === "gotosettings") { closeMenu(); goNav("settings"); setCat("playback"); }
+        });
+        player.addEventListener("click", function (e) {
+          if (!e.target.closest(".d-pmenu") && !e.target.closest("#pGearBtn") && !e.target.closest(".d-controls")) closeMenu();
+        });
+        $("#pFullBtn").addEventListener("click", function () { player.classList.toggle("d-full"); });
+
+        /* ---------- mini player ---------- */
+        function miniTab() { for (var i = 0; i < tabs.length; i++) if (tabs[i].mini && tabs[i].video) return tabs[i]; return null; }
+        function syncMini() {
+          var t = miniTab();
+          if (!t) { mini.hidden = true; return; }
+          var v = byId[t.video];
+          mini.hidden = false;
+          mini.classList.toggle("playing", t.playing);
+          $("#mThumb").src = v.thumb;
+          $("#mTitle").textContent = v.title;
+          $("#mProg").style.width = (v.dur ? (t.time / v.dur) * 100 : 0) + "%";
+        }
+        $("#pMiniBtn").addEventListener("click", function () {
+          var t = cur(); if (!t.video) return;
+          tabs.forEach(function (x) { x.mini = false; });
+          t.mini = true; t.view = "home"; renderAll();
+        });
+        $("#mPlayBtn").addEventListener("click", function () { var t = miniTab(); if (t) { t.playing = !t.playing; syncMini(); syncTabDots(); } });
+        $("#mThumb").addEventListener("click", function () { var t = miniTab(); if (t && !t.playing) { t.playing = true; syncMini(); syncTabDots(); } });
+        $("#mExpand").addEventListener("click", function () {
+          var t = miniTab(); if (!t) return;
+          active = tabs.indexOf(t); t.mini = false; t.view = "watch"; renderAll();
+        });
+        $("#mClose").addEventListener("click", function () { var t = miniTab(); if (t) { t.mini = false; t.playing = false; syncMini(); syncTabDots(); } });
+
+        /* ---------- live chat ---------- */
+        function addChat(name, color, text, me) {
+          var d = document.createElement("div");
+          d.className = "d-msg" + (me ? " me" : "");
+          d.innerHTML = '<span class="nm" style="color:' + color + '">' + esc(name) + '</span><span class="tx">' + esc(text) + '</span>';
+          chatMsgs.appendChild(d);
+          while (chatMsgs.children.length > 40) chatMsgs.removeChild(chatMsgs.firstChild);
+          chatMsgs.scrollTop = chatMsgs.scrollHeight;
+        }
+        function sendChat() {
+          var txt = chatInput.value.trim(); if (!txt) return;
+          addChat("You", "#3ea6ff", txt, true);
+          chatInput.value = "";
+        }
+        $("#chatSend").addEventListener("click", sendChat);
+        chatInput.addEventListener("keydown", function (e) { if (e.key === "Enter") sendChat(); });
+        $("#emojiBtn").addEventListener("click", function () { emojiPanel.hidden = !emojiPanel.hidden; if (!emojiPanel.hidden) chatInput.focus(); });
+        emojiPanel.innerHTML = EMOJIS.map(function (em) { return '<button type="button" data-emoji="' + em + '" aria-label="Insert emoji ' + em + '">' + em + '</button>'; }).join("");
+        emojiPanel.addEventListener("click", function (e) {
+          var b = e.target.closest("[data-emoji]"); if (!b) return;
+          var em = b.getAttribute("data-emoji"); var inp = chatInput;
+          var s = inp.selectionStart || inp.value.length;
+          inp.value = inp.value.slice(0, s) + em + inp.value.slice(inp.selectionEnd || s);
+          inp.focus(); var pos = s + em.length; try { inp.setSelectionRange(pos, pos); } catch (err) {}
+        });
+        setInterval(function () {
+          var t = cur();
+          if (t.view !== "watch" || !t.video || !byId[t.video].live || t.panel !== "chat") return;
+          if (demo.classList.contains("d-is-closed")) return;
+          var m = CHAT_POOL[Math.floor(Math.random() * CHAT_POOL.length)];
+          addChat(m[0], m[1], m[2], false);
+        }, 3400);
+
+        /* ---------- settings ---------- */
+        function setCat(name) {
+          $$(".d-set-cats button", demo).forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-cat") === name); });
+          $$(".d-set-panel", demo).forEach(function (p) { p.hidden = p.getAttribute("data-panel") !== name; });
+        }
+        $$(".d-set-cats button", demo).forEach(function (b) { b.addEventListener("click", function () { setCat(b.getAttribute("data-cat")); }); });
+        $$(".d-switch[data-set]", demo).forEach(function (sw) {
+          sw.addEventListener("click", function () {
+            var on = sw.getAttribute("aria-checked") !== "true";
+            sw.setAttribute("aria-checked", String(on));
+            var key = sw.getAttribute("data-set"); var t = cur();
+            if (key === "autoplay") { t.autoplay = on; var as = $("#autoSwitch"); if (as) as.setAttribute("aria-checked", String(on)); }
+            if (key === "ambilight") { t.ambient = on; if (t.view === "watch") syncPlayer(); }
+          });
+        });
+        $$(".d-mat-group button", demo).forEach(function (b) {
+          b.addEventListener("click", function () {
+            var target = $('.mat-switch button[data-mat="' + b.getAttribute("data-mat") + '"]');
+            if (target) target.click();
+          });
+        });
+        $("#ambiRange").addEventListener("input", function () {
+          $("#ambiVal").textContent = this.value + "%";
+          $(".d-ambi", player).style.filter = "opacity(" + (this.value / 100) + ")";
+        });
+        $("#setSpeed").addEventListener("change", function () { cur().speed = parseFloat(this.value); if (cur().view === "watch") syncPlayer(); });
+        $("#setQuality").addEventListener("change", function () { cur().quality = this.value.indexOf("Auto") === 0 ? "Auto 1080p" : this.value; });
+        var signedIn = false;
+        $("#accBtn").addEventListener("click", function () {
+          signedIn = !signedIn;
+          $("#accState").textContent = signedIn ? "Signed in" : "Guest session";
+          $("#accSub").textContent = signedIn ? "Subscriptions, history and playlists are syncing." : "History and subscriptions stay on this device.";
+          this.textContent = signedIn ? "Sign out" : "Sign in with Google";
+          this.classList.toggle("primary", !signedIn);
+        });
+        $("#mpvBtn").addEventListener("click", function () {
+          var btn = this; btn.disabled = true; btn.textContent = "Downloading…";
+          $("#mpvState").textContent = "Downloading libmpv-2.dll (24 MB)…";
+          setTimeout(function () { btn.textContent = "Installing…"; }, 900);
+          setTimeout(function () {
+            btn.textContent = "Installed";
+            $("#mpvState").textContent = "Installed · libmpv ready — hardware decoding available.";
+          }, 1800);
+        });
+        $("#folderBtn").addEventListener("click", function () {
+          var span = this.closest(".d-set-row").querySelector(".mono");
+          span.textContent = span.textContent === "~/Videos/yt-rust" ? "D:/Media/yt-rust" : "~/Videos/yt-rust";
+        });
+
+        /* ---------- window controls ---------- */
+        $$(".d-winbtns button", demo).forEach(function (b) {
+          b.addEventListener("click", function () {
+            var w = b.getAttribute("data-win");
+            if (w === "min") demo.classList.toggle("d-collapsed");
+            else if (w === "max") stage.classList.toggle("d-max");
+            else if (w === "close") { demo.classList.add("d-is-closed"); $("#dClosed").hidden = false; }
+          });
+        });
+        $("#dRelaunch").addEventListener("click", function () {
+          demo.classList.remove("d-is-closed"); $("#dClosed").hidden = true;
+        });
+
+        /* ---------- main area delegation: cards, queue, playlists, downloads ---------- */
+        $("#dMain").addEventListener("click", function (e) {
+          var el = e.target.closest("[data-vid]");
+          if (el && !e.target.closest("#upNext")) openVideo(el.getAttribute("data-vid"));
+          else if (el) openVideo(el.getAttribute("data-vid"));
+        });
+        $("#dMain").addEventListener("keydown", function (e) {
+          if (e.key === "Enter") { var el = e.target.closest("[data-vid]"); if (el) openVideo(el.getAttribute("data-vid")); }
+        });
+
+        /* ---------- keyboard: space play/pause, esc closes menu/fullscreen ---------- */
+        document.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") { closeMenu(); player.classList.remove("d-full"); return; }
+          if (e.code !== "Space") return;
+          var ae = document.activeElement;
+          if (cur().view === "watch" && (ae === document.body || ae === seekEl || ae === player)) { e.preventDefault(); togglePlay(); }
+        });
+
+        /* ---------- playback ticker ---------- */
+        setInterval(function () {
+          tabs.forEach(function (t) {
+            if (!t.playing || !t.video) return;
+            var v = byId[t.video];
+            t.time += 0.25 * t.speed;
+            if (t.a !== null && t.b !== null && t.time >= t.b) t.time = t.a;
+            if (t.time >= v.dur) {
+              if (v.live) t.time = v.dur - 5;
+              else if (t.autoplay) { loadIntoTab(t, nextVideo(t)); if (t === cur() && t.view === "watch") renderWatch(); renderTabs(); }
+              else { t.playing = false; t.time = v.dur; }
+            }
+          });
+          var t = cur();
+          if (t.view === "watch" && t.video) syncPlayer();
+          syncMini(); syncTabDots();
+          DOWNLOADS.forEach(function (d, i) {
+            if (d.done) return;
+            d.pct = Math.min(100, d.pct + 0.35);
+            var bar = document.querySelector('[data-dlbar="' + i + '"]');
+            var st = document.querySelector('[data-dlstate="' + i + '"]');
+            if (d.pct >= 100) { d.done = true; if (st) { st.textContent = "Downloaded"; st.classList.add("done"); } }
+            if (bar) bar.style.width = d.pct + "%";
+            if (st && !d.done) st.textContent = "Downloading · " + Math.floor(d.pct) + "%";
+          });
+        }, 250);
+
+        /* ---------- init ---------- */
+        function renderAll() { renderTabs(); showView(cur()); syncMini(); }
+        renderPlaylists();
+        renderDownloads();
+        renderAll();
+      })();
+    </script>
+  </body>
+</html>
