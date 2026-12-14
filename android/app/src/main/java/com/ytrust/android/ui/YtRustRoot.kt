@@ -7,20 +7,12 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,10 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.player.YtPlayerController
@@ -58,6 +47,8 @@ import com.ytrust.android.ui.screens.library.PlaylistDetailScreen
 import com.ytrust.android.ui.screens.notifications.NotificationsScreen
 import com.ytrust.android.ui.screens.search.SearchScreen
 import com.ytrust.android.ui.screens.search.SearchViewModel
+import com.ytrust.android.ui.screens.shorts.ShortsScreen
+import com.ytrust.android.ui.screens.shorts.ShortsViewModel
 import com.ytrust.android.ui.screens.subscriptions.SubscriptionsScreen
 import com.ytrust.android.ui.screens.subscriptions.SubscriptionsViewModel
 import com.ytrust.android.ui.screens.watch.WatchPlayerOverlay
@@ -100,6 +91,7 @@ fun YtRustRoot(
     var unseenNotifications by remember { mutableIntStateOf(0) }
 
     val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(repository))
+    val shortsVm: ShortsViewModel = viewModel(factory = ShortsViewModel.factory(repository))
     val searchVm: SearchViewModel = viewModel(factory = SearchViewModel.factory(repository))
     val subsVm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.factory(repository))
 
@@ -129,6 +121,12 @@ fun YtRustRoot(
             openPlaylist(plId)
         } else if (!plId.isNullOrBlank() && item.durationText.contains("video", ignoreCase = true)) {
             openPlaylist(plId)
+        } else if (item.isShort) {
+            playerController.exoPlayer.pause()
+            if (playerState.isExpanded) playerController.minimize()
+            overlayStack.clear()
+            selectedTab = BottomTab.Shorts
+            shortsVm.openSeededShort(item)
         } else {
             playerController.playVideo(item)
         }
@@ -179,9 +177,16 @@ fun YtRustRoot(
     }
 
     val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
-    val hasMiniPlayer = playerState.activeVideo != null && !playerState.isExpanded
-    val miniPlayerHeight = if (hasMiniPlayer) 60.dp else 0.dp
     val currentOverlay = overlayStack.lastOrNull()
+    val isShortsActive = currentOverlay == null && selectedTab == BottomTab.Shorts
+    val hasMiniPlayer = playerState.activeVideo != null && !playerState.isExpanded && !isShortsActive
+    val miniPlayerHeight = if (hasMiniPlayer) 60.dp else 0.dp
+
+    LaunchedEffect(isShortsActive) {
+        if (isShortsActive) {
+            playerController.exoPlayer.pause()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -194,7 +199,7 @@ fun YtRustRoot(
                 .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
             containerColor = colors.background,
             topBar = {
-                if (currentOverlay == null) {
+                if (currentOverlay == null && selectedTab != BottomTab.Shorts) {
                     YouTubeTopBar(
                         onSearchClick = openSearch,
                         onNotificationsClick = {
@@ -219,6 +224,7 @@ fun YtRustRoot(
                         onSelectTab = { tab ->
                             overlayStack.clear()
                             if (playerState.isExpanded) playerController.minimize()
+                            if (tab == BottomTab.Shorts) playerController.exoPlayer.pause()
                             selectedTab = tab
                         },
                     )
@@ -310,7 +316,12 @@ fun YtRustRoot(
                                 bottomContentPadding = 0.dp,
                             )
 
-                            BottomTab.Shorts -> ShortsComingSoonScreen()
+                            BottomTab.Shorts -> ShortsScreen(
+                                viewModel = shortsVm,
+                                onOpenChannel = openChannel,
+                                onShareShort = shareText,
+                                onOpenSignIn = { openSignIn(false) },
+                            )
 
                             BottomTab.Subscriptions -> SubscriptionsScreen(
                                 viewModel = subsVm,
@@ -422,41 +433,6 @@ fun YtRustRoot(
             repository = repository,
             onDismiss = { saveToPlaylistVideoId = null },
             onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
-        )
-    }
-}
-
-@Composable
-private fun ShortsComingSoonScreen() {
-    val colors = YtTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Whatshot,
-            contentDescription = null,
-            tint = colors.ytRed,
-            modifier = Modifier.size(64.dp),
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Shorts Vertical Reel",
-            color = colors.textPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Full-screen vertical swipeable Shorts reel is scheduled for Phase 7. Meanwhile, you can tap Shorts directly from Home & Search shelves!",
-            color = colors.textSecondary,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-            lineHeight = 20.sp,
         )
     }
 }

@@ -7,8 +7,8 @@ use yt_core::model::{
     AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
     CommentItem, FeedChip, NotificationLevel, NotificationMenuItem, PlaylistOption,
     PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter, SearchDurationFilter,
-    SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel, SubscribedChannel, VideoFormat,
-    VideoItem, WatchData,
+    SearchFilter, SearchSortBy, SearchTypeFilter, ShortsFeedMode, SidebarChannel,
+    SubscribedChannel, TranscriptCue, VideoFormat, VideoItem, WatchData,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -636,6 +636,57 @@ impl From<Chapter> for AndroidChapter {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidHeatmapPoint {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub intensity: f32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidTranslationLanguage {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidShortsFeedMode {
+    Recommended,
+    Subscriptions,
+}
+
+impl From<AndroidShortsFeedMode> for ShortsFeedMode {
+    fn from(m: AndroidShortsFeedMode) -> Self {
+        match m {
+            AndroidShortsFeedMode::Recommended => Self::Recommended,
+            AndroidShortsFeedMode::Subscriptions => Self::Subscriptions,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidShortsPage {
+    pub items: Vec<AndroidVideoItem>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidTranscriptCue {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub text: String,
+}
+
+impl From<TranscriptCue> for AndroidTranscriptCue {
+    fn from(t: TranscriptCue) -> Self {
+        Self {
+            start_secs: t.start_secs,
+            end_secs: t.end_secs,
+            text: t.text,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct AndroidWatchData {
     pub id: String,
     pub title: String,
@@ -659,7 +710,10 @@ pub struct AndroidWatchData {
     pub hls_url: Option<String>,
     pub user_agent: String,
     pub captions: Vec<AndroidCaptionTrack>,
+    pub translation_languages: Vec<AndroidTranslationLanguage>,
+    pub transcript_params: Option<String>,
     pub chapters: Vec<AndroidChapter>,
+    pub heatmap: Vec<AndroidHeatmapPoint>,
     pub comments_token: Option<String>,
     pub related: Vec<AndroidVideoItem>,
     pub related_chips: Vec<AndroidFeedChip>,
@@ -693,7 +747,22 @@ impl AndroidWatchData {
             hls_url: w.hls_url,
             user_agent,
             captions: w.captions.into_iter().map(Into::into).collect(),
+            translation_languages: w
+                .translation_languages
+                .into_iter()
+                .map(|(code, name)| AndroidTranslationLanguage { code, name })
+                .collect(),
+            transcript_params: w.transcript_params,
             chapters: w.chapters.into_iter().map(Into::into).collect(),
+            heatmap: w
+                .heatmap
+                .into_iter()
+                .map(|(start_secs, end_secs, intensity)| AndroidHeatmapPoint {
+                    start_secs,
+                    end_secs,
+                    intensity,
+                })
+                .collect(),
             comments_token: w.comments_token,
             related: w.related.into_iter().map(Into::into).collect(),
             related_chips: w.related_chips.into_iter().map(Into::into).collect(),

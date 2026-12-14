@@ -600,6 +600,56 @@ impl YtAndroidClient {
         Ok(())
     }
 
+    pub async fn fetch_shorts_feed(
+        &self,
+        mode: AndroidShortsFeedMode,
+    ) -> Result<AndroidShortsPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let (items, continuation) =
+            innertube::shorts_feed(&self.http, &cfg, session.as_ref(), mode.into()).await?;
+        Ok(AndroidShortsPage {
+            items: items.into_iter().map(Into::into).collect(),
+            continuation,
+        })
+    }
+
+    pub async fn fetch_shorts_sequence(
+        &self,
+        seed_video_id: Option<String>,
+        continuation: Option<String>,
+    ) -> Result<AndroidShortsPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let (items, next_cont) = innertube::fetch_shorts_sequence(
+            &self.http,
+            seed_video_id.as_deref(),
+            continuation.as_deref(),
+            &cfg,
+            session.as_ref(),
+        )
+        .await?;
+        Ok(AndroidShortsPage {
+            items: items.into_iter().map(Into::into).collect(),
+            continuation: next_cont,
+        })
+    }
+
+    pub async fn fetch_transcript(
+        &self,
+        transcript_params: Option<String>,
+        fallback_vtt_url: Option<String>,
+    ) -> Result<Vec<AndroidTranscriptCue>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let cues = innertube::fetch_transcript(
+            &self.http,
+            transcript_params.as_deref(),
+            fallback_vtt_url.as_deref(),
+            &cfg,
+            session.as_ref(),
+        )
+        .await?;
+        Ok(cues.into_iter().map(Into::into).collect())
+    }
+
     pub async fn botguard_fetch_challenge(&self) -> Result<String, YtError> {
         Ok(botguard::fetch_challenge(&self.http, None).await?)
     }

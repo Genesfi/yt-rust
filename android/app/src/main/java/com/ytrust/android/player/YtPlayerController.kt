@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -14,6 +16,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import com.ytrust.android.data.YtRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +32,7 @@ import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidCommentSortOption
 import uniffi.yt_core_ffi.AndroidNotificationLevel
+import uniffi.yt_core_ffi.AndroidTranscriptCue
 import uniffi.yt_core_ffi.AndroidVideoFormat
 import uniffi.yt_core_ffi.AndroidVideoItem
 import uniffi.yt_core_ffi.AndroidWatchData
@@ -56,8 +60,18 @@ data class PlayerUiState(
     val durationMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
+    val isHolding2x: Boolean = false,
+    val isZoomFill: Boolean = false,
+    val audioOnlyMode: Boolean = false,
     val qualities: List<QualityOption> = emptyList(),
     val selectedQualityId: String = "auto",
+    val selectedAudioTrackIndex: Int = 0,
+    val captionsEnabled: Boolean = false,
+    val selectedCaptionIndex: Int = 0,
+    val selectedCaptionTlang: String? = null,
+    val transcriptCues: List<AndroidTranscriptCue> = emptyList(),
+    val isLoadingTranscript: Boolean = false,
+    val transcriptError: String? = null,
     val queue: List<AndroidVideoItem> = emptyList(),
     val queueIndex: Int = -1,
     val isLikedLocal: Boolean = false,
@@ -90,7 +104,6 @@ class YtPlayerController(
     private var watchJob: Job? = null
     private var progressJob: Job? = null
 
-    // Watchtime history sync state
     private var watchtimeHandle: AndroidWatchtimeHandle? = null
     private var watchtimeStartedAtMs: Long = 0L
     private var lastReportedPosSecs: Double = 0.0
@@ -231,7 +244,15 @@ class YtPlayerController(
                 positionMs = 0L,
                 durationMs = 0L,
                 bufferedPositionMs = 0L,
+                isHolding2x = false,
                 qualities = emptyList(),
+                selectedAudioTrackIndex = 0,
+                captionsEnabled = false,
+                selectedCaptionIndex = 0,
+                selectedCaptionTlang = null,
+                transcriptCues = emptyList(),
+                isLoadingTranscript = false,
+                transcriptError = null,
                 queue = queue,
                 queueIndex = queueIndex,
                 comments = emptyList(),
@@ -250,6 +271,7 @@ class YtPlayerController(
                 val data = repository.fetchWatch(video.id)
                 val qualities = buildQualityOptions(data)
                 val defaultQuality = pickDefaultQuality(qualities)
+                val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
 
                 _state.update {
                     it.copy(
@@ -258,6 +280,7 @@ class YtPlayerController(
                         watchError = null,
                         qualities = qualities,
                         selectedQualityId = defaultQuality?.id ?: "auto",
+                        selectedAudioTrackIndex = defaultAudioIdx,
                         isLikedLocal = data.isLiked,
                         isDislikedLocal = data.isDisliked,
                         isSubscribedLocal = data.isSubscribed,
@@ -375,6 +398,93 @@ class YtPlayerController(
         prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
     }
 
+    fun selectAudioTrack(index: Int) {
+        val data = _state.value.watchData ?: return
+        if (index !in data.audioTracks.indices) return
+        val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+            ?: _state.value.qualities.firstOrNull()
+            ?: return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        _state.update { it.copy(selectedAudioTrackIndex = index) }
+        prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
+    }
+
+    fun toggleAudioOnlyMode() {
+        val next = !_state.value.audioOnlyMode
+        _state.update { it.copy(audioOnlyMode = next) }
+        val data = _state.value.watchData ?: return
+        val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+            ?: _state.value.qualities.firstOrNull()
+            ?: return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
+    }
+
+    fun toggleCaptionsQuick() {
+        val data = _state.value.watchData ?: return
+        if (data.captions.isEmpty()) {
+            Toast.makeText(appContext, "No captions available for this video", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val next = !_state.value.captionsEnabled
+        _state.update { it.copy(captionsEnabled = next) }
+        applyTextTrackSelection(next)
+        // Re-prepare only if no subtitle source was attached yet
+        val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+            ?: _state.value.qualities.firstOrNull()
+            ?: return
+        if (next) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
+        }
+    }
+
+    fun selectCaption(index: Int?, tlangCode: String? = null) {
+        val data = _state.value.watchData ?: return
+        if (index == null) {
+            _state.update { it.copy(captionsEnabled = false, selectedCaptionTlang = null) }
+            applyTextTrackSelection(false)
+            return
+        }
+        if (index !in data.captions.indices) return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        _state.update {
+            it.copy(
+                captionsEnabled = true,
+                selectedCaptionIndex = index,
+                selectedCaptionTlang = tlangCode,
+            )
+        }
+        val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+            ?: _state.value.qualities.firstOrNull()
+            ?: return
+        prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
+        applyTextTrackSelection(true)
+    }
+
+    private fun applyTextTrackSelection(enabled: Boolean) {
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
+            .build()
+    }
+
+    private fun resolveSubtitleUrl(data: AndroidWatchData): String? {
+        val st = _state.value
+        if (!st.captionsEnabled) return null
+        val track = data.captions.getOrNull(st.selectedCaptionIndex) ?: return null
+        val tlang = st.selectedCaptionTlang?.takeIf { it.isNotBlank() } ?: return track.vttUrl
+        val uri = Uri.parse(track.vttUrl)
+        val builder = uri.buildUpon().clearQuery()
+        for (name in uri.queryParameterNames) {
+            if (name != "tlang") {
+                uri.getQueryParameter(name)?.let { builder.appendQueryParameter(name, it) }
+            }
+        }
+        builder.appendQueryParameter("tlang", tlang)
+        return builder.build().toString()
+    }
+
     private fun prepareStream(data: AndroidWatchData, option: QualityOption, seekToMs: Long) {
         val ua = data.userAgent.ifBlank {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
@@ -385,7 +495,13 @@ class YtPlayerController(
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
 
-        val mediaSource = if (option.isAutoHls && !data.hlsUrl.isNullOrBlank()) {
+        val st = _state.value
+        val activeAudioUrl = data.audioTracks.getOrNull(st.selectedAudioTrackIndex)?.url ?: data.audioUrl
+
+        val baseMediaSource = if (st.audioOnlyMode && !activeAudioUrl.isNullOrBlank()) {
+            ProgressiveMediaSource.Factory(httpFactory)
+                .createMediaSource(MediaItem.fromUri(Uri.parse(activeAudioUrl)))
+        } else if (option.isAutoHls && !data.hlsUrl.isNullOrBlank()) {
             HlsMediaSource.Factory(httpFactory)
                 .setAllowChunklessPreparation(true)
                 .createMediaSource(MediaItem.fromUri(Uri.parse(data.hlsUrl)))
@@ -396,20 +512,41 @@ class YtPlayerController(
                 HlsMediaSource.Factory(httpFactory)
                     .setAllowChunklessPreparation(true)
                     .createMediaSource(MediaItem.fromUri(Uri.parse(fmt.url)))
-            } else if (fmt.hasAudio || data.audioUrl.isNullOrBlank()) {
+            } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
                 ProgressiveMediaSource.Factory(httpFactory)
                     .createMediaSource(MediaItem.fromUri(Uri.parse(fmt.url)))
             } else {
                 val videoSrc = ProgressiveMediaSource.Factory(httpFactory)
                     .createMediaSource(MediaItem.fromUri(Uri.parse(fmt.url)))
                 val audioSrc = ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(data.audioUrl)))
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(activeAudioUrl)))
                 MergingMediaSource(videoSrc, audioSrc)
             }
         }
 
-        exoPlayer.setMediaSource(mediaSource)
-        exoPlayer.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        val subUrl = resolveSubtitleUrl(data)
+        val finalSource = if (!subUrl.isNullOrBlank()) {
+            val subCfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                .setMimeType(MimeTypes.TEXT_VTT)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            val subSource = SingleSampleMediaSource.Factory(httpFactory)
+                .createMediaSource(subCfg, C.TIME_UNSET)
+            MergingMediaSource(baseMediaSource, subSource)
+        } else {
+            baseMediaSource
+        }
+
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, st.audioOnlyMode)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !st.captionsEnabled)
+            .build()
+
+        exoPlayer.setMediaSource(finalSource)
+        exoPlayer.playbackParameters = PlaybackParameters(
+            if (st.isHolding2x) 2.0f else st.playbackSpeed,
+        )
         exoPlayer.prepare()
         if (seekToMs > 0L) {
             exoPlayer.seekTo(seekToMs)
@@ -440,7 +577,42 @@ class YtPlayerController(
 
     fun setPlaybackSpeed(speed: Float) {
         exoPlayer.playbackParameters = PlaybackParameters(speed)
-        _state.update { it.copy(playbackSpeed = speed) }
+        _state.update { it.copy(playbackSpeed = speed, isHolding2x = false) }
+    }
+
+    fun setHold2x(holding: Boolean) {
+        if (_state.value.isHolding2x == holding) return
+        _state.update { it.copy(isHolding2x = holding) }
+        val targetSpeed = if (holding) 2.0f else _state.value.playbackSpeed
+        exoPlayer.playbackParameters = PlaybackParameters(targetSpeed)
+    }
+
+    fun setZoomFill(zoom: Boolean) {
+        _state.update { it.copy(isZoomFill = zoom) }
+    }
+
+    fun loadTranscript() {
+        val data = _state.value.watchData ?: return
+        if (_state.value.transcriptCues.isNotEmpty() || _state.value.isLoadingTranscript) return
+        val fallbackVtt = data.captions.firstOrNull()?.vttUrl
+        if (data.transcriptParams == null && fallbackVtt == null) {
+            _state.update { it.copy(transcriptError = "Transcript unavailable for this video") }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(isLoadingTranscript = true, transcriptError = null) }
+            try {
+                val cues = repository.fetchTranscript(data.transcriptParams, fallbackVtt)
+                _state.update { it.copy(transcriptCues = cues, isLoadingTranscript = false) }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isLoadingTranscript = false,
+                        transcriptError = e.message ?: "Transcript unavailable",
+                    )
+                }
+            }
+        }
     }
 
     fun expand() {

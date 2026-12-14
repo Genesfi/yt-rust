@@ -56,10 +56,10 @@ Build Guide: [README.md](README.md)
 - [x] **You Tab Library Parity & Notifications Inbox**: Watch History (`FEhistory` + `report_play`/`report_watchtime` sync + search/remove/clear/pause), Watch Later (`VLWL`), Liked Videos (`VLLL`), Playlists library + Playlist Detail (`Play all`, `Shuffle`, `Create`, `Delete`), and TopBar Notifications inbox (`fetch_notifications_menu` + unseen badge + `mark_notifications_seen`).
 
 ### Phase 7 — Vertical Shorts Reel & Advanced Player UX `[Shorts]` `[Playback]`
-- [ ] **Vertical Swipeable Shorts Reel**: Full-screen `VerticalPager` 9:16 Shorts player backed by `innertube::shorts_feed` / `fetch_shorts_sequence` with 2-ahead ExoPlayer preloading, overlaid channel/subscribe/action rail, and draggable Comments bottom sheet.
-- [ ] **Subtitles/CC & Auto-Translate**: Load `.vtt` caption tracks from `WatchData.captions` directly into Media3 `SubtitleConfiguration` with style/size controls and language auto-translate.
-- [ ] **YouTube Gestures & Scrubber Polish**: Hold-to-2x speed gesture, pinch-to-zoom fill (`RESIZE_MODE_ZOOM`), vertical swipe brightness/volume gestures in fullscreen, chapter ticks on seekbar, **Most Replayed heatmap** curve + `Jump ahead` pill, and storyboard frame scrub preview.
-- [ ] **Interactive Video Transcript & Audio-Only Mode**: Searchable click-to-seek transcript sheet (`fetch_transcript`) and low-bandwidth Audio-Only toggle.
+- [x] **Vertical Swipeable Shorts Reel**: Full-screen `VerticalPager` 9:16 Shorts player backed by `innertube::shorts_feed` / `fetch_shorts_sequence` (`For You` / `Subscriptions` switcher, seeded Short entry from feeds) with 2-ahead `fetchWatch` preloading, overlaid channel/subscribe/action rail, and Comments bottom sheet.
+- [x] **Subtitles/CC & Auto-Translate**: Load `.vtt` caption tracks from `WatchData.captions` via Media3 `SingleSampleMediaSource` with top-right quick CC toggle, Captions picker, and `tlang` auto-translate support.
+- [x] **YouTube Gestures, Chapters & Heatmap Scrubber**: Hold-to-2x speed gesture, pinch-to-zoom fill (`RESIZE_MODE_ZOOM`), vertical swipe brightness/volume HUD in fullscreen, chapter divider ticks + `ChaptersBottomSheet`, and **Most Replayed heatmap** curve on seekbar.
+- [x] **Interactive Video Transcript, Audio Tracks & Audio-Only Mode**: Searchable tap-to-seek transcript sheet (`fetch_transcript`) with Copy/Share `.txt`, Audio Track switcher, and low-bandwidth Audio-Only mode toggle.
 
 ### Phase 8 — Background Playback, PiP & Android OS Integration `[OS]` `[Media]`
 - [ ] **Background Audio & Media Controls (`MediaSessionService`)**: Keep playback running when screen is off or app is backgrounded, with Android lockscreen/notification transport controls, artwork, and Bluetooth/headset media key support.

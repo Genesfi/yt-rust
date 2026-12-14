@@ -18,7 +18,10 @@ import uniffi.yt_core_ffi.AndroidPlaylistPrivacy
 import uniffi.yt_core_ffi.AndroidPlaylistSummary
 import uniffi.yt_core_ffi.AndroidSearchFilter
 import uniffi.yt_core_ffi.AndroidSearchPage
+import uniffi.yt_core_ffi.AndroidShortsFeedMode
+import uniffi.yt_core_ffi.AndroidShortsPage
 import uniffi.yt_core_ffi.AndroidSubscribedChannel
+import uniffi.yt_core_ffi.AndroidTranscriptCue
 import uniffi.yt_core_ffi.AndroidWatchData
 import uniffi.yt_core_ffi.AndroidWatchtimeHandle
 import uniffi.yt_core_ffi.YtAndroidClient
@@ -339,5 +342,27 @@ class YtRepository(context: Context) {
         isFinal: Boolean,
     ) = withContext(Dispatchers.IO) {
         runCatching { client.reportWatchtime(handle, fromSecs, toSecs, elapsedSecs, isFinal) }
+    }
+
+    suspend fun fetchShortsFeed(mode: AndroidShortsFeedMode): AndroidShortsPage =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            client.fetchShortsFeed(mode)
+        }
+
+    suspend fun fetchShortsSequence(
+        seedVideoId: String? = null,
+        continuation: String? = null,
+    ): AndroidShortsPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchShortsSequence(seedVideoId, continuation)
+    }
+
+    suspend fun fetchTranscript(
+        transcriptParams: String?,
+        fallbackVttUrl: String?,
+    ): List<AndroidTranscriptCue> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchTranscript(transcriptParams, fallbackVttUrl)
     }
 }
