@@ -226,6 +226,12 @@ pub enum Request {
         browse_id: String,
         title: String,
     },
+    PlayPlaylist {
+        browse_id: String,
+        title: String,
+        resume_video_id: Option<String>,
+        shuffle: bool,
+    },
     SetSubscribe {
         channel_id: String,
         subscribe: bool,
@@ -406,6 +412,18 @@ pub enum Response {
     },
     FullPlaylistQueueLoaded {
         items: Vec<VideoItem>,
+        shuffle: bool,
+    },
+    PlaylistPlayReady {
+        browse_id: String,
+        title: String,
+        owner_name: String,
+        owner_channel_id: Option<String>,
+        cover_thumbnail_url: Option<String>,
+        video_count_text: String,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        resume_video_id: Option<String>,
         shuffle: bool,
     },
     PlaylistItemRemoved,

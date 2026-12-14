@@ -1144,7 +1144,31 @@ impl YtApp {
         self.save_queue_open = false;
         self.right_tab = RightTab::Queue;
         let seed_id = seed_video.as_ref().map(|v| v.id.clone());
+        let seed_title = seed_video.as_ref().map(|v| v.title.clone());
+        let seed_thumb = seed_video
+            .as_ref()
+            .filter(|v| !v.thumbnail_url.is_empty())
+            .map(|v| v.thumbnail_url.clone());
+        let seed_owner = seed_video
+            .as_ref()
+            .map(|v| v.channel.clone())
+            .unwrap_or_default();
+        let seed_owner_id = seed_video.as_ref().and_then(|v| v.channel_id.clone());
+        self.active_playing_playlist_id = Some(mix_id.clone());
+        self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+            browse_id: mix_id.clone(),
+            title: title.clone(),
+            owner_name: seed_owner,
+            owner_channel_id: seed_owner_id,
+            thumbnail_url: seed_thumb,
+            video_count_text: String::new(),
+            last_video_id: seed_id.clone(),
+            last_video_title: seed_title,
+            last_played_unix: crate::ui::unix_now_secs() as u64,
+            is_mix: true,
+        });
         if let Some(seed) = seed_video {
+            self.opening_from_playlist = true;
             self.open_video(seed);
             self.right_tab = RightTab::Queue;
         } else {
@@ -1222,6 +1246,10 @@ impl YtApp {
         }
         let next = self.queue.remove(idx);
         self.persist_queue();
+        if self.active_playing_playlist_id.is_some() {
+            self.opening_from_playlist = true;
+            self.update_active_playlist_last_video(&next);
+        }
         Some(next)
     }
 
@@ -1241,6 +1269,10 @@ impl YtApp {
             self.queue.insert(0, item);
         }
         self.persist_queue();
+        if self.active_playing_playlist_id.is_some() {
+            self.opening_from_playlist = true;
+            self.update_active_playlist_last_video(&target);
+        }
         self.open_video(target);
     }
 

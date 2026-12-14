@@ -1921,6 +1921,84 @@ impl ShortsFeedMode {
     }
 }
 
+/// App-local record of a played playlist or YouTube Mix so users can resume
+/// listening directly from History without revisiting the source channel.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlaylistHistoryEntry {
+    pub browse_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_channel_id: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub video_count_text: String,
+    #[serde(default)]
+    pub last_video_id: Option<String>,
+    #[serde(default)]
+    pub last_video_title: Option<String>,
+    #[serde(default)]
+    pub last_played_unix: u64,
+    #[serde(default)]
+    pub is_mix: bool,
+}
+
+/// Canonical comparison key for playlist IDs (`VLPL...` and `PL...` refer to the same playlist).
+pub fn normalize_playlist_history_id(id: &str) -> &str {
+    let trimmed = id.trim();
+    trimmed.strip_prefix("VL").unwrap_or(trimmed)
+}
+
+/// Inserts or promotes a played playlist in `entries`, merging non-empty metadata
+/// with any existing record and capping history at 100 entries.
+pub fn upsert_playlist_history(
+    entries: &mut Vec<PlaylistHistoryEntry>,
+    mut incoming: PlaylistHistoryEntry,
+) {
+    let incoming_key = normalize_playlist_history_id(&incoming.browse_id).to_owned();
+    if incoming_key.is_empty() {
+        return;
+    }
+    if let Some(pos) = entries
+        .iter()
+        .position(|e| normalize_playlist_history_id(&e.browse_id) == incoming_key)
+    {
+        let prev = entries.remove(pos);
+        if incoming.title.trim().is_empty() {
+            incoming.title = prev.title;
+        }
+        if incoming.owner_name.trim().is_empty() {
+            incoming.owner_name = prev.owner_name;
+        }
+        if incoming.owner_channel_id.is_none() {
+            incoming.owner_channel_id = prev.owner_channel_id;
+        }
+        if incoming.thumbnail_url.is_none() {
+            incoming.thumbnail_url = prev.thumbnail_url;
+        }
+        if incoming.video_count_text.trim().is_empty() {
+            incoming.video_count_text = prev.video_count_text;
+        }
+        if incoming.last_video_id.is_none() {
+            incoming.last_video_id = prev.last_video_id;
+        }
+        if incoming.last_video_title.is_none() {
+            incoming.last_video_title = prev.last_video_title;
+        }
+        incoming.is_mix = incoming.is_mix || prev.is_mix;
+        if incoming.last_played_unix == 0 {
+            incoming.last_played_unix = prev.last_played_unix;
+        }
+    }
+    if incoming.title.trim().is_empty() {
+        incoming.title = incoming_key;
+    }
+    entries.insert(0, incoming);
+    entries.truncate(100);
+}
+
 /// Persisted snapshot of active watch tab(s) for crash-safe / restart resume.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LastWatched {
@@ -2225,7 +2303,10 @@ pub fn should_hide_video_item(
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyBinding, ShortcutConfig, ShortcutSlot, UpNextFilterMode};
+    use super::{
+        KeyBinding, PlaylistHistoryEntry, ShortcutConfig, ShortcutSlot, UpNextFilterMode,
+        normalize_playlist_history_id, upsert_playlist_history,
+    };
 
     #[test]
     fn classifies_up_next_filter_chips() {
@@ -2468,5 +2549,59 @@ mod tests {
         assert_eq!(norm[0].channels.len(), 1);
         assert_eq!(norm[1].name, "Gaming");
         assert_ne!(norm[1].id, "grp1");
+    }
+
+    #[test]
+    fn upserts_and_deduplicates_playlist_history_entries() {
+        assert_eq!(normalize_playlist_history_id("VLPL123"), "PL123");
+        assert_eq!(normalize_playlist_history_id("PL123"), "PL123");
+
+        let mut list = Vec::new();
+        upsert_playlist_history(
+            &mut list,
+            PlaylistHistoryEntry {
+                browse_id: "VLPL_ABC".into(),
+                title: "Chill Coding Mix".into(),
+                owner_name: "Lofi Girl".into(),
+                owner_channel_id: Some("UC_LOFI".into()),
+                thumbnail_url: Some("https://i.ytimg.com/vi/abc/hqdefault.jpg".into()),
+                video_count_text: "42 videos".into(),
+                last_video_id: Some("vid_01".into()),
+                last_video_title: Some("Track 1".into()),
+                last_played_unix: 100,
+                is_mix: false,
+            },
+        );
+        upsert_playlist_history(
+            &mut list,
+            PlaylistHistoryEntry {
+                browse_id: "VLPL_OTHER".into(),
+                title: "Podcast Series".into(),
+                last_played_unix: 200,
+                ..Default::default()
+            },
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].browse_id, "VLPL_OTHER");
+
+        // Re-playing PL_ABC without VL prefix and sparse metadata promotes it to top
+        // while preserving existing owner, thumbnail, and count metadata.
+        upsert_playlist_history(
+            &mut list,
+            PlaylistHistoryEntry {
+                browse_id: "PL_ABC".into(),
+                title: String::new(),
+                last_video_id: Some("vid_12".into()),
+                last_video_title: Some("Track 12".into()),
+                last_played_unix: 300,
+                ..Default::default()
+            },
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].title, "Chill Coding Mix");
+        assert_eq!(list[0].owner_name, "Lofi Girl");
+        assert_eq!(list[0].owner_channel_id.as_deref(), Some("UC_LOFI"));
+        assert_eq!(list[0].last_video_id.as_deref(), Some("vid_12"));
+        assert_eq!(list[0].last_video_title.as_deref(), Some("Track 12"));
     }
 }

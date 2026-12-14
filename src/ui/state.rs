@@ -4,7 +4,7 @@ use std::time::Instant;
 use crate::autocut::AutoCutRuntime;
 use crate::model::{
     ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
-    SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
+    PlaylistHistoryEntry, SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
 
@@ -48,6 +48,39 @@ pub(crate) enum HistoryFilter {
     All,
     Videos,
     Shorts,
+    Playlists,
+}
+
+#[derive(Clone)]
+pub(crate) enum PlaylistHistoryAction {
+    Open {
+        browse_id: String,
+        title: String,
+        is_mix: bool,
+        last_video_id: Option<String>,
+        thumbnail_url: Option<String>,
+    },
+    Play {
+        entry: PlaylistHistoryEntry,
+        resume: bool,
+        shuffle: bool,
+    },
+    AddToQueue {
+        browse_id: String,
+        title: String,
+    },
+    OpenChannel {
+        channel_id: String,
+        name: String,
+    },
+    CopyLink {
+        browse_id: String,
+        is_mix: bool,
+    },
+    Remove {
+        browse_id: String,
+    },
+    RequestClearAll,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

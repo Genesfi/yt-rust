@@ -559,6 +559,27 @@ impl YtApp {
             match act {
                 PlCardAction::Open(bid, title) => self.open_playlist(bid, title),
                 PlCardAction::AddToQueue(bid, title) => {
+                    if let Some(pl) = self.guide_playlists.iter().find(|p| p.browse_id == bid).cloned() {
+                        self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                            browse_id: pl.browse_id,
+                            title: pl.title,
+                            owner_name: pl.owner_name,
+                            owner_channel_id: None,
+                            thumbnail_url: pl.thumbnail_url,
+                            video_count_text: pl.video_count_text,
+                            last_video_id: None,
+                            last_video_title: None,
+                            last_played_unix: crate::ui::unix_now_secs() as u64,
+                            is_mix: false,
+                        });
+                    } else {
+                        self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                            browse_id: bid.clone(),
+                            title: title.clone(),
+                            last_played_unix: crate::ui::unix_now_secs() as u64,
+                            ..Default::default()
+                        });
+                    }
                     self.toast(crate::i18n::tf(
                         "pages.playlists.loading_into_queue",
                         &[("title", &title)],
@@ -2184,12 +2205,57 @@ impl YtApp {
         if let Some((cid, name)) = hero_open_owner {
             self.open_channel(cid, name);
         } else if let Some(shuffle) = hero_play_all {
-            self.play_all(&visible_items, shuffle, pl_cont);
+            let started = self.play_all(&visible_items, shuffle, pl_cont);
+            if !browse_id.is_empty() {
+                self.active_playing_playlist_id = Some(browse_id.clone());
+                let thumb = cover_url.clone().or_else(|| {
+                    started
+                        .as_ref()
+                        .filter(|v| !v.thumbnail_url.is_empty())
+                        .map(|v| v.thumbnail_url.clone())
+                });
+                let count_txt = if !self.active_playlist_views.is_empty() {
+                    self.active_playlist_views.clone()
+                } else {
+                    format!("{} videos", visible_items.len())
+                };
+                self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                    browse_id: browse_id.clone(),
+                    title: heading.clone(),
+                    owner_name: owner_label.clone(),
+                    owner_channel_id: owner_cid.clone(),
+                    thumbnail_url: thumb,
+                    video_count_text: count_txt,
+                    last_video_id: started.as_ref().map(|v| v.id.clone()),
+                    last_video_title: started.as_ref().map(|v| v.title.clone()),
+                    last_played_unix: crate::ui::unix_now_secs() as u64,
+                    is_mix: false,
+                });
+            }
         } else if hero_copy_link {
             let pid = browse_id.strip_prefix("VL").unwrap_or(&browse_id);
             ctx.copy_text(format!("https://www.youtube.com/playlist?list={pid}"));
             self.toast(crate::i18n::t("pages.playlists.copied_link"));
         } else if hero_add_all_queue {
+            if !browse_id.is_empty() && !visible_items.is_empty() {
+                let count_txt = if !self.active_playlist_views.is_empty() {
+                    self.active_playlist_views.clone()
+                } else {
+                    format!("{} videos", visible_items.len())
+                };
+                self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                    browse_id: browse_id.clone(),
+                    title: heading.clone(),
+                    owner_name: owner_label.clone(),
+                    owner_channel_id: owner_cid.clone(),
+                    thumbnail_url: cover_url.clone(),
+                    video_count_text: count_txt,
+                    last_video_id: None,
+                    last_video_title: None,
+                    last_played_unix: crate::ui::unix_now_secs() as u64,
+                    is_mix: false,
+                });
+            }
             let mut added = 0usize;
             for it in &visible_items {
                 if it.playlist_browse_id.is_none() && !self.queue.iter().any(|q| q.id == it.id) {
@@ -2228,7 +2294,7 @@ impl YtApp {
                 self.toast(crate::i18n::tf(key, &[("count", &count_str)]));
             }
         } else if hero_delete_clicked {
-            self.playlist_delete_confirm = Some((browse_id, heading));
+            self.playlist_delete_confirm = Some((browse_id.clone(), heading.clone()));
         }
 
         // Dispatch row actions
@@ -2247,6 +2313,30 @@ impl YtApp {
                             self.persist_queue();
                             self.right_tab = crate::ui::RightTab::Queue;
                         }
+                    }
+                    if !browse_id.is_empty() {
+                        self.active_playing_playlist_id = Some(browse_id.clone());
+                        self.opening_from_playlist = true;
+                        let thumb = cover_url.clone().or_else(|| {
+                            (!it.thumbnail_url.is_empty()).then(|| it.thumbnail_url.clone())
+                        });
+                        let count_txt = if !self.active_playlist_views.is_empty() {
+                            self.active_playlist_views.clone()
+                        } else {
+                            format!("{} videos", visible_items.len())
+                        };
+                        self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                            browse_id: browse_id.clone(),
+                            title: heading.clone(),
+                            owner_name: owner_label.clone(),
+                            owner_channel_id: owner_cid.clone(),
+                            thumbnail_url: thumb,
+                            video_count_text: count_txt,
+                            last_video_id: Some(it.id.clone()),
+                            last_video_title: Some(it.title.clone()),
+                            last_played_unix: crate::ui::unix_now_secs() as u64,
+                            is_mix: false,
+                        });
                     }
                     self.open_video(it);
                 }

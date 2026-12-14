@@ -1981,6 +1981,86 @@ impl Backend {
                                     wake();
                                 });
                             }
+                            Request::PlayPlaylist {
+                                browse_id,
+                                title,
+                                resume_video_id,
+                                shuffle,
+                            } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    match innertube::playlist_feed(
+                                        &http,
+                                        &browse_id,
+                                        None,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                    )
+                                    .await
+                                    {
+                                        Ok((meta, page)) => {
+                                            let mut items = page.items;
+                                            let mut cont = page.continuation;
+                                            if let Some(target_vid) =
+                                                resume_video_id.as_deref().filter(|_| !shuffle)
+                                            {
+                                                for _ in 0..3 {
+                                                    if items.iter().any(|it| it.id == target_vid) {
+                                                        break;
+                                                    }
+                                                    let Some(tok) = cont.take() else { break };
+                                                    match innertube::playlist_feed(
+                                                        &http,
+                                                        &browse_id,
+                                                        Some(&tok),
+                                                        &cfg_clone,
+                                                        sess_clone.as_ref(),
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok((_, next_page)) => {
+                                                            for it in next_page.items {
+                                                                if !items
+                                                                    .iter()
+                                                                    .any(|x| x.id == it.id)
+                                                                {
+                                                                    items.push(it);
+                                                                }
+                                                            }
+                                                            cont = next_page.continuation;
+                                                        }
+                                                        Err(_) => break,
+                                                    }
+                                                }
+                                            }
+                                            let resolved_title = if !meta.title.is_empty() {
+                                                meta.title
+                                            } else {
+                                                title
+                                            };
+                                            let _ = resp_tx.send(Response::PlaylistPlayReady {
+                                                browse_id,
+                                                title: resolved_title,
+                                                owner_name: meta.owner_name,
+                                                owner_channel_id: meta.owner_channel_id,
+                                                cover_thumbnail_url: meta.cover_thumbnail_url,
+                                                video_count_text: meta.view_count_text,
+                                                items,
+                                                continuation: cont,
+                                                resume_video_id,
+                                                shuffle,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::Error(format!(
+                                                "Play playlist failed: {e:#}"
+                                            )));
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
                             Request::SetSubscribe {
                                 channel_id,
                                 subscribe,

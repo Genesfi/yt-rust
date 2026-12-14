@@ -27,13 +27,14 @@ use crate::innertube;
 use crate::model::{
     AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo, ChannelNotificationParams, CommentItem,
     CommunityPost, EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
-    LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistOption,
-    PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
-    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortsFeedMode,
-    ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
-    SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
-    SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
-    matches_blocked_channel, should_hide_video_item,
+    LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistHistoryEntry,
+    PlaylistOption, PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter,
+    PoTokenMode, PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter,
+    ShortsFeedMode, ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction,
+    SponsorCategory, SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
+    SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData,
+    WindowMaterial, matches_blocked_channel, normalize_playlist_history_id,
+    should_hide_video_item, upsert_playlist_history,
 };
 use crate::mpv::{
     AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, LibmpvDownloadProgress, LibmpvDownloadStage, MpvPlayer,
@@ -226,6 +227,10 @@ pub struct YtApp {
     pub(super) search_loading: bool,
 
     pub(super) history: Vec<VideoItem>,
+    pub(super) playlist_history: Vec<PlaylistHistoryEntry>,
+    pub(super) playlist_history_clear_confirm: bool,
+    pub(super) active_playing_playlist_id: Option<String>,
+    pub(super) opening_from_playlist: bool,
     pub(super) remote_history: Vec<VideoItem>,
     pub(super) remote_history_continuation: Option<String>,
     pub(super) remote_history_loading: bool,
@@ -610,6 +615,7 @@ impl YtApp {
         let mut title_filter_keywords: Vec<String> = Vec::new();
         let mut blocked_channels: Vec<BlockedChannel> = Vec::new();
         let mut channel_groups = load_channel_groups_file(backend.data_dir());
+        let playlist_history = load_playlist_history_file(backend.data_dir());
         let mut autoplay_next = true;
         let mut default_audio_only = false;
         let mut auto_resume_on_start = false;
@@ -1190,6 +1196,10 @@ impl YtApp {
             search_continuation: None,
             search_loading: false,
             history,
+            playlist_history,
+            playlist_history_clear_confirm: false,
+            active_playing_playlist_id: None,
+            opening_from_playlist: false,
             remote_history: Vec::new(),
             remote_history_continuation: None,
             remote_history_loading: false,
@@ -1964,6 +1974,148 @@ impl YtApp {
         save_channel_groups_file(&self.backend.data_dir, &self.channel_groups);
     }
 
+    pub(super) fn persist_playlist_history(&self) {
+        save_playlist_history_file(&self.backend.data_dir, &self.playlist_history);
+    }
+
+    pub(super) fn record_playlist_history(&mut self, mut entry: PlaylistHistoryEntry) {
+        if self.history_paused || self.incognito_mode {
+            return;
+        }
+        if entry.last_played_unix == 0 {
+            entry.last_played_unix = unix_now_secs() as u64;
+        }
+        upsert_playlist_history(&mut self.playlist_history, entry);
+        self.persist_playlist_history();
+    }
+
+    pub(super) fn enrich_playlist_history_meta(
+        &mut self,
+        browse_id: &str,
+        title: &str,
+        owner_name: &str,
+        owner_channel_id: Option<&str>,
+        thumbnail_url: Option<&str>,
+        video_count_text: &str,
+    ) {
+        let key = normalize_playlist_history_id(browse_id);
+        let Some(existing) = self
+            .playlist_history
+            .iter_mut()
+            .find(|e| normalize_playlist_history_id(&e.browse_id) == key)
+        else {
+            return;
+        };
+        let mut changed = false;
+        if !title.trim().is_empty() && existing.title != title {
+            existing.title = title.to_owned();
+            changed = true;
+        }
+        if !owner_name.trim().is_empty() && existing.owner_name.trim().is_empty() {
+            existing.owner_name = owner_name.to_owned();
+            changed = true;
+        }
+        if owner_channel_id.is_some() && existing.owner_channel_id.is_none() {
+            existing.owner_channel_id = owner_channel_id.map(str::to_owned);
+            changed = true;
+        }
+        if thumbnail_url.is_some() && existing.thumbnail_url.is_none() {
+            existing.thumbnail_url = thumbnail_url.map(str::to_owned);
+            changed = true;
+        }
+        if !video_count_text.trim().is_empty() && existing.video_count_text.trim().is_empty() {
+            existing.video_count_text = video_count_text.to_owned();
+            changed = true;
+        }
+        if changed {
+            self.persist_playlist_history();
+        }
+    }
+
+    pub(super) fn update_active_playlist_last_video(&mut self, video: &VideoItem) {
+        if self.history_paused || self.incognito_mode {
+            return;
+        }
+        let Some(pid) = self.active_playing_playlist_id.clone() else {
+            return;
+        };
+        let key = normalize_playlist_history_id(&pid);
+        let Some(pos) = self
+            .playlist_history
+            .iter()
+            .position(|e| normalize_playlist_history_id(&e.browse_id) == key)
+        else {
+            return;
+        };
+        let mut entry = self.playlist_history.remove(pos);
+        entry.last_video_id = Some(video.id.clone());
+        if !video.title.trim().is_empty() {
+            entry.last_video_title = Some(video.title.clone());
+        }
+        if entry.thumbnail_url.is_none() && !video.thumbnail_url.is_empty() {
+            entry.thumbnail_url = Some(video.thumbnail_url.clone());
+        }
+        entry.last_played_unix = unix_now_secs() as u64;
+        self.playlist_history.insert(0, entry);
+        self.persist_playlist_history();
+    }
+
+    pub(super) fn remove_playlist_history(&mut self, browse_id: &str) {
+        let key = normalize_playlist_history_id(browse_id);
+        let before = self.playlist_history.len();
+        self.playlist_history
+            .retain(|e| normalize_playlist_history_id(&e.browse_id) != key);
+        if self.playlist_history.len() != before {
+            self.persist_playlist_history();
+            self.toast(crate::i18n::t("pages.history.playlist_removed_toast"));
+        }
+    }
+
+    pub(super) fn clear_playlist_history(&mut self) {
+        self.playlist_history.clear();
+        self.playlist_history_clear_confirm = false;
+        self.persist_playlist_history();
+        self.toast(crate::i18n::t("pages.history.playlist_cleared_toast"));
+    }
+
+    pub(super) fn play_playlist_history_entry(
+        &mut self,
+        entry: PlaylistHistoryEntry,
+        resume: bool,
+        shuffle: bool,
+    ) {
+        if entry.is_mix {
+            let seed = entry.last_video_id.clone().map(|vid| VideoItem {
+                id: vid.clone(),
+                title: entry.last_video_title.clone().unwrap_or_else(|| entry.title.clone()),
+                channel: entry.owner_name.clone(),
+                channel_id: entry.owner_channel_id.clone(),
+                thumbnail_url: entry
+                    .thumbnail_url
+                    .clone()
+                    .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{vid}/mqdefault.jpg")),
+                ..Default::default()
+            });
+            self.start_mix(entry.browse_id, seed, entry.title);
+            return;
+        }
+        let resume_video_id = if resume && !shuffle {
+            entry.last_video_id.clone()
+        } else {
+            None
+        };
+        self.toast(crate::i18n::tf(
+            "playback.loading_title",
+            &[("title", &entry.title)],
+        ));
+        let _ = self.backend.tx.send(Request::PlayPlaylist {
+            browse_id: entry.browse_id,
+            title: entry.title,
+            resume_video_id,
+            shuffle,
+        });
+    }
+
     pub(super) fn record_live_poll_vote(&mut self, video_id: &str, poll: &LiveChatPoll) {
         let Some(choice_idx) = poll.choices.iter().position(|c| c.selected) else {
             return;
@@ -2270,14 +2422,19 @@ impl YtApp {
         });
     }
 
-    pub(super) fn play_all(&mut self, items: &[VideoItem], shuffle: bool, playlist_cont: Option<(String, String)>) {
+    pub(super) fn play_all(
+        &mut self,
+        items: &[VideoItem],
+        shuffle: bool,
+        playlist_cont: Option<(String, String)>,
+    ) -> Option<VideoItem> {
         let mut list: Vec<VideoItem> = items
             .iter()
             .filter(|it| it.playlist_browse_id.is_none())
             .cloned()
             .collect();
         if list.is_empty() {
-            return;
+            return None;
         }
         if shuffle {
             let seed = std::time::SystemTime::now()
@@ -2290,7 +2447,8 @@ impl YtApp {
         self.queue = list;
         self.persist_queue();
         self.right_tab = RightTab::Queue;
-        self.open_video(first);
+        self.opening_from_playlist = true;
+        self.open_video(first.clone());
         if let Some((browse_id, continuation)) = playlist_cont {
             let _ = self.backend.tx.send(Request::LoadFullPlaylistForQueue {
                 browse_id,
@@ -2303,6 +2461,7 @@ impl YtApp {
         } else {
             format!("Playing {total_loaded} videos")
         });
+        Some(first)
     }
 
     pub(super) fn move_playlist_item(&mut self, from: usize, to: usize) {
@@ -2406,6 +2565,9 @@ impl YtApp {
     }
 
     pub(super) fn open_video(&mut self, mut item: VideoItem) {
+        if !std::mem::take(&mut self.opening_from_playlist) {
+            self.active_playing_playlist_id = None;
+        }
         if self.hover_preview_active_id.as_deref() == Some(item.id.as_str())
             && !item.is_live
             && !item.is_short()
@@ -4713,6 +4875,28 @@ fn save_channel_groups_file(data_dir: &std::path::Path, groups: &[ChannelGroup])
         return;
     }
     if let Ok(json) = serde_json::to_string(groups) {
+        enqueue_persist_write(dest, Some(json));
+    }
+}
+
+fn playlist_history_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("playlist_history.json")
+}
+
+fn load_playlist_history_file(data_dir: &std::path::Path) -> Vec<PlaylistHistoryEntry> {
+    let Ok(raw) = std::fs::read_to_string(playlist_history_path(data_dir)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<PlaylistHistoryEntry>>(&raw).unwrap_or_default()
+}
+
+fn save_playlist_history_file(data_dir: &std::path::Path, entries: &[PlaylistHistoryEntry]) {
+    let dest = playlist_history_path(data_dir);
+    if entries.is_empty() {
+        enqueue_persist_write(dest, None);
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(entries) {
         enqueue_persist_write(dest, Some(json));
     }
 }

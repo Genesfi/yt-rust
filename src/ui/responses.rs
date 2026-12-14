@@ -4,7 +4,7 @@ use crate::backend::{Request, Response};
 use crate::i18n;
 use crate::innertube;
 use crate::model::{
-    CommentItem, HoverPreviewQuality, UpNextFilterMode,
+    CommentItem, HoverPreviewQuality, UpNextFilterMode, VideoItem,
 };
 use crate::mpv::{MpvPlayer, PlaybackState};
 use crate::ui::state::{Page, RightTab};
@@ -204,6 +204,19 @@ impl YtApp {
                             }
                         }
                     }
+                    if !append {
+                        let resolved_thumb = cover_thumbnail_url
+                            .clone()
+                            .or_else(|| items.first().map(|it| it.thumbnail_url.clone()));
+                        self.enrich_playlist_history_meta(
+                            &browse_id,
+                            &title,
+                            &owner_name,
+                            owner_channel_id.as_deref(),
+                            resolved_thumb.as_deref(),
+                            &view_count_text,
+                        );
+                    }
                     if self.active_playlist_id.as_deref() == Some(browse_id.as_str()) {
                         self.playlist_loading = false;
                         self.playlist_is_editable = is_editable;
@@ -262,6 +275,72 @@ impl YtApp {
                         self.queue.extend(items);
                         self.persist_queue();
                     }
+                }
+                Response::PlaylistPlayReady {
+                    browse_id,
+                    title,
+                    owner_name,
+                    owner_channel_id,
+                    cover_thumbnail_url,
+                    video_count_text,
+                    mut items,
+                    continuation,
+                    resume_video_id,
+                    shuffle,
+                } => {
+                    self.ingest_resume_metadata(&mut items);
+                    self.ingest_and_request_avatars(&mut items);
+                    let videos: Vec<VideoItem> = items
+                        .into_iter()
+                        .filter(|it| it.playlist_browse_id.is_none())
+                        .collect();
+                    if videos.is_empty() {
+                        self.toast(i18n::t("pages.history.playlist_empty_toast"));
+                        continue;
+                    }
+                    let fallback_thumb = cover_thumbnail_url
+                        .clone()
+                        .or_else(|| videos.first().map(|v| v.thumbnail_url.clone()));
+                    let started = if let Some(pos) = resume_video_id
+                        .as_deref()
+                        .filter(|_| !shuffle)
+                        .and_then(|vid| videos.iter().position(|v| v.id == vid))
+                    {
+                        let first = videos[pos].clone();
+                        self.queue = videos[pos + 1..].to_vec();
+                        self.persist_queue();
+                        self.right_tab = RightTab::Queue;
+                        self.opening_from_playlist = true;
+                        self.open_video(first.clone());
+                        if let Some(cont) = continuation {
+                            let _ = self.backend.tx.send(Request::LoadFullPlaylistForQueue {
+                                browse_id: browse_id.clone(),
+                                continuation: cont,
+                                shuffle: false,
+                            });
+                        }
+                        self.toast(i18n::tf(
+                            "pages.history.resuming_playlist_toast",
+                            &[("title", &title)],
+                        ));
+                        Some(first)
+                    } else {
+                        let cont_pair = continuation.map(|c| (browse_id.clone(), c));
+                        self.play_all(&videos, shuffle, cont_pair)
+                    };
+                    self.active_playing_playlist_id = Some(browse_id.clone());
+                    self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                        browse_id,
+                        title,
+                        owner_name,
+                        owner_channel_id,
+                        thumbnail_url: fallback_thumb,
+                        video_count_text,
+                        last_video_id: started.as_ref().map(|v| v.id.clone()),
+                        last_video_title: started.as_ref().map(|v| v.title.clone()),
+                        last_played_unix: crate::ui::unix_now_secs() as u64,
+                        is_mix: false,
+                    });
                 }
                 Response::PlaylistItemRemoved | Response::PlaylistReordered => {}
                 Response::ExploreLoaded {
@@ -433,6 +512,8 @@ impl YtApp {
                         });
                         if !append && self.watch.is_none() && !items.is_empty() {
                             let first = items.remove(0);
+                            self.opening_from_playlist = true;
+                            self.update_active_playlist_last_video(&first);
                             self.open_video(first);
                         }
                         self.queue.extend(items);
