@@ -1330,6 +1330,79 @@ use super::watch::*;
         assert_eq!(fb[2].section.as_deref(), Some("Other notifications"));
         assert!(fb[2].read);
         assert_eq!(fb[2].channel_avatar_url.as_deref(), Some("https://yt3.ggpht.com/tirta.jpg"));
+
+        // Verify live-now timestamps parse as 0 minutes and merged feeds sort
+        // active live streams + fresh uploads ahead of older membership bursts.
+        assert_eq!(publish_age_minutes("Live now · 1.2K watching"), Some(0));
+        assert_eq!(publish_age_minutes("Live now"), Some(0));
+
+        let native_membership_burst: Vec<NotificationMenuItem> = (1..=8)
+            .map(|day| NotificationMenuItem {
+                message: format!("New members-only video: TnM: Episode {day}"),
+                sent_time_text: format!("{day} days ago"),
+                section: Some("Important".to_owned()),
+                channel_avatar_url: None,
+                video_thumbnail_url: None,
+                video_id: Some(format!("tnm_vid_{day}")),
+                channel_id: Some("UC_TNM".to_owned()),
+                read: true,
+                is_live: day == 4,
+            })
+            .collect();
+        let merged = merge_and_sort_notifications(native_membership_burst, fb);
+        assert_eq!(merged.len(), 11);
+        assert!(merged.iter().all(|n| n.section.is_none()));
+        assert_eq!(merged[0].video_id.as_deref(), Some("home_live01"));
+        assert_eq!(merged[1].video_id.as_deref(), Some("sub_new_001"));
+        assert_eq!(merged[2].video_id.as_deref(), Some("tnm_vid_1"));
+    }
+
+    #[test]
+    fn continuation_finder_ignores_overflow_menus_and_parses_menu_endpoint() {
+        let payload = json!({
+            "actions": [{
+                "openPopupAction": {
+                    "popup": {
+                        "multiPageMenuRenderer": {
+                            "sections": [{
+                                "multiPageMenuNotificationSectionRenderer": {
+                                    "items": [
+                                        {
+                                            "notificationRenderer": {
+                                                "contextualMenu": {
+                                                    "menuRenderer": {
+                                                        "items": [{
+                                                            "menuServiceItemRenderer": {
+                                                                "serviceEndpoint": {
+                                                                    "continuationCommand": { "token": "IGNORE_MENU_TOK" }
+                                                                }
+                                                            }
+                                                        }]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "continuationItemRenderer": {
+                                                "continuationEndpoint": {
+                                                    "getNotificationMenuEndpoint": {
+                                                        "ctoken": "NEXT_NOTIF_CTOKEN"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        });
+        assert_eq!(
+            find_notification_continuations(&payload),
+            vec!["NEXT_NOTIF_CTOKEN".to_owned()]
+        );
     }
 
     #[test]

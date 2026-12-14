@@ -1526,6 +1526,9 @@ impl YtApp {
         if let Some(idx) = clicked_idx {
             if let Some(n) = self.notifications.get_mut(idx) {
                 n.read = true;
+                if let Some(vid) = &n.video_id {
+                    self.seen_fallback_notif_ids.insert(vid.clone());
+                }
             }
             self.unread_notifications = self.unread_notifications.saturating_sub(1);
             if ctx_action.is_none() {

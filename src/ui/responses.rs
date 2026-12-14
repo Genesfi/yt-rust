@@ -1381,14 +1381,14 @@ impl YtApp {
                     self.notifications_loading = false;
                     self.notifications_seen_params = seen_params.clone();
                     self.notifications_loaded_at = Some(Instant::now());
-                    if seen_params.is_none() {
-                        for n in &mut items {
-                            if let Some(vid) = &n.video_id {
-                                if self.seen_fallback_notif_ids.contains(vid) {
-                                    n.read = true;
-                                }
+                    for n in &mut items {
+                        if let Some(vid) = &n.video_id {
+                            if self.seen_fallback_notif_ids.contains(vid) {
+                                n.read = true;
                             }
                         }
+                    }
+                    if seen_params.is_none() {
                         if self.notifications_open {
                             for n in &items {
                                 if let Some(vid) = &n.video_id {
@@ -1402,12 +1402,19 @@ impl YtApp {
                         }
                     } else {
                         self.unread_notifications = unseen_count;
-                        if self.notifications_open && unseen_count > 0 {
-                            if let Some(p) = seen_params {
-                                let _ = self
-                                    .backend
-                                    .tx
-                                    .send(Request::MarkNotificationsSeen { params: p });
+                        if self.notifications_open {
+                            for n in &items {
+                                if let Some(vid) = &n.video_id {
+                                    self.seen_fallback_notif_ids.insert(vid.clone());
+                                }
+                            }
+                            if unseen_count > 0 {
+                                if let Some(p) = seen_params {
+                                    let _ = self
+                                        .backend
+                                        .tx
+                                        .send(Request::MarkNotificationsSeen { params: p });
+                                }
                             }
                         }
                     }

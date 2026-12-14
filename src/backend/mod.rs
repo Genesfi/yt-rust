@@ -2094,151 +2094,106 @@ impl Backend {
                                 let tc_snap = thumb_cache.clone();
                                 let dir_save = dir_clone.clone();
                                 tokio::spawn(async move {
-                                    let menu_res = innertube::fetch_notifications_menu(
-                                        &http, &cfg_clone, &s,
-                                    )
-                                    .await;
-                                    match menu_res {
-                                        Ok((items, unseen_count, seen_params))
-                                            if items.len() >= 8 =>
-                                        {
-                                            let _ = resp_tx.send(Response::NotificationsLoaded {
-                                                items,
-                                                unseen_count,
-                                                seen_params,
-                                            });
-                                        }
-                                        native_sparse_or_err => {
-                                            let (native_items, native_unseen, native_seen_params) =
-                                                match native_sparse_or_err {
-                                                    Ok((it, un, sp)) => (it, un, sp),
-                                                    Err(_) => (Vec::new(), 0, None),
-                                                };
-                                            let sub_res = innertube::subscriptions_feed(
-                                                &http, None, &cfg_clone, &s,
-                                            )
-                                            .await;
-                                            match sub_res {
-                                                Ok(page) => {
-                                                    let guide = guide_snap.lock().unwrap().clone();
-                                                    let home = home_snap.lock().unwrap().clone();
-                                                    let av_map = tc_snap
-                                                        .lock()
-                                                        .unwrap()
-                                                        .channel_avatars
-                                                        .clone();
-                                                    let seed = std::time::SystemTime::now()
-                                                        .duration_since(std::time::UNIX_EPOCH)
-                                                        .map_or(1, |d| d.as_nanos() as u64);
-                                                    let (mut sub_notifs, sub_unseen) =
-                                                        innertube::build_subscription_notifications(
-                                                            &page.items,
-                                                            &guide,
-                                                            &home,
-                                                            &av_map,
-                                                            seed,
-                                                        );
-                                                    let missing_cids: Vec<String> = sub_notifs
-                                                        .iter()
-                                                        .filter(|n| n.channel_avatar_url.is_none())
-                                                        .filter_map(|n| n.channel_id.clone())
-                                                        .collect();
-                                                    if !missing_cids.is_empty() {
-                                                        let fetched =
-                                                            innertube::fetch_channel_avatars(
-                                                                &http,
-                                                                missing_cids,
-                                                                &cfg_clone,
-                                                                Some(&s),
-                                                            )
-                                                            .await;
-                                                        if !fetched.is_empty() {
-                                                            for n in &mut sub_notifs {
-                                                                if n.channel_avatar_url.is_none() {
-                                                                    if let Some(cid) =
-                                                                        &n.channel_id
-                                                                    {
-                                                                        if let Some(av) =
-                                                                            fetched.get(cid)
-                                                                        {
-                                                                            n.channel_avatar_url =
-                                                                                Some(av.clone());
-                                                                        }
-                                                                    }
+                                    // Always fetch native bell notifications and the subscriptions
+                                    // feed in parallel: YouTube's bell inbox can return >= 8 items
+                                    // exclusively from channel memberships (e.g. TnM) while omitting
+                                    // regular uploads from channels with Personalized bell settings.
+                                    let (menu_res, sub_res) = tokio::join!(
+                                        innertube::fetch_notifications_menu(
+                                            &http, &cfg_clone, &s,
+                                        ),
+                                        innertube::subscriptions_feed(
+                                            &http, None, &cfg_clone, &s,
+                                        ),
+                                    );
+                                    let (native_items, native_unseen, native_seen_params) =
+                                        match menu_res {
+                                            Ok((it, un, sp)) => (it, un, sp),
+                                            Err(_) => (Vec::new(), 0, None),
+                                        };
+                                    match sub_res {
+                                        Ok(page) => {
+                                            let guide = guide_snap.lock().unwrap().clone();
+                                            let home = home_snap.lock().unwrap().clone();
+                                            let av_map = tc_snap
+                                                .lock()
+                                                .unwrap()
+                                                .channel_avatars
+                                                .clone();
+                                            let seed = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map_or(1, |d| d.as_nanos() as u64);
+                                            let (mut sub_notifs, sub_unseen) =
+                                                innertube::build_subscription_notifications(
+                                                    &page.items,
+                                                    &guide,
+                                                    &home,
+                                                    &av_map,
+                                                    seed,
+                                                );
+                                            let missing_cids: Vec<String> = sub_notifs
+                                                .iter()
+                                                .filter(|n| n.channel_avatar_url.is_none())
+                                                .filter_map(|n| n.channel_id.clone())
+                                                .collect();
+                                            if !missing_cids.is_empty() {
+                                                let fetched = innertube::fetch_channel_avatars(
+                                                    &http,
+                                                    missing_cids,
+                                                    &cfg_clone,
+                                                    Some(&s),
+                                                )
+                                                .await;
+                                                if !fetched.is_empty() {
+                                                    for n in &mut sub_notifs {
+                                                        if n.channel_avatar_url.is_none() {
+                                                            if let Some(cid) = &n.channel_id {
+                                                                if let Some(av) = fetched.get(cid) {
+                                                                    n.channel_avatar_url =
+                                                                        Some(av.clone());
                                                                 }
                                                             }
-                                                            let mut tc = tc_snap.lock().unwrap();
-                                                            for (cid, av) in fetched {
-                                                                tc.channel_avatars.insert(cid, av);
-                                                            }
-                                                            tc.save(&dir_save);
                                                         }
                                                     }
-                                                    let mut merged = native_items;
-                                                    let existing_vids: std::collections::HashSet<
-                                                        String,
-                                                    > = merged
-                                                        .iter()
-                                                        .filter_map(|n| n.video_id.clone())
-                                                        .collect();
-                                                    let had_native = !merged.is_empty();
-                                                    for sn in sub_notifs {
-                                                        if sn
-                                                            .video_id
-                                                            .as_ref()
-                                                            .is_some_and(|v| {
-                                                                existing_vids.contains(v)
-                                                            })
-                                                        {
-                                                            continue;
-                                                        }
-                                                        merged.push(sn);
+                                                    let mut tc = tc_snap.lock().unwrap();
+                                                    for (cid, av) in fetched {
+                                                        tc.channel_avatars.insert(cid, av);
                                                     }
-                                                    // Merge into a single unified chronological feed:
-                                                    // active Live streams first, then newest uploads/memberships
-                                                    // by publish age (so 8-day-old membership alerts don't bury
-                                                    // fresh uploads from minutes ago).
-                                                    for item in &mut merged {
-                                                        item.section = None;
-                                                    }
-                                                    merged.sort_by_key(|n| {
-                                                        let age = innertube::publish_age_minutes(
-                                                            &n.sent_time_text,
-                                                        )
-                                                        .unwrap_or(u64::MAX / 2);
-                                                        let active_live =
-                                                            n.is_live && age <= 12 * 60;
-                                                        (!active_live, age)
-                                                    });
-                                                    let _ = resp_tx.send(
-                                                        Response::NotificationsLoaded {
-                                                            items: merged,
-                                                            unseen_count: if had_native {
-                                                                native_unseen
-                                                            } else {
-                                                                sub_unseen
-                                                            },
-                                                            seen_params: native_seen_params,
-                                                        },
+                                                    tc.save(&dir_save);
+                                                }
+                                            }
+                                            let merged = innertube::merge_and_sort_notifications(
+                                                native_items,
+                                                sub_notifs,
+                                            );
+                                            let _ = resp_tx.send(Response::NotificationsLoaded {
+                                                items: merged,
+                                                unseen_count: if native_unseen > 0 {
+                                                    native_unseen
+                                                } else {
+                                                    sub_unseen
+                                                },
+                                                seen_params: native_seen_params,
+                                            });
+                                        }
+                                        Err(sub_err) => {
+                                            if !native_items.is_empty() {
+                                                let sorted =
+                                                    innertube::merge_and_sort_notifications(
+                                                        native_items,
+                                                        Vec::new(),
                                                     );
-                                                }
-                                                Err(sub_err) => {
-                                                    if !native_items.is_empty() {
-                                                        let _ = resp_tx.send(
-                                                            Response::NotificationsLoaded {
-                                                                items: native_items,
-                                                                unseen_count: native_unseen,
-                                                                seen_params: native_seen_params,
-                                                            },
-                                                        );
-                                                    } else {
-                                                        let _ = resp_tx.send(Response::Error(
-                                                            format!(
-                                                                "Notifications load failed: {sub_err:#}"
-                                                            ),
-                                                        ));
-                                                    }
-                                                }
+                                                let _ = resp_tx.send(
+                                                    Response::NotificationsLoaded {
+                                                        items: sorted,
+                                                        unseen_count: native_unseen,
+                                                        seen_params: native_seen_params,
+                                                    },
+                                                );
+                                            } else {
+                                                let _ = resp_tx.send(Response::Error(format!(
+                                                    "Notifications load failed: {sub_err:#}"
+                                                )));
                                             }
                                         }
                                     }

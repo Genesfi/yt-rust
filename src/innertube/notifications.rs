@@ -532,6 +532,13 @@ pub(super) fn find_notification_continuations(v: &Value) -> Vec<String> {
     fn walk(v: &Value, out: &mut Vec<String>) {
         match v {
             Value::Object(map) => {
+                if map.contains_key("contextualMenu")
+                    || map.contains_key("menuRenderer")
+                    || map.contains_key("menuServiceItemRenderer")
+                    || map.contains_key("menuNavigationItemRenderer")
+                {
+                    return;
+                }
                 if let Some(tok) = map
                     .get("nextContinuationData")
                     .and_then(|c| c.get("continuation"))
@@ -550,6 +557,18 @@ pub(super) fn find_notification_continuations(v: &Value) -> Vec<String> {
                 {
                     if !out.iter().any(|x| x == tok) {
                         out.push(tok.to_owned());
+                    }
+                }
+                if let Some(ep) = map.get("getNotificationMenuEndpoint") {
+                    if let Some(tok) = ep
+                        .get("ctoken")
+                        .or_else(|| ep.get("continuation"))
+                        .and_then(|s| s.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !out.iter().any(|x| x == tok) {
+                            out.push(tok.to_owned());
+                        }
                     }
                 }
                 for (k, child) in map {
@@ -602,11 +621,14 @@ pub async fn fetch_notifications_menu(
         }
         pages_fetched += 1;
 
-        // Modern InnerTube expects `"continuation"` in the JSON body; fall back to `"ctoken"`
-        // only if `"continuation"` yields zero new items.
+        // Send pure continuation/ctoken first so InnerTube doesn't treat
+        // notificationsMenuRequestType=INBOX as a fresh Page 1 request; keep the
+        // typed variants as fallback.
         let mut added = 0usize;
         let mut next_payload: Option<Value> = None;
         for body in [
+            json!({ "continuation": tok }),
+            json!({ "ctoken": tok }),
             json!({
                 "notificationsMenuRequestType": "NOTIFICATIONS_MENU_REQUEST_TYPE_INBOX",
                 "continuation": tok,
@@ -659,7 +681,12 @@ pub fn publish_age_minutes(published: &str) -> Option<u64> {
     if low.is_empty() {
         return None;
     }
-    if low.contains("just now") || low.contains("baru saja") || low.contains("sedang") {
+    if low.contains("just now")
+        || low.contains("baru saja")
+        || low.contains("sedang")
+        || low.contains("live now")
+        || low.contains("streaming now")
+    {
         return Some(0);
     }
     if low.contains("today") || low.contains("hari ini") {
@@ -947,6 +974,39 @@ pub fn build_subscription_notifications(
         });
     }
     (out, unseen)
+}
+
+/// Merge native YouTube bell notifications with subscription-derived notifications
+/// into a single chronological feed (active live streams first, then newest alerts)
+/// so older membership notifications from one channel cannot bury fresh uploads.
+pub fn merge_and_sort_notifications(
+    native_items: Vec<NotificationMenuItem>,
+    sub_notifs: Vec<NotificationMenuItem>,
+) -> Vec<NotificationMenuItem> {
+    let mut merged = native_items;
+    let existing_vids: HashSet<String> = merged
+        .iter()
+        .filter_map(|n| n.video_id.clone())
+        .collect();
+    for sn in sub_notifs {
+        if sn
+            .video_id
+            .as_ref()
+            .is_some_and(|v| existing_vids.contains(v))
+        {
+            continue;
+        }
+        merged.push(sn);
+    }
+    for item in &mut merged {
+        item.section = None;
+    }
+    merged.sort_by_key(|n| {
+        let age = publish_age_minutes(&n.sent_time_text).unwrap_or(u64::MAX / 2);
+        let active_live = n.is_live && age <= 12 * 60;
+        (!active_live, age)
+    });
+    merged
 }
 
 pub async fn fetch_unseen_notification_count(
