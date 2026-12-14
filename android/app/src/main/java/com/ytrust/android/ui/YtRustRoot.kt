@@ -74,6 +74,10 @@ fun YtRustRoot(
     themeMode: String,
     onThemeModeChange: (String) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
+    isInPipMode: Boolean = false,
+    onEnterPipRequested: () -> Unit = {},
+    pendingDeepLink: DeepLinkTarget? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val colors = YtTheme.colors
@@ -103,6 +107,42 @@ fun YtRustRoot(
 
     LaunchedEffect(playerState.isFullscreen) {
         onFullscreenChanged(playerState.isFullscreen)
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        when (link) {
+            is DeepLinkTarget.Video -> {
+                playerController.playVideo(
+                    video = DeepLinkParser.placeholderVideoItem(link.videoId),
+                    expand = true,
+                    startMs = link.startSecs * 1000L,
+                )
+            }
+            is DeepLinkTarget.Short -> {
+                playerController.exoPlayer.pause()
+                if (playerState.isExpanded) playerController.minimize()
+                overlayStack.clear()
+                selectedTab = BottomTab.Shorts
+                shortsVm.openSeededShort(DeepLinkParser.placeholderVideoItem(link.videoId, isShort = true))
+            }
+            is DeepLinkTarget.Playlist -> {
+                if (playerState.isExpanded) playerController.minimize()
+                overlayStack.add(OverlayRoute.PlaylistDetail(link.browseId))
+            }
+            is DeepLinkTarget.Channel -> {
+                if (playerState.isExpanded) playerController.minimize()
+                overlayStack.add(OverlayRoute.Channel(link.channelId))
+            }
+            is DeepLinkTarget.Search -> {
+                if (playerState.isExpanded) playerController.minimize()
+                searchVm.submitSearch(link.query)
+                if (overlayStack.lastOrNull() !is OverlayRoute.Search) {
+                    overlayStack.add(OverlayRoute.Search)
+                }
+            }
+        }
+        onDeepLinkConsumed()
     }
 
     val openChannel: (String) -> Unit = { channelId ->
@@ -256,7 +296,7 @@ fun YtRustRoot(
                             onBack = {
                                 if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
                             },
-                            onPlayVideo = { playerController.playVideo(it) },
+                            onPlayVideo = handleVideoOrPlaylistTap,
                             onOpenChannel = openChannel,
                             onOpenSignIn = { openSignIn(false) },
                             onSeenCleared = { unseenNotifications = 0 },
@@ -355,7 +395,7 @@ fun YtRustRoot(
             }
         }
 
-        if (playerState.activeVideo != null && playerState.isExpanded) {
+        if (playerState.activeVideo != null && (playerState.isExpanded || isInPipMode)) {
             WatchPlayerOverlay(
                 state = playerState,
                 controller = playerController,
@@ -364,6 +404,8 @@ fun YtRustRoot(
                 onMoreClick = { optionsSheetVideo = it },
                 onSaveToPlaylistClick = { vid -> saveToPlaylistVideoId = vid },
                 onShareVideo = shareText,
+                isInPipMode = isInPipMode,
+                onEnterPip = onEnterPipRequested,
             )
         }
 

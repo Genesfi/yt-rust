@@ -1,8 +1,9 @@
 mod dto;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::RwLock;
 use yt_core::auth::Session;
@@ -533,13 +534,81 @@ impl YtAndroidClient {
     pub async fn fetch_notifications(&self) -> Result<AndroidNotificationsPage, YtError> {
         let (cfg, session) = self.ensure_config().await;
         let sess = require_session(&session)?;
-        let (items, unseen_count, seen_token) =
-            innertube::fetch_notifications_menu(&self.http, &cfg, sess).await?;
-        Ok(AndroidNotificationsPage {
-            items: items.into_iter().map(Into::into).collect(),
-            unseen_count,
-            seen_token,
-        })
+        // Always fetch native bell notifications and the subscriptions feed in parallel:
+        // YouTube's bell inbox can return >= 8 items exclusively from channel memberships
+        // while omitting regular uploads from channels with Personalized bell settings.
+        let (menu_res, sub_res, guide_res) = tokio::join!(
+            innertube::fetch_notifications_menu(&self.http, &cfg, sess),
+            innertube::subscriptions_feed(&self.http, None, &cfg, sess),
+            innertube::fetch_guide_fast(&self.http, &cfg, sess),
+        );
+        let (native_items, native_unseen, native_seen_token) = match menu_res {
+            Ok(v) => v,
+            Err(_) => (Vec::new(), 0, None),
+        };
+        match sub_res {
+            Ok(page) => {
+                let guide = guide_res.map(|(ch, _)| ch).unwrap_or_default();
+                let seed = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(1, |d| d.as_nanos() as u64);
+                let empty_av = HashMap::new();
+                let (mut sub_notifs, sub_unseen) = innertube::build_subscription_notifications(
+                    &page.items,
+                    &guide,
+                    &[],
+                    &empty_av,
+                    seed,
+                );
+                let missing_cids: Vec<String> = sub_notifs
+                    .iter()
+                    .filter(|n| n.channel_avatar_url.is_none())
+                    .filter_map(|n| n.channel_id.clone())
+                    .collect();
+                if !missing_cids.is_empty() {
+                    let fetched = innertube::fetch_channel_avatars(
+                        &self.http,
+                        missing_cids,
+                        &cfg,
+                        Some(sess),
+                    )
+                    .await;
+                    if !fetched.is_empty() {
+                        for n in &mut sub_notifs {
+                            if n.channel_avatar_url.is_none() {
+                                if let Some(cid) = &n.channel_id {
+                                    if let Some(av) = fetched.get(cid) {
+                                        n.channel_avatar_url = Some(av.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let merged = innertube::merge_and_sort_notifications(native_items, sub_notifs);
+                Ok(AndroidNotificationsPage {
+                    items: merged.into_iter().map(Into::into).collect(),
+                    unseen_count: if native_unseen > 0 {
+                        native_unseen
+                    } else {
+                        sub_unseen
+                    },
+                    seen_token: native_seen_token,
+                })
+            }
+            Err(sub_err) => {
+                if !native_items.is_empty() {
+                    let sorted = innertube::merge_and_sort_notifications(native_items, Vec::new());
+                    Ok(AndroidNotificationsPage {
+                        items: sorted.into_iter().map(Into::into).collect(),
+                        unseen_count: native_unseen,
+                        seen_token: native_seen_token,
+                    })
+                } else {
+                    Err(sub_err.into())
+                }
+            }
+        }
     }
 
     pub async fn fetch_unseen_notification_count(&self) -> Result<u32, YtError> {

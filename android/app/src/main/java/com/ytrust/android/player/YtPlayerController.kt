@@ -1,11 +1,15 @@
 package com.ytrust.android.player
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -17,6 +21,9 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.ytrust.android.data.YtRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +70,9 @@ data class PlayerUiState(
     val isHolding2x: Boolean = false,
     val isZoomFill: Boolean = false,
     val audioOnlyMode: Boolean = false,
+    val backgroundPlaybackEnabled: Boolean = true,
+    val sleepTimerRemainingMs: Long? = null,
+    val sleepTimerEndOfVideo: Boolean = false,
     val qualities: List<QualityOption> = emptyList(),
     val selectedQualityId: String = "auto",
     val selectedAudioTrackIndex: Int = 0,
@@ -96,13 +106,27 @@ class YtPlayerController(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext).build()
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true,
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build()
 
-    private val _state = MutableStateFlow(PlayerUiState())
+    private val _state = MutableStateFlow(
+        PlayerUiState(backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled()),
+    )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private var watchJob: Job? = null
     private var progressJob: Job? = null
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
+    private var sleepTimerDeadlineMs: Long = 0L
 
     private var watchtimeHandle: AndroidWatchtimeHandle? = null
     private var watchtimeStartedAtMs: Long = 0L
@@ -127,7 +151,13 @@ class YtPlayerController(
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     flushWatchtime(isFinal = true)
-                    playNextInQueue()
+                    if (_state.value.sleepTimerEndOfVideo) {
+                        exoPlayer.volume = 1.0f
+                        _state.update { it.copy(sleepTimerEndOfVideo = false, sleepTimerRemainingMs = null) }
+                        Toast.makeText(appContext, "Sleep timer paused at end of video", Toast.LENGTH_SHORT).show()
+                    } else {
+                        playNextInQueue()
+                    }
                 }
             }
 
@@ -151,12 +181,13 @@ class YtPlayerController(
                 val active = _state.value.activeVideo
                 if (active != null) {
                     val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val durMs = exoPlayer.duration.coerceAtLeast(
+                        ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong(),
+                    )
                     _state.update {
                         it.copy(
                             positionMs = posMs,
-                            durationMs = exoPlayer.duration.coerceAtLeast(
-                                ((it.watchData?.durationSecs ?: 0.0) * 1000.0).toLong(),
-                            ),
+                            durationMs = durMs,
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                         )
                     }
@@ -166,13 +197,37 @@ class YtPlayerController(
                             flushWatchtime(isFinal = false)
                         }
                     }
+
+                    // Sleep timer countdown & smooth 10-second volume fade-out
+                    if (sleepTimerDeadlineMs > 0L) {
+                        val remaining = sleepTimerDeadlineMs - System.currentTimeMillis()
+                        if (remaining <= 0L) {
+                            sleepTimerDeadlineMs = 0L
+                            exoPlayer.pause()
+                            exoPlayer.volume = 1.0f
+                            _state.update {
+                                it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfVideo = false)
+                            }
+                            Toast.makeText(appContext, "Sleep timer paused playback", Toast.LENGTH_SHORT).show()
+                        } else {
+                            if (remaining <= 10_000L) {
+                                exoPlayer.volume = (remaining.toFloat() / 10_000f).coerceIn(0.05f, 1.0f)
+                            }
+                            _state.update { it.copy(sleepTimerRemainingMs = remaining) }
+                        }
+                    } else if (_state.value.sleepTimerEndOfVideo && durMs > 12_000L && exoPlayer.isPlaying) {
+                        val remainingToEnd = durMs - posMs
+                        if (remainingToEnd in 1L..10_000L) {
+                            exoPlayer.volume = (remainingToEnd.toFloat() / 10_000f).coerceIn(0.05f, 1.0f)
+                        }
+                    }
                 }
-                delay(400)
+                delay(250)
             }
         }
     }
 
-    fun playVideo(video: AndroidVideoItem, expand: Boolean = true) {
+    fun playVideo(video: AndroidVideoItem, expand: Boolean = true, startMs: Long = 0L) {
         val currentQueue = _state.value.queue
         val existingIdx = currentQueue.indexOfFirst { it.id == video.id }
         val (newQueue, newIdx) = if (existingIdx >= 0) {
@@ -180,7 +235,7 @@ class YtPlayerController(
         } else {
             (currentQueue + video) to currentQueue.size
         }
-        openVideoInternal(video, newQueue, newIdx, expand)
+        openVideoInternal(video, newQueue, newIdx, expand, startMs)
     }
 
     fun playList(videos: List<AndroidVideoItem>, startIndex: Int = 0, expand: Boolean = true) {
@@ -226,6 +281,7 @@ class YtPlayerController(
         queue: List<AndroidVideoItem>,
         queueIndex: Int,
         expand: Boolean,
+        startMs: Long = 0L,
     ) {
         flushWatchtime(isFinal = true)
         watchtimeHandle = null
@@ -290,7 +346,7 @@ class YtPlayerController(
                 }
 
                 if (defaultQuality != null) {
-                    prepareStream(data, defaultQuality, seekToMs = 0L)
+                    prepareStream(data, defaultQuality, seekToMs = startMs)
                     startWatchtimeTracking(video.id)
                 } else {
                     _state.update {
@@ -497,27 +553,42 @@ class YtPlayerController(
 
         val st = _state.value
         val activeAudioUrl = data.audioTracks.getOrNull(st.selectedAudioTrackIndex)?.url ?: data.audioUrl
+        val hlsUrl = data.hlsUrl
+        val artworkUri = st.activeVideo?.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: Uri.parse("https://i.ytimg.com/vi/${data.id}/hqdefault.jpg")
+        val mediaMetadata = MediaMetadata.Builder()
+            .setTitle(data.title)
+            .setArtist(data.channel)
+            .setArtworkUri(artworkUri)
+            .build()
+
+        fun buildMediaItem(url: String): MediaItem =
+            MediaItem.Builder()
+                .setUri(Uri.parse(url))
+                .setMediaId(data.id)
+                .setMediaMetadata(mediaMetadata)
+                .build()
 
         val baseMediaSource = if (st.audioOnlyMode && !activeAudioUrl.isNullOrBlank()) {
             ProgressiveMediaSource.Factory(httpFactory)
-                .createMediaSource(MediaItem.fromUri(Uri.parse(activeAudioUrl)))
-        } else if (option.isAutoHls && !data.hlsUrl.isNullOrBlank()) {
+                .createMediaSource(buildMediaItem(activeAudioUrl))
+        } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
             HlsMediaSource.Factory(httpFactory)
                 .setAllowChunklessPreparation(true)
-                .createMediaSource(MediaItem.fromUri(Uri.parse(data.hlsUrl)))
+                .createMediaSource(buildMediaItem(hlsUrl))
         } else {
             val fmt = option.format ?: return
             val isHlsFmt = fmt.url.contains(".m3u8") || fmt.url.contains("/manifest/hls")
             if (isHlsFmt) {
                 HlsMediaSource.Factory(httpFactory)
                     .setAllowChunklessPreparation(true)
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(fmt.url)))
+                    .createMediaSource(buildMediaItem(fmt.url))
             } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
                 ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(fmt.url)))
+                    .createMediaSource(buildMediaItem(fmt.url))
             } else {
                 val videoSrc = ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(fmt.url)))
+                    .createMediaSource(buildMediaItem(fmt.url))
                 val audioSrc = ProgressiveMediaSource.Factory(httpFactory)
                     .createMediaSource(MediaItem.fromUri(Uri.parse(activeAudioUrl)))
                 MergingMediaSource(videoSrc, audioSrc)
@@ -552,6 +623,79 @@ class YtPlayerController(
             exoPlayer.seekTo(seekToMs)
         }
         exoPlayer.playWhenReady = true
+        ensureMediaSessionBound()
+    }
+
+    private fun ensureMediaSessionBound() {
+        if (mediaControllerFuture != null) return
+        runCatching {
+            val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+            mediaControllerFuture = MediaController.Builder(appContext, token).buildAsync()
+        }
+    }
+
+    fun toggleBackgroundPlayback() {
+        val next = !_state.value.backgroundPlaybackEnabled
+        repository.setBackgroundPlaybackEnabled(next)
+        _state.update { it.copy(backgroundPlaybackEnabled = next) }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 600)
+        val durationMs = clamped * 60_000L
+        sleepTimerDeadlineMs = System.currentTimeMillis() + durationMs
+        exoPlayer.volume = 1.0f
+        _state.update {
+            it.copy(
+                sleepTimerRemainingMs = durationMs,
+                sleepTimerEndOfVideo = false,
+            )
+        }
+        Toast.makeText(appContext, "Sleep timer set for $clamped min", Toast.LENGTH_SHORT).show()
+    }
+
+    fun setSleepTimerEndOfVideo() {
+        sleepTimerDeadlineMs = 0L
+        exoPlayer.volume = 1.0f
+        _state.update {
+            it.copy(
+                sleepTimerRemainingMs = null,
+                sleepTimerEndOfVideo = true,
+            )
+        }
+        Toast.makeText(appContext, "Sleep timer set for end of video", Toast.LENGTH_SHORT).show()
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerDeadlineMs = 0L
+        exoPlayer.volume = 1.0f
+        _state.update {
+            it.copy(
+                sleepTimerRemainingMs = null,
+                sleepTimerEndOfVideo = false,
+            )
+        }
+    }
+
+    fun shouldEnterPip(): Boolean {
+        val st = _state.value
+        return st.activeVideo != null && exoPlayer.isPlaying && !st.audioOnlyMode
+    }
+
+    fun pipAspectRatio(): Pair<Int, Int> {
+        val fmt = _state.value.watchData?.videoFormats?.firstOrNull { it.width > 0u && it.height > 0u }
+        return if (fmt != null) {
+            val w = fmt.width.toInt()
+            val h = fmt.height.toInt()
+            val ratio = w.toFloat() / h.toFloat()
+            when {
+                ratio > 2.35f -> 235 to 100
+                ratio < 0.45f -> 45 to 100
+                else -> w to h
+            }
+        } else {
+            16 to 9
+        }
     }
 
     fun togglePlayPause() {
@@ -631,9 +775,13 @@ class YtPlayerController(
         flushWatchtime(isFinal = true)
         watchtimeHandle = null
         watchJob?.cancel()
+        sleepTimerDeadlineMs = 0L
+        exoPlayer.volume = 1.0f
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        _state.value = PlayerUiState()
+        _state.value = PlayerUiState(
+            backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled(),
+        )
     }
 
     fun retryWatch() {
@@ -857,6 +1005,8 @@ class YtPlayerController(
         flushWatchtime(isFinal = true)
         watchJob?.cancel()
         progressJob?.cancel()
+        mediaControllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+        mediaControllerFuture = null
         exoPlayer.release()
     }
 }

@@ -78,6 +78,13 @@ class YtRepository(context: Context) {
 
     fun getThemeMode(): String = prefs.getString("theme_mode", "dark") ?: "dark"
 
+    fun isBackgroundPlaybackEnabled(): Boolean =
+        prefs.getBoolean("background_playback", true)
+
+    fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("background_playback", enabled).apply()
+    }
+
     fun getSearchHistory(): List<String> {
         val raw = prefs.getString("search_history", "") ?: ""
         return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -314,9 +321,37 @@ class YtRepository(context: Context) {
         client.fetchPlaylist(browseId, continuation)
     }
 
+    private fun getSeenNotificationIds(): Set<String> =
+        prefs.getStringSet("seen_notif_ids", emptySet()) ?: emptySet()
+
+    fun markNotificationIdsSeen(videoIds: Collection<String>) {
+        val fresh = videoIds.filter { it.isNotBlank() }
+        if (fresh.isEmpty()) return
+        val merged = (getSeenNotificationIds() + fresh).toList().takeLast(200).toSet()
+        prefs.edit().putStringSet("seen_notif_ids", merged).apply()
+    }
+
     suspend fun fetchNotifications(): AndroidNotificationsPage = withContext(Dispatchers.IO) {
         ensureInitialized()
-        client.fetchNotifications()
+        val page = client.fetchNotifications()
+        val seenIds = getSeenNotificationIds()
+        val adjustedItems = if (seenIds.isEmpty()) {
+            page.items
+        } else {
+            page.items.map { item ->
+                if (!item.read && item.videoId != null && seenIds.contains(item.videoId)) {
+                    item.copy(read = true)
+                } else {
+                    item
+                }
+            }
+        }
+        val adjustedUnseen = if (page.seenToken == null) {
+            adjustedItems.count { !it.read }.toUInt()
+        } else {
+            page.unseenCount
+        }
+        page.copy(items = adjustedItems, unseenCount = adjustedUnseen)
     }
 
     suspend fun fetchUnseenNotificationCount(): UInt = withContext(Dispatchers.IO) {

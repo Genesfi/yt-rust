@@ -1,31 +1,98 @@
 package com.ytrust.android
 
+import android.Manifest
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.ytrust.android.player.YtPlayerController
+import com.ytrust.android.ui.DeepLinkParser
+import com.ytrust.android.ui.DeepLinkTarget
 import com.ytrust.android.ui.YtRustRoot
 import com.ytrust.android.ui.theme.YtRustTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var playerController: YtPlayerController
 
+    private val isInPipModeState = MutableStateFlow(false)
+    private val pendingDeepLinkState = MutableStateFlow<DeepLinkTarget?>(null)
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* Best effort for media playback controls */ }
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_CONTROL) return
+            when (intent.getStringExtra(EXTRA_PIP_COMMAND)) {
+                CMD_PREV -> playerController.playPreviousInQueue()
+                CMD_TOGGLE -> playerController.togglePlayPause()
+                CMD_NEXT -> playerController.playNextInQueue()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val repository = (application as YtRustApp).repository
-        playerController = YtPlayerController(this, repository)
+        val app = application as YtRustApp
+        val repository = app.repository
+        playerController = app.playerController
+
+        pendingDeepLinkState.value = DeepLinkParser.parseIntent(intent)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        val filter = IntentFilter(ACTION_PIP_CONTROL)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(pipReceiver, filter)
+        }
+
+        lifecycleScope.launch {
+            playerController.state.collect { st ->
+                updatePictureInPictureParams(
+                    isPlaying = st.isPlaying,
+                    autoEnter = st.activeVideo != null && st.isPlaying && !st.audioOnlyMode,
+                )
+            }
+        }
 
         setContent {
             var themeMode by remember { mutableStateOf(repository.getThemeMode()) }
@@ -35,6 +102,8 @@ class MainActivity : ComponentActivity() {
                 "light" -> false
                 else -> systemDark
             }
+            val isInPipMode by isInPipModeState.collectAsState()
+            val pendingDeepLink by pendingDeepLinkState.collectAsState()
 
             LaunchedEffect(darkTheme) {
                 enableEdgeToEdge(
@@ -66,9 +135,113 @@ class MainActivity : ComponentActivity() {
                     onFullscreenChanged = { fullscreen ->
                         applyFullscreenSystemUi(fullscreen)
                     },
+                    isInPipMode = isInPipMode,
+                    onEnterPipRequested = { enterPipIfPossible() },
+                    pendingDeepLink = pendingDeepLink,
+                    onDeepLinkConsumed = { pendingDeepLinkState.value = null },
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        DeepLinkParser.parseIntent(intent)?.let { target ->
+            pendingDeepLinkState.value = target
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && playerController.shouldEnterPip()) {
+            enterPipIfPossible()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState.value = isInPictureInPictureMode
+        updatePictureInPictureParams(
+            isPlaying = playerController.state.value.isPlaying,
+            autoEnter = playerController.shouldEnterPip() && !isInPictureInPictureMode,
+        )
+    }
+
+    private fun enterPipIfPossible() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && playerController.state.value.activeVideo != null) {
+            if (!playerController.state.value.isExpanded) {
+                playerController.expand()
+            }
+            enterPictureInPictureMode(
+                buildPipParams(
+                    isPlaying = playerController.state.value.isPlaying,
+                    autoEnter = playerController.shouldEnterPip(),
+                ),
+            )
+        }
+    }
+
+    private fun updatePictureInPictureParams(isPlaying: Boolean, autoEnter: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                setPictureInPictureParams(buildPipParams(isPlaying, autoEnter))
+            }
+        }
+    }
+
+    private fun buildPipParams(isPlaying: Boolean, autoEnter: Boolean): PictureInPictureParams {
+        val (w, h) = playerController.pipAspectRatio()
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(w, h))
+            .setActions(
+                listOf(
+                    pipRemoteAction(
+                        iconRes = android.R.drawable.ic_media_previous,
+                        title = "Previous",
+                        command = CMD_PREV,
+                        requestCode = 1,
+                    ),
+                    pipRemoteAction(
+                        iconRes = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                        title = if (isPlaying) "Pause" else "Play",
+                        command = CMD_TOGGLE,
+                        requestCode = 2,
+                    ),
+                    pipRemoteAction(
+                        iconRes = android.R.drawable.ic_media_next,
+                        title = "Next",
+                        command = CMD_NEXT,
+                        requestCode = 3,
+                    ),
+                ),
+            )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun pipRemoteAction(
+        iconRes: Int,
+        title: String,
+        command: String,
+        requestCode: Int,
+    ): RemoteAction {
+        val intent = Intent(ACTION_PIP_CONTROL)
+            .setPackage(packageName)
+            .putExtra(EXTRA_PIP_COMMAND, command)
+        val pending = PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return RemoteAction(Icon.createWithResource(this, iconRes), title, title, pending)
     }
 
     private fun applyFullscreenSystemUi(fullscreen: Boolean) {
@@ -86,14 +259,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) {
+        val bgEnabled = playerController.state.value.backgroundPlaybackEnabled
+        if (!isChangingConfigurations && !isInPictureInPictureMode && !bgEnabled) {
             playerController.exoPlayer.pause()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        playerController.release()
-        (application as YtRustApp).repository.poTokenMinter.release()
+        runCatching { unregisterReceiver(pipReceiver) }
+        if (isFinishing && (!playerController.state.value.backgroundPlaybackEnabled || !playerController.exoPlayer.isPlaying)) {
+            playerController.closePlayer()
+        }
+    }
+
+    companion object {
+        private const val ACTION_PIP_CONTROL = "com.ytrust.android.PIP_CONTROL"
+        private const val EXTRA_PIP_COMMAND = "cmd"
+        private const val CMD_PREV = "prev"
+        private const val CMD_TOGGLE = "toggle"
+        private const val CMD_NEXT = "next"
     }
 }

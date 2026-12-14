@@ -90,12 +90,14 @@ fun NotificationsScreen(
             error = null
             try {
                 val page = repository.fetchNotifications()
+                val fetchedIds = page.items.mapNotNull { it.videoId }
+                repository.markNotificationIdsSeen(fetchedIds)
                 items = page.items
                 val seenTok = page.seenToken
                 if (!seenTok.isNullOrBlank()) {
                     runCatching { repository.markNotificationsSeen(seenTok) }
-                    onSeenCleared()
                 }
+                onSeenCleared()
             } catch (e: Exception) {
                 error = e.message ?: "Failed to load notifications"
             } finally {
@@ -245,6 +247,12 @@ fun NotificationsScreen(
                                     onClick = {
                                         val vid = item.videoId
                                         val cid = item.channelId
+                                        if (!item.read) {
+                                            items = items.mapIndexed { i, n ->
+                                                if (i == idx) n.copy(read = true) else n
+                                            }
+                                            vid?.let { repository.markNotificationIdsSeen(listOf(it)) }
+                                        }
                                         if (!vid.isNullOrBlank()) {
                                             onPlayVideo(
                                                 AndroidVideoItem(

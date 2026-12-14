@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -53,11 +54,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -75,6 +78,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
@@ -90,6 +94,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -100,6 +105,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -119,9 +125,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -269,6 +277,8 @@ fun WatchPlayerOverlay(
     onMoreClick: (AndroidVideoItem) -> Unit,
     onSaveToPlaylistClick: (String) -> Unit,
     onShareVideo: (String, String) -> Unit,
+    isInPipMode: Boolean = false,
+    onEnterPip: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val activeVideo = state.activeVideo ?: return
@@ -277,6 +287,22 @@ fun WatchPlayerOverlay(
     val activity = context as? Activity
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+
+    if (isInPipMode) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            WatchVideoSurface(
+                controller = controller,
+                isZoomFill = state.isZoomFill,
+                audioOnlyMode = state.audioOnlyMode,
+                thumbnailUrl = activeVideo.thumbnailUrl,
+            )
+        }
+        return
     }
 
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
@@ -320,23 +346,12 @@ fun WatchPlayerOverlay(
         }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .offset { IntOffset(0, dragOffsetY.roundToInt().coerceAtLeast(0)) }
-            .background(if (state.isFullscreen) Color.Black else colors.background)
-            .then(if (!state.isFullscreen) Modifier.statusBarsPadding() else Modifier),
-    ) {
-        val playerModifier = if (state.isFullscreen) {
-            Modifier.fillMaxSize()
-        } else {
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-        }
+    val config = LocalConfiguration.current
+    val isTabletTwoPane = !state.isFullscreen && config.screenWidthDp >= 840
 
+    val playerSurface: @Composable (Modifier) -> Unit = { playerMod ->
         Box(
-            modifier = playerModifier
+            modifier = playerMod
                 .background(Color.Black)
                 // Two-finger pinch-to-zoom toggle (Original vs Zoomed to fill)
                 .pointerInput(Unit) {
@@ -659,6 +674,16 @@ fun WatchPlayerOverlay(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!state.isFullscreen) {
+                                IconButton(onClick = onEnterPip) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PictureInPictureAlt,
+                                        contentDescription = "Picture in picture",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            }
                             if (state.watchData?.captions?.isNotEmpty() == true) {
                                 IconButton(onClick = { controller.toggleCaptionsQuick() }) {
                                     Icon(
@@ -875,366 +900,133 @@ fun WatchPlayerOverlay(
                 }
             }
         }
+    }
 
-        if (!state.isFullscreen) {
-            val watch = state.watchData
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(colors.background)
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                item(key = "watch_meta") {
+    val watch = state.watchData
+    val related = watch?.related.orEmpty()
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .offset { IntOffset(0, dragOffsetY.roundToInt().coerceAtLeast(0)) }
+            .background(if (state.isFullscreen) Color.Black else colors.background)
+            .then(if (!state.isFullscreen) Modifier.statusBarsPadding() else Modifier),
+    ) {
+        when {
+            state.isFullscreen -> {
+                playerSurface(Modifier.fillMaxSize())
+            }
+            isTabletTwoPane -> {
+                Row(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { if (watch != null) showDescriptionSheet = true }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .weight(0.60f)
+                            .fillMaxHeight(),
                     ) {
-                        Text(
-                            text = watch?.title ?: activeVideo.title,
-                            color = colors.textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 23.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                        playerSurface(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f),
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val metaLine = listOfNotNull(
-                            (watch?.viewsText ?: activeVideo.viewsText).takeIf { it.isNotBlank() },
-                            (watch?.publishedText ?: activeVideo.publishedText).takeIf { it.isNotBlank() },
-                        ).joinToString("  ")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = metaLine,
-                                color = colors.textSecondary,
-                                fontSize = 12.sp,
-                            )
-                            if (watch != null) {
-                                Text(
-                                    text = "  ...more",
-                                    color = colors.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Channel row + Subscribe + Bell level dropdown
-                item(key = "watch_channel") {
-                    val chId = watch?.channelId ?: activeVideo.channelId
-                    val chName = watch?.channel ?: activeVideo.channel
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable(enabled = chId != null) {
-                                    if (chId != null) {
-                                        controller.minimize()
-                                        onChannelClick(chId)
-                                    }
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ChannelAvatar(
-                                url = watch?.channelAvatarUrl ?: activeVideo.channelAvatarUrl,
-                                channelName = chName,
-                                size = 36.dp,
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = chName,
-                                    color = colors.textPrimary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val subs = watch?.subscribersText.orEmpty()
-                                if (subs.isNotBlank()) {
-                                    Text(
-                                        text = subs,
-                                        color = colors.textSecondary,
-                                        fontSize = 12.sp,
-                                    )
-                                }
-                            }
-                        }
-
-                        Box {
-                            Button(
-                                onClick = {
-                                    if (state.isSubscribedLocal) {
-                                        showBellMenu = true
-                                    } else {
-                                        controller.toggleSubscribe()
-                                    }
-                                },
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (state.isSubscribedLocal) colors.surfaceVariant else colors.chipSelectedBg,
-                                    contentColor = if (state.isSubscribedLocal) colors.textPrimary else colors.chipSelectedText,
-                                ),
-                                modifier = Modifier.height(34.dp),
-                            ) {
-                                if (state.isSubscribedLocal) {
-                                    val bellIcon = when (state.notificationLevel) {
-                                        AndroidNotificationLevel.ALL -> Icons.Filled.NotificationsActive
-                                        AndroidNotificationLevel.NONE -> Icons.Filled.NotificationsOff
-                                        AndroidNotificationLevel.PERSONALIZED -> Icons.Filled.NotificationsNone
-                                    }
-                                    Icon(
-                                        imageVector = bellIcon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Subscribed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                } else {
-                                    Text("Subscribe", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-
-                            DropdownMenu(
-                                expanded = showBellMenu,
-                                onDismissRequest = { showBellMenu = false },
-                                containerColor = colors.surfaceElevated,
-                            ) {
-                                val notifs = watch?.notifications
-                                if (notifs?.allParams != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("All notifications", color = colors.textPrimary) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.NotificationsActive, null, tint = colors.textPrimary)
-                                        },
-                                        onClick = {
-                                            showBellMenu = false
-                                            controller.setNotificationLevel(AndroidNotificationLevel.ALL)
-                                        },
-                                    )
-                                }
-                                if (notifs?.personalizedParams != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("Personalized", color = colors.textPrimary) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.NotificationsNone, null, tint = colors.textPrimary)
-                                        },
-                                        onClick = {
-                                            showBellMenu = false
-                                            controller.setNotificationLevel(AndroidNotificationLevel.PERSONALIZED)
-                                        },
-                                    )
-                                }
-                                if (notifs?.noneParams != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("None", color = colors.textPrimary) },
-                                        leadingIcon = {
-                                            Icon(Icons.Filled.NotificationsOff, null, tint = colors.textPrimary)
-                                        },
-                                        onClick = {
-                                            showBellMenu = false
-                                            controller.setNotificationLevel(AndroidNotificationLevel.NONE)
-                                        },
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Unsubscribe", color = colors.ytRed) },
-                                    onClick = {
-                                        showBellMenu = false
-                                        controller.toggleSubscribe()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Horizontal YouTube Action Pills (Like|Dislike, Share, Save, Quality, Speed)
-                item(key = "watch_actions") {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item(key = "like_dislike") {
-                            Row(
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceVariant),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clickable { controller.toggleLike() }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.isLikedLocal) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                                        contentDescription = "Like",
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    val likes = watch?.likesText.orEmpty().ifBlank { "Like" }
-                                    Text(
-                                        text = likes,
-                                        color = colors.textPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                                VerticalDivider(
-                                    modifier = Modifier.height(20.dp),
-                                    thickness = 0.8.dp,
-                                    color = colors.divider,
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .clickable { controller.toggleDislike() }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (state.isDislikedLocal) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
-                                        contentDescription = "Dislike",
-                                        tint = colors.textPrimary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    val dislikes = watch?.dislikesText
-                                    if (!dislikes.isNullOrBlank()) {
-                                        Text(
-                                            text = dislikes,
-                                            color = colors.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        item(key = "share") {
-                            ActionPill(
-                                icon = Icons.Outlined.Share,
-                                label = "Share",
-                                onClick = {
-                                    onShareVideo(
-                                        watch?.title ?: activeVideo.title,
-                                        "https://youtu.be/${activeVideo.id}",
-                                    )
-                                },
-                            )
-                        }
-
-                        item(key = "save") {
-                            ActionPill(
-                                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                                label = "Save",
-                                onClick = { onSaveToPlaylistClick(activeVideo.id) },
-                            )
-                        }
-
-                        item(key = "quality") {
-                            val qLabel = state.qualities
-                                .firstOrNull { it.id == state.selectedQualityId }
-                                ?.label ?: "Auto"
-                            ActionPill(
-                                icon = Icons.Filled.Tune,
-                                label = qLabel,
-                                onClick = { showSettingsSheet = true },
-                            )
-                        }
-
-                        item(key = "speed") {
-                            ActionPill(
-                                icon = Icons.Filled.Speed,
-                                label = "${state.playbackSpeed}x",
-                                onClick = { showSettingsSheet = true },
-                            )
-                        }
-                    }
-                }
-
-                if (state.comments.isNotEmpty() || watch?.commentsToken != null) {
-                    item(key = "comments_card") {
-                        Column(
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.surfaceVariant)
-                                .clickable { showCommentsSheet = true }
-                                .padding(12.dp),
+                                .weight(1f)
+                                .background(colors.background)
+                                .navigationBarsPadding(),
+                            contentPadding = PaddingValues(bottom = 24.dp),
                         ) {
-                            Text(
-                                text = "Comments",
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
+                            watchMetadataSection(
+                                activeVideo = activeVideo,
+                                watch = watch,
+                                state = state,
+                                controller = controller,
+                                showBellMenu = showBellMenu,
+                                onShowBellMenuChange = { showBellMenu = it },
+                                onShowDescription = { if (watch != null) showDescriptionSheet = true },
+                                onShowComments = { showCommentsSheet = true },
+                                onShowSettings = { showSettingsSheet = true },
+                                onChannelClick = onChannelClick,
+                                onSaveToPlaylistClick = onSaveToPlaylistClick,
+                                onShareVideo = onShareVideo,
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            val first = state.comments.firstOrNull()
-                            if (first != null) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    ChannelAvatar(
-                                        url = first.avatarUrl,
-                                        channelName = first.author,
-                                        size = 24.dp,
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = first.text,
-                                        color = colors.textPrimary,
-                                        fontSize = 13.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = if (state.isLoadingComments) "Loading comments..." else "Tap to view comments",
-                                    color = colors.textSecondary,
-                                    fontSize = 13.sp,
-                                )
-                            }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                    VerticalDivider(thickness = 0.5.dp, color = colors.divider)
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(0.40f)
+                            .fillMaxHeight()
+                            .background(colors.background)
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        item(key = "up_next_hdr") {
+                            Text(
+                                text = "Up next",
+                                color = colors.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        }
+                        items(related, key = { "rel_${it.id}" }) { relVideo ->
+                            FullBleedVideoCard(
+                                video = relVideo,
+                                onClick = { onVideoClick(relVideo) },
+                                onChannelClick = relVideo.channelId?.let { cid ->
+                                    {
+                                        controller.minimize()
+                                        onChannelClick(cid)
+                                    }
+                                },
+                                onMoreClick = { onMoreClick(relVideo) },
+                            )
+                        }
                     }
                 }
-
-                val related = watch?.related.orEmpty()
-                items(related, key = { "rel_${it.id}" }) { relVideo ->
-                    FullBleedVideoCard(
-                        video = relVideo,
-                        onClick = { onVideoClick(relVideo) },
-                        onChannelClick = relVideo.channelId?.let { cid ->
-                            {
-                                controller.minimize()
-                                onChannelClick(cid)
-                            }
-                        },
-                        onMoreClick = { onMoreClick(relVideo) },
+            }
+            else -> {
+                playerSurface(
+                    Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(colors.background)
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                ) {
+                    watchMetadataSection(
+                        activeVideo = activeVideo,
+                        watch = watch,
+                        state = state,
+                        controller = controller,
+                        showBellMenu = showBellMenu,
+                        onShowBellMenuChange = { showBellMenu = it },
+                        onShowDescription = { if (watch != null) showDescriptionSheet = true },
+                        onShowComments = { showCommentsSheet = true },
+                        onShowSettings = { showSettingsSheet = true },
+                        onChannelClick = onChannelClick,
+                        onSaveToPlaylistClick = onSaveToPlaylistClick,
+                        onShareVideo = onShareVideo,
                     )
+                    items(related, key = { "rel_${it.id}" }) { relVideo ->
+                        FullBleedVideoCard(
+                            video = relVideo,
+                            onClick = { onVideoClick(relVideo) },
+                            onChannelClick = relVideo.channelId?.let { cid ->
+                                {
+                                    controller.minimize()
+                                    onChannelClick(cid)
+                                }
+                            },
+                            onMoreClick = { onMoreClick(relVideo) },
+                        )
+                    }
                 }
             }
         }
@@ -1261,6 +1053,21 @@ fun WatchPlayerOverlay(
             },
             onToggleAudioOnly = {
                 controller.toggleAudioOnlyMode()
+                showSettingsSheet = false
+            },
+            onToggleBackgroundPlayback = {
+                controller.toggleBackgroundPlayback()
+            },
+            onSetSleepMinutes = { mins ->
+                controller.setSleepTimerMinutes(mins)
+                showSettingsSheet = false
+            },
+            onSetSleepEndOfVideo = {
+                controller.setSleepTimerEndOfVideo()
+                showSettingsSheet = false
+            },
+            onCancelSleepTimer = {
+                controller.cancelSleepTimer()
                 showSettingsSheet = false
             },
             onDismiss = { showSettingsSheet = false },
@@ -1320,6 +1127,423 @@ fun WatchPlayerOverlay(
     }
 }
 
+@OptIn(UnstableApi::class)
+@Composable
+private fun WatchVideoSurface(
+    controller: YtPlayerController,
+    isZoomFill: Boolean,
+    audioOnlyMode: Boolean,
+    thumbnailUrl: String,
+) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                resizeMode = if (isZoomFill) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+                player = controller.exoPlayer
+            }
+        },
+        update = { view ->
+            if (view.player !== controller.exoPlayer) {
+                view.player = controller.exoPlayer
+            }
+            val targetResize = if (isZoomFill) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            if (view.resizeMode != targetResize) {
+                view.resizeMode = targetResize
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    )
+
+    if (audioOnlyMode) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.35f,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Icon(
+                imageVector = Icons.Filled.Headphones,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+    }
+}
+
+private fun LazyListScope.watchMetadataSection(
+    activeVideo: AndroidVideoItem,
+    watch: uniffi.yt_core_ffi.AndroidWatchData?,
+    state: PlayerUiState,
+    controller: YtPlayerController,
+    showBellMenu: Boolean,
+    onShowBellMenuChange: (Boolean) -> Unit,
+    onShowDescription: () -> Unit,
+    onShowComments: () -> Unit,
+    onShowSettings: () -> Unit,
+    onChannelClick: (String) -> Unit,
+    onSaveToPlaylistClick: (String) -> Unit,
+    onShareVideo: (String, String) -> Unit,
+) {
+    item(key = "watch_meta") {
+        val colors = YtTheme.colors
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { onShowDescription() }
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text = watch?.title ?: activeVideo.title,
+                color = colors.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 23.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            val metaLine = listOfNotNull(
+                (watch?.viewsText ?: activeVideo.viewsText).takeIf { it.isNotBlank() },
+                (watch?.publishedText ?: activeVideo.publishedText).takeIf { it.isNotBlank() },
+            ).joinToString("  ")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = metaLine,
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+                if (watch != null) {
+                    Text(
+                        text = "  ...more",
+                        color = colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+
+    item(key = "watch_channel") {
+        val colors = YtTheme.colors
+        val chId = watch?.channelId ?: activeVideo.channelId
+        val chName = watch?.channel ?: activeVideo.channel
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(enabled = chId != null) {
+                        if (chId != null) {
+                            controller.minimize()
+                            onChannelClick(chId)
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChannelAvatar(
+                    url = watch?.channelAvatarUrl ?: activeVideo.channelAvatarUrl,
+                    channelName = chName,
+                    size = 36.dp,
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = chName,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subs = watch?.subscribersText.orEmpty()
+                    if (subs.isNotBlank()) {
+                        Text(
+                            text = subs,
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+
+            Box {
+                Button(
+                    onClick = {
+                        if (state.isSubscribedLocal) {
+                            onShowBellMenuChange(true)
+                        } else {
+                            controller.toggleSubscribe()
+                        }
+                    },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (state.isSubscribedLocal) colors.surfaceVariant else colors.chipSelectedBg,
+                        contentColor = if (state.isSubscribedLocal) colors.textPrimary else colors.chipSelectedText,
+                    ),
+                    modifier = Modifier.height(34.dp),
+                ) {
+                    if (state.isSubscribedLocal) {
+                        val bellIcon = when (state.notificationLevel) {
+                            AndroidNotificationLevel.ALL -> Icons.Filled.NotificationsActive
+                            AndroidNotificationLevel.NONE -> Icons.Filled.NotificationsOff
+                            AndroidNotificationLevel.PERSONALIZED -> Icons.Filled.NotificationsNone
+                        }
+                        Icon(
+                            imageVector = bellIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Subscribed", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Subscribe", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showBellMenu,
+                    onDismissRequest = { onShowBellMenuChange(false) },
+                    containerColor = colors.surfaceElevated,
+                ) {
+                    val notifs = watch?.notifications
+                    if (notifs?.allParams != null) {
+                        DropdownMenuItem(
+                            text = { Text("All notifications", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.NotificationsActive, null, tint = colors.textPrimary)
+                            },
+                            onClick = {
+                                onShowBellMenuChange(false)
+                                controller.setNotificationLevel(AndroidNotificationLevel.ALL)
+                            },
+                        )
+                    }
+                    if (notifs?.personalizedParams != null) {
+                        DropdownMenuItem(
+                            text = { Text("Personalized", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.NotificationsNone, null, tint = colors.textPrimary)
+                            },
+                            onClick = {
+                                onShowBellMenuChange(false)
+                                controller.setNotificationLevel(AndroidNotificationLevel.PERSONALIZED)
+                            },
+                        )
+                    }
+                    if (notifs?.noneParams != null) {
+                        DropdownMenuItem(
+                            text = { Text("None", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.NotificationsOff, null, tint = colors.textPrimary)
+                            },
+                            onClick = {
+                                onShowBellMenuChange(false)
+                                controller.setNotificationLevel(AndroidNotificationLevel.NONE)
+                            },
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Unsubscribe", color = colors.ytRed) },
+                        onClick = {
+                            onShowBellMenuChange(false)
+                            controller.toggleSubscribe()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    item(key = "watch_actions") {
+        val colors = YtTheme.colors
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "like_dislike") {
+                Row(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.surfaceVariant),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clickable { controller.toggleLike() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.isLikedLocal) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                            contentDescription = "Like",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        val likes = watch?.likesText.orEmpty().ifBlank { "Like" }
+                        Text(
+                            text = likes,
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    VerticalDivider(
+                        modifier = Modifier.height(20.dp),
+                        thickness = 0.8.dp,
+                        color = colors.divider,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clickable { controller.toggleDislike() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (state.isDislikedLocal) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                            contentDescription = "Dislike",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        val dislikes = watch?.dislikesText
+                        if (!dislikes.isNullOrBlank()) {
+                            Text(
+                                text = dislikes,
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "share") {
+                ActionPill(
+                    icon = Icons.Outlined.Share,
+                    label = "Share",
+                    onClick = {
+                        onShareVideo(
+                            watch?.title ?: activeVideo.title,
+                            "https://youtu.be/${activeVideo.id}",
+                        )
+                    },
+                )
+            }
+
+            item(key = "save") {
+                ActionPill(
+                    icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                    label = "Save",
+                    onClick = { onSaveToPlaylistClick(activeVideo.id) },
+                )
+            }
+
+            item(key = "quality") {
+                val qLabel = state.qualities
+                    .firstOrNull { it.id == state.selectedQualityId }
+                    ?.label ?: "Auto"
+                ActionPill(
+                    icon = Icons.Filled.Tune,
+                    label = qLabel,
+                    onClick = onShowSettings,
+                )
+            }
+
+            item(key = "speed") {
+                ActionPill(
+                    icon = Icons.Filled.Speed,
+                    label = "${state.playbackSpeed}x",
+                    onClick = onShowSettings,
+                )
+            }
+        }
+    }
+
+    if (state.comments.isNotEmpty() || watch?.commentsToken != null) {
+        item(key = "comments_card") {
+            val colors = YtTheme.colors
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceVariant)
+                    .clickable { onShowComments() }
+                    .padding(12.dp),
+            ) {
+                Text(
+                    text = "Comments",
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                val first = state.comments.firstOrNull()
+                if (first != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ChannelAvatar(
+                            url = first.avatarUrl,
+                            channelName = first.author,
+                            size = 24.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = first.text,
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = if (state.isLoadingComments) "Loading comments..." else "Tap to view comments",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
 @Composable
 private fun ActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1361,10 +1585,16 @@ private fun PlayerSettingsBottomSheet(
     onSelectCaption: (Int?, String?) -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
     onToggleAudioOnly: () -> Unit,
+    onToggleBackgroundPlayback: () -> Unit,
+    onSetSleepMinutes: (Int) -> Unit,
+    onSetSleepEndOfVideo: () -> Unit,
+    onCancelSleepTimer: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
     var subPage by remember { mutableStateOf("root") }
+    var showCustomSleepDialog by remember { mutableStateOf(false) }
+    var customSleepMinutesText by remember { mutableStateOf("25") }
     val speeds = listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
     val captions = state.watchData?.captions.orEmpty()
     val tlangs = state.watchData?.translationLanguages.orEmpty()
@@ -1431,6 +1661,30 @@ private fun PlayerSettingsBottomSheet(
                             onCheckedChange = { onToggleAudioOnly() },
                         )
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onToggleBackgroundPlayback)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text = "Background playback", color = colors.textPrimary, fontSize = 15.sp)
+                        Switch(
+                            checked = state.backgroundPlaybackEnabled,
+                            onCheckedChange = { onToggleBackgroundPlayback() },
+                        )
+                    }
+                    val sleepLabel = when {
+                        state.sleepTimerEndOfVideo -> "End of video"
+                        state.sleepTimerRemainingMs != null -> formatMillis(state.sleepTimerRemainingMs)
+                        else -> "Off"
+                    }
+                    SettingsSheetItem(
+                        title = "Sleep timer",
+                        value = sleepLabel,
+                        onClick = { subPage = "sleep" },
+                    )
                     state.watchData?.playerClientLabel?.let { src ->
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                         Text(
@@ -1512,6 +1766,51 @@ private fun PlayerSettingsBottomSheet(
                             onClick = { onSelectAudioTrack(idx) },
                         )
                     }
+                }
+
+                "sleep" -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bedtime,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "Sleep timer",
+                            color = colors.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    SettingsRadioRow(
+                        label = "Off",
+                        selected = !state.sleepTimerEndOfVideo && state.sleepTimerRemainingMs == null,
+                        onClick = onCancelSleepTimer,
+                    )
+                    listOf(10, 15, 20, 30, 45, 60).forEach { mins ->
+                        SettingsRadioRow(
+                            label = "$mins minutes",
+                            selected = false,
+                            onClick = { onSetSleepMinutes(mins) },
+                        )
+                    }
+                    SettingsRadioRow(
+                        label = "End of video",
+                        selected = state.sleepTimerEndOfVideo,
+                        onClick = onSetSleepEndOfVideo,
+                    )
+                    SettingsRadioRow(
+                        label = "Custom...",
+                        selected = false,
+                        onClick = { showCustomSleepDialog = true },
+                    )
                 }
 
                 "quality" -> {
@@ -1597,6 +1896,37 @@ private fun PlayerSettingsBottomSheet(
                 }
             }
         }
+    }
+
+    if (showCustomSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomSleepDialog = false },
+            containerColor = colors.surfaceElevated,
+            title = { Text("Custom sleep timer", color = colors.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = customSleepMinutesText,
+                    onValueChange = { raw -> customSleepMinutesText = raw.filter { it.isDigit() }.take(3) },
+                    label = { Text("Minutes (1-600)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val mins = customSleepMinutesText.toIntOrNull()
+                        if (mins != null && mins > 0) {
+                            showCustomSleepDialog = false
+                            onSetSleepMinutes(mins)
+                        }
+                    },
+                ) { Text("Set timer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomSleepDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

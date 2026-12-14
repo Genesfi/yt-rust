@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -29,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -199,7 +202,13 @@ fun HomeScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val colors = YtTheme.colors
-    val listState = rememberLazyListState()
+    val config = LocalConfiguration.current
+    val columns = when {
+        config.screenWidthDp >= 840 -> 3
+        config.screenWidthDp >= 600 -> 2
+        else -> 1
+    }
+    val listState = rememberLazyGridState()
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -222,14 +231,20 @@ fun HomeScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        LazyColumn(
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (columns > 1) 12.dp else 0.dp),
+            contentPadding = PaddingValues(
+                start = if (columns > 1) 12.dp else 0.dp,
+                end = if (columns > 1) 12.dp else 0.dp,
+                bottom = bottomContentPadding + 16.dp,
+            ),
         ) {
             // Category filter chips
             if (state.chips.isNotEmpty()) {
-                item(key = "home_chips") {
+                item(key = "home_chips", span = { GridItemSpan(maxLineSpan) }) {
                     YouTubeFilterChipRow(
                         chips = state.chips.mapIndexed { idx, chip ->
                             SimpleChip(chip.title, idx == state.selectedChipIndex)
@@ -238,7 +253,7 @@ fun HomeScreen(
                     )
                 }
             } else if (state.isFallbackTrending && !state.isLoading) {
-                item(key = "trending_chip_hint") {
+                item(key = "trending_chip_hint", span = { GridItemSpan(maxLineSpan) }) {
                     YouTubeFilterChipRow(
                         chips = listOf(SimpleChip("Trending", true)),
                         onChipClick = {},
@@ -248,11 +263,11 @@ fun HomeScreen(
 
             when {
                 state.isLoading && state.videos.isEmpty() -> {
-                    item(key = "shimmer") { FeedShimmerList(count = 4) }
+                    item(key = "shimmer", span = { GridItemSpan(maxLineSpan) }) { FeedShimmerList(count = 4) }
                 }
 
                 state.error != null && state.videos.isEmpty() -> {
-                    item(key = "error") {
+                    item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -287,9 +302,10 @@ fun HomeScreen(
                 }
 
                 else -> {
-                    // First 2 videos, then Shorts shelf (matches real YouTube Android Home layout)
-                    val firstBatch = state.videos.take(2)
-                    val restBatch = state.videos.drop(2)
+                    // First batch before Shorts shelf (2 on phones, or 1 row of columns)
+                    val leadCount = if (columns > 1) columns else 2
+                    val firstBatch = state.videos.take(leadCount)
+                    val restBatch = state.videos.drop(leadCount)
 
                     items(firstBatch, key = { "v_${it.id}" }) { video ->
                         FullBleedVideoCard(
@@ -301,7 +317,7 @@ fun HomeScreen(
                     }
 
                     if (state.shorts.isNotEmpty()) {
-                        item(key = "home_shorts_shelf") {
+                        item(key = "home_shorts_shelf", span = { GridItemSpan(maxLineSpan) }) {
                             ShortsShelfSection(
                                 shorts = state.shorts,
                                 onShortClick = onVideoClick,
@@ -320,7 +336,7 @@ fun HomeScreen(
                     }
 
                     if (state.isLoadingMore) {
-                        item(key = "loading_more") {
+                        item(key = "loading_more", span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

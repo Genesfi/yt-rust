@@ -62,10 +62,10 @@ Build Guide: [README.md](README.md)
 - [x] **Interactive Video Transcript, Audio Tracks & Audio-Only Mode**: Searchable tap-to-seek transcript sheet (`fetch_transcript`) with Copy/Share `.txt`, Audio Track switcher, and low-bandwidth Audio-Only mode toggle.
 
 ### Phase 8 — Background Playback, PiP & Android OS Integration `[OS]` `[Media]`
-- [ ] **Background Audio & Media Controls (`MediaSessionService`)**: Keep playback running when screen is off or app is backgrounded, with Android lockscreen/notification transport controls, artwork, and Bluetooth/headset media key support.
-- [ ] **Android Picture-in-Picture (PiP)**: Auto-enter system PiP (`PictureInPictureParams` with Play/Pause/Next remote actions) when pressing Home during active playback.
-- [ ] **Sleep Timer with Audio Fade-Out**: Preset (`10m`–`60m`, `End of video`) & custom duration sleep timer with smooth 10-second volume fade-out.
-- [ ] **Deep Links & Responsive Layouts**: Handle `youtube.com`, `m.youtube.com`, and `youtu.be` Android App Links (videos, Shorts, channels, playlists), plus 2-column Tablet / Foldable / Landscape adaptive layouts.
+- [x] **Background Audio & Media Controls (`MediaSessionService`)**: Keep playback running when screen is off or app is backgrounded (`PlaybackService` + app-scoped `YtPlayerController`), with lockscreen/notification transport controls, artwork (`MediaMetadata`), AudioFocus/headset handling, and toggle in player settings.
+- [x] **Android Picture-in-Picture (PiP)**: Auto-enter system PiP on API 31+ / `onUserLeaveHint` fallback (`PictureInPictureParams` with Previous/Play-Pause/Next remote actions, matched video aspect ratio, clean video-only PiP surface, and manual PiP trigger button).
+- [x] **Sleep Timer with Audio Fade-Out**: Presets (`10m`–`60m`, `End of video`) & custom minutes dialog with smooth 10-second volume fade-out.
+- [x] **Deep Links & Responsive Layouts**: Handle `youtube.com`, `m.youtube.com`, and `youtu.be` intents (`watch`, `shorts`, `live`, `playlist`, `channel`, `@handle`, `?t=`), plus 2-column Tablet Watch view and adaptive 1/2/3-column Home & Subscriptions grids.
 
 ### Phase 9 — Community Integrations, Live Chat & Resilience `[Community]` `[Engine]`
 - [ ] **SponsorBlock & DeArrow**: Auto-skip / manual-skip SponsorBlock segments with colored seekbar markers, per-category settings, and optional DeArrow title/thumbnail replacement (reusing `yt-core::sponsorblock`).

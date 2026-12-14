@@ -17,8 +17,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -257,7 +262,13 @@ fun SubscriptionsScreen(
         return
     }
 
-    val listState = rememberLazyListState()
+    val config = LocalConfiguration.current
+    val columns = when {
+        config.screenWidthDp >= 840 -> 3
+        config.screenWidthDp >= 600 -> 2
+        else -> 1
+    }
+    val listState = rememberLazyGridState()
     val shouldLoadMore by remember {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -289,14 +300,20 @@ fun SubscriptionsScreen(
             .fillMaxSize()
             .background(colors.background),
     ) {
-        LazyColumn(
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (columns > 1) 12.dp else 0.dp),
+            contentPadding = PaddingValues(
+                start = if (columns > 1) 12.dp else 0.dp,
+                end = if (columns > 1) 12.dp else 0.dp,
+                bottom = bottomContentPadding + 16.dp,
+            ),
         ) {
             // Authentic YouTube Android horizontal subscribed channels avatar strip + "All" button
             if (state.channels.isNotEmpty()) {
-                item(key = "subs_channel_strip") {
+                item(key = "subs_channel_strip", span = { GridItemSpan(maxLineSpan) }) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -368,7 +385,7 @@ fun SubscriptionsScreen(
                 }
             }
 
-            item(key = "subs_filter_chips") {
+            item(key = "subs_filter_chips", span = { GridItemSpan(maxLineSpan) }) {
                 YouTubeFilterChipRow(
                     chips = SubsFilter.entries.map { SimpleChip(it.label, it == state.selectedFilter) },
                     onChipClick = { idx -> viewModel.selectFilter(SubsFilter.entries[idx]) },
@@ -377,11 +394,11 @@ fun SubscriptionsScreen(
 
             when {
                 state.isLoading && state.items.isEmpty() -> {
-                    item(key = "subs_shimmer") { FeedShimmerList(count = 4) }
+                    item(key = "subs_shimmer", span = { GridItemSpan(maxLineSpan) }) { FeedShimmerList(count = 4) }
                 }
 
                 state.error != null && state.items.isEmpty() -> {
-                    item(key = "subs_error") {
+                    item(key = "subs_error", span = { GridItemSpan(maxLineSpan) }) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -398,7 +415,7 @@ fun SubscriptionsScreen(
 
                 else -> {
                     if (shorts.isNotEmpty() && state.selectedFilter != SubsFilter.Videos) {
-                        item(key = "subs_shorts") {
+                        item(key = "subs_shorts", span = { GridItemSpan(maxLineSpan) }) {
                             ShortsShelfSection(
                                 shorts = shorts,
                                 onShortClick = onVideoClick,
@@ -415,7 +432,7 @@ fun SubscriptionsScreen(
                         )
                     }
                     if (state.isLoadingMore) {
-                        item(key = "subs_more") {
+                        item(key = "subs_more", span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
