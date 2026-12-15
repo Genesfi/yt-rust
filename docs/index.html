@@ -1200,7 +1200,7 @@
               <ol>
                 <li>Install libmpv: <code>sudo apt install libmpv2</code> on Debian/Ubuntu, or the <code>mpv</code> package on Arch/Fedora.</li>
                 <li>Download the <b>Linux x64 .tar.gz</b> from the releases page, extract it, and run <code>./yt-rust</code>.</li>
-                <li>Prefer portable? The rolling beta channel also ships an <b>.AppImage</b> — <code>chmod +x</code> it and run (libmpv, GTK 3 and WebKitGTK 4.1 still required).</li>
+                <li>Prefer portable? The stable release also ships an <b>.AppImage</b> — grab the <a data-dl="appimage" href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">.AppImage</a>, <code>chmod +x</code> it and run (libmpv, GTK 3 and WebKitGTK 4.1 still required).</li>
               </ol>
               <div class="dl-actions">
                 <a class="btn btn-primary" data-dl="linux" href="https://github.com/Genesfi/yt-rust/releases" target="_blank" rel="noopener">Get <span data-version>v0.3.5</span> for Linux</a>
@@ -1250,7 +1250,7 @@
             </details>
             <details>
               <summary>Which platforms are supported?</summary>
-              <p>Windows 10/11 is the primary platform (x64). macOS (Apple Silicon and Intel) and Linux x64 builds ship in the same releases — Linux got its first official release in v0.3.4, and a beta AppImage is available on the rolling beta channel.</p>
+              <p>Windows 10/11 is the primary platform (x64). macOS (Apple Silicon and Intel) and Linux x64 builds ship in the same releases — Linux got its first official release in v0.3.4, and an AppImage ships in the stable release since v0.3.5.</p>
             </details>
             <details>
               <summary>Can it download videos for offline watching?</summary>
@@ -2112,7 +2112,8 @@
             var assets = rel.assets || [];
             var links = {
               windows: pick(assets, function (n) { return /-windows-.*\.zip$/i.test(n); }),
-              linux: pick(assets, function (n) { return /-linux-.*\.tar\.gz$/i.test(n); })
+              linux: pick(assets, function (n) { return /-linux-.*\.tar\.gz$/i.test(n); }),
+              appimage: pick(assets, function (n) { return /-linux-.*\.AppImage$/i.test(n); })
             };
             Object.keys(links).forEach(function (os) {
               var url = links[os];
