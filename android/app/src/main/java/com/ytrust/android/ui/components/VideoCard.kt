@@ -1,6 +1,7 @@
 package com.ytrust.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,7 +110,7 @@ fun VideoThumbnailOverlayBadges(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(96.dp)
+                    .fillMaxWidth(0.36f)
                     .background(Color(0xB3000000)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -261,13 +262,45 @@ fun FullBleedVideoCard(
                 .padding(start = 12.dp, end = 4.dp, top = 11.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            ChannelAvatar(
-                url = video.channelAvatarUrl,
-                channelName = video.channel,
-                size = 36.dp,
-                onClick = if (video.channelId != null) onChannelClick else null,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .width(38.dp)
+                    .height(if (video.isLive) 43.dp else 36.dp),
+            ) {
+                ChannelAvatar(
+                    url = video.channelAvatarUrl,
+                    channelName = video.channel,
+                    size = 36.dp,
+                    onClick = if (video.channelId != null) onChannelClick else null,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .then(
+                            if (video.isLive) {
+                                Modifier.border(1.5.dp, colors.liveRed, CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
+                if (video.isLive) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.liveRed)
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                    ) {
+                        Text(
+                            text = "LIVE",
+                            color = Color.White,
+                            fontSize = 7.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 9.sp,
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -406,6 +439,11 @@ fun VideoOptionsBottomSheet(
     video: AndroidVideoItem,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit = {},
+    onOpenPlaylist: (() -> Unit)? = null,
+    onPlayPlaylist: (() -> Unit)? = null,
+    onAddPlaylistToQueue: ((Boolean) -> Unit)? = null,
+    onStartMix: (() -> Unit)? = null,
     onSaveToWatchLater: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onGoToChannel: (() -> Unit)?,
@@ -416,6 +454,8 @@ fun VideoOptionsBottomSheet(
 ) {
     val colors = YtTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isMix = !video.mixPlaylistId.isNullOrBlank()
+    val isPlaylist = !isMix && !video.playlistBrowseId.isNullOrBlank()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -436,34 +476,97 @@ fun VideoOptionsBottomSheet(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
-            SheetActionRow(
-                icon = Icons.Outlined.QueuePlayNext,
-                label = "Play next in queue",
-                onClick = {
-                    onPlayNext()
-                    onDismiss()
-                },
-            )
-            SheetActionRow(
-                icon = Icons.Outlined.WatchLater,
-                label = "Save to Watch later",
-                onClick = {
-                    onSaveToWatchLater()
-                    onDismiss()
-                },
-            )
-            SheetActionRow(
-                icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                label = "Save to playlist",
-                onClick = {
-                    onDismiss()
-                    onSaveToPlaylist()
-                },
-            )
+            when {
+                isMix && onStartMix != null -> {
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                        label = "Start Radio / Mix",
+                        onClick = {
+                            onStartMix()
+                            onDismiss()
+                        },
+                    )
+                }
+                isPlaylist -> {
+                    if (onOpenPlaylist != null) {
+                        SheetActionRow(
+                            icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                            label = "Open playlist",
+                            onClick = {
+                                onOpenPlaylist()
+                                onDismiss()
+                            },
+                        )
+                    }
+                    if (onPlayPlaylist != null) {
+                        SheetActionRow(
+                            icon = Icons.Outlined.QueuePlayNext,
+                            label = "Play all",
+                            onClick = {
+                                onPlayPlaylist()
+                                onDismiss()
+                            },
+                        )
+                    }
+                    if (onAddPlaylistToQueue != null) {
+                        SheetActionRow(
+                            icon = Icons.Outlined.QueuePlayNext,
+                            label = "Play next in queue",
+                            onClick = {
+                                onAddPlaylistToQueue(true)
+                                onDismiss()
+                            },
+                        )
+                        SheetActionRow(
+                            icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                            label = "Add playlist to queue",
+                            onClick = {
+                                onAddPlaylistToQueue(false)
+                                onDismiss()
+                            },
+                        )
+                    }
+                }
+                else -> {
+                    SheetActionRow(
+                        icon = Icons.Outlined.QueuePlayNext,
+                        label = "Play next in queue",
+                        onClick = {
+                            onPlayNext()
+                            onDismiss()
+                        },
+                    )
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                        label = "Add to queue",
+                        onClick = {
+                            onAddToQueue()
+                            onDismiss()
+                        },
+                    )
+                    SheetActionRow(
+                        icon = Icons.Outlined.WatchLater,
+                        label = "Save to Watch later",
+                        onClick = {
+                            onSaveToWatchLater()
+                            onDismiss()
+                        },
+                    )
+                    SheetActionRow(
+                        icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                        label = "Save to playlist",
+                        onClick = {
+                            onDismiss()
+                            onSaveToPlaylist()
+                        },
+                    )
+                }
+            }
             if (onGoToChannel != null) {
+                val chLabel = if (video.channel.isNotBlank()) "Go to channel (${video.channel})" else "Go to channel"
                 SheetActionRow(
                     icon = Icons.Outlined.AccountCircle,
-                    label = "Go to channel (${video.channel})",
+                    label = chLabel,
                     onClick = {
                         onGoToChannel()
                         onDismiss()

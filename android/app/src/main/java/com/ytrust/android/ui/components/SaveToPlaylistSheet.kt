@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -143,48 +146,54 @@ fun SaveToPlaylistBottomSheet(
                 }
 
                 else -> {
-                    options.forEach { opt ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val targetAdd = !opt.isAdded
-                                    options = options.map {
-                                        if (it.id == opt.id) it.copy(isAdded = targetAdd) else it
-                                    }
-                                    scope.launch {
-                                        try {
-                                            repository.editPlaylistVideo(opt.id, videoId, targetAdd)
-                                            onMessage(
-                                                if (targetAdd) "Saved to ${opt.title}"
-                                                else "Removed from ${opt.title}",
-                                            )
-                                        } catch (e: Exception) {
-                                            // Revert on failure
-                                            options = options.map {
-                                                if (it.id == opt.id) it.copy(isAdded = !targetAdd) else it
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                    ) {
+                        items(options, key = { it.id }) { opt ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val targetAdd = !opt.isAdded
+                                        options = options.map {
+                                            if (it.id == opt.id) it.copy(isAdded = targetAdd) else it
+                                        }
+                                        scope.launch {
+                                            try {
+                                                repository.editPlaylistVideo(opt.id, videoId, targetAdd)
+                                                onMessage(
+                                                    if (targetAdd) "Saved to ${opt.title}"
+                                                    else "Removed from ${opt.title}",
+                                                )
+                                            } catch (e: Exception) {
+                                                // Revert on failure
+                                                options = options.map {
+                                                    if (it.id == opt.id) it.copy(isAdded = !targetAdd) else it
+                                                }
+                                                onMessage(e.message ?: "Failed to update playlist")
                                             }
-                                            onMessage(e.message ?: "Failed to update playlist")
                                         }
                                     }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = opt.isAdded,
-                                onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = colors.linkBlue,
-                                    uncheckedColor = colors.textSecondary,
-                                ),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = opt.title,
-                                color = colors.textPrimary,
-                                fontSize = 15.sp,
-                            )
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = opt.isAdded,
+                                    onCheckedChange = null,
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = colors.linkBlue,
+                                        uncheckedColor = colors.textSecondary,
+                                    ),
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = opt.title,
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp,
+                                )
+                            }
                         }
                     }
                 }

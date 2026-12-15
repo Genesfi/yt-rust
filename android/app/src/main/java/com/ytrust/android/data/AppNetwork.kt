@@ -1,0 +1,139 @@
+package com.ytrust.android.data
+
+import android.content.Context
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+object AppNetwork {
+    private const val MAX_MEDIA_CACHE_BYTES = 120L * 1024L * 1024L
+
+    val sharedOkHttp: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 40
+            maxRequestsPerHost = 12
+        }
+        OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    @Volatile
+    private var mediaCacheInstance: SimpleCache? = null
+
+    @OptIn(UnstableApi::class)
+    fun getMediaCache(context: Context): SimpleCache {
+        mediaCacheInstance?.let { return it }
+        return synchronized(this) {
+            mediaCacheInstance?.let { return@synchronized it }
+            val dir = File(context.applicationContext.cacheDir, "media_cache").apply { mkdirs() }
+            val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
+            SimpleCache(dir, LeastRecentlyUsedCacheEvictor(MAX_MEDIA_CACHE_BYTES), dbProvider).also {
+                mediaCacheInstance = it
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun buildHttpDataSourceFactory(userAgent: String): OkHttpDataSource.Factory =
+        OkHttpDataSource.Factory(sharedOkHttp)
+            .setUserAgent(userAgent)
+
+    @OptIn(UnstableApi::class)
+    fun buildCachedDataSourceFactory(
+        context: Context,
+        userAgent: String,
+        useCache: Boolean,
+    ): DataSource.Factory {
+        val upstream = buildHttpDataSourceFactory(userAgent)
+        if (!useCache) return upstream
+        return CacheDataSource.Factory()
+            .setCache(getMediaCache(context))
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    @OptIn(UnstableApi::class)
+    suspend fun precacheUrlPrefix(
+        context: Context,
+        url: String,
+        userAgent: String,
+        maxBytes: Long,
+    ) = withContext(Dispatchers.IO) {
+        if (url.isBlank() || url.contains(".m3u8", ignoreCase = true) || maxBytes <= 0L) return@withContext
+        val cache = getMediaCache(context)
+        val cacheDs = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(buildHttpDataSourceFactory(userAgent))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSource()
+        val dataSpec = DataSpec.Builder()
+            .setUri(url)
+            .setPosition(0L)
+            .setLength(maxBytes)
+            .build()
+        val ctx = currentCoroutineContext()
+        try {
+            val writer = CacheWriter(
+                cacheDs,
+                dataSpec,
+                null,
+            ) { _, _, _ ->
+                if (!ctx.isActive) {
+                    throw CancellationException("Shorts precache cancelled")
+                }
+            }
+            writer.cache()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Best-effort prefetch only
+        }
+    }
+
+    fun getMediaCacheBytes(context: Context): Long {
+        val dir = File(context.applicationContext.cacheDir, "media_cache")
+        return dirSizeBytes(dir)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun clearMediaCache(context: Context) {
+        val dir = File(context.applicationContext.cacheDir, "media_cache")
+        runCatching {
+            val cache = mediaCacheInstance
+            if (cache != null) {
+                cache.keys.toList().forEach { key -> cache.removeResource(key) }
+            } else {
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    fun dirSizeBytes(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length()
+        return file.listFiles()?.sumOf { dirSizeBytes(it) } ?: 0L
+    }
+}

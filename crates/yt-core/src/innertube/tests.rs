@@ -2738,3 +2738,56 @@ https://cdn.example/v720.m3u8
         assert_eq!(items[0].views_text, "24 episodes");
         assert_eq!(items[0].playlist_browse_id.as_deref(), Some("VLPL_PODCAST_1"));
     }
+
+    #[test]
+    fn parses_lockup_playlist_and_grid_playlist_via_shared_parsers() {
+        let v = serde_json::json!({
+            "contents": [
+                {
+                    "lockupViewModel": {
+                        "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                        "contentId": "PL_LOCKUP_2",
+                        "contentImage": {
+                            "collectionThumbnailViewModel": {
+                                "primaryThumbnail": {
+                                    "thumbnailViewModel": {
+                                        "image": { "sources": [{ "url": "https://i.ytimg.com/vi/pl2/hqdefault.jpg" }] }
+                                    }
+                                }
+                            }
+                        },
+                        "metadata": {
+                            "lockupMetadataViewModel": {
+                                "title": { "content": "Sleep Jazz Mix" },
+                                "metadata": {
+                                    "contentMetadataViewModel": {
+                                        "metadataRows": [
+                                            { "metadataParts": [{ "text": { "content": "35 videos" } }] }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "gridPlaylistRenderer": {
+                        "playlistId": "PL_GRID_99",
+                        "title": { "simpleText": "Coding Study Playlist" },
+                        "videoCountShortText": { "simpleText": "18" },
+                        "thumbnail": { "thumbnails": [{ "url": "https://i.ytimg.com/vi/g99/hqdefault.jpg" }] }
+                    }
+                }
+            ]
+        });
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        collect_videos(&v, &mut items, &mut seen);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Sleep Jazz Mix");
+        assert_eq!(items[0].playlist_browse_id.as_deref(), Some("VLPL_LOCKUP_2"));
+        assert_eq!(items[0].duration_text, "Playlist");
+        assert_eq!(items[1].title, "Coding Study Playlist");
+        assert_eq!(items[1].playlist_browse_id.as_deref(), Some("VLPL_GRID_99"));
+        assert_eq!(items[1].views_text, "18");
+    }

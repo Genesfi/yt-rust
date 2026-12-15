@@ -1,19 +1,35 @@
+mod app_log;
 mod dto;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::RwLock;
-use yt_core::auth::Session;
+use serde_json::Value;
+use tokio::sync::{Mutex, RwLock};
+use yt_core::auth::{Session, TvAuth, TvDeviceCode, TvPollResult};
 use yt_core::botguard;
 use yt_core::innertube::{self, PlayerClient, WebConfig};
-use yt_core::model::{PoTokens, SearchFilter};
+use yt_core::model::{LiveChatEmote, PoTokens, SearchFilter, VideoItem, WatchData};
+use yt_core::tv_challenge::{
+    BUNDLED_EJS_CORE, BUNDLED_EJS_LIB, apply_solved_streaming_challenges,
+    collect_streaming_challenges, fetch_tv_player_js_with_cached,
+};
 
 pub use dto::*;
 
 uniffi::setup_scaffolding!();
+
+struct PendingTvWatch {
+    video_id: String,
+    player_json: Value,
+    next_json: Option<Value>,
+    label: String,
+    user_agent: String,
+    stream_pot: Option<String>,
+    created_secs: u64,
+}
 
 #[derive(uniffi::Object)]
 pub struct YtAndroidClient {
@@ -21,43 +37,51 @@ pub struct YtAndroidClient {
     data_dir: PathBuf,
     cfg: RwLock<WebConfig>,
     cfg_initialized: RwLock<bool>,
+    cfg_init_lock: Mutex<()>,
     session: RwLock<Option<Session>>,
+    tv_auth: RwLock<Option<TvAuth>>,
+    pending_tv_watches: RwLock<HashMap<String, PendingTvWatch>>,
+    last_home_items: RwLock<Vec<VideoItem>>,
+    last_watch_related: RwLock<HashMap<String, Vec<VideoItem>>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl YtAndroidClient {
     #[uniffi::constructor]
     pub fn new(data_dir: String) -> Result<Arc<Self>, YtError> {
-        #[cfg(target_os = "android")]
-        {
-            android_logger::init_once(
-                android_logger::Config::default()
-                    .with_max_level(log::LevelFilter::Info)
-                    .with_tag("yt-rust-core"),
-            );
-        }
-
         let dir = PathBuf::from(data_dir);
         let _ = std::fs::create_dir_all(&dir);
+        app_log::init_app_logging(&dir);
         yt_core::i18n::init("en", &dir);
 
         let http = reqwest::Client::builder()
             .user_agent(innertube::WEB_UA)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(25))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(6)
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .map_err(|e| YtError::Api {
                 detail: format!("HTTP client init failed: {e}"),
             })?;
 
         let saved_session = Session::load(&dir);
+        let saved_tv_auth = TvAuth::load(&dir);
+        let cached_cfg = load_cached_web_config(&dir, saved_session.is_some());
+        let has_cached_cfg = cached_cfg.is_some();
 
         Ok(Arc::new(Self {
             http,
             data_dir: dir,
-            cfg: RwLock::new(WebConfig::default()),
-            cfg_initialized: RwLock::new(false),
+            cfg: RwLock::new(cached_cfg.unwrap_or_default()),
+            cfg_initialized: RwLock::new(has_cached_cfg),
+            cfg_init_lock: Mutex::new(()),
             session: RwLock::new(saved_session),
+            tv_auth: RwLock::new(saved_tv_auth),
+            pending_tv_watches: RwLock::new(HashMap::new()),
+            last_home_items: RwLock::new(Vec::new()),
+            last_watch_related: RwLock::new(HashMap::new()),
         }))
     }
 
@@ -79,18 +103,26 @@ impl YtAndroidClient {
 
     pub async fn set_session_cookie(&self, cookie: Option<String>) {
         let mut guard = self.session.write().await;
+        let dir = self.data_dir.clone();
         match cookie.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
             Some(c) => {
                 let s = Session::from_cookie(c);
-                s.save(&self.data_dir);
+                let s_clone = s.clone();
+                let d_clone = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || s_clone.save(&d_clone)).await;
                 *guard = Some(s);
             }
             None => {
-                Session::clear(&self.data_dir);
+                let d_clone = dir.clone();
+                let _ = tokio::task::spawn_blocking(move || Session::clear(&d_clone)).await;
                 *guard = None;
             }
         }
         *self.cfg_initialized.write().await = false;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_file(web_config_cache_path(&dir));
+        })
+        .await;
     }
 
     pub async fn fetch_account_info(&self) -> Result<Option<AndroidAccountInfo>, YtError> {
@@ -142,6 +174,9 @@ impl YtAndroidClient {
         )
         .await?;
         self.maybe_update_visitor_data(page.visitor_data.take()).await;
+        if params.is_none() && continuation.is_none() && !page.items.is_empty() {
+            *self.last_home_items.write().await = page.items.clone();
+        }
         Ok(page.into())
     }
 
@@ -269,7 +304,7 @@ impl YtAndroidClient {
             _ => None,
         };
 
-        let (mut data, client) =
+        let (data, client) =
             innertube::watch_with_pot(&self.http, &video_id, &cfg, sess_ref, pot.as_ref()).await?;
         let ua = match client {
             PlayerClient::VisionOs => innertube::VISIONOS_UA.to_owned(),
@@ -282,39 +317,85 @@ impl YtAndroidClient {
             }
         };
         let label = client.label().to_owned();
+        Ok(self.enrich_and_wrap_watch(&video_id, data, ua, label).await)
+    }
 
-        // Expand HLS master playlist variants if needed (e.g., VisionOS / live / >360p ladder).
-        if let Some(hls) = data.hls_url.clone() {
-            let max_h = data
-                .video_formats
-                .iter()
-                .map(|f| f.quality_class())
-                .max()
-                .unwrap_or(0);
-            if data.is_live || data.video_formats.is_empty() || max_h <= 360 {
-                let (fmts, audio) =
-                    innertube::fetch_hls_variants_with_ua(&self.http, &hls, &ua).await;
-                if !fmts.is_empty() {
-                    data.video_formats = fmts;
-                }
-                if !audio.is_empty() && (data.is_live || data.audio_tracks.is_empty()) {
-                    data.audio_url = audio.first().map(|a| a.url.clone());
-                    data.audio_tracks = audio;
-                }
+    pub async fn load_related_chip(
+        &self,
+        video_id: String,
+        mode: AndroidUpNextFilterMode,
+        continuation: Option<String>,
+        channel_name: String,
+        video_title: String,
+    ) -> Result<AndroidRelatedPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let mut items = Vec::new();
+        let mut next_continuation = None;
+        if let Some(tok) = continuation.as_deref() {
+            if let Ok((list, next_cont)) =
+                innertube::fetch_next_chip(&self.http, &video_id, tok, &cfg, session.as_ref())
+                    .await
+            {
+                items = list;
+                next_continuation = next_cont;
             }
         }
-
-        // Best-effort Return YouTube Dislike count (fast timeout).
-        if let Ok(Some(ryd)) = tokio::time::timeout(
-            Duration::from_secs(2),
-            yt_core::sponsorblock::fetch_dislikes_count(&self.http, &video_id),
-        )
-        .await
-        {
-            data.dislikes_text = Some(ryd);
+        if items.is_empty() {
+            let base_related = self
+                .last_watch_related
+                .read()
+                .await
+                .get(&video_id)
+                .cloned()
+                .unwrap_or_default();
+            let mut home_fallback = self.last_home_items.read().await.clone();
+            if home_fallback.is_empty() && mode == AndroidUpNextFilterMode::ForYou {
+                if let Ok(page) =
+                    innertube::home_feed(&self.http, None, None, &cfg, session.as_ref()).await
+                {
+                    if !page.items.is_empty() {
+                        *self.last_home_items.write().await = page.items.clone();
+                        home_fallback = page.items;
+                    }
+                }
+            }
+            items = innertube::resolve_related_chip_fallback(
+                &self.http,
+                &cfg,
+                session.as_ref(),
+                &video_id,
+                mode.into(),
+                &channel_name,
+                &video_title,
+                &base_related,
+                &home_fallback,
+            )
+            .await;
         }
+        Ok(AndroidRelatedPage {
+            items: items.into_iter().map(Into::into).collect(),
+            continuation: next_continuation,
+        })
+    }
 
-        Ok(AndroidWatchData::from_watch(data, ua, label))
+    pub async fn load_more_related(
+        &self,
+        video_id: String,
+        continuation: String,
+    ) -> Result<AndroidRelatedPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let (items, continuation) = innertube::fetch_next_chip(
+            &self.http,
+            &video_id,
+            &continuation,
+            &cfg,
+            session.as_ref(),
+        )
+        .await?;
+        Ok(AndroidRelatedPage {
+            items: items.into_iter().map(Into::into).collect(),
+            continuation,
+        })
     }
 
     pub async fn fetch_comments(&self, token: String) -> Result<AndroidCommentPage, YtError> {
@@ -531,6 +612,29 @@ impl YtAndroidClient {
         Ok(AndroidPlaylistPage::from_parts(meta, feed))
     }
 
+    pub async fn fetch_mix_queue(
+        &self,
+        playlist_id: String,
+        video_id: Option<String>,
+        continuation: Option<String>,
+    ) -> Result<AndroidMixPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let (title, items, next_cont) = innertube::mix_queue(
+            &self.http,
+            &playlist_id,
+            video_id.as_deref(),
+            continuation.as_deref(),
+            &cfg,
+            session.as_ref(),
+        )
+        .await?;
+        Ok(AndroidMixPage {
+            title,
+            items: items.into_iter().map(Into::into).collect(),
+            continuation: next_cont,
+        })
+    }
+
     pub async fn fetch_notifications(&self) -> Result<AndroidNotificationsPage, YtError> {
         let (cfg, session) = self.ensure_config().await;
         let sess = require_session(&session)?;
@@ -731,6 +835,286 @@ impl YtAndroidClient {
             botguard::generate_integrity_token(&self.http, &bg_response, None).await?;
         Ok(AndroidIntegrityToken { u8_expr, ttl_secs })
     }
+
+    pub async fn is_tv_linked(&self) -> bool {
+        self.tv_auth.read().await.is_some()
+    }
+
+    pub async fn unlink_tv(&self) {
+        *self.tv_auth.write().await = None;
+        TvAuth::clear(&self.data_dir);
+    }
+
+    pub async fn start_tv_link(&self) -> Result<AndroidTvDeviceCode, YtError> {
+        let dc = yt_core::auth::start_tv_device_login(&self.http).await?;
+        Ok(dc.into())
+    }
+
+    pub async fn poll_tv_link(&self, dc: AndroidTvDeviceCode) -> Result<AndroidTvPollStatus, YtError> {
+        let core_dc = TvDeviceCode {
+            device_code: dc.device_code,
+            user_code: dc.user_code,
+            activate_url: dc.activate_url,
+            interval_secs: dc.interval_secs,
+            expires_in_secs: dc.expires_in_secs,
+        };
+        match yt_core::auth::poll_tv_device_login(&self.http, &core_dc).await? {
+            TvPollResult::Pending => Ok(AndroidTvPollStatus::Pending),
+            TvPollResult::SlowDown => Ok(AndroidTvPollStatus::SlowDown),
+            TvPollResult::Approved(auth) => {
+                auth.save(&self.data_dir);
+                *self.tv_auth.write().await = Some(auth);
+                Ok(AndroidTvPollStatus::Approved)
+            }
+        }
+    }
+
+    pub async fn prepare_tv_watch(
+        &self,
+        video_id: String,
+        cached_player_id: Option<String>,
+    ) -> Result<AndroidTvWatchPrep, YtError> {
+        self.prepare_solved_watch(video_id, None, cached_player_id)
+            .await
+    }
+
+    pub async fn prepare_web_watch(
+        &self,
+        video_id: String,
+        player_pot: String,
+        stream_pot: String,
+        cached_player_id: Option<String>,
+    ) -> Result<AndroidTvWatchPrep, YtError> {
+        self.prepare_solved_watch(
+            video_id,
+            Some((player_pot, stream_pot)),
+            cached_player_id,
+        )
+        .await
+    }
+
+    pub async fn finalize_tv_watch(
+        &self,
+        challenge_id: String,
+        n_solved: HashMap<String, String>,
+        sig_solved: HashMap<String, String>,
+    ) -> Result<AndroidWatchData, YtError> {
+        let mut entry = self
+            .pending_tv_watches
+            .write()
+            .await
+            .remove(&challenge_id)
+            .ok_or_else(|| YtError::Api {
+                detail: "Watch challenge expired or not found".to_owned(),
+            })?;
+        let challenges = collect_streaming_challenges(&entry.player_json["streamingData"]);
+        apply_solved_streaming_challenges(
+            &mut entry.player_json["streamingData"],
+            challenges,
+            &n_solved,
+            &sig_solved,
+            entry.stream_pot.as_deref(),
+        );
+        let data = innertube::build_watch_data(&entry.video_id, entry.player_json, entry.next_json);
+        if data.video_formats.is_empty() && data.hls_url.is_none() {
+            return Err(YtError::Api {
+                detail: format!("{} returned no playable streams after challenge solve", entry.label),
+            });
+        }
+        Ok(self
+            .enrich_and_wrap_watch(
+                &entry.video_id,
+                data,
+                entry.user_agent,
+                entry.label,
+            )
+            .await)
+    }
+
+    pub async fn refresh_live_chat(&self, video_id: String) -> Result<AndroidLiveChatPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let page =
+            innertube::refresh_live_chat(&self.http, &video_id, &cfg, session.as_ref()).await?;
+        Ok(page.into())
+    }
+
+    pub async fn fetch_live_chat(
+        &self,
+        continuation: String,
+        player_offset_ms: Option<u64>,
+    ) -> Result<AndroidLiveChatPage, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let page = innertube::fetch_live_chat(
+            &self.http,
+            &continuation,
+            player_offset_ms,
+            &cfg,
+            session.as_ref(),
+        )
+        .await?;
+        Ok(page.into())
+    }
+
+    pub async fn send_live_chat_message(
+        &self,
+        params: String,
+        message: String,
+        emotes: Vec<AndroidLiveChatEmote>,
+    ) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        let core_emotes: Vec<LiveChatEmote> = emotes.into_iter().map(Into::into).collect();
+        innertube::send_live_chat_message(
+            &self.http,
+            &params,
+            &message,
+            &core_emotes,
+            &cfg,
+            sess,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn vote_live_chat_poll(
+        &self,
+        endpoint: String,
+        payload_json: String,
+    ) -> Result<Option<AndroidLiveChatPollAction>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let sess = require_session(&session)?;
+        let payload: Value = serde_json::from_str(&payload_json).map_err(|e| YtError::Api {
+            detail: format!("Invalid poll payload JSON: {e}"),
+        })?;
+        let action =
+            innertube::vote_live_chat_poll(&self.http, &endpoint, payload, &cfg, sess).await?;
+        Ok(action.map(Into::into))
+    }
+
+    pub async fn fetch_sponsor_segments(&self, video_id: String) -> Vec<AndroidSponsorSegment> {
+        yt_core::sponsorblock::fetch_segments(&self.http, &video_id)
+            .await
+            .map(|segs| segs.into_iter().map(Into::into).collect())
+            .unwrap_or_default()
+    }
+
+    pub async fn fetch_dearrow(&self, video_id: String) -> Option<AndroidDeArrowBranding> {
+        yt_core::sponsorblock::fetch_dearrow(&self.http, &video_id)
+            .await
+            .ok()
+            .flatten()
+            .map(Into::into)
+    }
+
+    pub async fn fetch_dislikes(&self, video_id: String) -> Option<String> {
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            yt_core::sponsorblock::fetch_dislikes_count(&self.http, &video_id),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub fn append_android_log(&self, level: String, tag: String, message: String) {
+        app_log::append_line(&level, &tag, &message);
+    }
+
+    pub async fn read_recent_app_logs(&self, max_lines: u32) -> String {
+        let dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || app_log::read_recent_lines(&dir, max_lines as usize))
+            .await
+            .unwrap_or_default()
+    }
+
+    pub async fn clear_app_logs(&self) {
+        let dir = self.data_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || app_log::clear_logs(&dir)).await;
+    }
+
+    pub async fn get_log_file_size(&self) -> u64 {
+        let dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || app_log::log_files_bytes(&dir))
+            .await
+            .unwrap_or(0)
+    }
+
+    pub async fn get_web_config_summary(&self) -> String {
+        let cfg = self.cfg.read().await;
+        let vd_ok = cfg.visitor_data.as_deref().is_some_and(|s| !s.is_empty());
+        format!("ver={} gl={} vd={}", cfg.client_version, cfg.gl, vd_ok)
+    }
+
+    pub async fn ping_sponsorblock_ms(&self) -> Option<u64> {
+        let started = Instant::now();
+        let ok = tokio::time::timeout(
+            Duration::from_secs(4),
+            self.http
+                .get("https://sponsor.ajay.app/api/skipSegments?videoID=dQw4w9WgXcQ")
+                .send(),
+        )
+        .await
+        .ok()?
+        .ok()?
+        .status()
+        .is_success();
+        ok.then(|| started.elapsed().as_millis() as u64)
+    }
+
+    pub async fn analyze_ai_cuts(
+        &self,
+        video_id: String,
+        video_title: String,
+        video_duration_secs: f64,
+        cues: Vec<AndroidTranscriptCue>,
+        config: AndroidAiCutConfig,
+        force_refresh: bool,
+    ) -> Result<AndroidAiCutAnalysisResult, YtError> {
+        let core_cues: Vec<yt_core::model::TranscriptCue> =
+            cues.into_iter().map(Into::into).collect();
+        let core_cfg: yt_core::ai_cut::AiCutConfig = config.into();
+        let (segments, model_used, from_cache) = yt_core::ai_cut::analyze_transcript_for_cuts(
+            &self.http,
+            &self.data_dir,
+            &core_cfg,
+            &video_id,
+            &video_title,
+            video_duration_secs,
+            &core_cues,
+            force_refresh,
+        )
+        .await?;
+        Ok(AndroidAiCutAnalysisResult {
+            segments: segments
+                .into_iter()
+                .map(|s| AndroidCutSegment {
+                    start_secs: s.start,
+                    end_secs: s.end,
+                    is_fade_cut: true,
+                    is_ai: true,
+                    reason: s.reason,
+                    enabled: s.enabled,
+                    boost_speed: 1.0,
+                })
+                .collect(),
+            model_used,
+            from_cache,
+        })
+    }
+
+    pub async fn fetch_ai_models(&self, config: AndroidAiCutConfig) -> Result<Vec<String>, YtError> {
+        let core_cfg: yt_core::ai_cut::AiCutConfig = config.into();
+        Ok(yt_core::ai_cut::fetch_available_models(&self.http, &core_cfg).await?)
+    }
+}
+
+#[uniffi::export]
+pub fn build_silence_cuts(
+    cues: Vec<AndroidTranscriptCue>,
+    config: AndroidAutoCutConfig,
+    duration_secs: f64,
+) -> Vec<AndroidCutSegment> {
+    silence_cuts_from_cues(cues, config, duration_secs)
 }
 
 #[uniffi::export]
@@ -748,6 +1132,76 @@ pub fn botguard_u8_to_base64url(csv: String) -> Result<String, YtError> {
     Ok(botguard::u8_to_base64url(&csv)?)
 }
 
+fn append_pot_param(url: &str, pot: &str) -> String {
+    if pot.is_empty() || url.contains("pot=") {
+        return url.to_owned();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}pot={pot}")
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn web_config_cache_path(dir: &std::path::Path) -> PathBuf {
+    dir.join("web_config_cache.json")
+}
+
+fn load_cached_web_config(dir: &std::path::Path, has_session: bool) -> Option<WebConfig> {
+    const MAX_AGE_SECS: u64 = 24 * 60 * 60;
+    let raw = std::fs::read_to_string(web_config_cache_path(dir)).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    if v.get("has_session")?.as_bool()? != has_session {
+        return None;
+    }
+    let saved_at = v.get("saved_at")?.as_u64()?;
+    if now_unix_secs().saturating_sub(saved_at) > MAX_AGE_SECS {
+        return None;
+    }
+    let client_version = v
+        .get("client_version")
+        .and_then(|s| s.as_str())
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let gl = v
+        .get("gl")
+        .and_then(|s| s.as_str())
+        .filter(|s| s.len() == 2)
+        .unwrap_or("US")
+        .to_owned();
+    let opt_str = |key: &str| {
+        v.get(key)
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    Some(WebConfig {
+        client_version,
+        visitor_data: opt_str("visitor_data"),
+        gl,
+        delegated_session_id: opt_str("delegated_session_id"),
+        datasync_id: opt_str("datasync_id"),
+    })
+}
+
+fn save_cached_web_config(dir: &std::path::Path, cfg: &WebConfig, has_session: bool) {
+    let payload = serde_json::json!({
+        "saved_at": now_unix_secs(),
+        "has_session": has_session,
+        "client_version": cfg.client_version,
+        "visitor_data": cfg.visitor_data,
+        "gl": cfg.gl,
+        "delegated_session_id": cfg.delegated_session_id,
+        "datasync_id": cfg.datasync_id,
+    });
+    if let Ok(text) = serde_json::to_string(&payload) {
+        let _ = std::fs::write(web_config_cache_path(dir), text);
+    }
+}
+
 fn require_session(session: &Option<Session>) -> Result<&Session, YtError> {
     session.as_ref().ok_or_else(|| YtError::Api {
         detail: "Sign in required".to_owned(),
@@ -755,16 +1209,272 @@ fn require_session(session: &Option<Session>) -> Result<&Session, YtError> {
 }
 
 impl YtAndroidClient {
+    async fn prepare_solved_watch(
+        &self,
+        video_id: String,
+        web_pot: Option<(String, String)>,
+        cached_player_id: Option<String>,
+    ) -> Result<AndroidTvWatchPrep, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let (player_id, sts, base_js) = fetch_tv_player_js_with_cached(
+            &self.http,
+            &self.data_dir,
+            cached_player_id.as_deref(),
+        )
+        .await?;
+
+        let (player_json, next_json, label, ua, stream_pot) =
+            if let Some((player_pot, stream_pot)) = web_pot {
+                let vd = cfg.visitor_data.as_deref().unwrap_or("");
+                let next_fut = innertube::post_web(
+                    &self.http,
+                    "next",
+                    serde_json::json!({ "videoId": video_id }),
+                    &cfg,
+                    session.as_ref(),
+                );
+                let player_fut = innertube::player_web_with_ua(
+                    &self.http,
+                    &video_id,
+                    &cfg,
+                    session.as_ref(),
+                    vd,
+                    sts,
+                    Some(&player_pot),
+                    innertube::VISIONOS_UA,
+                );
+                let (next_res, player_res) = tokio::join!(next_fut, player_fut);
+                let pjson = player_res?;
+                (
+                    pjson,
+                    next_res.ok(),
+                    "InnerTube (WEB+BotGuard)".to_owned(),
+                    innertube::VISIONOS_UA.to_owned(),
+                    Some(stream_pot).filter(|s| !s.is_empty()),
+                )
+            } else {
+                let tv_bearer = {
+                    let mut guard = self.tv_auth.write().await;
+                    if let Some(auth) = guard.as_mut() {
+                        match auth.valid_access_token(&self.http, &self.data_dir).await {
+                            Ok(tok) => Some(tok),
+                            Err(e) => {
+                                let msg = format!("{e:#}");
+                                log::warn!("TV token refresh error: {msg}");
+                                if msg.contains("invalid_grant") || msg.contains("unauthorized_client") {
+                                    *guard = None;
+                                    TvAuth::clear(&self.data_dir);
+                                }
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                };
+                let next_fut = innertube::post_web(
+                    &self.http,
+                    "next",
+                    serde_json::json!({ "videoId": video_id }),
+                    &cfg,
+                    session.as_ref(),
+                );
+                let vd = if tv_bearer.is_none() {
+                    cfg.visitor_data.as_deref().unwrap_or("")
+                } else {
+                    ""
+                };
+                let label = if tv_bearer.is_some() {
+                    "InnerTube (TV OAuth)".to_owned()
+                } else {
+                    "InnerTube (TVHTML5)".to_owned()
+                };
+                let player_fut = innertube::player_tv(
+                    &self.http,
+                    &video_id,
+                    &cfg,
+                    session.as_ref().filter(|_| tv_bearer.is_none()),
+                    vd,
+                    sts,
+                    tv_bearer.as_deref(),
+                );
+                let (next_res, player_res) = tokio::join!(next_fut, player_fut);
+                let pjson = player_res?;
+                (
+                    pjson,
+                    next_res.ok(),
+                    label,
+                    innertube::TV_UA.to_owned(),
+                    None,
+                )
+            };
+
+        let challenges = collect_streaming_challenges(&player_json["streamingData"]);
+        if challenges.ns.is_empty() && challenges.sigs.is_empty() {
+            let mut data = innertube::build_watch_data(&video_id, player_json, next_json);
+            if let Some(pot) = stream_pot.as_deref() {
+                for f in &mut data.video_formats {
+                    f.url = append_pot_param(&f.url, pot);
+                }
+                for a in &mut data.audio_tracks {
+                    a.url = append_pot_param(&a.url, pot);
+                }
+                if let Some(u) = &mut data.audio_url {
+                    *u = append_pot_param(u, pot);
+                }
+                if let Some(u) = &mut data.hls_url {
+                    *u = append_pot_param(u, pot);
+                }
+            }
+            if data.video_formats.is_empty() && data.hls_url.is_none() {
+                return Err(YtError::Api {
+                    detail: format!("{label} returned no playable streams"),
+                });
+            }
+            let wrapped = self.enrich_and_wrap_watch(&video_id, data, ua, label).await;
+            return Ok(AndroidTvWatchPrep {
+                ready_watch: Some(wrapped),
+                challenge_id: String::new(),
+                player_id,
+                player_js: String::new(),
+                solver_lib_js: String::new(),
+                solver_core_js: String::new(),
+                ns: Vec::new(),
+                sigs: Vec::new(),
+            });
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(1u128, |d| d.as_nanos());
+        let challenge_id = format!("tv_{video_id}_{nanos}");
+        let now_secs = now_unix_secs();
+        {
+            let mut pending = self.pending_tv_watches.write().await;
+            if pending.len() >= 8 {
+                if let Some(oldest_k) = pending
+                    .iter()
+                    .min_by_key(|(_, v)| v.created_secs)
+                    .map(|(k, _)| k.clone())
+                {
+                    pending.remove(&oldest_k);
+                }
+            }
+            pending.insert(
+                challenge_id.clone(),
+                PendingTvWatch {
+                    video_id,
+                    player_json,
+                    next_json,
+                    label,
+                    user_agent: ua,
+                    stream_pot,
+                    created_secs: now_secs,
+                },
+            );
+        }
+
+        let send_solver = !base_js.is_empty();
+        Ok(AndroidTvWatchPrep {
+            ready_watch: None,
+            challenge_id,
+            player_id,
+            player_js: base_js,
+            solver_lib_js: if send_solver { BUNDLED_EJS_LIB.to_owned() } else { String::new() },
+            solver_core_js: if send_solver { BUNDLED_EJS_CORE.to_owned() } else { String::new() },
+            ns: challenges.ns,
+            sigs: challenges.sigs,
+        })
+    }
+
+    async fn enrich_and_wrap_watch(
+        &self,
+        video_id: &str,
+        mut data: WatchData,
+        ua: String,
+        label: String,
+    ) -> AndroidWatchData {
+        // Expand HLS master playlist variants if needed (e.g., Live, missing direct formats, or >360p ladder),
+        // guarding against dubbed-only muxed playlists overwriting primary HD formats.
+        if let Some(hls) = data.hls_url.clone() {
+            let cur_max_h = data
+                .video_formats
+                .iter()
+                .map(|f| f.quality_class())
+                .max()
+                .unwrap_or(0);
+            let cur_tiers: HashSet<u32> = data
+                .video_formats
+                .iter()
+                .map(|f| f.quality_class())
+                .collect();
+            if data.is_live || data.video_formats.is_empty() || cur_max_h <= 360 {
+                let (fmts, audio) =
+                    innertube::fetch_hls_variants_with_ua(&self.http, &hls, &ua).await;
+                let hls_max_h = fmts.iter().map(|f| f.quality_class()).max().unwrap_or(0);
+                let hls_tiers: HashSet<u32> = fmts.iter().map(|f| f.quality_class()).collect();
+                let hls_only_dubbed_muxed = audio.is_empty()
+                    && !fmts.is_empty()
+                    && fmts
+                        .iter()
+                        .all(|f| f.has_audio && innertube::url_is_dubbed_audio(&f.url));
+                let upgraded = !fmts.is_empty()
+                    && !(hls_only_dubbed_muxed && !data.video_formats.is_empty())
+                    && (data.is_live
+                        || data.video_formats.is_empty()
+                        || hls_max_h > cur_max_h
+                        || hls_tiers.len() > cur_tiers.len());
+                if upgraded {
+                    data.video_formats = fmts;
+                }
+                if !audio.is_empty()
+                    && (data.is_live
+                        || data.audio_tracks.is_empty()
+                        || data.video_formats.is_empty()
+                        || (upgraded
+                            && data.video_formats.iter().any(|f| !f.has_audio)
+                            && audio.len() >= data.audio_tracks.len()))
+                {
+                    data.audio_url = audio.first().map(|a| a.url.clone());
+                    data.audio_tracks = audio;
+                }
+            }
+        }
+
+        if !data.related.is_empty() {
+            let mut cache = self.last_watch_related.write().await;
+            if cache.len() >= 8 && !cache.contains_key(video_id) {
+                if let Some(evict_k) = cache.keys().next().cloned() {
+                    cache.remove(&evict_k);
+                }
+            }
+            cache.insert(video_id.to_owned(), data.related.clone());
+        }
+
+        AndroidWatchData::from_watch(data, ua, label)
+    }
+
     async fn ensure_config(&self) -> (WebConfig, Option<Session>) {
         let session = self.session.read().await.clone();
         if !*self.cfg_initialized.read().await {
-            let current_gl = self.cfg.read().await.gl.clone();
-            let mut fetched = innertube::fetch_web_config(&self.http, session.as_ref()).await;
-            if !current_gl.is_empty() && current_gl != "US" {
-                fetched.gl = current_gl;
+            let _guard = self.cfg_init_lock.lock().await;
+            if !*self.cfg_initialized.read().await {
+                let current_gl = self.cfg.read().await.gl.clone();
+                let mut fetched = if let Some(cached) =
+                    load_cached_web_config(&self.data_dir, session.is_some())
+                {
+                    cached
+                } else {
+                    let fresh = innertube::fetch_web_config(&self.http, session.as_ref()).await;
+                    save_cached_web_config(&self.data_dir, &fresh, session.is_some());
+                    fresh
+                };
+                if !current_gl.is_empty() && current_gl != "US" {
+                    fetched.gl = current_gl;
+                }
+                *self.cfg.write().await = fetched;
+                *self.cfg_initialized.write().await = true;
             }
-            *self.cfg.write().await = fetched;
-            *self.cfg_initialized.write().await = true;
         }
         (self.cfg.read().await.clone(), session)
     }

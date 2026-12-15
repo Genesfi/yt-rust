@@ -337,79 +337,11 @@ pub(super) fn collect_videos_with_channel_items(
                         }
                     }
                 } else if let Some(lm) = map.get("lockupViewModel") {
-                    let ctype = lm["contentType"].as_str().unwrap_or_default();
-                    if ctype.contains("PLAYLIST")
-                        || ctype.contains("PODCAST")
-                        || ctype.contains("ALBUM")
+                    if let Some(item) =
+                        parse_playlist_lockup_video_item(lm, channel_name, Some(channel_id))
                     {
-                        let on_tap = &lm["rendererContext"]["commandContext"]["onTap"]
-                            ["innertubeCommand"];
-                        let pid_opt = lm["contentId"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| on_tap["browseEndpoint"]["browseId"].as_str())
-                            .or_else(|| on_tap["watchEndpoint"]["playlistId"].as_str());
-                        if let (Some(pid), Some(title)) = (
-                            pid_opt,
-                            lm["metadata"]["lockupMetadataViewModel"]["title"]["content"].as_str(),
-                        ) {
-                            let bid = if pid.starts_with("VL") {
-                                pid.to_owned()
-                            } else {
-                                format!("VL{pid}")
-                            };
-                            if seen.insert(bid.clone()) {
-                                let is_podcast = ctype.contains("PODCAST");
-                                let badge_label = if is_podcast { "Podcast" } else { "Playlist" };
-                                let count_from_meta = lm["metadata"]["lockupMetadataViewModel"]
-                                    ["metadata"]["contentMetadataViewModel"]["metadataRows"]
-                                    .as_array()
-                                    .and_then(|rows| {
-                                        rows.iter()
-                                            .filter_map(|r| r["metadataParts"].as_array())
-                                            .flat_map(|parts| parts.iter())
-                                            .filter_map(|p| p["text"]["content"].as_str())
-                                            .find(|t| {
-                                                let lo = t.to_ascii_lowercase();
-                                                lo.contains("episode")
-                                                    || lo.contains("video")
-                                                    || lo.contains("podcast")
-                                            })
-                                            .map(str::to_owned)
-                                    });
-                                let thumb = lm["contentImage"]["collectionThumbnailViewModel"]
-                                    ["primaryThumbnail"]["thumbnailViewModel"]["image"]["sources"]
-                                    .as_array()
-                                    .or_else(|| {
-                                        lm["contentImage"]["thumbnailViewModel"]["image"]["sources"]
-                                            .as_array()
-                                    })
-                                    .and_then(|a| a.last())
-                                    .and_then(|s| s["url"].as_str())
-                                    .map(normalize_url)
-                                    .unwrap_or_default();
-                                out.push(VideoItem {
-                                    id: bid.clone(),
-                                    title: title.to_owned(),
-                                    channel: channel_name.to_owned(),
-                                    channel_id: Some(channel_id.to_owned()),
-                                    channel_avatar_url: None,
-                                    views_text: count_from_meta
-                                        .unwrap_or_else(|| badge_label.to_owned()),
-                                    published_text: String::new(),
-                                    duration_text: badge_label.to_owned(),
-                                    thumbnail_url: thumb,
-                                    is_live: false,
-                                    watched_percent: None,
-                                    resume_secs: None,
-                                    playlist_browse_id: Some(bid),
-                                    mix_playlist_id: None,
-                                    playlist_set_video_id: None,
-                                    is_new: false,
-                                    is_members_only: false,
-                                    ..Default::default()
-                                });
-                            }
+                        if seen.insert(item.id.clone()) {
+                            out.push(item);
                         }
                     } else if let Some(mut item) = parse_lockup_view_model(lm) {
                         if item.channel.is_empty() {
@@ -434,40 +366,11 @@ pub(super) fn collect_videos_with_channel_items(
                         out.push(item);
                     }
                 } else if let Some(gp) = map.get("gridPlaylistRenderer") {
-                    if let (Some(pid), Some(title)) =
-                        (gp["playlistId"].as_str(), text(&gp["title"]))
+                    if let Some(item) =
+                        parse_grid_playlist_renderer(gp, channel_name, Some(channel_id))
                     {
-                        let bid = format!("VL{pid}");
-                        if seen.insert(bid.clone()) {
-                            let count = text(&gp["videoCountShortText"])
-                                .or_else(|| text(&gp["videoCountText"]))
-                                .unwrap_or_else(|| "Playlist".to_owned());
-                            let thumb = gp["thumbnail"]["thumbnails"]
-                                .as_array()
-                                .and_then(|a| a.last())
-                                .and_then(|t| t["url"].as_str())
-                                .map(normalize_url)
-                                .unwrap_or_default();
-                            out.push(VideoItem {
-                                id: bid.clone(),
-                                title,
-                                channel: channel_name.to_owned(),
-                                channel_id: Some(channel_id.to_owned()),
-                                channel_avatar_url: None,
-                                views_text: count,
-                                published_text: String::new(),
-                                duration_text: "Playlist".to_owned(),
-                                thumbnail_url: thumb,
-                                is_live: false,
-                                watched_percent: None,
-                                resume_secs: None,
-                                playlist_browse_id: Some(bid),
-                                mix_playlist_id: None,
-                                playlist_set_video_id: None,
-                                is_new: false,
-                                is_members_only: false,
-                                ..Default::default()
-                            });
+                        if seen.insert(item.id.clone()) {
+                            out.push(item);
                         }
                     }
                 }

@@ -2717,46 +2717,10 @@ impl YtApp {
 fn build_up_next_chips(
     w: &WatchData,
 ) -> Vec<(crate::model::UpNextFilterMode, String, Option<String>)> {
-    use crate::model::UpNextFilterMode;
-
-    let find_tok = |target: UpNextFilterMode| -> Option<(String, Option<String>)> {
-        w.related_chips
-            .iter()
-            .find(|c| UpNextFilterMode::classify_chip(&c.title, &w.channel) == Some(target))
-            .map(|c| (c.title.clone(), c.continuation.clone()))
-    };
-
-    let mut out = Vec::new();
-    let (all_title, all_tok) = find_tok(UpNextFilterMode::All)
-        .unwrap_or_else(|| ("All".to_owned(), None));
-    out.push((UpNextFilterMode::All, all_title, all_tok));
-
-    if !w.channel.trim().is_empty() && w.channel != "Unknown" {
-        let (ch_title, ch_tok) = find_tok(UpNextFilterMode::FromChannel)
-            .unwrap_or_else(|| (format!("From {}", w.channel), None));
-        out.push((UpNextFilterMode::FromChannel, ch_title, ch_tok));
-    }
-
-    let (rel_title, rel_tok) = find_tok(UpNextFilterMode::Related)
-        .unwrap_or_else(|| ("Related".to_owned(), None));
-    out.push((UpNextFilterMode::Related, rel_title, rel_tok));
-
-    let (fy_title, fy_tok) = find_tok(UpNextFilterMode::ForYou)
-        .unwrap_or_else(|| ("For you".to_owned(), None));
-    out.push((UpNextFilterMode::ForYou, fy_title, fy_tok));
-
-    for c in &w.related_chips {
-        if UpNextFilterMode::classify_chip(&c.title, &w.channel).is_none()
-            && c.continuation.is_some()
-        {
-            out.push((
-                UpNextFilterMode::Related,
-                c.title.clone(),
-                c.continuation.clone(),
-            ));
-        }
-    }
-    out
+    crate::model::build_up_next_chips(&w.channel, &w.related_chips)
+        .into_iter()
+        .map(|c| (c.mode, c.title, c.continuation))
+        .collect()
 }
 
 const EMOTE_PUA_BASE: u32 = 0xF0000;

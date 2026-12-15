@@ -1,4 +1,6 @@
+pub mod ai_cut;
 pub mod auth;
+pub mod autocut;
 pub mod botguard;
 pub mod i18n;
 pub mod innertube;
@@ -8,6 +10,7 @@ pub mod model;
 pub mod proxy;
 pub mod region;
 pub mod sponsorblock;
+pub mod tv_challenge;
 
 use std::sync::OnceLock;
 

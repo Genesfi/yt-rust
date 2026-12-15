@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,14 +50,116 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.ui.components.ChannelAvatar
 import com.ytrust.android.ui.components.CompactShimmerList
+import com.ytrust.android.ui.components.SimpleChip
+import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.theme.YtTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidNotificationItem
 import uniffi.yt_core_ffi.AndroidVideoItem
+
+data class NotificationsUiState(
+    val isSignedIn: Boolean = true,
+    val items: List<AndroidNotificationItem> = emptyList(),
+    val selectedFilter: Int = 0,
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val error: String? = null,
+)
+
+class NotificationsViewModel(private val repository: YtRepository) : ViewModel() {
+    private val _uiState = MutableStateFlow(NotificationsUiState())
+    val uiState: StateFlow<NotificationsUiState> = _uiState.asStateFlow()
+
+    init {
+        load(refresh = false)
+    }
+
+    fun selectFilter(idx: Int) {
+        _uiState.update { it.copy(selectedFilter = idx) }
+    }
+
+    fun markRead(item: AndroidNotificationItem) {
+        if (item.read) return
+        _uiState.update { st ->
+            st.copy(
+                items = st.items.map { n ->
+                    if (n.videoId == item.videoId && n.message == item.message) n.copy(read = true) else n
+                },
+            )
+        }
+        item.videoId?.let { repository.markNotificationIdsSeen(listOf(it)) }
+    }
+
+    fun load(refresh: Boolean, onSeenCleared: () -> Unit = {}) {
+        viewModelScope.launch {
+            val signed = repository.isSignedIn()
+            _uiState.update { it.copy(isSignedIn = signed) }
+            if (!signed) {
+                _uiState.update { it.copy(isLoading = false, isRefreshing = false, items = emptyList()) }
+                return@launch
+            }
+            if (!refresh && _uiState.value.items.isEmpty()) {
+                val cached = repository.loadCachedNotifications()
+                if (cached != null && cached.items.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(items = cached.items, isLoading = false, isRefreshing = true)
+                    }
+                }
+            }
+            _uiState.update { st ->
+                if (st.items.isEmpty() && !refresh) st.copy(isLoading = true, error = null)
+                else st.copy(isRefreshing = true, error = null)
+            }
+            try {
+                val page = repository.fetchNotifications()
+                val fetchedIds = page.items.mapNotNull { it.videoId }
+                repository.markNotificationIdsSeen(fetchedIds)
+                _uiState.update {
+                    it.copy(
+                        items = page.items,
+                        isLoading = false,
+                        isRefreshing = false,
+                        error = null,
+                    )
+                }
+                val seenTok = page.seenToken
+                if (!seenTok.isNullOrBlank()) {
+                    runCatching { repository.markNotificationsSeen(seenTok) }
+                }
+                onSeenCleared()
+            } catch (e: Exception) {
+                _uiState.update { st ->
+                    st.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        error = if (st.items.isEmpty()) (e.message ?: "Failed to load notifications") else st.error,
+                    )
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun factory(repository: YtRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    NotificationsViewModel(repository) as T
+            }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,76 +170,57 @@ fun NotificationsScreen(
     onOpenChannel: (String) -> Unit,
     onOpenSignIn: () -> Unit,
     onSeenCleared: () -> Unit,
+    showTopBar: Boolean = false,
     bottomContentPadding: Dp = 0.dp,
+    viewModel: NotificationsViewModel = viewModel(factory = NotificationsViewModel.factory(repository)),
 ) {
     val colors = YtTheme.colors
-    val scope = rememberCoroutineScope()
-    var isSignedIn by remember { mutableStateOf(true) }
-    var items by remember { mutableStateOf<List<AndroidNotificationItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val ui by viewModel.uiState.collectAsState()
+    val isSignedIn = ui.isSignedIn
+    val items = ui.items
+    val selectedFilter = ui.selectedFilter
+    val isLoading = ui.isLoading
+    val isRefreshing = ui.isRefreshing
+    val error = ui.error
 
     fun load(refresh: Boolean) {
-        scope.launch {
-            val signed = repository.isSignedIn()
-            isSignedIn = signed
-            if (!signed) {
-                isLoading = false
-                isRefreshing = false
-                return@launch
-            }
-            if (refresh) isRefreshing = true else isLoading = true
-            error = null
-            try {
-                val page = repository.fetchNotifications()
-                val fetchedIds = page.items.mapNotNull { it.videoId }
-                repository.markNotificationIdsSeen(fetchedIds)
-                items = page.items
-                val seenTok = page.seenToken
-                if (!seenTok.isNullOrBlank()) {
-                    runCatching { repository.markNotificationsSeen(seenTok) }
-                }
-                onSeenCleared()
-            } catch (e: Exception) {
-                error = e.message ?: "Failed to load notifications"
-            } finally {
-                isLoading = false
-                isRefreshing = false
-            }
-        }
+        viewModel.load(refresh = refresh, onSeenCleared = onSeenCleared)
     }
 
-    LaunchedEffect(Unit) { load(refresh = false) }
+    LaunchedEffect(Unit) {
+        if (items.isEmpty()) load(refresh = false)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .statusBarsPadding(),
+            .then(if (showTopBar) Modifier.statusBarsPadding() else Modifier),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = colors.textPrimary,
+        if (showTopBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.textPrimary,
+                    )
+                }
+                Text(
+                    text = "Notifications",
+                    color = colors.textPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
-            Text(
-                text = "Notifications",
-                color = colors.textPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
         }
-        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
         if (!isSignedIn && !isLoading) {
             Column(
@@ -182,6 +266,21 @@ fun NotificationsScreen(
             return@Column
         }
 
+        val filteredItems = remember(items, selectedFilter) {
+            when (selectedFilter) {
+                1 -> items.filter {
+                    it.message.contains("comment", ignoreCase = true) ||
+                        it.message.contains("replied", ignoreCase = true) ||
+                        it.message.contains("komentar", ignoreCase = true)
+                }
+                2 -> items.filter {
+                    it.message.contains("@", ignoreCase = true) ||
+                        it.message.contains("mention", ignoreCase = true)
+                }
+                else -> items
+            }
+        }
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = { load(refresh = true) },
@@ -191,6 +290,14 @@ fun NotificationsScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
             ) {
+                item(key = "notif_chips") {
+                    YouTubeFilterChipRow(
+                        chips = listOf("All", "Comments", "Mentions").mapIndexed { idx, label ->
+                            SimpleChip(label, idx == selectedFilter)
+                        },
+                        onChipClick = { viewModel.selectFilter(it) },
+                    )
+                }
                 when {
                     isLoading && items.isEmpty() -> {
                         item(key = "notif_shimmer") { CompactShimmerList(count = 7) }
@@ -212,7 +319,7 @@ fun NotificationsScreen(
                         }
                     }
 
-                    items.isEmpty() -> {
+                    filteredItems.isEmpty() -> {
                         item(key = "notif_empty") {
                             Box(
                                 modifier = Modifier
@@ -227,9 +334,15 @@ fun NotificationsScreen(
 
                     else -> {
                         var lastSection: String? = null
-                        items.forEachIndexed { idx, item ->
-                            val sec = item.section
-                            if (!sec.isNullOrBlank() && sec != lastSection) {
+                        filteredItems.forEachIndexed { idx, item ->
+                            val sec = item.section ?: when {
+                                idx == 0 -> "Important"
+                                item.sentTimeText.contains("day", ignoreCase = true) ||
+                                    item.sentTimeText.contains("week", ignoreCase = true) ||
+                                    item.sentTimeText.contains("hari", ignoreCase = true) -> "Earlier"
+                                else -> "Today"
+                            }
+                            if (sec != lastSection) {
                                 lastSection = sec
                                 item(key = "sec_${idx}_$sec") {
                                     Text(
@@ -248,10 +361,7 @@ fun NotificationsScreen(
                                         val vid = item.videoId
                                         val cid = item.channelId
                                         if (!item.read) {
-                                            items = items.mapIndexed { i, n ->
-                                                if (i == idx) n.copy(read = true) else n
-                                            }
-                                            vid?.let { repository.markNotificationIdsSeen(listOf(it)) }
+                                            viewModel.markRead(item)
                                         }
                                         if (!vid.isNullOrBlank()) {
                                             onPlayVideo(

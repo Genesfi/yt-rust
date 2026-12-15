@@ -1010,6 +1010,72 @@ impl UpNextFilterMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpNextChip {
+    pub mode: UpNextFilterMode,
+    pub title: String,
+    pub continuation: Option<String>,
+}
+
+/// Builds the canonical ordered Up Next filter chips (`All`, `From <Channel>`,
+/// `Related`, `For you`, plus any extra InnerTube topic chips with continuations).
+pub fn build_up_next_chips(channel_name: &str, related_chips: &[FeedChip]) -> Vec<UpNextChip> {
+    let find_tok = |target: UpNextFilterMode| -> Option<(String, Option<String>)> {
+        related_chips
+            .iter()
+            .find(|c| UpNextFilterMode::classify_chip(&c.title, channel_name) == Some(target))
+            .map(|c| (c.title.clone(), c.continuation.clone()))
+    };
+
+    let mut out = Vec::new();
+    let (all_title, all_tok) =
+        find_tok(UpNextFilterMode::All).unwrap_or_else(|| ("All".to_owned(), None));
+    out.push(UpNextChip {
+        mode: UpNextFilterMode::All,
+        title: all_title,
+        continuation: all_tok,
+    });
+
+    if !channel_name.trim().is_empty() && channel_name != "Unknown" {
+        let (ch_title, ch_tok) = find_tok(UpNextFilterMode::FromChannel)
+            .unwrap_or_else(|| (format!("From {channel_name}"), None));
+        out.push(UpNextChip {
+            mode: UpNextFilterMode::FromChannel,
+            title: ch_title,
+            continuation: ch_tok,
+        });
+    }
+
+    let (rel_title, rel_tok) =
+        find_tok(UpNextFilterMode::Related).unwrap_or_else(|| ("Related".to_owned(), None));
+    out.push(UpNextChip {
+        mode: UpNextFilterMode::Related,
+        title: rel_title,
+        continuation: rel_tok,
+    });
+
+    let (fy_title, fy_tok) =
+        find_tok(UpNextFilterMode::ForYou).unwrap_or_else(|| ("For you".to_owned(), None));
+    out.push(UpNextChip {
+        mode: UpNextFilterMode::ForYou,
+        title: fy_title,
+        continuation: fy_tok,
+    });
+
+    for c in related_chips {
+        if UpNextFilterMode::classify_chip(&c.title, channel_name).is_none()
+            && c.continuation.is_some()
+        {
+            out.push(UpNextChip {
+                mode: UpNextFilterMode::Related,
+                title: c.title.clone(),
+                continuation: c.continuation.clone(),
+            });
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HwdecMode {
     AutoCopy,

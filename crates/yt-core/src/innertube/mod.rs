@@ -225,7 +225,7 @@ fn web_context(cfg: &WebConfig) -> Value {
     json!({ "client": client })
 }
 
-async fn post_web(
+pub async fn post_web(
     http: &reqwest::Client,
     endpoint: &str,
     mut body: Value,

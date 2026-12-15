@@ -57,7 +57,7 @@ pub async fn playlist_feed(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     collect_videos(&v, &mut items, &mut seen);
-    let cont = find_continuation(&v);
+    let cont = find_continuation_item_token(&v).or_else(|| find_continuation(&v));
     let has_set_ids = items.iter().any(|it| it.playlist_set_video_id.is_some());
     let meta = PlaylistPageMeta {
         is_editable: meta.is_editable || (browse_id != "VLLL" && session.is_some() && has_set_ids),

@@ -632,6 +632,170 @@ pub(super) fn parse_radio_renderer(rr: &Value) -> Option<VideoItem> {
     })
 }
 
+pub(super) fn parse_grid_playlist_renderer(
+    gp: &Value,
+    default_channel: &str,
+    default_channel_id: Option<&str>,
+) -> Option<VideoItem> {
+    let pid = gp["playlistId"].as_str()?;
+    let title = text(&gp["title"])?;
+    let bid = if pid.starts_with("VL") {
+        pid.to_owned()
+    } else {
+        format!("VL{pid}")
+    };
+    let count = text(&gp["videoCountShortText"])
+        .or_else(|| text(&gp["videoCountText"]))
+        .unwrap_or_else(|| "Playlist".to_owned());
+    let thumb = gp["thumbnail"]["thumbnails"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|t| t["url"].as_str())
+        .map(normalize_url)
+        .unwrap_or_default();
+    let byline = gp["shortBylineText"]["runs"]
+        .get(0)
+        .or_else(|| gp["longBylineText"]["runs"].get(0));
+    let channel = byline
+        .and_then(|r| r["text"].as_str())
+        .map(str::to_owned)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_channel.to_owned());
+    let channel_id = byline
+        .and_then(|r| r["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+        .map(str::to_owned)
+        .or_else(|| default_channel_id.map(str::to_owned));
+    Some(VideoItem {
+        id: bid.clone(),
+        title,
+        channel,
+        channel_id,
+        channel_avatar_url: None,
+        views_text: count,
+        published_text: String::new(),
+        duration_text: "Playlist".to_owned(),
+        thumbnail_url: thumb,
+        is_live: false,
+        watched_percent: None,
+        resume_secs: None,
+        playlist_browse_id: Some(bid),
+        mix_playlist_id: None,
+        playlist_set_video_id: None,
+        is_new: false,
+        is_members_only: false,
+        ..Default::default()
+    })
+}
+
+pub(super) fn parse_playlist_lockup_video_item(
+    lm: &Value,
+    default_channel: &str,
+    default_channel_id: Option<&str>,
+) -> Option<VideoItem> {
+    let ctype = lm["contentType"].as_str().unwrap_or_default();
+    let tap_bid = find_first_vl_browse_id(lm);
+    let is_playlist_like = ctype.contains("PLAYLIST")
+        || ctype.contains("PODCAST")
+        || ctype.contains("COURSE")
+        || ctype.contains("ALBUM")
+        || tap_bid.is_some();
+    if !is_playlist_like {
+        return None;
+    }
+    let on_tap = &lm["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"];
+    let pid = lm["contentId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| on_tap["browseEndpoint"]["browseId"].as_str())
+        .or_else(|| on_tap["watchEndpoint"]["playlistId"].as_str())
+        .or(tap_bid.as_deref())?;
+    let title = lm["metadata"]["lockupMetadataViewModel"]["title"]["content"]
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    let bid = if pid.starts_with("VL") {
+        pid.to_owned()
+    } else {
+        format!("VL{pid}")
+    };
+    let is_podcast = ctype.contains("PODCAST");
+    let badge_label = if is_podcast {
+        "Podcast"
+    } else if ctype.contains("COURSE") {
+        "Course"
+    } else {
+        "Playlist"
+    };
+    let mut count_from_meta = None;
+    let mut parsed_channel = None;
+    if let Some(rows) = lm["metadata"]["lockupMetadataViewModel"]["metadata"]
+        ["contentMetadataViewModel"]["metadataRows"]
+        .as_array()
+    {
+        for row in rows {
+            if let Some(parts) = row["metadataParts"].as_array() {
+                for p in parts {
+                    let Some(s) = p["text"]["content"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let lo = s.to_ascii_lowercase();
+                    if lo.contains("episode")
+                        || lo.contains("video")
+                        || lo.contains("podcast")
+                        || lo.contains("lesson")
+                    {
+                        if count_from_meta.is_none() {
+                            count_from_meta = Some(s.to_owned());
+                        }
+                    } else if parsed_channel.is_none()
+                        && lo != "playlist"
+                        && !lo.contains("view full playlist")
+                        && !lo.starts_with("updated")
+                    {
+                        parsed_channel = Some(s.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let thumb = lm["contentImage"]["collectionThumbnailViewModel"]["primaryThumbnail"]
+        ["thumbnailViewModel"]["image"]["sources"]
+        .as_array()
+        .or_else(|| lm["contentImage"]["thumbnailViewModel"]["image"]["sources"].as_array())
+        .and_then(|a| a.last())
+        .and_then(|s| s["url"].as_str())
+        .map(normalize_url)
+        .unwrap_or_default();
+    let channel = if default_channel.is_empty() {
+        parsed_channel.unwrap_or_default()
+    } else {
+        default_channel.to_owned()
+    };
+    Some(VideoItem {
+        id: bid.clone(),
+        title: title.to_owned(),
+        channel,
+        channel_id: default_channel_id.map(str::to_owned),
+        channel_avatar_url: None,
+        views_text: count_from_meta.unwrap_or_else(|| badge_label.to_owned()),
+        published_text: String::new(),
+        duration_text: badge_label.to_owned(),
+        thumbnail_url: thumb,
+        is_live: false,
+        watched_percent: None,
+        resume_secs: None,
+        playlist_browse_id: Some(bid),
+        mix_playlist_id: None,
+        playlist_set_video_id: None,
+        is_new: false,
+        is_members_only: false,
+        ..Default::default()
+    })
+}
+
 pub(super) fn collect_videos(v: &Value, out: &mut Vec<VideoItem>, seen: &mut HashSet<String>) {
     match v {
         Value::Object(map) => {
@@ -663,6 +827,12 @@ pub(super) fn collect_videos(v: &Value, out: &mut Vec<VideoItem>, seen: &mut Has
                 }
             } else if let Some(pr) = map.get("playlistRenderer") {
                 if let Some(item) = parse_search_playlist_renderer(pr) {
+                    if seen.insert(item.id.clone()) {
+                        out.push(item);
+                    }
+                }
+            } else if let Some(gp) = map.get("gridPlaylistRenderer") {
+                if let Some(item) = parse_grid_playlist_renderer(gp, "", None) {
                     if seen.insert(item.id.clone()) {
                         out.push(item);
                     }
@@ -1292,6 +1462,9 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
             mix_playlist_id: Some(pid.to_owned()),
             ..Default::default()
         });
+    }
+    if let Some(pl) = parse_playlist_lockup_video_item(lm, "", None) {
+        return Some(pl);
     }
     if !ctype.is_empty() && !ctype.contains("VIDEO") && !ctype.contains("SHORT") {
         return None;

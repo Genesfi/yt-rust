@@ -1,15 +1,25 @@
 use std::collections::HashMap;
 
+use yt_core::ai_cut::{AiCutConfig, AiCutPreset, AiProvider};
+use yt_core::auth::TvDeviceCode;
+use yt_core::autocut::{
+    AutoCutConfig, AutoCutKind, AutoCutMode, AutoCutPreset, build_autocut_segments,
+};
 use yt_core::innertube::{
-    CommentPage, FeedPage, HistoryFeedMeta, PlaylistPageMeta, SearchResultPage, WatchtimeHandle,
+    CommentPage, FeedPage, HistoryFeedMeta, LiveChatPage, PlaylistPageMeta, SearchResultPage,
+    WatchtimeHandle,
 };
 use yt_core::model::{
     AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
-    CommentItem, FeedChip, NotificationLevel, NotificationMenuItem, PlaylistOption,
-    PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter, SearchDurationFilter,
-    SearchFilter, SearchSortBy, SearchTypeFilter, ShortsFeedMode, SidebarChannel,
-    SubscribedChannel, TranscriptCue, VideoFormat, VideoItem, WatchData,
+    CommentItem, FeedChip, LiveChatEmote, LiveChatEmoteCategory, LiveChatKind, LiveChatMessage,
+    LiveChatPoll, LiveChatPollAction, LiveChatPollChoice, LiveChatRun, LiveChatViewOption,
+    NotificationLevel, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
+    SearchChannelResult, SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy,
+    SearchTypeFilter, ShortsFeedMode, SidebarChannel, SponsorCategory, SponsorSegment,
+    SubscribedChannel, TranscriptCue, UpNextChip, UpNextFilterMode, VideoFormat, VideoItem,
+    WatchData, build_up_next_chips,
 };
+use yt_core::sponsorblock::DeArrowBranding;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum YtError {
@@ -686,6 +696,76 @@ impl From<TranscriptCue> for AndroidTranscriptCue {
     }
 }
 
+impl From<AndroidTranscriptCue> for TranscriptCue {
+    fn from(t: AndroidTranscriptCue) -> Self {
+        Self {
+            start_secs: t.start_secs,
+            end_secs: t.end_secs,
+            text: t.text,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidUpNextFilterMode {
+    All,
+    FromChannel,
+    Related,
+    ForYou,
+}
+
+impl From<UpNextFilterMode> for AndroidUpNextFilterMode {
+    fn from(m: UpNextFilterMode) -> Self {
+        match m {
+            UpNextFilterMode::All => Self::All,
+            UpNextFilterMode::FromChannel => Self::FromChannel,
+            UpNextFilterMode::Related => Self::Related,
+            UpNextFilterMode::ForYou => Self::ForYou,
+        }
+    }
+}
+
+impl From<AndroidUpNextFilterMode> for UpNextFilterMode {
+    fn from(m: AndroidUpNextFilterMode) -> Self {
+        match m {
+            AndroidUpNextFilterMode::All => Self::All,
+            AndroidUpNextFilterMode::FromChannel => Self::FromChannel,
+            AndroidUpNextFilterMode::Related => Self::Related,
+            AndroidUpNextFilterMode::ForYou => Self::ForYou,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidUpNextChip {
+    pub mode: AndroidUpNextFilterMode,
+    pub title: String,
+    pub continuation: Option<String>,
+}
+
+impl From<UpNextChip> for AndroidUpNextChip {
+    fn from(c: UpNextChip) -> Self {
+        Self {
+            mode: c.mode.into(),
+            title: c.title,
+            continuation: c.continuation,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidMixPage {
+    pub title: String,
+    pub items: Vec<AndroidVideoItem>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidRelatedPage {
+    pub items: Vec<AndroidVideoItem>,
+    pub continuation: Option<String>,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct AndroidWatchData {
     pub id: String,
@@ -715,8 +795,10 @@ pub struct AndroidWatchData {
     pub chapters: Vec<AndroidChapter>,
     pub heatmap: Vec<AndroidHeatmapPoint>,
     pub comments_token: Option<String>,
+    pub live_chat_token: Option<String>,
     pub related: Vec<AndroidVideoItem>,
     pub related_chips: Vec<AndroidFeedChip>,
+    pub up_next_chips: Vec<AndroidUpNextChip>,
     pub related_continuation: Option<String>,
     pub is_live: bool,
     pub player_client_label: String,
@@ -724,6 +806,10 @@ pub struct AndroidWatchData {
 
 impl AndroidWatchData {
     pub fn from_watch(w: WatchData, user_agent: String, player_client_label: String) -> Self {
+        let up_next_chips = build_up_next_chips(&w.channel, &w.related_chips)
+            .into_iter()
+            .map(Into::into)
+            .collect();
         Self {
             id: w.id,
             title: w.title,
@@ -764,8 +850,10 @@ impl AndroidWatchData {
                 })
                 .collect(),
             comments_token: w.comments_token,
+            live_chat_token: w.live_chat_token,
             related: w.related.into_iter().map(Into::into).collect(),
             related_chips: w.related_chips.into_iter().map(Into::into).collect(),
+            up_next_chips,
             related_continuation: w.related_continuation,
             is_live: w.is_live,
             player_client_label,
@@ -875,4 +963,528 @@ impl From<CommentPage> for AndroidCommentPage {
 pub struct AndroidIntegrityToken {
     pub u8_expr: String,
     pub ttl_secs: u64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatRun {
+    pub is_emoji: bool,
+    pub text: String,
+    pub emoji_url: Option<String>,
+}
+
+impl From<LiveChatRun> for AndroidLiveChatRun {
+    fn from(r: LiveChatRun) -> Self {
+        match r {
+            LiveChatRun::Text(t) => Self {
+                is_emoji: false,
+                text: t,
+                emoji_url: None,
+            },
+            LiveChatRun::Emoji { alt, url } => Self {
+                is_emoji: true,
+                text: alt,
+                emoji_url: url,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidLiveChatKindTag {
+    Normal,
+    SuperChat,
+    Membership,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidLiveChatEmoteCategory {
+    Channel,
+    YouTube,
+    Standard,
+}
+
+impl From<LiveChatEmoteCategory> for AndroidLiveChatEmoteCategory {
+    fn from(c: LiveChatEmoteCategory) -> Self {
+        match c {
+            LiveChatEmoteCategory::Channel => Self::Channel,
+            LiveChatEmoteCategory::YouTube => Self::YouTube,
+            LiveChatEmoteCategory::Standard => Self::Standard,
+        }
+    }
+}
+
+impl From<AndroidLiveChatEmoteCategory> for LiveChatEmoteCategory {
+    fn from(c: AndroidLiveChatEmoteCategory) -> Self {
+        match c {
+            AndroidLiveChatEmoteCategory::Channel => Self::Channel,
+            AndroidLiveChatEmoteCategory::YouTube => Self::YouTube,
+            AndroidLiveChatEmoteCategory::Standard => Self::Standard,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatEmote {
+    pub shortcut: String,
+    pub emoji_id: String,
+    pub url: Option<String>,
+    pub category: AndroidLiveChatEmoteCategory,
+    pub is_locked: bool,
+}
+
+impl From<LiveChatEmote> for AndroidLiveChatEmote {
+    fn from(e: LiveChatEmote) -> Self {
+        Self {
+            shortcut: e.shortcut,
+            emoji_id: e.emoji_id,
+            url: e.url,
+            category: e.category.into(),
+            is_locked: e.is_locked,
+        }
+    }
+}
+
+impl From<AndroidLiveChatEmote> for LiveChatEmote {
+    fn from(e: AndroidLiveChatEmote) -> Self {
+        Self {
+            shortcut: e.shortcut,
+            emoji_id: e.emoji_id,
+            url: e.url,
+            category: e.category.into(),
+            is_locked: e.is_locked,
+            search_terms: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatMessage {
+    pub id: String,
+    pub author: String,
+    pub avatar_url: Option<String>,
+    pub text: String,
+    pub runs: Vec<AndroidLiveChatRun>,
+    pub is_owner: bool,
+    pub is_mod: bool,
+    pub is_member: bool,
+    pub is_verified: bool,
+    pub badge_url: Option<String>,
+    pub badge_tooltip: Option<String>,
+    pub kind_tag: AndroidLiveChatKindTag,
+    pub kind_label: String,
+    pub superchat_bg_color: u32,
+    pub offset_ms: Option<u64>,
+}
+
+impl From<LiveChatMessage> for AndroidLiveChatMessage {
+    fn from(m: LiveChatMessage) -> Self {
+        let (kind_tag, kind_label, superchat_bg_color) = match m.kind {
+            LiveChatKind::Normal => (AndroidLiveChatKindTag::Normal, String::new(), 0),
+            LiveChatKind::SuperChat { amount, bg_color } => {
+                (AndroidLiveChatKindTag::SuperChat, amount, bg_color)
+            }
+            LiveChatKind::Membership { header } => (AndroidLiveChatKindTag::Membership, header, 0),
+        };
+        Self {
+            id: m.id,
+            author: m.author,
+            avatar_url: m.avatar_url,
+            text: m.text,
+            runs: m.runs.into_iter().map(Into::into).collect(),
+            is_owner: m.is_owner,
+            is_mod: m.is_mod,
+            is_member: m.is_member,
+            is_verified: m.is_verified,
+            badge_url: m.badge_url,
+            badge_tooltip: m.badge_tooltip,
+            kind_tag,
+            kind_label,
+            superchat_bg_color,
+            offset_ms: m.offset_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatPollChoice {
+    pub text: String,
+    pub selected: bool,
+    pub vote_ratio: Option<f32>,
+    pub vote_percentage: String,
+    pub vote_endpoint: Option<String>,
+    pub vote_payload_json: Option<String>,
+}
+
+impl From<LiveChatPollChoice> for AndroidLiveChatPollChoice {
+    fn from(c: LiveChatPollChoice) -> Self {
+        Self {
+            text: c.text,
+            selected: c.selected,
+            vote_ratio: c.vote_ratio,
+            vote_percentage: c.vote_percentage,
+            vote_endpoint: c.vote_endpoint,
+            vote_payload_json: c.vote_payload.and_then(|v| serde_json::to_string(&v).ok()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatPoll {
+    pub poll_id: String,
+    pub panel_id: Option<String>,
+    pub question: String,
+    pub author_avatar_url: Option<String>,
+    pub metadata_text: String,
+    pub choices: Vec<AndroidLiveChatPollChoice>,
+    pub closed: bool,
+}
+
+impl From<LiveChatPoll> for AndroidLiveChatPoll {
+    fn from(p: LiveChatPoll) -> Self {
+        Self {
+            poll_id: p.poll_id,
+            panel_id: p.panel_id,
+            question: p.question,
+            author_avatar_url: p.author_avatar_url,
+            metadata_text: p.metadata_text,
+            choices: p.choices.into_iter().map(Into::into).collect(),
+            closed: p.closed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Enum)]
+pub enum AndroidLiveChatPollAction {
+    Show { poll: AndroidLiveChatPoll },
+    Update { poll: AndroidLiveChatPoll },
+    Close { panel_id: Option<String> },
+}
+
+impl From<LiveChatPollAction> for AndroidLiveChatPollAction {
+    fn from(a: LiveChatPollAction) -> Self {
+        match a {
+            LiveChatPollAction::Show(poll) => Self::Show { poll: poll.into() },
+            LiveChatPollAction::Update(poll) => Self::Update { poll: poll.into() },
+            LiveChatPollAction::Close { panel_id } => Self::Close { panel_id },
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatViewOption {
+    pub title: String,
+    pub subtitle: String,
+    pub continuation: String,
+    pub selected: bool,
+}
+
+impl From<LiveChatViewOption> for AndroidLiveChatViewOption {
+    fn from(v: LiveChatViewOption) -> Self {
+        Self {
+            title: v.title,
+            subtitle: v.subtitle,
+            continuation: v.continuation,
+            selected: v.selected,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidLiveChatPage {
+    pub messages: Vec<AndroidLiveChatMessage>,
+    pub next_token: Option<String>,
+    pub send_params: Option<String>,
+    pub restricted_message: Option<String>,
+    pub emotes: Vec<AndroidLiveChatEmote>,
+    pub view_options: Vec<AndroidLiveChatViewOption>,
+    pub viewer_is_member: Option<bool>,
+    pub viewer_badge_url: Option<String>,
+    pub poll_interval_ms: u64,
+    pub is_replay: bool,
+    pub poll_action: Option<AndroidLiveChatPollAction>,
+    pub pinned_message: Option<AndroidLiveChatMessage>,
+}
+
+impl From<LiveChatPage> for AndroidLiveChatPage {
+    fn from(p: LiveChatPage) -> Self {
+        Self {
+            messages: p.messages.into_iter().map(Into::into).collect(),
+            next_token: p.next_token,
+            send_params: p.send_params,
+            restricted_message: p.restricted_message,
+            emotes: p.emotes.into_iter().map(Into::into).collect(),
+            view_options: p.view_options.into_iter().map(Into::into).collect(),
+            viewer_is_member: p.viewer_is_member,
+            viewer_badge_url: p.viewer_badge_url,
+            poll_interval_ms: p.poll_interval_ms,
+            is_replay: p.is_replay,
+            poll_action: p.poll_action.map(Into::into),
+            pinned_message: p.pinned_message.map(Into::into),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidSponsorCategory {
+    Sponsor,
+    SelfPromo,
+    Interaction,
+    Intro,
+    Outro,
+    Preview,
+    Filler,
+    MusicOfftopic,
+    Highlight,
+}
+
+impl From<SponsorCategory> for AndroidSponsorCategory {
+    fn from(c: SponsorCategory) -> Self {
+        match c {
+            SponsorCategory::Sponsor => Self::Sponsor,
+            SponsorCategory::SelfPromo => Self::SelfPromo,
+            SponsorCategory::Interaction => Self::Interaction,
+            SponsorCategory::Intro => Self::Intro,
+            SponsorCategory::Outro => Self::Outro,
+            SponsorCategory::Preview => Self::Preview,
+            SponsorCategory::Filler => Self::Filler,
+            SponsorCategory::MusicOfftopic => Self::MusicOfftopic,
+            SponsorCategory::Highlight => Self::Highlight,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidSponsorSegment {
+    pub start: f64,
+    pub end: f64,
+    pub video_duration: f64,
+    pub category: AndroidSponsorCategory,
+    pub is_poi: bool,
+}
+
+impl From<SponsorSegment> for AndroidSponsorSegment {
+    fn from(s: SponsorSegment) -> Self {
+        Self {
+            start: s.start,
+            end: s.end,
+            video_duration: s.video_duration,
+            category: s.category.into(),
+            is_poi: s.is_poi,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidDeArrowBranding {
+    pub title: Option<String>,
+    pub thumbnail_url: Option<String>,
+}
+
+impl From<DeArrowBranding> for AndroidDeArrowBranding {
+    fn from(b: DeArrowBranding) -> Self {
+        Self {
+            title: b.title,
+            thumbnail_url: b.thumbnail_url,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidTvDeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub activate_url: String,
+    pub interval_secs: u64,
+    pub expires_in_secs: u64,
+}
+
+impl From<TvDeviceCode> for AndroidTvDeviceCode {
+    fn from(d: TvDeviceCode) -> Self {
+        Self {
+            device_code: d.device_code,
+            user_code: d.user_code,
+            activate_url: d.activate_url,
+            interval_secs: d.interval_secs,
+            expires_in_secs: d.expires_in_secs,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidTvPollStatus {
+    Pending,
+    SlowDown,
+    Approved,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidTvWatchPrep {
+    pub ready_watch: Option<AndroidWatchData>,
+    pub challenge_id: String,
+    pub player_id: String,
+    pub player_js: String,
+    pub solver_lib_js: String,
+    pub solver_core_js: String,
+    pub ns: Vec<String>,
+    pub sigs: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidAiProvider {
+    Gemini,
+    OpenAiCompatible,
+}
+
+impl From<AndroidAiProvider> for AiProvider {
+    fn from(p: AndroidAiProvider) -> Self {
+        match p {
+            AndroidAiProvider::Gemini => Self::Gemini,
+            AndroidAiProvider::OpenAiCompatible => Self::OpenAiCompatible,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidAiCutPreset {
+    StorytellingOnly,
+    SkipDonationsAndBanter,
+    HighlightsOnly,
+    Custom,
+}
+
+impl From<AndroidAiCutPreset> for AiCutPreset {
+    fn from(p: AndroidAiCutPreset) -> Self {
+        match p {
+            AndroidAiCutPreset::StorytellingOnly => Self::StorytellingOnly,
+            AndroidAiCutPreset::SkipDonationsAndBanter => Self::SkipDonationsAndBanter,
+            AndroidAiCutPreset::HighlightsOnly => Self::HighlightsOnly,
+            AndroidAiCutPreset::Custom => Self::Custom,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidAutoCutMode {
+    Hybrid,
+    FadeCut,
+}
+
+impl From<AndroidAutoCutMode> for AutoCutMode {
+    fn from(m: AndroidAutoCutMode) -> Self {
+        match m {
+            AndroidAutoCutMode::Hybrid => Self::Hybrid,
+            AndroidAutoCutMode::FadeCut => Self::FadeCut,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidAutoCutPreset {
+    Relaxed,
+    Normal,
+    Tight,
+}
+
+impl From<AndroidAutoCutPreset> for AutoCutPreset {
+    fn from(p: AndroidAutoCutPreset) -> Self {
+        match p {
+            AndroidAutoCutPreset::Relaxed => Self::Relaxed,
+            AndroidAutoCutPreset::Normal => Self::Normal,
+            AndroidAutoCutPreset::Tight => Self::Tight,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidAutoCutConfig {
+    pub mode: AndroidAutoCutMode,
+    pub preset: AndroidAutoCutPreset,
+    pub skip_non_speech_cues: bool,
+    pub fade_ms: u32,
+}
+
+impl From<AndroidAutoCutConfig> for AutoCutConfig {
+    fn from(c: AndroidAutoCutConfig) -> Self {
+        Self {
+            mode: c.mode.into(),
+            preset: c.preset.into(),
+            auto_run: yt_core::autocut::AutoRunMode::Off,
+            skip_non_speech_cues: c.skip_non_speech_cues,
+            visual_fade: true,
+            fade_ms: c.fade_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidAiCutConfig {
+    pub provider: AndroidAiProvider,
+    pub gemini_api_key: String,
+    pub gemini_model: String,
+    pub openai_base_url: String,
+    pub openai_api_key: String,
+    pub openai_model: String,
+    pub auto_rotate_models: bool,
+    pub fallback_models: String,
+    pub fallback_secondary_provider: bool,
+    pub preset: AndroidAiCutPreset,
+    pub custom_prompt: String,
+}
+
+impl From<AndroidAiCutConfig> for AiCutConfig {
+    fn from(c: AndroidAiCutConfig) -> Self {
+        Self {
+            provider: c.provider.into(),
+            gemini_api_key: c.gemini_api_key,
+            gemini_model: c.gemini_model,
+            openai_base_url: c.openai_base_url,
+            openai_api_key: c.openai_api_key,
+            openai_model: c.openai_model,
+            auto_rotate_models: c.auto_rotate_models,
+            fallback_models: c.fallback_models,
+            fallback_secondary_provider: c.fallback_secondary_provider,
+            preset: c.preset.into(),
+            custom_prompt: c.custom_prompt,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidCutSegment {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub is_fade_cut: bool,
+    pub is_ai: bool,
+    pub reason: String,
+    pub enabled: bool,
+    pub boost_speed: f64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidAiCutAnalysisResult {
+    pub segments: Vec<AndroidCutSegment>,
+    pub model_used: String,
+    pub from_cache: bool,
+}
+
+pub fn silence_cuts_from_cues(
+    cues: Vec<AndroidTranscriptCue>,
+    cfg: AndroidAutoCutConfig,
+    duration_secs: f64,
+) -> Vec<AndroidCutSegment> {
+    let core_cues: Vec<TranscriptCue> = cues.into_iter().map(Into::into).collect();
+    let core_cfg: AutoCutConfig = cfg.into();
+    let boost = core_cfg.preset.boost_speed();
+    build_autocut_segments(&core_cues, core_cfg, duration_secs)
+        .into_iter()
+        .map(|s| AndroidCutSegment {
+            start_secs: s.start,
+            end_secs: s.end,
+            is_fade_cut: s.kind == AutoCutKind::FadeCut,
+            is_ai: false,
+            reason: s.reason.unwrap_or_else(|| "Silence".to_owned()),
+            enabled: true,
+            boost_speed: boost,
+        })
+        .collect()
 }

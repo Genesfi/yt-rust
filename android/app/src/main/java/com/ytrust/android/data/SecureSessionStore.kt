@@ -13,39 +13,60 @@ import javax.crypto.spec.GCMParameterSpec
 class SecureSessionStore(context: Context) {
     private val prefs = context.getSharedPreferences("yt_rust_secure_session", Context.MODE_PRIVATE)
 
-    private fun getOrCreateKey(): SecretKey {
-        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
+    @Volatile
+    private var cachedSecretKey: SecretKey? = null
 
-        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        gen.init(spec)
-        return gen.generateKey()
+    private fun getOrCreateKey(): SecretKey {
+        cachedSecretKey?.let { return it }
+        synchronized(this) {
+            cachedSecretKey?.let { return it }
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) {
+                cachedSecretKey = existing
+                return existing
+            }
+
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            gen.init(spec)
+            return gen.generateKey().also { cachedSecretKey = it }
+        }
     }
 
-    fun saveCookie(cookie: String) {
+    fun saveCookie(cookie: String) = saveSecret(PREF_COOKIE_KEY, cookie)
+
+    fun loadCookie(): String? = loadSecret(PREF_COOKIE_KEY)
+
+    fun saveSecret(name: String, plaintext: String) {
+        if (plaintext.isBlank()) {
+            prefs.edit()
+                .remove("${name}_iv")
+                .remove("${name}_data")
+                .apply()
+            return
+        }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(cookie.toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
         val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
         val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
         prefs.edit()
-            .putString(PREF_IV, ivB64)
-            .putString(PREF_DATA, dataB64)
+            .putString("${name}_iv", ivB64)
+            .putString("${name}_data", dataB64)
             .apply()
     }
 
-    fun loadCookie(): String? {
-        val ivB64 = prefs.getString(PREF_IV, null) ?: return null
-        val dataB64 = prefs.getString(PREF_DATA, null) ?: return null
+    fun loadSecret(name: String): String? {
+        val ivB64 = prefs.getString("${name}_iv", null) ?: return null
+        val dataB64 = prefs.getString("${name}_data", null) ?: return null
         return runCatching {
             val iv = Base64.decode(ivB64, Base64.NO_WRAP)
             val data = Base64.decode(dataB64, Base64.NO_WRAP)
@@ -56,14 +77,18 @@ class SecureSessionStore(context: Context) {
     }
 
     fun clear() {
-        prefs.edit().clear().apply()
+        prefs.edit()
+            .remove("${PREF_COOKIE_KEY}_iv")
+            .remove("${PREF_COOKIE_KEY}_data")
+            .remove("cookie_iv")
+            .remove("cookie_data")
+            .apply()
     }
 
     companion object {
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "yt_rust_session_aes_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val PREF_IV = "cookie_iv"
-        private const val PREF_DATA = "cookie_data"
+        private const val PREF_COOKIE_KEY = "cookie"
     }
 }

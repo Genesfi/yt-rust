@@ -38,6 +38,8 @@ import com.ytrust.android.ui.DeepLinkTarget
 import com.ytrust.android.ui.YtRustRoot
 import com.ytrust.android.ui.theme.YtRustTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -86,12 +88,21 @@ class MainActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch {
-            playerController.state.collect { st ->
-                updatePictureInPictureParams(
-                    isPlaying = st.isPlaying,
-                    autoEnter = st.activeVideo != null && st.isPlaying && !st.audioOnlyMode,
-                )
-            }
+            playerController.state
+                .map { st ->
+                    Triple(
+                        st.isPlaying,
+                        st.activeVideo != null && st.isPlaying && !st.audioOnlyMode,
+                        st.activeVideo?.id,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (isPlaying, autoEnter, _) ->
+                    updatePictureInPictureParams(
+                        isPlaying = isPlaying,
+                        autoEnter = autoEnter,
+                    )
+                }
         }
 
         setContent {
@@ -165,6 +176,7 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState.value = isInPictureInPictureMode
+        playerController.onAppForegroundState(inForeground = true, isPipMode = isInPictureInPictureMode)
         updatePictureInPictureParams(
             isPlaying = playerController.state.value.isPlaying,
             autoEnter = playerController.shouldEnterPip() && !isInPictureInPictureMode,
@@ -257,9 +269,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        playerController.onAppForegroundState(inForeground = true, isPipMode = isInPictureInPictureMode)
+    }
+
     override fun onStop() {
         super.onStop()
         val bgEnabled = playerController.state.value.backgroundPlaybackEnabled
+        playerController.onAppForegroundState(inForeground = false, isPipMode = isInPictureInPictureMode)
         if (!isChangingConfigurations && !isInPictureInPictureMode && !bgEnabled) {
             playerController.exoPlayer.pause()
         }
@@ -270,6 +288,9 @@ class MainActivity : ComponentActivity() {
         runCatching { unregisterReceiver(pipReceiver) }
         if (isFinishing && (!playerController.state.value.backgroundPlaybackEnabled || !playerController.exoPlayer.isPlaying)) {
             playerController.closePlayer()
+            val repo = (application as YtRustApp).repository
+            repo.tvJscSolver.release()
+            repo.poTokenMinter.release()
         }
     }
 

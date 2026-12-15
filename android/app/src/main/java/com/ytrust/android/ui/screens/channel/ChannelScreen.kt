@@ -1,5 +1,7 @@
 package com.ytrust.android.ui.screens.channel
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,8 +54,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -107,6 +112,9 @@ class ChannelViewModel(
     private val _uiState = MutableStateFlow(ChannelUiState(channelId = channelId))
     val uiState: StateFlow<ChannelUiState> = _uiState.asStateFlow()
 
+    private var loadJob: kotlinx.coroutines.Job? = null
+    var onErrorToast: ((String) -> Unit)? = null
+
     init {
         loadChannel(params = null, initial = true)
     }
@@ -115,7 +123,7 @@ class ChannelViewModel(
         val info = _uiState.value.info ?: return
         val tab = info.tabs.getOrNull(index) ?: return
         _uiState.update { it.copy(selectedTabIndex = index, isSearchMode = false, selectedSortIndex = 0) }
-        loadChannel(params = tab.params, initial = false)
+        loadChannel(params = tab.params, initial = false, requestedTabIndex = index)
     }
 
     fun selectSortChip(index: Int) {
@@ -169,8 +177,9 @@ class ChannelViewModel(
         viewModelScope.launch {
             try {
                 repository.setSubscribe(_uiState.value.channelId, next)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _uiState.update { it.copy(isSubscribedLocal = prev) }
+                onErrorToast?.invoke(e.message ?: "Failed to update subscription")
             }
         }
     }
@@ -187,8 +196,9 @@ class ChannelViewModel(
         viewModelScope.launch {
             try {
                 repository.modifyChannelNotification(params)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _uiState.update { it.copy(notificationLevel = prev) }
+                onErrorToast?.invoke(e.message ?: "Failed to update notifications")
             }
         }
     }
@@ -202,8 +212,10 @@ class ChannelViewModel(
         params: String?,
         continuationOverride: String? = null,
         initial: Boolean,
+        requestedTabIndex: Int? = null,
     ) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = initial,
@@ -222,14 +234,17 @@ class ChannelViewModel(
                 } else {
                     _uiState.value.info!!
                 }
-                val activeTabIdx = info.tabs.indexOfFirst { it.selected }
-                    .takeIf { it >= 0 } ?: _uiState.value.selectedTabIndex
+                val activeTabIdx = requestedTabIndex ?: if (initial || page.info.tabs.isNotEmpty()) {
+                    info.tabs.indexOfFirst { it.selected }.takeIf { it >= 0 }
+                } else {
+                    null
+                } ?: _uiState.value.selectedTabIndex
                 _uiState.update {
                     it.copy(
                         info = info,
                         isSubscribedLocal = if (initial) info.isSubscribed else it.isSubscribedLocal,
                         notificationLevel = if (initial) info.notifications.level else it.notificationLevel,
-                        videos = page.feed.items,
+                        videos = page.feed.items.distinctBy { v -> v.id },
                         sortChips = if (page.feed.chips.isNotEmpty()) page.feed.chips else if (continuationOverride != null) it.sortChips else emptyList(),
                         selectedTabIndex = activeTabIdx,
                         continuation = page.feed.continuation,
@@ -237,6 +252,8 @@ class ChannelViewModel(
                         isLoadingTab = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -298,7 +315,23 @@ fun ChannelScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val colors = YtTheme.colors
+    val context = LocalContext.current
     val listState = rememberLazyListState()
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(viewModel, context) {
+        viewModel.onErrorToast = { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+    LaunchedEffect(state.isSearchMode) {
+        if (state.isSearchMode) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+    BackHandler(enabled = state.isSearchMode) {
+        viewModel.toggleSearchMode(false)
+    }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -357,7 +390,9 @@ fun ChannelScreen(
                         cursorBrush = SolidColor(colors.textPrimary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { viewModel.submitChannelSearch() }),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(searchFocusRequester),
                         decorationBox = { inner ->
                             if (state.searchQuery.isEmpty()) {
                                 Text("Search in channel", color = colors.textSecondary, fontSize = 14.sp)

@@ -69,6 +69,7 @@ import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,6 +110,14 @@ class SubscriptionsViewModel(private val repository: YtRepository) : ViewModel()
         _uiState.update { it.copy(selectedFilter = filter) }
     }
 
+    fun hideVideo(videoId: String) {
+        _uiState.update { st -> st.copy(items = st.items.filterNot { it.id == videoId }) }
+    }
+
+    fun hideChannel(channelId: String) {
+        _uiState.update { st -> st.copy(items = st.items.filterNot { it.channelId == channelId }) }
+    }
+
     fun refresh() = load(isRefresh = true)
 
     fun load(isRefresh: Boolean = false) {
@@ -136,12 +145,13 @@ class SubscriptionsViewModel(private val repository: YtRepository) : ViewModel()
                 )
             }
             try {
-                val channelsDeferred = async {
-                    runCatching { repository.fetchSubscribedChannels() }.getOrDefault(emptyList())
+                val (channels, feed) = coroutineScope {
+                    val channelsDeferred = async {
+                        runCatching { repository.fetchSubscribedChannels() }.getOrDefault(emptyList())
+                    }
+                    val feedDeferred = async { repository.fetchSubscriptions(null) }
+                    channelsDeferred.await() to feedDeferred.await()
                 }
-                val feedDeferred = async { repository.fetchSubscriptions(null) }
-                val channels = channelsDeferred.await()
-                val feed = feedDeferred.await()
                 _uiState.update {
                     it.copy(
                         channels = channels,

@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -15,16 +16,18 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.ytrust.android.data.AppNetwork
 import com.ytrust.android.data.YtRepository
+import com.ytrust.android.diag.AndroidDiagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,10 +39,22 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import uniffi.yt_core_ffi.AndroidAiCutPreset
 import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidCommentSortOption
+import uniffi.yt_core_ffi.AndroidCutSegment
+import uniffi.yt_core_ffi.AndroidDeArrowBranding
+import kotlin.math.roundToInt
+import uniffi.yt_core_ffi.AndroidLiveChatEmote
+import uniffi.yt_core_ffi.AndroidLiveChatMessage
+import uniffi.yt_core_ffi.AndroidLiveChatPoll
+import uniffi.yt_core_ffi.AndroidLiveChatPollAction
+import uniffi.yt_core_ffi.AndroidLiveChatViewOption
 import uniffi.yt_core_ffi.AndroidNotificationLevel
+import uniffi.yt_core_ffi.AndroidSponsorSegment
 import uniffi.yt_core_ffi.AndroidTranscriptCue
+import uniffi.yt_core_ffi.AndroidUpNextChip
+import uniffi.yt_core_ffi.AndroidUpNextFilterMode
 import uniffi.yt_core_ffi.AndroidVideoFormat
 import uniffi.yt_core_ffi.AndroidVideoItem
 import uniffi.yt_core_ffi.AndroidWatchData
@@ -54,6 +69,15 @@ data class QualityOption(
     val isAutoHls: Boolean = false,
 )
 
+data class PlaybackProgressState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val isLiveSeekable: Boolean = false,
+    val isAtLiveEdge: Boolean = true,
+    val sleepTimerRemainingMs: Long? = null,
+)
+
 data class PlayerUiState(
     val activeVideo: AndroidVideoItem? = null,
     val watchData: AndroidWatchData? = null,
@@ -63,15 +87,12 @@ data class PlayerUiState(
     val isFullscreen: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
-    val bufferedPositionMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
     val isHolding2x: Boolean = false,
     val isZoomFill: Boolean = false,
     val audioOnlyMode: Boolean = false,
     val backgroundPlaybackEnabled: Boolean = true,
-    val sleepTimerRemainingMs: Long? = null,
+    val autoplayEnabled: Boolean = true,
     val sleepTimerEndOfVideo: Boolean = false,
     val qualities: List<QualityOption> = emptyList(),
     val selectedQualityId: String = "auto",
@@ -96,6 +117,51 @@ data class PlayerUiState(
     val isLoadingComments: Boolean = false,
     val expandedReplies: Map<String, List<AndroidCommentItem>> = emptyMap(),
     val loadingReplyIds: Set<String> = emptySet(),
+    // Phase 9: SponsorBlock, DeArrow & Live Chat
+    val sponsorSegments: List<AndroidSponsorSegment> = emptyList(),
+    val activeSkipSegment: AndroidSponsorSegment? = null,
+    val deArrowBranding: AndroidDeArrowBranding? = null,
+    val liveChatOpen: Boolean = false,
+    val liveChatMessages: List<AndroidLiveChatMessage> = emptyList(),
+    val liveChatNextToken: String? = null,
+    val liveChatSendParams: String? = null,
+    val liveChatRestrictedMessage: String? = null,
+    val liveChatEmotes: List<AndroidLiveChatEmote> = emptyList(),
+    val liveChatViewOptions: List<AndroidLiveChatViewOption> = emptyList(),
+    val liveChatIsReplay: Boolean = false,
+    val liveChatPoll: AndroidLiveChatPoll? = null,
+    val liveChatPinnedMessage: AndroidLiveChatMessage? = null,
+    val isLoadingLiveChat: Boolean = false,
+    val liveChatError: String? = null,
+    // Auto-Cut & AI Cut (Storytelling Only / Silence dead-air removal)
+    val autoCutEnabled: Boolean = false,
+    val aiCutEnabled: Boolean = false,
+    val autoCutRunMode: String = "off",
+    val autoRunAiCutEnabled: Boolean = true,
+    val isAnalyzingAiCut: Boolean = false,
+    val aiCutError: String? = null,
+    val aiCutModelUsed: String? = null,
+    val aiCutFromCache: Boolean = false,
+    val silenceCutSegments: List<AndroidCutSegment> = emptyList(),
+    val aiCutSegments: List<AndroidCutSegment> = emptyList(),
+    val activeCutSegments: List<AndroidCutSegment> = emptyList(),
+    val cutStatusBadge: String? = null,
+    val cutsSkippedCount: Int = 0,
+    val cutsSavedSecs: Double = 0.0,
+    // Up Next recommendations & chips
+    val upNextChips: List<AndroidUpNextChip> = emptyList(),
+    val upNextActiveChipIdx: Int = 0,
+    val relatedItems: List<AndroidVideoItem> = emptyList(),
+    val relatedContinuation: String? = null,
+    val isLoadingRelated: Boolean = false,
+    val isLoadingMoreRelated: Boolean = false,
+    // Mix / Playlist queue tracking
+    val activePlaylistId: String? = null,
+    val playlistQueueContinuation: String? = null,
+    val activeMixId: String? = null,
+    val mixTitle: String? = null,
+    val mixContinuation: String? = null,
+    val isRefillingQueue: Boolean = false,
 )
 
 @OptIn(UnstableApi::class)
@@ -106,7 +172,14 @@ class YtPlayerController(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(20_000, 60_000, 1_500, 3_500)
+        .setBackBuffer(15_000, true)
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
+        .setLoadControl(loadControl)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -119,14 +192,45 @@ class YtPlayerController(
         .build()
 
     private val _state = MutableStateFlow(
-        PlayerUiState(backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled()),
+        PlayerUiState(
+            backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled(),
+            autoplayEnabled = repository.isAutoplayEnabled(),
+            autoCutRunMode = repository.getAutoCutRunMode(),
+            autoRunAiCutEnabled = repository.isAutoRunAiCutEnabled(),
+        ),
     )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    private val _progressState = MutableStateFlow(PlaybackProgressState())
+    val progressState: StateFlow<PlaybackProgressState> = _progressState.asStateFlow()
+
     private var watchJob: Job? = null
+    private var relatedJob: Job? = null
+    private var queueLoadJob: Job? = null
     private var progressJob: Job? = null
+    private var relatedBase: List<AndroidVideoItem> = emptyList()
+    private var relatedBaseContinuation: String? = null
+    private var preferredUpNextMode: AndroidUpNextFilterMode = repository.getUpNextFilterMode()
+    private val autoplayPlayedIds = linkedSetOf<String>()
+    private var liveChatJob: Job? = null
+    private var sponsorJob: Job? = null
+    private var silenceCutJob: Job? = null
+    private var aiCutJob: Job? = null
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
-    private var sleepTimerDeadlineMs: Long = 0L
+    private var sleepTimerDeadlineElapsedMs: Long = 0L
+    private var lastAutoSkippedKey: String? = null
+    private var lastCutTargetSecs: Double = -1.0
+    private var bypassCutRange: Pair<Double, Double>? = null
+    private var isBoostedByAutoCut: Boolean = false
+    private var cutBadgeClearAtMs: Long = 0L
+    private var appInForeground: Boolean = true
+    private var inPipMode: Boolean = false
+    private var attachedSubUrl: String? = null
+    private var streamFetchStartedMs: Long = 0L
+    private var bufferingStartedElapsedMs: Long = 0L
+    private val recentRebuffersElapsed = ArrayDeque<Long>()
+    private var recoveryAttemptedForVideoId: String? = null
+    private var dislikesJob: Job? = null
 
     private var watchtimeHandle: AndroidWatchtimeHandle? = null
     private var watchtimeStartedAtMs: Long = 0L
@@ -143,28 +247,61 @@ class YtPlayerController(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                _state.update {
-                    it.copy(
-                        isBuffering = playbackState == Player.STATE_BUFFERING,
-                        durationMs = exoPlayer.duration.coerceAtLeast(0L),
-                    )
+                val isBuf = playbackState == Player.STATE_BUFFERING
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (isBuf) {
+                    if (bufferingStartedElapsedMs == 0L) bufferingStartedElapsedMs = nowElapsed
+                    if (streamFetchStartedMs > 0L && _progressState.value.positionMs > 0L) {
+                        _state.value.activeVideo?.id?.let { vid ->
+                            AndroidDiagnostics.recordRebuffer(repository, vid, "STATE_BUFFERING")
+                        }
+                        recentRebuffersElapsed.addLast(nowElapsed)
+                        while (recentRebuffersElapsed.isNotEmpty() && nowElapsed - recentRebuffersElapsed.first() > 20_000L) {
+                            recentRebuffersElapsed.removeFirst()
+                        }
+                    }
+                } else {
+                    bufferingStartedElapsedMs = 0L
+                    if (playbackState == Player.STATE_READY && streamFetchStartedMs > 0L) {
+                        val startupMs = nowElapsed - streamFetchStartedMs
+                        streamFetchStartedMs = 0L
+                        AndroidDiagnostics.recordStartupLatency(startupMs)
+                    }
                 }
+                val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+                    ?: ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong()
+                _state.update { it.copy(isBuffering = isBuf) }
+                _progressState.update { it.copy(durationMs = dur.coerceAtLeast(0L)) }
                 if (playbackState == Player.STATE_ENDED) {
                     flushWatchtime(isFinal = true)
                     if (_state.value.sleepTimerEndOfVideo) {
                         exoPlayer.volume = 1.0f
-                        _state.update { it.copy(sleepTimerEndOfVideo = false, sleepTimerRemainingMs = null) }
+                        _state.update { it.copy(sleepTimerEndOfVideo = false) }
+                        _progressState.update { it.copy(sleepTimerRemainingMs = null) }
                         Toast.makeText(appContext, "Sleep timer paused at end of video", Toast.LENGTH_SHORT).show()
                     } else {
-                        playNextInQueue()
+                        handleVideoEnded()
                     }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val vid = _state.value.activeVideo?.id
+                AndroidDiagnostics.recordPlaybackError(
+                    repository,
+                    "vid=$vid code=${error.errorCodeName}: ${error.localizedMessage ?: error.message}",
+                )
                 val data = _state.value.watchData
+                val canRecoverFresh = vid != null && recoveryAttemptedForVideoId != vid
+                val looksExpiredOrHttp = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+
                 if (data?.hlsUrl != null && _state.value.selectedQualityId != "auto_hls") {
                     selectQuality("auto_hls")
+                } else if (canRecoverFresh && looksExpiredOrHttp && vid != null) {
+                    recoverExpiredOrStalledStream(vid, forceFallback = true)
                 } else {
                     _state.update {
                         it.copy(
@@ -179,77 +316,529 @@ class YtPlayerController(
         progressJob = scope.launch {
             while (isActive) {
                 val active = _state.value.activeVideo
-                if (active != null) {
+                val playing = exoPlayer.isPlaying
+                if (active != null && (playing || exoPlayer.playbackState == Player.STATE_BUFFERING || sleepTimerDeadlineElapsedMs > 0L)) {
                     val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val durMs = exoPlayer.duration.coerceAtLeast(
-                        ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong(),
-                    )
-                    _state.update {
+                    val rawExoDur = exoPlayer.duration
+                    val durMs = if (rawExoDur > 0L && rawExoDur != C.TIME_UNSET) {
+                        rawExoDur
+                    } else {
+                        ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong()
+                    }
+                    val seekable = exoPlayer.isCurrentMediaItemSeekable && durMs > 0L
+                    val atLive = durMs <= 0L || (durMs - posMs) <= 15_000L
+
+                    // Sleep timer countdown & smooth 10-second volume fade-out (monotonic elapsedRealtime)
+                    var timerRemaining: Long? = null
+                    if (sleepTimerDeadlineElapsedMs > 0L) {
+                        val remaining = sleepTimerDeadlineElapsedMs - SystemClock.elapsedRealtime()
+                        if (remaining <= 0L) {
+                            sleepTimerDeadlineElapsedMs = 0L
+                            exoPlayer.pause()
+                            exoPlayer.volume = 1.0f
+                            _state.update { it.copy(sleepTimerEndOfVideo = false) }
+                            Toast.makeText(appContext, "Sleep timer paused playback", Toast.LENGTH_SHORT).show()
+                        } else {
+                            timerRemaining = remaining
+                            if (remaining <= 10_000L) {
+                                exoPlayer.volume = (remaining.toFloat() / 10_000f).coerceIn(0.05f, 1.0f)
+                            }
+                        }
+                    } else if (_state.value.sleepTimerEndOfVideo && durMs > 12_000L && playing) {
+                        val remainingToEnd = durMs - posMs
+                        if (remainingToEnd in 1L..10_000L) {
+                            exoPlayer.volume = (remainingToEnd.toFloat() / 10_000f).coerceIn(0.05f, 1.0f)
+                        }
+                    }
+
+                    _progressState.update {
                         it.copy(
                             positionMs = posMs,
                             durationMs = durMs,
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
+                            isLiveSeekable = seekable,
+                            isAtLiveEdge = atLive,
+                            sleepTimerRemainingMs = timerRemaining,
                         )
                     }
-                    if (exoPlayer.isPlaying && watchtimeHandle != null) {
+
+                    if (playing && watchtimeHandle != null) {
                         val now = System.currentTimeMillis()
                         if (now - lastReportWallMs >= 15_000L) {
                             flushWatchtime(isFinal = false)
                         }
                     }
 
-                    // Sleep timer countdown & smooth 10-second volume fade-out
-                    if (sleepTimerDeadlineMs > 0L) {
-                        val remaining = sleepTimerDeadlineMs - System.currentTimeMillis()
-                        if (remaining <= 0L) {
-                            sleepTimerDeadlineMs = 0L
-                            exoPlayer.pause()
-                            exoPlayer.volume = 1.0f
-                            _state.update {
-                                it.copy(sleepTimerRemainingMs = null, sleepTimerEndOfVideo = false)
+                    // Buffering stall watchdog & ABR step-down on repeated stalls
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    if (exoPlayer.playbackState == Player.STATE_BUFFERING && bufferingStartedElapsedMs > 0L) {
+                        val stalledFor = nowElapsed - bufferingStartedElapsedMs
+                        if (stalledFor >= 9_000L && _state.value.watchData?.isLive != true) {
+                            bufferingStartedElapsedMs = nowElapsed
+                            AndroidDiagnostics.recordBufferingStall(
+                                appContext,
+                                repository,
+                                active.id,
+                                "stalled ${stalledFor}ms at ${posMs}ms (buf=${exoPlayer.bufferedPosition}ms)",
+                            )
+                            if (!tryStepDownQuality() && recoveryAttemptedForVideoId != active.id) {
+                                recoverExpiredOrStalledStream(active.id, forceFallback = false)
                             }
-                            Toast.makeText(appContext, "Sleep timer paused playback", Toast.LENGTH_SHORT).show()
-                        } else {
-                            if (remaining <= 10_000L) {
-                                exoPlayer.volume = (remaining.toFloat() / 10_000f).coerceIn(0.05f, 1.0f)
-                            }
-                            _state.update { it.copy(sleepTimerRemainingMs = remaining) }
                         }
-                    } else if (_state.value.sleepTimerEndOfVideo && durMs > 12_000L && exoPlayer.isPlaying) {
-                        val remainingToEnd = durMs - posMs
-                        if (remainingToEnd in 1L..10_000L) {
-                            exoPlayer.volume = (remainingToEnd.toFloat() / 10_000f).coerceIn(0.05f, 1.0f)
+                    } else if (recentRebuffersElapsed.size >= 3 && _state.value.watchData?.isLive != true) {
+                        recentRebuffersElapsed.clear()
+                        tryStepDownQuality()
+                    }
+
+                    // SponsorBlock monitoring
+                    val sbEnabled = repository.isSponsorBlockEnabled()
+                    if (sbEnabled && playing) {
+                        val posSecs = posMs / 1000.0
+                        val activeSeg = _state.value.sponsorSegments.firstOrNull { seg ->
+                            !seg.isPoi && posSecs >= seg.start && posSecs < (seg.end - 0.5)
+                        }
+                        if (activeSeg != null) {
+                            val key = "${active.id}_${activeSeg.start}_${activeSeg.end}"
+                            if (repository.isSponsorAutoSkip() && lastAutoSkippedKey != key) {
+                                lastAutoSkippedKey = key
+                                seekTo((activeSeg.end * 1000.0).toLong())
+                                Toast.makeText(
+                                    appContext,
+                                    "Skipped ${activeSeg.category.name.lowercase()}",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                _state.update { it.copy(activeSkipSegment = null) }
+                            } else if (_state.value.activeSkipSegment != activeSeg) {
+                                _state.update { it.copy(activeSkipSegment = activeSeg) }
+                            }
+                        } else if (_state.value.activeSkipSegment != null) {
+                            _state.update { it.copy(activeSkipSegment = null) }
                         }
                     }
+
+                    // Auto-Cut & AI Cut playback engine (Hybrid SpeedUp + FadeCut)
+                    val curState = _state.value
+                    val nowWall = System.currentTimeMillis()
+                    if (curState.cutStatusBadge != null && nowWall >= cutBadgeClearAtMs) {
+                        _state.update { it.copy(cutStatusBadge = null) }
+                    }
+                    if ((curState.autoCutEnabled || curState.aiCutEnabled) &&
+                        curState.activeCutSegments.isNotEmpty() &&
+                        playing &&
+                        !curState.isHolding2x &&
+                        curState.watchData?.isLive != true
+                    ) {
+                        val posSecs = posMs / 1000.0
+                        val bypass = bypassCutRange
+                        if (bypass != null) {
+                            if (posSecs < bypass.first - 0.5 || posSecs > bypass.second + 0.5) {
+                                bypassCutRange = null
+                            }
+                        }
+                        val activeCut = if (bypassCutRange == null) {
+                            curState.activeCutSegments.firstOrNull { seg ->
+                                seg.enabled &&
+                                    posSecs >= seg.startSecs &&
+                                    posSecs < seg.endSecs - 0.35 &&
+                                    kotlin.math.abs(seg.endSecs - lastCutTargetSecs) > 0.6
+                            }
+                        } else {
+                            null
+                        }
+                        if (activeCut != null) {
+                            if (!activeCut.isFadeCut && activeCut.boostSpeed > 1.05) {
+                                if (!isBoostedByAutoCut) {
+                                    isBoostedByAutoCut = true
+                                    exoPlayer.playbackParameters = PlaybackParameters(activeCut.boostSpeed.toFloat())
+                                    val badge = "Auto-Cut · ${String.format("%.2f", activeCut.boostSpeed)}×"
+                                    cutBadgeClearAtMs = nowWall + 1500L
+                                    _state.update { it.copy(cutStatusBadge = badge) }
+                                }
+                            } else {
+                                restoreAutoCutBoostIfNeeded()
+                                lastCutTargetSecs = activeCut.endSecs
+                                val skipped = (activeCut.endSecs - posSecs).coerceAtLeast(0.0)
+                                val label = if (activeCut.isAi) {
+                                    val r = activeCut.reason.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    "AI Cut$r · -${skipped.roundToInt()}s"
+                                } else {
+                                    "Auto-Cut · -${skipped.roundToInt()}s"
+                                }
+                                if (sleepTimerDeadlineElapsedMs == 0L) {
+                                    exoPlayer.volume = 0.25f
+                                    exoPlayer.seekTo((activeCut.endSecs * 1000.0).toLong())
+                                    exoPlayer.volume = 1.0f
+                                } else {
+                                    exoPlayer.seekTo((activeCut.endSecs * 1000.0).toLong())
+                                }
+                                cutBadgeClearAtMs = nowWall + 2200L
+                                _progressState.update {
+                                    it.copy(positionMs = (activeCut.endSecs * 1000.0).toLong())
+                                }
+                                _state.update {
+                                    it.copy(
+                                        cutStatusBadge = label,
+                                        cutsSkippedCount = it.cutsSkippedCount + 1,
+                                        cutsSavedSecs = it.cutsSavedSecs + skipped,
+                                    )
+                                }
+                            }
+                        } else {
+                            restoreAutoCutBoostIfNeeded()
+                        }
+                    } else {
+                        restoreAutoCutBoostIfNeeded()
+                    }
                 }
-                delay(250)
+                val intervalMs = when {
+                    active == null -> 500L
+                    !exoPlayer.isPlaying && sleepTimerDeadlineElapsedMs == 0L -> 500L
+                    !appInForeground && !inPipMode -> 500L
+                    else -> 250L
+                }
+                delay(intervalMs)
             }
         }
     }
 
+    private fun isPlayableItem(item: AndroidVideoItem): Boolean =
+        item.id.isNotEmpty() && item.playlistBrowseId == null && item.mixPlaylistId == null
+
+    private fun sanitizePlayableList(videos: List<AndroidVideoItem>): List<AndroidVideoItem> =
+        videos.filter(::isPlayableItem).distinctBy { it.id }.take(200)
+
     fun playVideo(video: AndroidVideoItem, expand: Boolean = true, startMs: Long = 0L) {
-        val currentQueue = _state.value.queue
-        val existingIdx = currentQueue.indexOfFirst { it.id == video.id }
-        val (newQueue, newIdx) = if (existingIdx >= 0) {
-            currentQueue to existingIdx
+        if (!isPlayableItem(video)) return
+        queueLoadJob?.cancel()
+        val current = _state.value
+        val existingIdx = current.queue.indexOfFirst { it.id == video.id }
+        if (existingIdx >= 0) {
+            openVideoInternal(current.queue[existingIdx], current.queue, existingIdx, expand, startMs)
         } else {
-            (currentQueue + video) to currentQueue.size
+            _state.update {
+                it.copy(
+                    activePlaylistId = null,
+                    playlistQueueContinuation = null,
+                    activeMixId = null,
+                    mixTitle = null,
+                    mixContinuation = null,
+                )
+            }
+            openVideoInternal(video, listOf(video), 0, expand, startMs)
         }
-        openVideoInternal(video, newQueue, newIdx, expand, startMs)
     }
 
-    fun playList(videos: List<AndroidVideoItem>, startIndex: Int = 0, expand: Boolean = true) {
-        if (videos.isEmpty()) return
-        val idx = startIndex.coerceIn(0, videos.lastIndex)
-        openVideoInternal(videos[idx], videos, idx, expand)
+    fun playList(
+        videos: List<AndroidVideoItem>,
+        startIndex: Int = 0,
+        expand: Boolean = true,
+        playlistId: String? = null,
+        continuation: String? = null,
+    ) {
+        val clean = sanitizePlayableList(videos)
+        if (clean.isEmpty()) return
+        queueLoadJob?.cancel()
+        val targetId = videos.getOrNull(startIndex)?.id
+        val idx = clean.indexOfFirst { it.id == targetId }.takeIf { it >= 0 }
+            ?: startIndex.coerceIn(0, clean.lastIndex)
+        _state.update {
+            it.copy(
+                activePlaylistId = playlistId,
+                playlistQueueContinuation = continuation,
+                activeMixId = null,
+                mixTitle = null,
+                mixContinuation = null,
+            )
+        }
+        openVideoInternal(clean[idx], clean, idx, expand)
+        if (!playlistId.isNullOrBlank() && !continuation.isNullOrBlank()) {
+            enqueueRemainingPlaylistPages(playlistId, continuation)
+        }
     }
 
     fun addPlayNext(video: AndroidVideoItem) {
+        enqueueVideos(listOf(video), playNext = true)
+    }
+
+    fun addToQueue(video: AndroidVideoItem) {
+        enqueueVideos(listOf(video), playNext = false)
+    }
+
+    fun enqueueVideos(videos: List<AndroidVideoItem>, playNext: Boolean) {
+        val clean = sanitizePlayableList(videos)
+        if (clean.isEmpty()) return
+        val wasEmpty = _state.value.activeVideo == null && _state.value.queue.isEmpty()
+        if (wasEmpty) {
+            playList(clean, startIndex = 0, expand = true)
+            return
+        }
         _state.update { current ->
+            val currentId = current.activeVideo?.id
+            val incomingIds = clean.mapTo(HashSet()) { it.id }
+            val filteredExisting = current.queue.filterIndexed { idx, item ->
+                idx == current.queueIndex || !incomingIds.contains(item.id)
+            }.toMutableList()
+            val newActiveIdx = currentId?.let { cid ->
+                filteredExisting.indexOfFirst { it.id == cid }
+            }?.takeIf { it >= 0 } ?: current.queueIndex.coerceAtMost((filteredExisting.size - 1).coerceAtLeast(-1))
+
+            val toInsert = clean.filter { it.id != currentId }
+            val insertAt = if (playNext) {
+                (newActiveIdx + 1).coerceIn(0, filteredExisting.size)
+            } else {
+                filteredExisting.size
+            }
+            filteredExisting.addAll(insertAt, toInsert)
+            current.copy(
+                queue = filteredExisting.take(200),
+                queueIndex = newActiveIdx,
+            )
+        }
+    }
+
+    fun playPlaylistById(browseId: String, shuffle: Boolean = false) {
+        queueLoadJob?.cancel()
+        queueLoadJob = scope.launch {
+            try {
+                val page = repository.fetchPlaylist(browseId)
+                val clean = sanitizePlayableList(page.items)
+                if (clean.isEmpty()) {
+                    Toast.makeText(appContext, "Playlist has no playable videos", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val startItems = if (shuffle) clean.shuffled() else clean
+                playList(
+                    videos = startItems,
+                    startIndex = 0,
+                    expand = true,
+                    playlistId = browseId,
+                    continuation = page.continuation,
+                )
+            } catch (e: Exception) {
+                Toast.makeText(appContext, e.message ?: "Failed to load playlist", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun queuePlaylistById(
+        browseId: String,
+        playNext: Boolean = false,
+        initialItems: List<AndroidVideoItem> = emptyList(),
+        initialContinuation: String? = null,
+    ) {
+        queueLoadJob?.cancel()
+        queueLoadJob = scope.launch {
+            try {
+                var items = sanitizePlayableList(initialItems)
+                var cont = initialContinuation
+                if (items.isEmpty()) {
+                    val first = repository.fetchPlaylist(browseId)
+                    items = sanitizePlayableList(first.items)
+                    cont = first.continuation
+                }
+                if (items.isEmpty()) {
+                    Toast.makeText(appContext, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                enqueueVideos(items, playNext = playNext)
+                Toast.makeText(
+                    appContext,
+                    if (playNext) "Playing playlist next (${items.size}+ videos)" else "Added playlist to queue (${items.size}+ videos)",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                var pageCount = 0
+                while (!cont.isNullOrBlank() && pageCount < 8 && _state.value.queue.size < 200) {
+                    pageCount++
+                    val more = repository.fetchPlaylist(browseId, continuation = cont)
+                    val moreClean = sanitizePlayableList(more.items)
+                    if (moreClean.isNotEmpty()) {
+                        enqueueVideos(moreClean, playNext = false)
+                    }
+                    cont = more.continuation
+                }
+            } catch (e: Exception) {
+                Toast.makeText(appContext, e.message ?: "Failed to queue playlist", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun enqueueRemainingPlaylistPages(browseId: String, startContinuation: String) {
+        queueLoadJob?.cancel()
+        queueLoadJob = scope.launch {
+            var cont: String? = startContinuation
+            var pages = 0
+            while (!cont.isNullOrBlank() && pages < 8 && _state.value.queue.size < 200) {
+                if (_state.value.activePlaylistId != browseId) break
+                pages++
+                val nextPage = runCatching {
+                    repository.fetchPlaylist(browseId, continuation = cont)
+                }.getOrNull() ?: break
+                val moreClean = sanitizePlayableList(nextPage.items)
+                if (moreClean.isNotEmpty()) {
+                    enqueueVideos(moreClean, playNext = false)
+                }
+                cont = nextPage.continuation
+                _state.update {
+                    if (it.activePlaylistId == browseId) it.copy(playlistQueueContinuation = cont) else it
+                }
+            }
+        }
+    }
+
+    fun startMix(mixPlaylistId: String, seedVideo: AndroidVideoItem? = null) {
+        queueLoadJob?.cancel()
+        val seedVid = seedVideo?.id?.takeIf { it.length == 11 }
+        _state.update {
+            it.copy(
+                activePlaylistId = null,
+                playlistQueueContinuation = null,
+                activeMixId = mixPlaylistId,
+                mixTitle = seedVideo?.title,
+                mixContinuation = null,
+                isRefillingQueue = true,
+            )
+        }
+        queueLoadJob = scope.launch {
+            try {
+                val page = repository.fetchMixQueue(mixPlaylistId, videoId = seedVid)
+                val merged = buildList {
+                    if (seedVideo != null && seedVideo.id.length == 11) {
+                        add(seedVideo.copy(playlistBrowseId = null, mixPlaylistId = null))
+                    }
+                    addAll(sanitizePlayableList(page.items))
+                }.distinctBy { it.id }.take(200)
+                if (merged.isEmpty()) {
+                    _state.update { it.copy(isRefillingQueue = false) }
+                    Toast.makeText(appContext, "Mix has no playable tracks", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        activeMixId = mixPlaylistId,
+                        mixTitle = page.title,
+                        mixContinuation = page.continuation,
+                        isRefillingQueue = false,
+                    )
+                }
+                openVideoInternal(merged[0], merged, 0, true)
+            } catch (e: Exception) {
+                _state.update { it.copy(isRefillingQueue = false) }
+                Toast.makeText(appContext, e.message ?: "Failed to load Mix", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun maybeRefillQueue(current: PlayerUiState) {
+        val remaining = current.queue.size - 1 - current.queueIndex
+        if (remaining > 4 || current.isRefillingQueue) return
+        val mixId = current.activeMixId
+        val mixCont = current.mixContinuation
+        if (!mixId.isNullOrBlank() && !mixCont.isNullOrBlank()) {
+            _state.update { it.copy(isRefillingQueue = true) }
+            scope.launch {
+                try {
+                    val lastVid = current.queue.lastOrNull()?.id?.takeIf { it.length == 11 }
+                    val more = repository.fetchMixQueue(mixId, videoId = lastVid, continuation = mixCont)
+                    val moreClean = sanitizePlayableList(more.items)
+                    if (moreClean.isNotEmpty()) {
+                        enqueueVideos(moreClean, playNext = false)
+                    }
+                    _state.update {
+                        it.copy(mixContinuation = more.continuation, isRefillingQueue = false)
+                    }
+                } catch (_: Exception) {
+                    _state.update { it.copy(isRefillingQueue = false) }
+                }
+            }
+        }
+    }
+
+    fun playQueueIndex(index: Int) {
+        val current = _state.value
+        val item = current.queue.getOrNull(index) ?: return
+        openVideoInternal(item, current.queue, index, current.isExpanded)
+    }
+
+    fun removeFromQueue(index: Int) {
+        val current = _state.value
+        if (index !in current.queue.indices) return
+        val updated = current.queue.toMutableList()
+        updated.removeAt(index)
+        if (updated.isEmpty()) {
+            closePlayer()
+            return
+        }
+        if (index == current.queueIndex) {
+            val nextIdx = index.coerceAtMost(updated.lastIndex)
+            openVideoInternal(updated[nextIdx], updated, nextIdx, current.isExpanded)
+        } else {
+            val newIdx = if (index < current.queueIndex) current.queueIndex - 1 else current.queueIndex
+            _state.update { it.copy(queue = updated, queueIndex = newIdx) }
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        _state.update { current ->
+            if (fromIndex !in current.queue.indices || toIndex !in current.queue.indices || fromIndex == toIndex) {
+                return@update current
+            }
             val list = current.queue.toMutableList()
-            val insertAt = (current.queueIndex + 1).coerceIn(0, list.size)
-            list.add(insertAt, video)
-            current.copy(queue = list)
+            val moved = list.removeAt(fromIndex)
+            list.add(toIndex, moved)
+            val newIdx = when (current.queueIndex) {
+                fromIndex -> toIndex
+                in (toIndex until fromIndex) -> current.queueIndex + 1
+                in (fromIndex + 1..toIndex) -> current.queueIndex - 1
+                else -> current.queueIndex
+            }
+            current.copy(queue = list, queueIndex = newIdx)
+        }
+    }
+
+    fun clearQueueKeepCurrent() {
+        queueLoadJob?.cancel()
+        _state.update { current ->
+            val active = current.activeVideo
+            current.copy(
+                queue = if (active != null) listOf(active) else emptyList(),
+                queueIndex = if (active != null) 0 else -1,
+                activePlaylistId = null,
+                playlistQueueContinuation = null,
+                activeMixId = null,
+                mixTitle = null,
+                mixContinuation = null,
+            )
+        }
+    }
+
+    private fun pickNextAutoplayCandidate(current: PlayerUiState): AndroidVideoItem? {
+        val activeId = current.activeVideo?.id.orEmpty()
+        val pool = current.relatedItems.ifEmpty {
+            current.watchData?.related?.filter { !it.isShort && it.id.isNotEmpty() }.orEmpty()
+        }
+        var picked = pool.firstOrNull { it.id != activeId && !autoplayPlayedIds.contains(it.id) }
+        if (picked == null) {
+            picked = pool.firstOrNull { it.id != activeId }
+            if (picked != null) {
+                autoplayPlayedIds.clear()
+            }
+        }
+        if (picked != null) {
+            if (activeId.isNotEmpty()) autoplayPlayedIds.add(activeId)
+            autoplayPlayedIds.add(picked.id)
+        }
+        return picked
+    }
+
+    private fun handleVideoEnded() {
+        val current = _state.value
+        val nextIdx = current.queueIndex + 1
+        if (nextIdx in current.queue.indices) {
+            openVideoInternal(current.queue[nextIdx], current.queue, nextIdx, current.isExpanded)
+            maybeRefillQueue(_state.value)
+        } else if (current.autoplayEnabled) {
+            val picked = pickNextAutoplayCandidate(current) ?: return
+            openVideoInternal(picked, listOf(picked), 0, current.isExpanded)
         }
     }
 
@@ -258,9 +847,106 @@ class YtPlayerController(
         val nextIdx = current.queueIndex + 1
         if (nextIdx in current.queue.indices) {
             openVideoInternal(current.queue[nextIdx], current.queue, nextIdx, current.isExpanded)
+            maybeRefillQueue(_state.value)
         } else {
-            val firstRelated = current.watchData?.related?.firstOrNull() ?: return
-            playVideo(firstRelated, expand = current.isExpanded)
+            val picked = pickNextAutoplayCandidate(current) ?: return
+            openVideoInternal(picked, listOf(picked), 0, current.isExpanded)
+        }
+    }
+
+    fun toggleAutoplay() {
+        setAutoplayEnabled(!_state.value.autoplayEnabled)
+    }
+
+    fun setAutoplayEnabled(enabled: Boolean) {
+        repository.setAutoplayEnabled(enabled)
+        _state.update { it.copy(autoplayEnabled = enabled) }
+    }
+
+    fun selectUpNextChip(idx: Int) {
+        val st = _state.value
+        val chip = st.upNextChips.getOrNull(idx) ?: return
+        val watch = st.watchData ?: return
+        relatedJob?.cancel()
+        preferredUpNextMode = chip.mode
+        repository.setUpNextFilterMode(chip.mode)
+        _state.update { it.copy(upNextActiveChipIdx = idx) }
+        if (chip.mode == AndroidUpNextFilterMode.ALL && chip.continuation == null && relatedBase.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    relatedItems = relatedBase,
+                    relatedContinuation = relatedBaseContinuation,
+                    isLoadingRelated = false,
+                    isLoadingMoreRelated = false,
+                )
+            }
+            return
+        }
+        val vid = watch.id
+        _state.update { it.copy(isLoadingRelated = true, isLoadingMoreRelated = false) }
+        relatedJob = scope.launch {
+            try {
+                val page = repository.loadRelatedChip(
+                    videoId = vid,
+                    mode = chip.mode,
+                    continuation = chip.continuation,
+                    channelName = watch.channel,
+                    videoTitle = watch.title,
+                )
+                val filtered = page.items.filter { !it.isShort && it.id.isNotEmpty() && it.id != vid }
+                _state.update { cur ->
+                    if (cur.activeVideo?.id != vid) return@update cur
+                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL
+                    cur.copy(
+                        relatedItems = if (shouldReplace) filtered else cur.relatedItems,
+                        relatedContinuation = if (shouldReplace) page.continuation else cur.relatedContinuation,
+                        isLoadingRelated = false,
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update { cur ->
+                    if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingRelated = false)
+                }
+            }
+        }
+    }
+
+    fun loadMoreRelated() {
+        val st = _state.value
+        val vid = st.activeVideo?.id ?: return
+        val tok = st.relatedContinuation ?: return
+        if (st.isLoadingRelated || st.isLoadingMoreRelated) return
+        relatedJob?.cancel()
+        _state.update { it.copy(isLoadingMoreRelated = true) }
+        relatedJob = scope.launch {
+            try {
+                val page = repository.loadMoreRelated(vid, tok)
+                _state.update { cur ->
+                    if (cur.activeVideo?.id != vid) return@update cur
+                    val seen = HashSet<String>(cur.relatedItems.size + page.items.size + 1)
+                    seen.add(vid)
+                    cur.relatedItems.forEach { seen.add(it.id) }
+                    val merged = cur.relatedItems.toMutableList()
+                    for (item in page.items) {
+                        if (!item.isShort && item.id.isNotEmpty() && seen.add(item.id)) {
+                            merged.add(item)
+                        }
+                    }
+                    if (cur.upNextActiveChipIdx == 0) {
+                        relatedBase = merged
+                        relatedBaseContinuation = page.continuation
+                    }
+                    cur.copy(
+                        relatedItems = merged,
+                        relatedContinuation = page.continuation,
+                        isLoadingMoreRelated = false,
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update { cur ->
+                    if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingMoreRelated = false)
+                }
+            }
         }
     }
 
@@ -276,6 +962,110 @@ class YtPlayerController(
         }
     }
 
+    fun hasNextInQueueOrRelated(): Boolean {
+        val st = _state.value
+        return (st.queueIndex + 1 in st.queue.indices) || st.relatedItems.isNotEmpty()
+    }
+
+    fun hasPreviousInQueue(): Boolean {
+        val st = _state.value
+        return (st.queueIndex - 1 in st.queue.indices) || exoPlayer.currentPosition > 4000L
+    }
+
+    fun onAppForegroundState(inForeground: Boolean, isPipMode: Boolean) {
+        appInForeground = inForeground
+        inPipMode = isPipMode
+        updateVideoTrackDisable()
+    }
+
+    private fun updateVideoTrackDisable() {
+        val st = _state.value
+        val shouldDisable = st.audioOnlyMode || (!appInForeground && !inPipMode && st.backgroundPlaybackEnabled)
+        val builder = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisable)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !st.captionsEnabled)
+        val data = st.watchData
+        val selectedOpt = st.qualities.firstOrNull { it.id == st.selectedQualityId }
+        val fmt = selectedOpt?.format
+        if (data?.isLive == true && selectedOpt?.isAutoHls == false && fmt != null && fmt.height > 0u) {
+            val h = fmt.height.toInt()
+            builder
+                .setMaxVideoSize(Int.MAX_VALUE, h)
+                .setMinVideoSize(0, (h - 20).coerceAtLeast(0))
+                .setForceHighestSupportedBitrate(true)
+        } else {
+            builder
+                .clearVideoSizeConstraints()
+                .setForceHighestSupportedBitrate(false)
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    private fun tryStepDownQuality(): Boolean {
+        val st = _state.value
+        val nonAuto = st.qualities.filter { !it.isAutoHls }
+        if (nonAuto.size <= 1) return false
+        val curIdx = nonAuto.indexOfFirst { it.id == st.selectedQualityId }
+        val nextOption = if (curIdx >= 0 && curIdx + 1 < nonAuto.size) {
+            nonAuto[curIdx + 1]
+        } else if (curIdx == -1) {
+            nonAuto.firstOrNull { it.qualityClass <= 720u } ?: nonAuto.getOrNull(1)
+        } else {
+            null
+        } ?: return false
+        AndroidDiagnostics.recordRebuffer(repository, st.activeVideo?.id.orEmpty(), "Auto-step-down -> ${nextOption.label}")
+        Toast.makeText(appContext, "Network slow · switched to ${nextOption.label}", Toast.LENGTH_SHORT).show()
+        selectQuality(nextOption.id)
+        return true
+    }
+
+    private fun recoverExpiredOrStalledStream(videoId: String, forceFallback: Boolean) {
+        if (recoveryAttemptedForVideoId == videoId) return
+        recoveryAttemptedForVideoId = videoId
+        val resumeMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val queue = _state.value.queue
+        val queueIdx = _state.value.queueIndex
+        val expand = _state.value.isExpanded
+        watchJob?.cancel()
+        watchJob = scope.launch {
+            try {
+                _state.update { it.copy(isBuffering = true, watchError = null) }
+                val data = repository.fetchWatch(videoId, forceFallback = forceFallback)
+                if (_state.value.activeVideo?.id != videoId) return@launch
+                val qualities = buildQualityOptions(data)
+                val option = qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+                    ?: pickDefaultQuality(qualities)
+                    ?: return@launch
+                val baseRel = data.related.filter { !it.isShort && it.id.isNotEmpty() && it.id != data.id }
+                    .distinctBy { it.id }
+                relatedBase = baseRel
+                relatedBaseContinuation = data.relatedContinuation
+                _state.update {
+                    it.copy(
+                        watchData = data,
+                        qualities = qualities,
+                        selectedQualityId = option.id,
+                        relatedItems = baseRel,
+                        relatedContinuation = data.relatedContinuation,
+                        upNextChips = data.upNextChips,
+                        queue = queue,
+                        queueIndex = queueIdx,
+                        isExpanded = expand,
+                    )
+                }
+                prepareStream(data, option, seekToMs = if (data.isLive) 0L else resumeMs)
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        watchError = e.message ?: "Failed to recover stream",
+                    )
+                }
+            }
+        }
+    }
+
     private fun openVideoInternal(
         video: AndroidVideoItem,
         queue: List<AndroidVideoItem>,
@@ -286,8 +1076,39 @@ class YtPlayerController(
         flushWatchtime(isFinal = true)
         watchtimeHandle = null
         watchJob?.cancel()
+        dislikesJob?.cancel()
+        relatedJob?.cancel()
+        liveChatJob?.cancel()
+        sponsorJob?.cancel()
+        silenceCutJob?.cancel()
+        aiCutJob?.cancel()
+        relatedBase = emptyList()
+        relatedBaseContinuation = null
+        attachedSubUrl = null
+        bufferingStartedElapsedMs = 0L
+        recentRebuffersElapsed.clear()
+        streamFetchStartedMs = SystemClock.elapsedRealtime()
+        if (recoveryAttemptedForVideoId != video.id) {
+            recoveryAttemptedForVideoId = null
+        }
+        autoplayPlayedIds.add(video.id)
+        if (autoplayPlayedIds.size > 120) {
+            val iter = autoplayPlayedIds.iterator()
+            repeat(40) { if (iter.hasNext()) { iter.next(); iter.remove() } }
+        }
+        lastAutoSkippedKey = null
+        lastCutTargetSecs = -1.0
+        bypassCutRange = null
+        isBoostedByAutoCut = false
+        if (sleepTimerDeadlineElapsedMs == 0L) {
+            exoPlayer.volume = 1.0f
+        }
+        exoPlayer.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        _progressState.value = PlaybackProgressState(
+            sleepTimerRemainingMs = _progressState.value.sleepTimerRemainingMs,
+        )
 
         _state.update {
             it.copy(
@@ -297,9 +1118,6 @@ class YtPlayerController(
                 watchError = null,
                 isExpanded = expand,
                 isBuffering = true,
-                positionMs = 0L,
-                durationMs = 0L,
-                bufferedPositionMs = 0L,
                 isHolding2x = false,
                 qualities = emptyList(),
                 selectedAudioTrackIndex = 0,
@@ -319,6 +1137,39 @@ class YtPlayerController(
                 isLoadingComments = false,
                 expandedReplies = emptyMap(),
                 loadingReplyIds = emptySet(),
+                sponsorSegments = emptyList(),
+                activeSkipSegment = null,
+                deArrowBranding = null,
+                liveChatOpen = false,
+                liveChatMessages = emptyList(),
+                liveChatNextToken = null,
+                liveChatSendParams = null,
+                liveChatRestrictedMessage = null,
+                liveChatEmotes = emptyList(),
+                liveChatViewOptions = emptyList(),
+                liveChatIsReplay = false,
+                liveChatPoll = null,
+                liveChatPinnedMessage = null,
+                isLoadingLiveChat = false,
+                liveChatError = null,
+                autoCutEnabled = false,
+                aiCutEnabled = false,
+                isAnalyzingAiCut = false,
+                aiCutError = null,
+                aiCutModelUsed = null,
+                aiCutFromCache = false,
+                silenceCutSegments = emptyList(),
+                aiCutSegments = emptyList(),
+                activeCutSegments = emptyList(),
+                cutStatusBadge = null,
+                cutsSkippedCount = 0,
+                cutsSavedSecs = 0.0,
+                upNextChips = emptyList(),
+                upNextActiveChipIdx = 0,
+                relatedItems = emptyList(),
+                relatedContinuation = null,
+                isLoadingRelated = false,
+                isLoadingMoreRelated = false,
             )
         }
 
@@ -328,6 +1179,11 @@ class YtPlayerController(
                 val qualities = buildQualityOptions(data)
                 val defaultQuality = pickDefaultQuality(qualities)
                 val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
+                val baseRel = data.related
+                    .filter { !it.isShort && it.id.isNotEmpty() && it.id != data.id }
+                    .distinctBy { it.id }
+                relatedBase = baseRel
+                relatedBaseContinuation = data.relatedContinuation
 
                 _state.update {
                     it.copy(
@@ -342,6 +1198,12 @@ class YtPlayerController(
                         isSubscribedLocal = data.isSubscribed,
                         notificationLevel = data.notifications.level,
                         commentsNextToken = data.commentsToken,
+                        upNextChips = data.upNextChips,
+                        upNextActiveChipIdx = 0,
+                        relatedItems = baseRel,
+                        relatedContinuation = data.relatedContinuation,
+                        isLoadingRelated = false,
+                        isLoadingMoreRelated = false,
                     )
                 }
 
@@ -358,6 +1220,14 @@ class YtPlayerController(
                 }
 
                 data.commentsToken?.let { loadComments(it, reset = true) }
+                launchSponsorAndDeArrow(video.id)
+                maybeAutoRunCuts(data)
+                if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
+                    val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
+                    if (chipIdx >= 0) {
+                        selectUpNextChip(chipIdx)
+                    }
+                }
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
@@ -418,9 +1288,10 @@ class YtPlayerController(
         for (key in sortedKeys) {
             val candidates = grouped[key].orEmpty()
             val best = candidates.maxByOrNull { fmt ->
+                val isLongVod = data.durationSecs >= 1800.0
                 val codecScore = when (fmt.codecFamily) {
+                    "VP9" -> if (isLongVod) 340 else 250
                     "H.264" -> 300
-                    "VP9" -> 250
                     "AV1" -> 200
                     else -> 100
                 }
@@ -442,8 +1313,18 @@ class YtPlayerController(
 
     private fun pickDefaultQuality(options: List<QualityOption>): QualityOption? {
         if (options.isEmpty()) return null
-        options.firstOrNull { it.isAutoHls }?.let { return it }
-        return options.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
+        val cap = repository.getPreferredMaxQuality().toUInt()
+        val nonAuto = options.filter { !it.isAutoHls }
+        val data = _state.value.watchData
+        if (data?.isLive == true || nonAuto.isEmpty()) {
+            options.firstOrNull { it.isAutoHls }?.let { return it }
+        }
+        val capped = if (cap > 0u) {
+            nonAuto.firstOrNull { it.qualityClass <= cap }
+        } else {
+            null
+        }
+        return capped ?: nonAuto.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
     }
 
     fun selectQuality(qualityId: String) {
@@ -485,11 +1366,11 @@ class YtPlayerController(
         val next = !_state.value.captionsEnabled
         _state.update { it.copy(captionsEnabled = next) }
         applyTextTrackSelection(next)
-        // Re-prepare only if no subtitle source was attached yet
-        val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
-            ?: _state.value.qualities.firstOrNull()
-            ?: return
-        if (next) {
+        val wantedUrl = resolveSubtitleUrl(data)
+        if (next && wantedUrl != null && wantedUrl != attachedSubUrl) {
+            val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+                ?: _state.value.qualities.firstOrNull()
+                ?: return
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
         }
@@ -519,10 +1400,7 @@ class YtPlayerController(
     }
 
     private fun applyTextTrackSelection(enabled: Boolean) {
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
-            .build()
+        updateVideoTrackDisable()
     }
 
     private fun resolveSubtitleUrl(data: AndroidWatchData): String? {
@@ -541,15 +1419,24 @@ class YtPlayerController(
         return builder.build().toString()
     }
 
+    private fun detectSubtitleMimeType(url: String): String {
+        val low = url.lowercase()
+        return when {
+            low.contains("fmt=ttml") || low.contains(".ttml") -> MimeTypes.APPLICATION_TTML
+            low.contains("fmt=srv") -> MimeTypes.TEXT_UNKNOWN
+            else -> MimeTypes.TEXT_VTT
+        }
+    }
+
     private fun prepareStream(data: AndroidWatchData, option: QualityOption, seekToMs: Long) {
         val ua = data.userAgent.ifBlank {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
         }
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(ua)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+        val dsFactory = AppNetwork.buildCachedDataSourceFactory(
+            context = appContext,
+            userAgent = ua,
+            useCache = !data.isLive,
+        )
 
         val st = _state.value
         val activeAudioUrl = data.audioTracks.getOrNull(st.selectedAudioTrackIndex)?.url ?: data.audioUrl
@@ -562,57 +1449,62 @@ class YtPlayerController(
             .setArtworkUri(artworkUri)
             .build()
 
-        fun buildMediaItem(url: String): MediaItem =
-            MediaItem.Builder()
+        val subUrl = if (data.isLive) null else resolveSubtitleUrl(data)
+        attachedSubUrl = subUrl
+        val subConfigs = if (!subUrl.isNullOrBlank()) {
+            listOf(
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                    .setMimeType(detectSubtitleMimeType(subUrl))
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build(),
+            )
+        } else {
+            emptyList()
+        }
+
+        fun buildMediaItem(url: String, withSubtitles: Boolean = true): MediaItem {
+            val builder = MediaItem.Builder()
                 .setUri(Uri.parse(url))
                 .setMediaId(data.id)
                 .setMediaMetadata(mediaMetadata)
-                .build()
+            if (withSubtitles && subConfigs.isNotEmpty()) {
+                builder.setSubtitleConfigurations(subConfigs)
+            }
+            return builder.build()
+        }
 
-        val baseMediaSource = if (st.audioOnlyMode && !activeAudioUrl.isNullOrBlank()) {
-            ProgressiveMediaSource.Factory(httpFactory)
-                .createMediaSource(buildMediaItem(activeAudioUrl))
+        fun isHlsUrl(url: String): Boolean =
+            url.contains(".m3u8") || url.contains("/manifest/hls")
+
+        fun createSource(url: String, withSubtitles: Boolean = true): MediaSource =
+            if (isHlsUrl(url)) {
+                HlsMediaSource.Factory(dsFactory)
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(buildMediaItem(url, withSubtitles))
+            } else {
+                ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(buildMediaItem(url, withSubtitles))
+            }
+
+        val finalSource = if (st.audioOnlyMode && !activeAudioUrl.isNullOrBlank()) {
+            createSource(activeAudioUrl)
         } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
-            HlsMediaSource.Factory(httpFactory)
-                .setAllowChunklessPreparation(true)
-                .createMediaSource(buildMediaItem(hlsUrl))
+            createSource(hlsUrl)
         } else {
             val fmt = option.format ?: return
-            val isHlsFmt = fmt.url.contains(".m3u8") || fmt.url.contains("/manifest/hls")
-            if (isHlsFmt) {
-                HlsMediaSource.Factory(httpFactory)
-                    .setAllowChunklessPreparation(true)
-                    .createMediaSource(buildMediaItem(fmt.url))
+            if (data.isLive && !hlsUrl.isNullOrBlank() && isHlsUrl(fmt.url) && st.selectedAudioTrackIndex == 0) {
+                // Keep master HLS manifest for guaranteed audio sync & cap video track height in TrackSelector
+                createSource(hlsUrl)
             } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
-                ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(buildMediaItem(fmt.url))
+                createSource(fmt.url)
             } else {
-                val videoSrc = ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(buildMediaItem(fmt.url))
-                val audioSrc = ProgressiveMediaSource.Factory(httpFactory)
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(activeAudioUrl)))
-                MergingMediaSource(videoSrc, audioSrc)
+                val videoSrc = createSource(fmt.url)
+                val audioSrc = createSource(activeAudioUrl, withSubtitles = false)
+                MergingMediaSource(true, videoSrc, audioSrc)
             }
         }
 
-        val subUrl = resolveSubtitleUrl(data)
-        val finalSource = if (!subUrl.isNullOrBlank()) {
-            val subCfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
-                .setMimeType(MimeTypes.TEXT_VTT)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            val subSource = SingleSampleMediaSource.Factory(httpFactory)
-                .createMediaSource(subCfg, C.TIME_UNSET)
-            MergingMediaSource(baseMediaSource, subSource)
-        } else {
-            baseMediaSource
-        }
-
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, st.audioOnlyMode)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !st.captionsEnabled)
-            .build()
+        updateVideoTrackDisable()
 
         exoPlayer.setMediaSource(finalSource)
         exoPlayer.playbackParameters = PlaybackParameters(
@@ -643,38 +1535,26 @@ class YtPlayerController(
     fun setSleepTimerMinutes(minutes: Int) {
         val clamped = minutes.coerceIn(1, 600)
         val durationMs = clamped * 60_000L
-        sleepTimerDeadlineMs = System.currentTimeMillis() + durationMs
+        sleepTimerDeadlineElapsedMs = SystemClock.elapsedRealtime() + durationMs
         exoPlayer.volume = 1.0f
-        _state.update {
-            it.copy(
-                sleepTimerRemainingMs = durationMs,
-                sleepTimerEndOfVideo = false,
-            )
-        }
+        _state.update { it.copy(sleepTimerEndOfVideo = false) }
+        _progressState.update { it.copy(sleepTimerRemainingMs = durationMs) }
         Toast.makeText(appContext, "Sleep timer set for $clamped min", Toast.LENGTH_SHORT).show()
     }
 
     fun setSleepTimerEndOfVideo() {
-        sleepTimerDeadlineMs = 0L
+        sleepTimerDeadlineElapsedMs = 0L
         exoPlayer.volume = 1.0f
-        _state.update {
-            it.copy(
-                sleepTimerRemainingMs = null,
-                sleepTimerEndOfVideo = true,
-            )
-        }
+        _state.update { it.copy(sleepTimerEndOfVideo = true) }
+        _progressState.update { it.copy(sleepTimerRemainingMs = null) }
         Toast.makeText(appContext, "Sleep timer set for end of video", Toast.LENGTH_SHORT).show()
     }
 
     fun cancelSleepTimer() {
-        sleepTimerDeadlineMs = 0L
+        sleepTimerDeadlineElapsedMs = 0L
         exoPlayer.volume = 1.0f
-        _state.update {
-            it.copy(
-                sleepTimerRemainingMs = null,
-                sleepTimerEndOfVideo = false,
-            )
-        }
+        _state.update { it.copy(sleepTimerEndOfVideo = false) }
+        _progressState.update { it.copy(sleepTimerRemainingMs = null) }
     }
 
     fun shouldEnterPip(): Boolean {
@@ -710,8 +1590,22 @@ class YtPlayerController(
     }
 
     fun seekTo(positionMs: Long) {
-        exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val targetMs = positionMs.coerceAtLeast(0L)
+        val targetSecs = targetMs / 1000.0
+        val insideCut = _state.value.activeCutSegments.firstOrNull {
+            it.enabled && targetSecs >= it.startSecs && targetSecs <= it.endSecs
+        }
+        bypassCutRange = insideCut?.let { it.startSecs to it.endSecs }
+        lastCutTargetSecs = -1.0
+        restoreAutoCutBoostIfNeeded()
+        exoPlayer.seekTo(targetMs)
+        _progressState.update { it.copy(positionMs = targetMs) }
+    }
+
+    fun seekToLiveEdge() {
+        exoPlayer.seekToDefaultPosition()
+        val livePos = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: exoPlayer.currentPosition
+        _progressState.update { it.copy(positionMs = livePos.coerceAtLeast(0L), isAtLiveEdge = true) }
     }
 
     fun seekBy(deltaMs: Long) {
@@ -775,12 +1669,24 @@ class YtPlayerController(
         flushWatchtime(isFinal = true)
         watchtimeHandle = null
         watchJob?.cancel()
-        sleepTimerDeadlineMs = 0L
+        dislikesJob?.cancel()
+        queueLoadJob?.cancel()
+        relatedJob?.cancel()
+        liveChatJob?.cancel()
+        sponsorJob?.cancel()
+        silenceCutJob?.cancel()
+        aiCutJob?.cancel()
+        sleepTimerDeadlineElapsedMs = 0L
         exoPlayer.volume = 1.0f
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        mediaControllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
+        mediaControllerFuture = null
+        runCatching { appContext.stopService(Intent(appContext, PlaybackService::class.java)) }
+        _progressState.value = PlaybackProgressState()
         _state.value = PlayerUiState(
             backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled(),
+            autoplayEnabled = repository.isAutoplayEnabled(),
         )
     }
 
@@ -1001,10 +1907,408 @@ class YtPlayerController(
         }
     }
 
+    fun skipCurrentSponsorSegment() {
+        val seg = _state.value.activeSkipSegment ?: return
+        lastAutoSkippedKey = "${_state.value.activeVideo?.id}_${seg.start}_${seg.end}"
+        seekTo((seg.end * 1000.0).toLong())
+        _state.update { it.copy(activeSkipSegment = null) }
+    }
+
+    private fun launchSponsorAndDeArrow(videoId: String) {
+        sponsorJob?.cancel()
+        sponsorJob = scope.launch {
+            if (repository.isSponsorBlockEnabled()) {
+                val segs = repository.fetchSponsorSegments(videoId)
+                if (_state.value.activeVideo?.id == videoId) {
+                    _state.update { it.copy(sponsorSegments = segs) }
+                }
+            }
+            if (repository.isDeArrowEnabled()) {
+                val deArrow = repository.fetchDeArrow(videoId)
+                if (_state.value.activeVideo?.id == videoId && deArrow != null) {
+                    _state.update { it.copy(deArrowBranding = deArrow) }
+                }
+            }
+        }
+        dislikesJob?.cancel()
+        dislikesJob = scope.launch {
+            val ryd = repository.fetchDislikes(videoId)
+            if (ryd != null && _state.value.activeVideo?.id == videoId) {
+                _state.update { st ->
+                    val curW = st.watchData
+                    if (curW?.id == videoId && curW.dislikesText == null) {
+                        st.copy(watchData = curW.copy(dislikesText = ryd))
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+
+    fun openLiveChat() {
+        val data = _state.value.watchData ?: return
+        val tok = data.liveChatToken ?: return
+        _state.update {
+            it.copy(
+                liveChatOpen = true,
+                liveChatError = null,
+                isLoadingLiveChat = it.liveChatMessages.isEmpty(),
+            )
+        }
+        if (_state.value.liveChatMessages.isEmpty() || liveChatJob == null || liveChatJob?.isActive != true) {
+            startLiveChatPolling(initialContinuation = tok, reset = _state.value.liveChatMessages.isEmpty())
+        }
+    }
+
+    fun closeLiveChat() {
+        liveChatJob?.cancel()
+        liveChatJob = null
+        _state.update { it.copy(liveChatOpen = false) }
+    }
+
+    fun selectLiveChatViewOption(continuation: String) {
+        if (continuation.isBlank()) return
+        startLiveChatPolling(initialContinuation = continuation, reset = true)
+    }
+
+    private fun startLiveChatPolling(initialContinuation: String, reset: Boolean) {
+        liveChatJob?.cancel()
+        if (reset) {
+            _state.update {
+                it.copy(
+                    liveChatMessages = emptyList(),
+                    liveChatNextToken = initialContinuation,
+                    liveChatPoll = null,
+                    liveChatPinnedMessage = null,
+                    isLoadingLiveChat = true,
+                    liveChatError = null,
+                )
+            }
+        }
+        val videoId = _state.value.activeVideo?.id ?: return
+        liveChatJob = scope.launch {
+            var token: String? = initialContinuation
+            val seenIds = HashSet<String>().apply {
+                if (!reset) _state.value.liveChatMessages.forEach { add(it.id) }
+            }
+            while (isActive && _state.value.liveChatOpen && _state.value.activeVideo?.id == videoId) {
+                val curTok = token ?: break
+                try {
+                    val isLive = _state.value.watchData?.isLive == true
+                    val offsetMs = if (!isLive) exoPlayer.currentPosition.coerceAtLeast(0L) else null
+                    val page = repository.fetchLiveChat(curTok, offsetMs)
+
+                    val freshMsgs = page.messages.filter { seenIds.add(it.id) }
+                    _state.update { st ->
+                        val combined = (st.liveChatMessages + freshMsgs).takeLast(250)
+                        val updatedPoll = when (val pa = page.pollAction) {
+                            is AndroidLiveChatPollAction.Show -> pa.poll
+                            is AndroidLiveChatPollAction.Update -> pa.poll
+                            is AndroidLiveChatPollAction.Close -> null
+                            null -> st.liveChatPoll
+                        }
+                        st.copy(
+                            liveChatMessages = combined,
+                            liveChatNextToken = page.nextToken,
+                            liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
+                            liveChatRestrictedMessage = page.restrictedMessage,
+                            liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
+                            liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
+                            liveChatIsReplay = page.isReplay,
+                            liveChatPoll = updatedPoll,
+                            liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
+                            isLoadingLiveChat = false,
+                            liveChatError = null,
+                        )
+                    }
+                    token = page.nextToken
+                    val waitMs = page.pollIntervalMs.toLong().coerceIn(1000L, 4000L)
+                    delay(waitMs)
+                } catch (e: Exception) {
+                    val msg = e.message ?: "Live chat unavailable"
+                    _state.update {
+                        it.copy(
+                            isLoadingLiveChat = false,
+                            liveChatError = if (it.liveChatMessages.isEmpty()) msg else null,
+                        )
+                    }
+                    delay(3000L)
+                }
+            }
+        }
+    }
+
+    fun sendLiveChatMessage(text: String) {
+        val st = _state.value
+        val params = st.liveChatSendParams ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            try {
+                repository.sendLiveChatMessage(params, trimmed, st.liveChatEmotes)
+            } catch (e: Exception) {
+                Toast.makeText(appContext, e.message ?: "Sign in required to chat", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun voteLiveChatPoll(endpoint: String, payloadJson: String) {
+        scope.launch {
+            try {
+                val action = repository.voteLiveChatPoll(endpoint, payloadJson)
+                if (action is AndroidLiveChatPollAction.Update) {
+                    _state.update { it.copy(liveChatPoll = action.poll) }
+                } else if (action is AndroidLiveChatPollAction.Show) {
+                    _state.update { it.copy(liveChatPoll = action.poll) }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(appContext, e.message ?: "Sign in required to vote", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun restoreAutoCutBoostIfNeeded() {
+        if (isBoostedByAutoCut) {
+            isBoostedByAutoCut = false
+            exoPlayer.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        }
+    }
+
+    private suspend fun ensureTranscriptCuesSuspend(): List<AndroidTranscriptCue> {
+        val existing = _state.value.transcriptCues
+        if (existing.isNotEmpty()) return existing
+        val data = _state.value.watchData ?: return emptyList()
+        val fallbackVtt = data.captions.firstOrNull()?.vttUrl
+        if (data.transcriptParams == null && fallbackVtt == null) return emptyList()
+        _state.update { it.copy(isLoadingTranscript = true, transcriptError = null) }
+        return try {
+            val cues = repository.fetchTranscript(data.transcriptParams, fallbackVtt)
+            _state.update { it.copy(transcriptCues = cues, isLoadingTranscript = false) }
+            cues
+        } catch (e: Exception) {
+            _state.update {
+                it.copy(
+                    isLoadingTranscript = false,
+                    transcriptError = e.message ?: "Transcript unavailable",
+                )
+            }
+            emptyList()
+        }
+    }
+
+    private fun recomputeActiveCutSegments() {
+        _state.update { st ->
+            val merged = mutableListOf<AndroidCutSegment>()
+            if (st.aiCutEnabled) {
+                merged.addAll(st.aiCutSegments.filter { it.enabled && it.endSecs > it.startSecs + 0.4 })
+            }
+            if (st.autoCutEnabled) {
+                for (s in st.silenceCutSegments) {
+                    if (!s.enabled) continue
+                    val overlapsAi = merged.any { a ->
+                        a.isAi && s.startSecs < a.endSecs + 0.35 && s.endSecs > a.startSecs - 0.35
+                    }
+                    if (!overlapsAi) merged.add(s)
+                }
+            }
+            merged.sortBy { it.startSecs }
+            st.copy(activeCutSegments = merged)
+        }
+    }
+
+    fun getDefaultAiCutPreset(): AndroidAiCutPreset =
+        repository.getAiCutConfig().preset
+
+    fun hasAiCutConfigured(): Boolean =
+        repository.hasAiCutConfigured()
+
+    fun setAutoCutRunMode(mode: String) {
+        val norm = when (mode) {
+            "queue", "all" -> mode
+            else -> "off"
+        }
+        repository.setAutoCutRunMode(norm)
+        _state.update { it.copy(autoCutRunMode = norm) }
+        _state.value.watchData?.let { maybeAutoRunCuts(it) }
+    }
+
+    fun setAutoRunAiCutEnabled(enabled: Boolean) {
+        repository.setAutoRunAiCutEnabled(enabled)
+        _state.update { it.copy(autoRunAiCutEnabled = enabled) }
+        _state.value.watchData?.let { maybeAutoRunCuts(it) }
+    }
+
+    private fun maybeAutoRunCuts(data: AndroidWatchData) {
+        if (data.isLive) return
+        val st = _state.value
+        val inQueue = st.queue.size > 1
+        val shouldRun = st.autoCutRunMode == "all" || (st.autoCutRunMode == "queue" && inQueue)
+        if (!shouldRun) return
+        if (!st.autoCutEnabled) {
+            setAutoCutEnabled(true, silentToast = true)
+        }
+        if (st.autoRunAiCutEnabled && repository.hasAiCutConfigured() &&
+            !st.isAnalyzingAiCut && st.aiCutSegments.isEmpty()
+        ) {
+            runAiCutAnalysis(forceRefresh = false, silentToast = true)
+        }
+    }
+
+    fun setAutoCutEnabled(enabled: Boolean, silentToast: Boolean = false) {
+        val data = _state.value.watchData ?: return
+        if (!enabled) {
+            silenceCutJob?.cancel()
+            restoreAutoCutBoostIfNeeded()
+            _state.update { it.copy(autoCutEnabled = false) }
+            recomputeActiveCutSegments()
+            return
+        }
+        silenceCutJob?.cancel()
+        silenceCutJob = scope.launch {
+            val cues = ensureTranscriptCuesSuspend()
+            if (cues.isEmpty()) {
+                if (!silentToast) {
+                    Toast.makeText(appContext, "Transcript unavailable for Auto-Cut", Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val durSecs = data.durationSecs.takeIf { it > 1.0 }
+                ?: (exoPlayer.duration.coerceAtLeast(0L) / 1000.0)
+            val silence = repository.computeSilenceCuts(cues, durSecs)
+            _state.update {
+                it.copy(
+                    silenceCutSegments = silence,
+                    autoCutEnabled = true,
+                )
+            }
+            recomputeActiveCutSegments()
+            if (!silentToast) {
+                val totalSaved = silence.sumOf { s ->
+                    if (s.isFadeCut) (s.endSecs - s.startSecs) else (s.endSecs - s.startSecs) * (1.0 - 1.0 / s.boostSpeed.coerceAtLeast(1.1))
+                }.roundToInt()
+                val msg = if (silence.isEmpty()) {
+                    "Auto-Cut ON · No long silences found"
+                } else {
+                    "Auto-Cut ON · ${silence.size} pauses (~${totalSaved}s saved)"
+                }
+                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun toggleAutoCut() {
+        setAutoCutEnabled(!_state.value.autoCutEnabled)
+    }
+
+    fun runAiCutAnalysis(
+        presetOverride: AndroidAiCutPreset? = null,
+        forceRefresh: Boolean = false,
+        silentToast: Boolean = false,
+    ) {
+        val data = _state.value.watchData ?: return
+        if (!repository.hasAiCutConfigured()) {
+            _state.update {
+                it.copy(
+                    aiCutError = "Add a Gemini or OpenAI-compatible API key in Profile ▸ Settings ▸ AI & Auto-Cut",
+                    isAnalyzingAiCut = false,
+                )
+            }
+            return
+        }
+        aiCutJob?.cancel()
+        aiCutJob = scope.launch {
+            _state.update { it.copy(isAnalyzingAiCut = true, aiCutError = null) }
+            try {
+                val cues = ensureTranscriptCuesSuspend()
+                if (cues.isEmpty()) {
+                    _state.update {
+                        it.copy(
+                            isAnalyzingAiCut = false,
+                            aiCutError = "No transcript/captions available for this video",
+                        )
+                    }
+                    return@launch
+                }
+                val durSecs = data.durationSecs.takeIf { it > 1.0 }
+                    ?: (exoPlayer.duration.coerceAtLeast(0L) / 1000.0)
+                val res = repository.analyzeAiCuts(
+                    videoId = data.id,
+                    videoTitle = data.title,
+                    durationSecs = durSecs,
+                    cues = cues,
+                    presetOverride = presetOverride,
+                    forceRefresh = forceRefresh,
+                )
+                _state.update {
+                    it.copy(
+                        isAnalyzingAiCut = false,
+                        aiCutError = null,
+                        aiCutSegments = res.segments,
+                        aiCutModelUsed = res.modelUsed,
+                        aiCutFromCache = res.fromCache,
+                        aiCutEnabled = res.segments.isNotEmpty(),
+                    )
+                }
+                recomputeActiveCutSegments()
+                val saved = res.segments.sumOf { (it.endSecs - it.startSecs).coerceAtLeast(0.0) }.roundToInt()
+                if (!silentToast || res.segments.isNotEmpty()) {
+                    Toast.makeText(
+                        appContext,
+                        if (res.segments.isEmpty()) {
+                            "AI Cut: entire video kept (no cuts needed)"
+                        } else {
+                            "AI Cut: ${res.segments.size} segments (~${saved}s cut)"
+                        },
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isAnalyzingAiCut = false,
+                        aiCutError = e.message ?: "AI Cut analysis failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAiCutEnabled(enabled: Boolean) {
+        if (!enabled) {
+            _state.update { it.copy(aiCutEnabled = false) }
+            recomputeActiveCutSegments()
+            return
+        }
+        if (_state.value.aiCutSegments.isNotEmpty()) {
+            _state.update { it.copy(aiCutEnabled = true) }
+            recomputeActiveCutSegments()
+        } else {
+            runAiCutAnalysis()
+        }
+    }
+
+    fun toggleAiSegmentEnabled(index: Int) {
+        _state.update { st ->
+            val updated = st.aiCutSegments.mapIndexed { i, seg ->
+                if (i == index) seg.copy(enabled = !seg.enabled) else seg
+            }
+            st.copy(aiCutSegments = updated)
+        }
+        recomputeActiveCutSegments()
+    }
+
     fun release() {
         flushWatchtime(isFinal = true)
         watchJob?.cancel()
+        dislikesJob?.cancel()
+        queueLoadJob?.cancel()
+        relatedJob?.cancel()
         progressJob?.cancel()
+        liveChatJob?.cancel()
+        sponsorJob?.cancel()
+        silenceCutJob?.cancel()
+        aiCutJob?.cancel()
         mediaControllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         mediaControllerFuture = null
         exoPlayer.release()

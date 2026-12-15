@@ -1,5 +1,7 @@
 package com.ytrust.android.ui.screens.search
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +109,7 @@ data class SearchUiState(
     val channels: List<AndroidSearchChannel> = emptyList(),
     val videos: List<AndroidVideoItem> = emptyList(),
     val shorts: List<AndroidVideoItem> = emptyList(),
+    val subscribedOverrides: Map<String, Boolean> = emptyMap(),
     val continuation: String? = null,
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
@@ -146,6 +150,30 @@ class SearchViewModel(private val repository: YtRepository) : ViewModel() {
     fun startEditing() {
         _uiState.update {
             it.copy(isEditing = true, history = repository.getSearchHistory())
+        }
+    }
+
+    fun cancelEditing() {
+        suggestionJob?.cancel()
+        _uiState.update {
+            it.copy(isEditing = false, query = it.submittedQuery)
+        }
+    }
+
+    fun toggleChannelSubscribe(
+        channelId: String,
+        currentSubscribed: Boolean,
+        onError: (String) -> Unit,
+    ) {
+        val next = !currentSubscribed
+        _uiState.update { it.copy(subscribedOverrides = it.subscribedOverrides + (channelId to next)) }
+        viewModelScope.launch {
+            try {
+                repository.setSubscribe(channelId, next)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(subscribedOverrides = it.subscribedOverrides + (channelId to currentSubscribed)) }
+                onError(e.message ?: "Sign in required to subscribe")
+            }
         }
     }
 
@@ -212,9 +240,9 @@ class SearchViewModel(private val repository: YtRepository) : ViewModel() {
                 val (shorts, videos) = page.items.partition { it.isShort }
                 _uiState.update {
                     it.copy(
-                        channels = page.channels,
-                        videos = videos,
-                        shorts = shorts,
+                        channels = page.channels.distinctBy { c -> c.id },
+                        videos = videos.distinctBy { v -> v.id },
+                        shorts = shorts.distinctBy { s -> s.id },
                         continuation = page.continuation,
                         isLoading = false,
                     )
@@ -280,6 +308,7 @@ fun SearchScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val colors = YtTheme.colors
+    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var showFiltersSheet by remember { mutableStateOf(false) }
@@ -288,6 +317,10 @@ fun SearchScreen(
         if (state.isEditing) {
             runCatching { focusRequester.requestFocus() }
         }
+    }
+    BackHandler(enabled = state.isEditing && state.submittedQuery.isNotEmpty()) {
+        viewModel.cancelEditing()
+        keyboard?.hide()
     }
 
     Column(
@@ -307,7 +340,7 @@ fun SearchScreen(
             IconButton(
                 onClick = {
                     if (state.isEditing && state.submittedQuery.isNotEmpty()) {
-                        viewModel.submitSearch(state.submittedQuery)
+                        viewModel.cancelEditing()
                         keyboard?.hide()
                     } else {
                         keyboard?.hide()
@@ -542,8 +575,15 @@ fun SearchScreen(
 
                     else -> {
                         items(state.channels, key = { "ch_${it.id}" }) { ch ->
+                            val isSub = state.subscribedOverrides[ch.id] ?: ch.isSubscribed
                             SearchChannelCard(
                                 channel = ch,
+                                isSubscribed = isSub,
+                                onToggleSubscribe = {
+                                    viewModel.toggleChannelSubscribe(ch.id, isSub) { msg ->
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                                 onClick = { onChannelClick(ch.id) },
                             )
                         }
@@ -646,6 +686,8 @@ private fun SuggestionRow(
 @Composable
 private fun SearchChannelCard(
     channel: AndroidSearchChannel,
+    isSubscribed: Boolean,
+    onToggleSubscribe: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = YtTheme.colors
@@ -699,12 +741,13 @@ private fun SearchChannelCard(
         Box(
             modifier = Modifier
                 .clip(CircleShape)
-                .background(if (channel.isSubscribed) colors.surfaceVariant else colors.chipSelectedBg)
+                .background(if (isSubscribed) colors.surfaceVariant else colors.chipSelectedBg)
+                .clickable(onClick = onToggleSubscribe)
                 .padding(horizontal = 14.dp, vertical = 7.dp),
         ) {
             Text(
-                text = if (channel.isSubscribed) "Subscribed" else "Subscribe",
-                color = if (channel.isSubscribed) colors.textPrimary else colors.chipSelectedText,
+                text = if (isSubscribed) "Subscribed" else "Subscribe",
+                color = if (isSubscribed) colors.textPrimary else colors.chipSelectedText,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )

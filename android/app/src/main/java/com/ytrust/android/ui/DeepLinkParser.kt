@@ -5,7 +5,7 @@ import android.net.Uri
 import uniffi.yt_core_ffi.AndroidVideoItem
 
 sealed interface DeepLinkTarget {
-    data class Video(val videoId: String, val startSecs: Long = 0L) : DeepLinkTarget
+    data class Video(val videoId: String, val startSecs: Long = 0L, val listId: String? = null) : DeepLinkTarget
     data class Short(val videoId: String) : DeepLinkTarget
     data class Playlist(val browseId: String) : DeepLinkTarget
     data class Channel(val channelId: String) : DeepLinkTarget
@@ -37,7 +37,7 @@ object DeepLinkParser {
                 val vid = uri.getQueryParameter("v")?.takeIf { it.isNotBlank() }
                 val listId = uri.getQueryParameter("list")?.takeIf { it.isNotBlank() }
                 when {
-                    vid != null -> DeepLinkTarget.Video(videoId = vid, startSecs = startSecs)
+                    vid != null -> DeepLinkTarget.Video(videoId = vid, startSecs = startSecs, listId = listId)
                     listId != null -> DeepLinkTarget.Playlist(
                         browseId = if (listId.startsWith("VL")) listId else "VL$listId",
                     )

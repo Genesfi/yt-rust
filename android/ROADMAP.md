@@ -68,9 +68,10 @@ Build Guide: [README.md](README.md)
 - [x] **Deep Links & Responsive Layouts**: Handle `youtube.com`, `m.youtube.com`, and `youtu.be` intents (`watch`, `shorts`, `live`, `playlist`, `channel`, `@handle`, `?t=`), plus 2-column Tablet Watch view and adaptive 1/2/3-column Home & Subscriptions grids.
 
 ### Phase 9 — Community Integrations, Live Chat & Resilience `[Community]` `[Engine]`
-- [ ] **SponsorBlock & DeArrow**: Auto-skip / manual-skip SponsorBlock segments with colored seekbar markers, per-category settings, and optional DeArrow title/thumbnail replacement (reusing `yt-core::sponsorblock`).
-- [ ] **Live Chat & VOD Live Chat Replay**: Draggable Live Chat bottom sheet on livestreams & archived VODs with `Top chat` / `Live chat` selector, member badges, Super Chats, custom emotes, and chat composer.
-- [ ] **Stream Proxy & QuickJS Fallback**: Expose `yt-core::proxy::StreamProxy` for aggressive multi-worker range prefetching on unstable mobile networks, and evaluate `rquickjs` (`bindgen` / Android NDK) or native WebView JS challenge fallback for strict `WEB` streams.
+- [x] **SponsorBlock & DeArrow**: Auto-skip / manual-skip SponsorBlock segments with colored seekbar markers, in-app toggles, and optional DeArrow clean title/thumbnail replacement (`yt-core::sponsorblock`).
+- [x] **Live Chat & VOD Live Chat Replay**: Live Chat & Replay panel directly below the 16:9 player with `Top chat` / `Live chat` switcher, member/owner/mod badges, Super Chats, inline custom emotes, Poll voting, Pinned message bar, and chat composer + emote picker.
+- [x] **YouTube TV OAuth Link & WebView EJS Challenge Fallback**: "Link with TV" activation code OAuth flow (`youtube.com/activate`) + headless WebView V8 EJS solver fallback (`yt.solver.{lib,core}`) for strict streams without `yt-dlp`, while reserving local `StreamProxy` range prefetching for a future update.
+- [x] **AI Cut & Auto-Cut (Storytelling / Live VOD)**: Shared `yt-core::ai_cut` & `yt-core::autocut` silence dead-air removal (`Hybrid` / `Fade-Cut`) and Gemini / OpenAI-compatible AI storytelling/banter analysis with seekbar highlights, segment toggles, and Settings configuration.
 - [ ] **Offline Downloads**: Native WorkManager / Media3 `DownloadManager` background downloads for offline video & audio playback.
 
 ### Phase 10 — Localization, Themes & CI Release Pipeline `[i18n]` `[Release]`

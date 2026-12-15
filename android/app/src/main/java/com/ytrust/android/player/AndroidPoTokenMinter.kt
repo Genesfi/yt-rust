@@ -5,6 +5,9 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
@@ -50,6 +53,7 @@ class AndroidPoTokenMinter(
 
     private var readyDeferred: CompletableDeferred<Unit>? = null
     private var mintDeferred: CompletableDeferred<Pair<String, String>>? = null
+    private var activeSessionNonce: Long = 0L
 
     suspend fun mint(bindingId: String, videoId: String): MintedPoTokens = mutex.withLock {
         idleCleanupJob?.cancel()
@@ -77,7 +81,14 @@ class AndroidPoTokenMinter(
                 wv.evaluateJavascript("window.ytmBgMint($needStream, $sessionU8, $videoU8);", null)
             }
 
-            val (playerU8, streamU8) = withTimeout(20_000L) { deferred.await() }
+            val (playerU8, streamU8) = try {
+                withTimeout(20_000L) { deferred.await() }
+            } catch (e: Exception) {
+                minterReady = false
+                throw e
+            } finally {
+                if (mintDeferred === deferred) mintDeferred = null
+            }
             val playerPot = botguardU8ToBase64url(playerU8)
             val streamPot = if (streamU8.isNotBlank()) {
                 botguardU8ToBase64url(streamU8).also { streamPotCache[bindingId] = it }
@@ -95,6 +106,7 @@ class AndroidPoTokenMinter(
         val pageLoaded = CompletableDeferred<Unit>()
         val minterInitDone = CompletableDeferred<Unit>()
         readyDeferred = minterInitDone
+        val nonce = ++activeSessionNonce
 
         withContext(Dispatchers.Main) {
             destroyWebViewOnMain()
@@ -102,13 +114,38 @@ class AndroidPoTokenMinter(
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.userAgentString =
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
-                addJavascriptInterface(BridgeInterface(), "YtBgBridge")
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                addJavascriptInterface(BridgeInterface(nonce), "YtBgBridge")
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String?) {
-                        view.evaluateJavascript(botguardBridgeJs(), null)
-                        if (!pageLoaded.isCompleted) {
-                            pageLoaded.complete(Unit)
+                        view.evaluateJavascript(botguardBridgeJs()) {
+                            if (!pageLoaded.isCompleted) {
+                                pageLoaded.complete(Unit)
+                            }
+                        }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        error: WebResourceError,
+                    ) {
+                        if (request.isForMainFrame && !pageLoaded.isCompleted) {
+                            pageLoaded.completeExceptionally(
+                                IllegalStateException("BotGuard page load failed: ${error.description}"),
+                            )
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        errorResponse: WebResourceResponse,
+                    ) {
+                        if (request.isForMainFrame && errorResponse.statusCode >= 400 && !pageLoaded.isCompleted) {
+                            pageLoaded.completeExceptionally(
+                                IllegalStateException("BotGuard HTTP ${errorResponse.statusCode}"),
+                            )
                         }
                     }
                 }
@@ -117,20 +154,29 @@ class AndroidPoTokenMinter(
             webView = wv
         }
 
-        withTimeout(25_000L) { pageLoaded.await() }
-        val challengeJson = client.botguardFetchChallenge()
+        try {
+            withTimeout(25_000L) { pageLoaded.await() }
+            val challengeJson = client.botguardFetchChallenge()
 
-        withContext(Dispatchers.Main) {
-            webView?.evaluateJavascript("window.ytmBgRunChallenge($challengeJson);", null)
+            withContext(Dispatchers.Main) {
+                webView?.evaluateJavascript("window.ytmBgRunChallenge($challengeJson);", null)
+            }
+
+            withTimeout(30_000L) { minterInitDone.await() }
+            minterReady = true
+        } catch (e: Exception) {
+            minterReady = false
+            withContext(Dispatchers.Main) { destroyWebViewOnMain() }
+            throw e
+        } finally {
+            if (readyDeferred === minterInitDone) readyDeferred = null
         }
-
-        withTimeout(30_000L) { minterInitDone.await() }
-        minterReady = true
     }
 
-    private inner class BridgeInterface {
+    private inner class BridgeInterface(private val sessionNonce: Long) {
         @JavascriptInterface
         fun postMessage(raw: String) {
+            if (sessionNonce != activeSessionNonce) return
             val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
             when (json.optString("type")) {
                 "bg-challenge" -> {
@@ -141,10 +187,12 @@ class AndroidPoTokenMinter(
                             val effectiveTtlMs = (it.ttlSecs.toLong() - 600L).coerceAtLeast(60L) * 1000L
                             minterExpiresAtMs = System.currentTimeMillis() + effectiveTtlMs
                             withContext(Dispatchers.Main) {
-                                webView?.evaluateJavascript(
-                                    "window.ytmBgCreateMinter(${it.u8Expr});",
-                                    null,
-                                )
+                                if (sessionNonce == activeSessionNonce) {
+                                    webView?.evaluateJavascript(
+                                        "window.ytmBgCreateMinter(${it.u8Expr});",
+                                        null,
+                                    )
+                                }
                             }
                         } catch (e: Exception) {
                             readyDeferred?.completeExceptionally(e)
@@ -177,6 +225,7 @@ class AndroidPoTokenMinter(
             delay(90_000L)
             mutex.withLock {
                 minterReady = false
+                streamPotCache.clear()
                 withContext(Dispatchers.Main) {
                     destroyWebViewOnMain()
                 }
@@ -187,7 +236,10 @@ class AndroidPoTokenMinter(
     private fun destroyWebViewOnMain() {
         webView?.let { wv ->
             wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.clearHistory()
             wv.removeJavascriptInterface("YtBgBridge")
+            wv.removeAllViews()
             wv.destroy()
         }
         webView = null

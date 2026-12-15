@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,21 +30,27 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -57,9 +64,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.Check
@@ -67,6 +78,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ClosedCaptionOff
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Favorite
@@ -74,6 +87,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -81,6 +95,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -97,6 +112,7 @@ import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -113,20 +129,25 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -143,14 +164,20 @@ import com.ytrust.android.player.PlayerUiState
 import com.ytrust.android.player.YtPlayerController
 import com.ytrust.android.ui.components.ChannelAvatar
 import com.ytrust.android.ui.components.FullBleedVideoCard
+import com.ytrust.android.ui.components.SimpleChip
+import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.yt_core_ffi.AndroidAiCutPreset
 import uniffi.yt_core_ffi.AndroidChapter
 import uniffi.yt_core_ffi.AndroidCommentItem
+import uniffi.yt_core_ffi.AndroidCutSegment
 import uniffi.yt_core_ffi.AndroidHeatmapPoint
 import uniffi.yt_core_ffi.AndroidNotificationLevel
+import uniffi.yt_core_ffi.AndroidSponsorCategory
+import uniffi.yt_core_ffi.AndroidSponsorSegment
 import uniffi.yt_core_ffi.AndroidVideoItem
 import kotlin.math.roundToInt
 
@@ -237,6 +264,16 @@ fun YouTubeMiniPlayerBar(
                     )
                 }
             }
+            if (controller.hasNextInQueueOrRelated()) {
+                IconButton(onClick = { controller.playNextInQueue() }) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = "Next video",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
             IconButton(onClick = { controller.closePlayer() }) {
                 Icon(
                     imageVector = Icons.Filled.Close,
@@ -246,8 +283,9 @@ fun YouTubeMiniPlayerBar(
                 )
             }
         }
-        val progress = if (state.durationMs > 0L) {
-            (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+        val progressState by controller.progressState.collectAsState()
+        val progress = if (progressState.durationMs > 0L) {
+            (progressState.positionMs.toFloat() / progressState.durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
             0f
         }
@@ -316,6 +354,8 @@ fun WatchPlayerOverlay(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showTranscriptSheet by remember { mutableStateOf(false) }
+    var showAiCutSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var showBellMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(showControls, state.isPlaying, isScrubbing) {
@@ -439,9 +479,12 @@ fun WatchPlayerOverlay(
                                     delay(420)
                                     controller.setHold2x(true)
                                 }
-                                tryAwaitRelease()
-                                holdJob.cancel()
-                                controller.setHold2x(false)
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    holdJob.cancel()
+                                    controller.setHold2x(false)
+                                }
                             },
                             onTap = { showControls = !showControls },
                             onDoubleTap = { offset ->
@@ -674,7 +717,22 @@ fun WatchPlayerOverlay(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!state.isFullscreen) {
+                            if (state.watchData?.isLive != true) {
+                                PlayerAutoplayPillSwitch(
+                                    checked = state.autoplayEnabled,
+                                    onDarkSurface = true,
+                                    onToggle = {
+                                        val next = !state.autoplayEnabled
+                                        controller.setAutoplayEnabled(next)
+                                        Toast.makeText(
+                                            context,
+                                            if (next) "Autoplay is on" else "Autoplay is off",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    },
+                                )
+                            }
+                            if (!state.isFullscreen && !state.audioOnlyMode) {
                                 IconButton(onClick = onEnterPip) {
                                     Icon(
                                         imageVector = Icons.Filled.PictureInPictureAlt,
@@ -758,144 +816,69 @@ fun WatchPlayerOverlay(
                         }
                     }
 
-                    var dragFraction by remember { mutableFloatStateOf(0f) }
-                    val displayPosMs = if (isScrubbing && state.durationMs > 0L) {
-                        (dragFraction * state.durationMs).toLong()
-                    } else {
-                        state.positionMs
-                    }
-
-                    Column(
+                    WatchPlayerBottomControls(
+                        state = state,
+                        controller = controller,
+                        isScrubbing = isScrubbing,
+                        onScrubbingChange = { isScrubbing = it },
+                        onOpenChapters = { showChaptersSheet = true },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(
                                 bottom = if (state.isFullscreen) 10.dp else 0.dp,
                             ),
+                    )
+                }
+            }
+
+            val cutBadge = state.cutStatusBadge
+            if (cutBadge != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 12.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD9000000))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = cutBadge,
+                        color = if (cutBadge.startsWith("AI Cut")) Color(0xFFE1BEE7) else Color(0xFF80CBC4),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            val activeSkip = state.activeSkipSegment
+            if (activeSkip != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = if (showControls) 58.dp else 14.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD9000000))
+                        .clickable { controller.skipCurrentSponsorSegment() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (state.watchData?.isLive == true) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(Color(0x66000000))
-                                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.ytRed),
-                                    )
-                                    Text(
-                                        text = "LIVE",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            } else {
-                                val chapters = state.watchData?.chapters.orEmpty()
-                                val posSecs = displayPosMs / 1000.0
-                                val activeChapter = chapters.lastOrNull { it.startSecs <= posSecs }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f, fill = false),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(Color(0x66000000))
-                                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = "${formatMillis(displayPosMs)} / ${formatMillis(state.durationMs)}",
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                    if (activeChapter != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(Color(0x66000000))
-                                                .clickable { showChaptersSheet = true }
-                                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                                        ) {
-                                            Text(
-                                                text = "${activeChapter.title} ›",
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            IconButton(
-                                onClick = { controller.setFullscreen(!state.isFullscreen) },
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x55000000)),
-                            ) {
-                                Icon(
-                                    imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                    contentDescription = "Fullscreen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-
-                        if (state.watchData?.isLive != true) {
-                            val dur = state.durationMs.coerceAtLeast(1L).toFloat()
-                            val playedFrac = if (isScrubbing) {
-                                dragFraction
-                            } else {
-                                (state.positionMs.toFloat() / dur).coerceIn(0f, 1f)
-                            }
-                            val bufferedFrac = (state.bufferedPositionMs.toFloat() / dur).coerceIn(0f, 1f)
-
-                            YouTubeSlimSeekbar(
-                                progress = playedFrac,
-                                buffered = bufferedFrac,
-                                durationSecs = dur / 1000.0,
-                                heatmap = state.watchData?.heatmap.orEmpty(),
-                                chapters = state.watchData?.chapters.orEmpty(),
-                                isDragging = isScrubbing,
-                                activeColor = colors.ytRed,
-                                onScrubStart = { frac ->
-                                    isScrubbing = true
-                                    dragFraction = frac
-                                },
-                                onScrubMove = { frac ->
-                                    dragFraction = frac
-                                },
-                                onScrubEnd = {
-                                    val targetMs = (dragFraction * dur).toLong()
-                                    isScrubbing = false
-                                    controller.seekTo(targetMs)
-                                },
-                                onTapSeek = { frac ->
-                                    controller.seekTo((frac * dur).toLong())
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = if (state.isFullscreen) 14.dp else 0.dp),
-                            )
-                        }
+                        val catName = activeSkip.category.name.lowercase().replaceFirstChar { it.uppercase() }
+                        Text(
+                            text = "Skip $catName",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
                     }
                 }
             }
@@ -903,7 +886,19 @@ fun WatchPlayerOverlay(
     }
 
     val watch = state.watchData
-    val related = watch?.related.orEmpty()
+    val related = state.relatedItems
+
+    LaunchedEffect(activeVideo.id) {
+        showCommentsSheet = false
+    }
+
+    BackHandler(enabled = !state.isFullscreen && (showCommentsSheet || state.liveChatOpen)) {
+        if (showCommentsSheet) {
+            showCommentsSheet = false
+        } else if (state.liveChatOpen) {
+            controller.closeLiveChat()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -944,8 +939,13 @@ fun WatchPlayerOverlay(
                                 showBellMenu = showBellMenu,
                                 onShowBellMenuChange = { showBellMenu = it },
                                 onShowDescription = { if (watch != null) showDescriptionSheet = true },
-                                onShowComments = { showCommentsSheet = true },
+                                onShowComments = {
+                                    if (state.liveChatOpen) controller.closeLiveChat()
+                                    showCommentsSheet = true
+                                },
                                 onShowSettings = { showSettingsSheet = true },
+                                onShowAiCut = { showAiCutSheet = true },
+                                onShowQueue = { showQueueSheet = true },
                                 onChannelClick = onChannelClick,
                                 onSaveToPlaylistClick = onSaveToPlaylistClick,
                                 onShareVideo = onShareVideo,
@@ -953,34 +953,52 @@ fun WatchPlayerOverlay(
                         }
                     }
                     VerticalDivider(thickness = 0.5.dp, color = colors.divider)
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(0.40f)
-                            .fillMaxHeight()
-                            .background(colors.background)
-                            .navigationBarsPadding(),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                    ) {
-                        item(key = "up_next_hdr") {
-                            Text(
-                                text = "Up next",
-                                color = colors.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            )
-                        }
-                        items(related, key = { "rel_${it.id}" }) { relVideo ->
-                            FullBleedVideoCard(
-                                video = relVideo,
-                                onClick = { onVideoClick(relVideo) },
-                                onChannelClick = relVideo.channelId?.let { cid ->
-                                    {
-                                        controller.minimize()
-                                        onChannelClick(cid)
-                                    }
+                    if (showCommentsSheet) {
+                        CommentsPanel(
+                            state = state,
+                            onSelectSort = { controller.selectCommentSort(it) },
+                            onLikeComment = { controller.toggleCommentLike(it) },
+                            onLoadReplies = { controller.loadReplies(it) },
+                            onPostComment = { text, target -> controller.postComment(text, target) },
+                            onLoadMore = { controller.loadMoreComments() },
+                            onClose = { showCommentsSheet = false },
+                            modifier = Modifier
+                                .weight(0.40f)
+                                .fillMaxHeight(),
+                        )
+                    } else if (state.liveChatOpen) {
+                        LiveChatPanel(
+                            state = state,
+                            onSelectViewOption = { controller.selectLiveChatViewOption(it) },
+                            onVotePoll = { ep, payload -> controller.voteLiveChatPoll(ep, payload) },
+                            onSendMessage = { controller.sendLiveChatMessage(it) },
+                            onClose = { controller.closeLiveChat() },
+                            modifier = Modifier
+                                .weight(0.40f)
+                                .fillMaxHeight(),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(0.40f)
+                                .fillMaxHeight()
+                                .background(colors.background)
+                                .navigationBarsPadding(),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                        ) {
+                            upNextRelatedSection(
+                                state = state,
+                                related = related,
+                                onSelectChip = { controller.selectUpNextChip(it) },
+                                onToggleAutoplay = { controller.toggleAutoplay() },
+                                onShowQueue = { showQueueSheet = true },
+                                onLoadMore = { controller.loadMoreRelated() },
+                                onVideoClick = onVideoClick,
+                                onChannelClick = { cid ->
+                                    controller.minimize()
+                                    onChannelClick(cid)
                                 },
-                                onMoreClick = { onMoreClick(relVideo) },
+                                onMoreClick = onMoreClick,
                             )
                         }
                     }
@@ -992,39 +1010,71 @@ fun WatchPlayerOverlay(
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f),
                 )
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(colors.background)
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                ) {
-                    watchMetadataSection(
-                        activeVideo = activeVideo,
-                        watch = watch,
+                if (showCommentsSheet) {
+                    CommentsPanel(
                         state = state,
-                        controller = controller,
-                        showBellMenu = showBellMenu,
-                        onShowBellMenuChange = { showBellMenu = it },
-                        onShowDescription = { if (watch != null) showDescriptionSheet = true },
-                        onShowComments = { showCommentsSheet = true },
-                        onShowSettings = { showSettingsSheet = true },
-                        onChannelClick = onChannelClick,
-                        onSaveToPlaylistClick = onSaveToPlaylistClick,
-                        onShareVideo = onShareVideo,
+                        onSelectSort = { controller.selectCommentSort(it) },
+                        onLikeComment = { controller.toggleCommentLike(it) },
+                        onLoadReplies = { controller.loadReplies(it) },
+                        onPostComment = { text, target -> controller.postComment(text, target) },
+                        onLoadMore = { controller.loadMoreComments() },
+                        onClose = { showCommentsSheet = false },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
                     )
-                    items(related, key = { "rel_${it.id}" }) { relVideo ->
-                        FullBleedVideoCard(
-                            video = relVideo,
-                            onClick = { onVideoClick(relVideo) },
-                            onChannelClick = relVideo.channelId?.let { cid ->
-                                {
-                                    controller.minimize()
-                                    onChannelClick(cid)
-                                }
+                } else if (state.liveChatOpen) {
+                    LiveChatPanel(
+                        state = state,
+                        onSelectViewOption = { controller.selectLiveChatViewOption(it) },
+                        onVotePoll = { ep, payload -> controller.voteLiveChatPoll(ep, payload) },
+                        onSendMessage = { controller.sendLiveChatMessage(it) },
+                        onClose = { controller.closeLiveChat() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(colors.background)
+                            .navigationBarsPadding(),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                    ) {
+                        watchMetadataSection(
+                            activeVideo = activeVideo,
+                            watch = watch,
+                            state = state,
+                            controller = controller,
+                            showBellMenu = showBellMenu,
+                            onShowBellMenuChange = { showBellMenu = it },
+                            onShowDescription = { if (watch != null) showDescriptionSheet = true },
+                            onShowComments = {
+                                if (state.liveChatOpen) controller.closeLiveChat()
+                                showCommentsSheet = true
                             },
-                            onMoreClick = { onMoreClick(relVideo) },
+                            onShowSettings = { showSettingsSheet = true },
+                            onShowAiCut = { showAiCutSheet = true },
+                            onShowQueue = { showQueueSheet = true },
+                            onChannelClick = onChannelClick,
+                            onSaveToPlaylistClick = onSaveToPlaylistClick,
+                            onShareVideo = onShareVideo,
+                        )
+                        upNextRelatedSection(
+                            state = state,
+                            related = related,
+                            onSelectChip = { controller.selectUpNextChip(it) },
+                            onToggleAutoplay = { controller.toggleAutoplay() },
+                            onShowQueue = { showQueueSheet = true },
+                            onLoadMore = { controller.loadMoreRelated() },
+                            onVideoClick = onVideoClick,
+                            onChannelClick = { cid ->
+                                controller.minimize()
+                                onChannelClick(cid)
+                            },
+                            onMoreClick = onMoreClick,
                         )
                     }
                 }
@@ -1032,9 +1082,61 @@ fun WatchPlayerOverlay(
         }
     }
 
+    if (showAiCutSheet) {
+        AiCutBottomSheet(
+            state = state,
+            defaultPreset = controller.getDefaultAiCutPreset(),
+            onSetAutoRunMode = { controller.setAutoCutRunMode(it) },
+            onToggleAutoRunAi = { controller.setAutoRunAiCutEnabled(it) },
+            onToggleAutoCut = { controller.toggleAutoCut() },
+            onToggleAiCut = { controller.setAiCutEnabled(it) },
+            onAnalyzeAi = { preset, refresh -> controller.runAiCutAnalysis(preset, refresh) },
+            onToggleSegment = { controller.toggleAiSegmentEnabled(it) },
+            onSeekToMs = { controller.seekTo(it) },
+            onDismiss = { showAiCutSheet = false },
+        )
+    }
+
+    if (showQueueSheet) {
+        QueueBottomSheet(
+            state = state,
+            hasAiConfigured = controller.hasAiCutConfigured(),
+            onCycleAutoRunMode = {
+                val next = when (state.autoCutRunMode) {
+                    "off" -> "queue"
+                    "queue" -> "all"
+                    else -> "off"
+                }
+                controller.setAutoCutRunMode(next)
+            },
+            onToggleAutoRunAi = {
+                if (controller.hasAiCutConfigured()) {
+                    controller.setAutoRunAiCutEnabled(!state.autoRunAiCutEnabled)
+                } else {
+                    showQueueSheet = false
+                    showAiCutSheet = true
+                }
+            },
+            onOpenAiCut = {
+                showQueueSheet = false
+                showAiCutSheet = true
+            },
+            onPlayIndex = { idx -> controller.playQueueIndex(idx) },
+            onMoveItem = { from, to -> controller.moveQueueItem(from, to) },
+            onRemoveItem = { idx -> controller.removeFromQueue(idx) },
+            onClearQueue = { controller.clearQueueKeepCurrent() },
+            onDismiss = { showQueueSheet = false },
+        )
+    }
+
     if (showSettingsSheet) {
         PlayerSettingsBottomSheet(
             state = state,
+            controller = controller,
+            onOpenAiCut = {
+                showSettingsSheet = false
+                showAiCutSheet = true
+            },
             onSelectQuality = {
                 controller.selectQuality(it)
                 showSettingsSheet = false
@@ -1054,6 +1156,9 @@ fun WatchPlayerOverlay(
             onToggleAudioOnly = {
                 controller.toggleAudioOnlyMode()
                 showSettingsSheet = false
+            },
+            onToggleAutoplay = {
+                controller.toggleAutoplay()
             },
             onToggleBackgroundPlayback = {
                 controller.toggleBackgroundPlayback()
@@ -1095,7 +1200,7 @@ fun WatchPlayerOverlay(
     if (showChaptersSheet && state.watchData != null) {
         ChaptersBottomSheet(
             chapters = state.watchData.chapters,
-            currentPositionMs = state.positionMs,
+            controller = controller,
             onSeekToMs = { posMs ->
                 controller.seekTo(posMs)
                 showChaptersSheet = false
@@ -1108,22 +1213,156 @@ fun WatchPlayerOverlay(
         TranscriptBottomSheet(
             title = state.watchData?.title.orEmpty(),
             state = state,
+            controller = controller,
             onRetry = { controller.loadTranscript() },
             onSeekToMs = { posMs -> controller.seekTo(posMs) },
             onDismiss = { showTranscriptSheet = false },
         )
     }
+}
 
-    if (showCommentsSheet) {
-        CommentsBottomSheet(
-            state = state,
-            onSelectSort = { controller.selectCommentSort(it) },
-            onLikeComment = { controller.toggleCommentLike(it) },
-            onLoadReplies = { controller.loadReplies(it) },
-            onPostComment = { text, target -> controller.postComment(text, target) },
-            onLoadMore = { controller.loadMoreComments() },
-            onDismiss = { showCommentsSheet = false },
-        )
+@Composable
+private fun WatchPlayerBottomControls(
+    state: PlayerUiState,
+    controller: YtPlayerController,
+    isScrubbing: Boolean,
+    onScrubbingChange: (Boolean) -> Unit,
+    onOpenChapters: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = YtTheme.colors
+    val progressState by controller.progressState.collectAsState()
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val displayPosMs = if (isScrubbing && progressState.durationMs > 0L) {
+        (dragFraction * progressState.durationMs).toLong()
+    } else {
+        progressState.positionMs
+    }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.watchData?.isLive == true) {
+                val behindLiveMs = (progressState.durationMs - displayPosMs).coerceAtLeast(0L)
+                val liveLabel = if (!progressState.isAtLiveEdge && progressState.durationMs > 0L && behindLiveMs >= 15_000L) {
+                    "Live · -${formatMillis(behindLiveMs)}"
+                } else {
+                    "Live"
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { controller.seekToLiveEdge() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (progressState.isAtLiveEdge) colors.ytRed else Color(0xFFAAAAAA)),
+                    )
+                    Text(
+                        text = liveLabel,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            } else {
+                val chapters = state.watchData?.chapters.orEmpty()
+                val posSecs = displayPosMs / 1000.0
+                val activeChapter = chapters.lastOrNull { it.startSecs <= posSecs }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    Text(
+                        text = "${formatMillis(displayPosMs)} / ${formatMillis(progressState.durationMs)}",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (activeChapter != null) {
+                        Text(
+                            text = "· ${activeChapter.title} ›",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { onOpenChapters() },
+                        )
+                    }
+                }
+            }
+            IconButton(
+                onClick = { controller.setFullscreen(!state.isFullscreen) },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    contentDescription = "Fullscreen",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        val canSeek = state.watchData?.isLive != true || progressState.isLiveSeekable || progressState.durationMs > 5000L
+        if (canSeek && progressState.durationMs > 0L) {
+            val dur = progressState.durationMs.coerceAtLeast(1L).toFloat()
+            val playedFrac = if (isScrubbing) {
+                dragFraction
+            } else {
+                (progressState.positionMs.toFloat() / dur).coerceIn(0f, 1f)
+            }
+            val bufferedFrac = (progressState.bufferedPositionMs.toFloat() / dur).coerceIn(0f, 1f)
+
+            YouTubeSlimSeekbar(
+                progress = playedFrac,
+                buffered = bufferedFrac,
+                durationSecs = dur / 1000.0,
+                heatmap = if (state.watchData?.isLive == true) emptyList() else state.watchData?.heatmap.orEmpty(),
+                chapters = state.watchData?.chapters.orEmpty(),
+                sponsorSegments = state.sponsorSegments,
+                cutSegments = state.activeCutSegments,
+                isDragging = isScrubbing,
+                activeColor = colors.ytRed,
+                onScrubStart = { frac ->
+                    onScrubbingChange(true)
+                    dragFraction = frac
+                },
+                onScrubMove = { frac ->
+                    dragFraction = frac
+                },
+                onScrubEnd = {
+                    val targetMs = (dragFraction * dur).toLong()
+                    onScrubbingChange(false)
+                    controller.seekTo(targetMs)
+                },
+                onTapSeek = { frac ->
+                    controller.seekTo((frac * dur).toLong())
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (state.isFullscreen) 14.dp else 0.dp),
+            )
+        } else if (state.watchData?.isLive == true) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (state.isFullscreen) 14.dp else 0.dp)
+                    .height(2.5.dp)
+                    .background(colors.ytRed),
+            )
+        }
     }
 }
 
@@ -1201,6 +1440,8 @@ private fun LazyListScope.watchMetadataSection(
     onShowDescription: () -> Unit,
     onShowComments: () -> Unit,
     onShowSettings: () -> Unit,
+    onShowAiCut: () -> Unit,
+    onShowQueue: () -> Unit,
     onChannelClick: (String) -> Unit,
     onSaveToPlaylistClick: (String) -> Unit,
     onShareVideo: (String, String) -> Unit,
@@ -1217,7 +1458,9 @@ private fun LazyListScope.watchMetadataSection(
                 .padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
             Text(
-                text = watch?.title ?: activeVideo.title,
+                text = state.deArrowBranding?.title?.takeIf { it.isNotBlank() }
+                    ?: watch?.title
+                    ?: activeVideo.title,
                 color = colors.textPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -1453,6 +1696,46 @@ private fun LazyListScope.watchMetadataSection(
                 }
             }
 
+            if (watch?.liveChatToken != null) {
+                item(key = "live_chat") {
+                    ActionPill(
+                        icon = Icons.AutoMirrored.Filled.Chat,
+                        label = "Live chat",
+                        onClick = { controller.openLiveChat() },
+                    )
+                }
+            }
+
+            if (watch?.isLive != true) {
+                item(key = "ai_cut") {
+                    val aiLabel = when {
+                        state.isAnalyzingAiCut -> "Analyzing..."
+                        state.aiCutEnabled && state.aiCutSegments.isNotEmpty() ->
+                            "AI Cut (${state.aiCutSegments.count { it.enabled }})"
+                        else -> "AI Cut"
+                    }
+                    ActionPill(
+                        icon = Icons.Filled.AutoAwesome,
+                        label = aiLabel,
+                        highlighted = state.aiCutEnabled || state.isAnalyzingAiCut,
+                        onClick = onShowAiCut,
+                    )
+                }
+                item(key = "auto_cut") {
+                    val acLabel = if (state.autoCutEnabled) {
+                        "Auto-Cut ON"
+                    } else {
+                        "Auto-Cut"
+                    }
+                    ActionPill(
+                        icon = Icons.Filled.ContentCut,
+                        label = acLabel,
+                        highlighted = state.autoCutEnabled,
+                        onClick = { controller.toggleAutoCut() },
+                    )
+                }
+            }
+
             item(key = "share") {
                 ActionPill(
                     icon = Icons.Outlined.Share,
@@ -1471,6 +1754,15 @@ private fun LazyListScope.watchMetadataSection(
                     icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
                     label = "Save",
                     onClick = { onSaveToPlaylistClick(activeVideo.id) },
+                )
+            }
+
+            item(key = "queue_pill") {
+                ActionPill(
+                    icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                    label = "Queue (${state.queue.size})",
+                    highlighted = state.queue.size > 1 || state.activeMixId != null || state.activePlaylistId != null,
+                    onClick = onShowQueue,
                 )
             }
 
@@ -1548,6 +1840,7 @@ private fun LazyListScope.watchMetadataSection(
 private fun ActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = YtTheme.colors
@@ -1555,7 +1848,7 @@ private fun ActionPill(
         modifier = Modifier
             .height(36.dp)
             .clip(CircleShape)
-            .background(colors.surfaceVariant)
+            .background(if (highlighted) colors.linkBlue.copy(alpha = 0.22f) else colors.surfaceVariant)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1564,15 +1857,509 @@ private fun ActionPill(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = colors.textPrimary,
+            tint = if (highlighted) colors.linkBlue else colors.textPrimary,
             modifier = Modifier.size(18.dp),
         )
         Text(
             text = label,
-            color = colors.textPrimary,
+            color = if (highlighted) colors.linkBlue else colors.textPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+@Composable
+private fun PlayerAutoplayPillSwitch(
+    checked: Boolean,
+    onDarkSurface: Boolean = false,
+    onToggle: () -> Unit,
+) {
+    val colors = YtTheme.colors
+    val trackColor = when {
+        onDarkSurface -> Color.White.copy(alpha = if (checked) 0.50f else 0.28f)
+        else -> if (checked) colors.textPrimary.copy(alpha = 0.35f) else colors.textSecondary.copy(alpha = 0.25f)
+    }
+    val thumbBg = when {
+        onDarkSurface -> if (checked) Color.White else Color(0xFFD0D0D0)
+        else -> if (checked) colors.textPrimary else colors.surfaceVariant
+    }
+    val iconTint = when {
+        onDarkSurface -> Color(0xFF0F0F0F)
+        else -> if (checked) colors.background else colors.textSecondary
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(34.dp)
+                .height(14.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(trackColor),
+        )
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(20.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(thumbBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (checked) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    contentDescription = if (checked) "Autoplay is on" else "Autoplay is off",
+                    tint = iconTint,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun LazyListScope.upNextRelatedSection(
+    state: PlayerUiState,
+    related: List<AndroidVideoItem>,
+    onSelectChip: (Int) -> Unit,
+    onToggleAutoplay: () -> Unit,
+    onShowQueue: () -> Unit,
+    onLoadMore: () -> Unit,
+    onVideoClick: (AndroidVideoItem) -> Unit,
+    onChannelClick: (String) -> Unit,
+    onMoreClick: (AndroidVideoItem) -> Unit,
+) {
+    item(key = "up_next_hdr") {
+        val colors = YtTheme.colors
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Up next",
+                    color = colors.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (state.queue.size > 1 || state.activePlaylistId != null || state.activeMixId != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.surfaceVariant)
+                            .clickable(onClick = onShowQueue)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                            contentDescription = "Open queue",
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Queue (${state.queue.size})",
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+            if (state.watchData?.isLive != true) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onToggleAutoplay)
+                        .padding(start = 6.dp, end = 2.dp),
+                ) {
+                    Text(
+                        text = "Autoplay",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    PlayerAutoplayPillSwitch(
+                        checked = state.autoplayEnabled,
+                        onDarkSurface = false,
+                        onToggle = onToggleAutoplay,
+                    )
+                }
+            }
+        }
+    }
+
+    if (state.upNextChips.isNotEmpty()) {
+        item(key = "up_next_chips") {
+            YouTubeFilterChipRow(
+                chips = state.upNextChips.mapIndexed { idx, chip ->
+                    SimpleChip(chip.title, idx == state.upNextActiveChipIdx)
+                },
+                onChipClick = onSelectChip,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+    }
+
+    when {
+        state.isLoadingRelated -> {
+            item(key = "up_next_loading") {
+                val colors = YtTheme.colors
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        color = colors.textPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Updating recommendations...",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+        related.isEmpty() -> {
+            item(key = "up_next_empty") {
+                val colors = YtTheme.colors
+                Text(
+                    text = "No related videos for this filter",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp),
+                )
+            }
+        }
+        else -> {
+            val distinctRelated = related.distinctBy { it.id }
+            items(distinctRelated, key = { "rel_${it.id}" }) { relVideo ->
+                FullBleedVideoCard(
+                    video = relVideo,
+                    onClick = { onVideoClick(relVideo) },
+                    onChannelClick = relVideo.channelId?.let { cid ->
+                        { onChannelClick(cid) }
+                    },
+                    onMoreClick = { onMoreClick(relVideo) },
+                )
+            }
+            if (state.relatedContinuation != null) {
+                item(key = "up_next_load_more") {
+                    val colors = YtTheme.colors
+                    LaunchedEffect(related.size, state.relatedContinuation) {
+                        onLoadMore()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.isLoadingMoreRelated) {
+                            CircularProgressIndicator(
+                                color = colors.textPrimary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun QueueBottomSheet(
+    state: PlayerUiState,
+    hasAiConfigured: Boolean,
+    onCycleAutoRunMode: () -> Unit,
+    onToggleAutoRunAi: () -> Unit,
+    onOpenAiCut: () -> Unit,
+    onPlayIndex: (Int) -> Unit,
+    onMoveItem: (Int, Int) -> Unit,
+    onRemoveItem: (Int) -> Unit,
+    onClearQueue: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = YtTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceElevated,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.76f)
+                .padding(bottom = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    val subtitle = when {
+                        !state.mixTitle.isNullOrBlank() -> state.mixTitle
+                        state.activePlaylistId != null -> "Playlist queue"
+                        else -> "Playing queue"
+                    }
+                    Text(
+                        text = "Queue (${state.queue.size})",
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "$subtitle · ${(state.queueIndex + 1).coerceAtLeast(1)}/${state.queue.size.coerceAtLeast(1)}",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (state.queue.size > 1) {
+                    TextButton(onClick = onClearQueue) {
+                        Text("Clear", color = colors.linkBlue)
+                    }
+                }
+            }
+            // Queue Auto-Cut & AI Cut automation bar (mirrors Desktop Queue Auto-Cut toggle + AI Cut)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val autoActive = state.autoCutRunMode != "off"
+                val autoLabel = when (state.autoCutRunMode) {
+                    "queue" -> "Auto-Cut: Queue"
+                    "all" -> "Auto-Cut: All VODs"
+                    else -> "Auto-Cut: Off"
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (autoActive) colors.linkBlue.copy(alpha = 0.2f) else colors.surfaceVariant)
+                        .clickable(onClick = onCycleAutoRunMode)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ContentCut,
+                        contentDescription = null,
+                        tint = if (autoActive) colors.linkBlue else colors.textSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = autoLabel,
+                        color = if (autoActive) colors.linkBlue else colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                val aiAutoActive = autoActive && state.autoRunAiCutEnabled && hasAiConfigured
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (aiAutoActive) Color(0xFFBA68C8).copy(alpha = 0.22f) else colors.surfaceVariant,
+                        )
+                        .clickable(onClick = onToggleAutoRunAi)
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (aiAutoActive) Color(0xFFCE93D8) else colors.textSecondary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = when {
+                            !hasAiConfigured -> "AI Cut: Set key"
+                            state.isAnalyzingAiCut -> "AI Cut..."
+                            state.autoRunAiCutEnabled -> "AI Auto: ON"
+                            else -> "AI Auto: OFF"
+                        },
+                        color = if (aiAutoActive) Color(0xFFCE93D8) else colors.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = "Options",
+                    color = colors.linkBlue,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenAiCut)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            if (state.queue.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Queue is empty", color = colors.textSecondary, fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    itemsIndexed(state.queue, key = { idx, item -> "q_${idx}_${item.id}" }) { idx, item ->
+                        val isCurrent = idx == state.queueIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isCurrent) colors.linkBlue.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onPlayIndex(idx) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.surfaceVariant),
+                            ) {
+                                AsyncImage(
+                                    model = item.thumbnailUrl,
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (item.durationText.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(3.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(Color(0xCC000000))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = item.durationText,
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = if (isCurrent) colors.linkBlue else colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (item.channel.isNotBlank()) {
+                                    Text(
+                                        text = item.channel,
+                                        color = colors.textSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (idx > 0) {
+                                IconButton(
+                                    onClick = { onMoveItem(idx, idx - 1) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = "Move up",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (idx < state.queue.lastIndex) {
+                                IconButton(
+                                    onClick = { onMoveItem(idx, idx + 1) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "Move down",
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onRemoveItem(idx) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Remove from queue",
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (state.isRefillingQueue) {
+                        item(key = "q_refill") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.textSecondary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1580,11 +2367,14 @@ private fun ActionPill(
 @Composable
 private fun PlayerSettingsBottomSheet(
     state: PlayerUiState,
+    controller: YtPlayerController,
+    onOpenAiCut: () -> Unit,
     onSelectQuality: (String) -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onSelectCaption: (Int?, String?) -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
     onToggleAudioOnly: () -> Unit,
+    onToggleAutoplay: () -> Unit,
     onToggleBackgroundPlayback: () -> Unit,
     onSetSleepMinutes: (Int) -> Unit,
     onSetSleepEndOfVideo: () -> Unit,
@@ -1592,6 +2382,8 @@ private fun PlayerSettingsBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
+    val context = LocalContext.current
+    val progressState by controller.progressState.collectAsState()
     var subPage by remember { mutableStateOf("root") }
     var showCustomSleepDialog by remember { mutableStateOf(false) }
     var customSleepMinutesText by remember { mutableStateOf("25") }
@@ -1599,6 +2391,10 @@ private fun PlayerSettingsBottomSheet(
     val captions = state.watchData?.captions.orEmpty()
     val tlangs = state.watchData?.translationLanguages.orEmpty()
     val audioTracks = state.watchData?.audioTracks.orEmpty()
+
+    BackHandler(enabled = subPage != "root") {
+        subPage = if (subPage == "tlang") "captions" else "root"
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1632,7 +2428,10 @@ private fun PlayerSettingsBottomSheet(
                     SettingsSheetItem(
                         title = "Captions",
                         value = activeCap,
-                        onClick = { if (captions.isNotEmpty()) subPage = "captions" },
+                        onClick = {
+                            if (captions.isNotEmpty()) subPage = "captions"
+                            else Toast.makeText(context, "Captions unavailable for this video", Toast.LENGTH_SHORT).show()
+                        },
                     )
                     SettingsSheetItem(
                         title = "Playback speed",
@@ -1664,6 +2463,20 @@ private fun PlayerSettingsBottomSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clickable(onClick = onToggleAutoplay)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(text = "Autoplay next video", color = colors.textPrimary, fontSize = 15.sp)
+                        Switch(
+                            checked = state.autoplayEnabled,
+                            onCheckedChange = { onToggleAutoplay() },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
                             .clickable(onClick = onToggleBackgroundPlayback)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1675,9 +2488,10 @@ private fun PlayerSettingsBottomSheet(
                             onCheckedChange = { onToggleBackgroundPlayback() },
                         )
                     }
+                    val remSleepMs = progressState.sleepTimerRemainingMs
                     val sleepLabel = when {
                         state.sleepTimerEndOfVideo -> "End of video"
-                        state.sleepTimerRemainingMs != null -> formatMillis(state.sleepTimerRemainingMs)
+                        remSleepMs != null -> formatMillis(remSleepMs)
                         else -> "Off"
                     }
                     SettingsSheetItem(
@@ -1685,6 +2499,19 @@ private fun PlayerSettingsBottomSheet(
                         value = sleepLabel,
                         onClick = { subPage = "sleep" },
                     )
+                    if (state.watchData?.isLive != true) {
+                        val cutVal = when {
+                            state.aiCutEnabled && state.autoCutEnabled -> "AI + Silence"
+                            state.aiCutEnabled -> "AI Cut ON"
+                            state.autoCutEnabled -> "Auto-Cut ON"
+                            else -> "Off"
+                        }
+                        SettingsSheetItem(
+                            title = "AI & Auto-Cut (Storytelling)",
+                            value = cutVal,
+                            onClick = onOpenAiCut,
+                        )
+                    }
                     state.watchData?.playerClientLabel?.let { src ->
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                         Text(
@@ -1697,13 +2524,7 @@ private fun PlayerSettingsBottomSheet(
                 }
 
                 "captions" -> {
-                    Text(
-                        text = "Captions",
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                    SettingsSubPageHeader(title = "Captions", onBack = { subPage = "root" })
                     SettingsRadioRow(
                         label = "Off",
                         selected = !state.captionsEnabled,
@@ -1733,13 +2554,7 @@ private fun PlayerSettingsBottomSheet(
                 }
 
                 "tlang" -> {
-                    Text(
-                        text = "Auto-translate",
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                    SettingsSubPageHeader(title = "Auto-translate", onBack = { subPage = "captions" })
                     val baseIdx = state.selectedCaptionIndex ?: 0
                     tlangs.forEach { lang ->
                         val selected = state.captionsEnabled && state.selectedCaptionTlang == lang.code
@@ -1752,13 +2567,7 @@ private fun PlayerSettingsBottomSheet(
                 }
 
                 "audio" -> {
-                    Text(
-                        text = "Audio track",
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                    SettingsSubPageHeader(title = "Audio track", onBack = { subPage = "root" })
                     audioTracks.forEachIndexed { idx, track ->
                         SettingsRadioRow(
                             label = track.label,
@@ -1769,35 +2578,20 @@ private fun PlayerSettingsBottomSheet(
                 }
 
                 "sleep" -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Bedtime,
-                            contentDescription = null,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = "Sleep timer",
-                            color = colors.textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    SettingsSubPageHeader(title = "Sleep timer", onBack = { subPage = "root" })
+                    val activeSleepRemMs = progressState.sleepTimerRemainingMs
                     SettingsRadioRow(
                         label = "Off",
-                        selected = !state.sleepTimerEndOfVideo && state.sleepTimerRemainingMs == null,
+                        selected = !state.sleepTimerEndOfVideo && activeSleepRemMs == null,
                         onClick = onCancelSleepTimer,
                     )
                     listOf(10, 15, 20, 30, 45, 60).forEach { mins ->
+                        val isPresetSelected = !state.sleepTimerEndOfVideo &&
+                            activeSleepRemMs != null &&
+                            activeSleepRemMs in ((mins - 1) * 60_000L + 1L)..(mins * 60_000L)
                         SettingsRadioRow(
                             label = "$mins minutes",
-                            selected = false,
+                            selected = isPresetSelected,
                             onClick = { onSetSleepMinutes(mins) },
                         )
                     }
@@ -1814,13 +2608,7 @@ private fun PlayerSettingsBottomSheet(
                 }
 
                 "quality" -> {
-                    Text(
-                        text = "Quality",
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                    SettingsSubPageHeader(title = "Quality", onBack = { subPage = "root" })
                     state.qualities.forEach { q ->
                         val selected = q.id == state.selectedQualityId
                         Row(
@@ -1860,13 +2648,7 @@ private fun PlayerSettingsBottomSheet(
                 }
 
                 "speed" -> {
-                    Text(
-                        text = "Playback speed",
-                        color = colors.textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
+                    SettingsSubPageHeader(title = "Playback speed", onBack = { subPage = "root" })
                     speeds.forEach { sp ->
                         val selected = sp == state.playbackSpeed
                         Row(
@@ -1916,9 +2698,11 @@ private fun PlayerSettingsBottomSheet(
                 TextButton(
                     onClick = {
                         val mins = customSleepMinutesText.toIntOrNull()
-                        if (mins != null && mins > 0) {
+                        if (mins != null && mins in 1..600) {
                             showCustomSleepDialog = false
                             onSetSleepMinutes(mins)
+                        } else {
+                            Toast.makeText(context, "Enter 1-600 minutes", Toast.LENGTH_SHORT).show()
                         }
                     },
                 ) { Text("Set timer") }
@@ -1926,6 +2710,31 @@ private fun PlayerSettingsBottomSheet(
             dismissButton = {
                 TextButton(onClick = { showCustomSleepDialog = false }) { Text("Cancel") }
             },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSubPageHeader(title: String, onBack: () -> Unit) {
+    val colors = YtTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = colors.textPrimary,
+            )
+        }
+        Text(
+            text = title,
+            color = colors.textPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -2074,12 +2883,13 @@ private fun DescriptionBottomSheet(
 @Composable
 private fun ChaptersBottomSheet(
     chapters: List<AndroidChapter>,
-    currentPositionMs: Long,
+    controller: YtPlayerController,
     onSeekToMs: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
-    val currentSecs = currentPositionMs / 1000.0
+    val progressState by controller.progressState.collectAsState()
+    val currentSecs = progressState.positionMs / 1000.0
     val activeIdx = chapters.indexOfLast { it.startSecs <= currentSecs }
 
     ModalBottomSheet(
@@ -2091,7 +2901,7 @@ private fun ChaptersBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(440.dp),
+                .fillMaxHeight(0.70f),
         ) {
             Text(
                 text = "Chapters",
@@ -2147,15 +2957,17 @@ private fun ChaptersBottomSheet(
 private fun TranscriptBottomSheet(
     title: String,
     state: PlayerUiState,
+    controller: YtPlayerController,
     onRetry: () -> Unit,
     onSeekToMs: (Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
     val context = LocalContext.current
+    val progressState by controller.progressState.collectAsState()
     var query by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val currentSecs = state.positionMs / 1000.0
+    val currentSecs = progressState.positionMs / 1000.0
     val filtered = remember(state.transcriptCues, query) {
         if (query.isBlank()) {
             state.transcriptCues
@@ -2183,7 +2995,7 @@ private fun TranscriptBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(540.dp)
+                .fillMaxHeight(0.78f)
                 .imePadding(),
         ) {
             Row(
@@ -2341,179 +3153,269 @@ private fun StatColumn(value: String, label: String) {
     }
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CommentsBottomSheet(
+private fun CommentsPanel(
     state: PlayerUiState,
     onSelectSort: (Int) -> Unit,
     onLikeComment: (AndroidCommentItem) -> Unit,
     onLoadReplies: (AndroidCommentItem) -> Unit,
     onPostComment: (String, AndroidCommentItem?) -> Unit,
     onLoadMore: () -> Unit,
-    onDismiss: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = YtTheme.colors
     var composerText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<AndroidCommentItem?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchFocusRequester = remember { FocusRequester() }
+    val density = LocalDensity.current
+    val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) searchFocusRequester.requestFocus()
+    }
+    val shownComments = remember(state.comments, searchQuery) {
+        if (searchQuery.isBlank()) {
+            state.comments
+        } else {
+            val q = searchQuery.trim()
+            state.comments.filter {
+                it.text.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true)
+            }
+        }
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surfaceElevated,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    Column(
+        modifier = modifier
+            .background(colors.background)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(540.dp)
-                .imePadding(),
+                .padding(top = 6.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = "Comments",
-                color = colors.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(colors.textSecondary.copy(alpha = 0.4f)),
             )
-            if (state.commentSortOptions.isNotEmpty()) {
-                Row(
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Comments",
+                    color = colors.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (state.comments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${state.comments.size}",
+                        color = colors.textSecondary,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" }) {
+                    Icon(Icons.Filled.Search, contentDescription = "Search comments", tint = colors.textPrimary)
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = colors.textPrimary)
+                }
+            }
+        }
+        if (searchOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.surfaceVariant)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                if (searchQuery.isEmpty()) {
+                    Text("Search comments...", color = colors.textSecondary, fontSize = 13.sp)
+                }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.textPrimary, fontSize = 13.sp),
+                    cursorBrush = SolidColor(colors.textPrimary),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.commentSortOptions.forEachIndexed { idx, opt ->
-                        val active = idx == state.selectedCommentSortIdx
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
-                                .clickable { onSelectSort(idx) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = opt.label,
-                                color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
+                        .focusRequester(searchFocusRequester),
+                )
+            }
+        }
+        if (state.commentSortOptions.isNotEmpty() && !isImeOpen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                state.commentSortOptions.forEachIndexed { idx, opt ->
+                    val active = idx == state.selectedCommentSortIdx
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                            .clickable { onSelectSort(idx) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = opt.label,
+                            color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(bottom = 12.dp),
-            ) {
-                items(state.comments, key = { "c_${it.id}_${it.author}" }) { c ->
-                    CommentRow(
-                        comment = c,
-                        replies = state.expandedReplies[c.id].orEmpty(),
-                        isLoadingReplies = state.loadingReplyIds.contains(c.id),
-                        onLike = { onLikeComment(c) },
-                        onReplyClick = {
-                            if (c.replyParams != null) replyTarget = c
-                        },
-                        onViewReplies = { onLoadReplies(c) },
-                    )
-                }
-                if (state.commentsNextToken != null) {
-                    item(key = "load_more_comments") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (state.isLoadingComments) {
-                                CircularProgressIndicator(
-                                    color = colors.textSecondary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            } else {
-                                TextButton(onClick = onLoadMore) {
-                                    Text("Load more comments", color = colors.linkBlue)
-                                }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(bottom = 12.dp),
+        ) {
+            items(shownComments, key = { "c_${it.id}_${it.author}" }) { c ->
+                CommentRow(
+                    comment = c,
+                    replies = state.expandedReplies[c.id].orEmpty(),
+                    isLoadingReplies = state.loadingReplyIds.contains(c.id),
+                    onLike = { onLikeComment(c) },
+                    onReplyClick = {
+                        if (c.replyParams != null) replyTarget = c
+                    },
+                    onViewReplies = { onLoadReplies(c) },
+                )
+            }
+            if (state.commentsNextToken != null) {
+                item(key = "load_more_comments") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.isLoadingComments) {
+                            CircularProgressIndicator(
+                                color = colors.textSecondary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        } else {
+                            TextButton(onClick = onLoadMore) {
+                                Text("Load more comments", color = colors.linkBlue)
                             }
                         }
                     }
                 }
             }
+        }
 
-            if (state.commentsCreateParams != null || replyTarget != null) {
-                HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                if (replyTarget != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.surfaceVariant)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Replying to ${replyTarget?.author}",
-                            color = colors.textSecondary,
-                            fontSize = 12.sp,
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Cancel reply",
-                            tint = colors.textSecondary,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { replyTarget = null },
-                        )
-                    }
-                }
+        if (state.commentsCreateParams != null || replyTarget != null) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            if (replyTarget != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .background(colors.surfaceVariant)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
+                    Text(
+                        text = "Replying to ${replyTarget?.author}",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Cancel reply",
+                        tint = colors.textSecondary,
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(colors.surfaceVariant)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        if (composerText.isEmpty()) {
-                            Text(
-                                text = if (replyTarget != null) "Add a reply..." else "Add a comment...",
-                                color = colors.textSecondary,
-                                fontSize = 14.sp,
-                            )
-                        }
-                        BasicTextField(
-                            value = composerText,
-                            onValueChange = { composerText = it },
-                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
-                            cursorBrush = SolidColor(colors.textPrimary),
-                            modifier = Modifier.fillMaxWidth(),
+                            .size(16.dp)
+                            .clickable { replyTarget = null },
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                listOf("❤️", "😂", "🎉", "😢", "😮", "😅", "😊").forEach { emoji ->
+                    Text(
+                        text = emoji,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { composerText += emoji }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.surfaceVariant)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    if (composerText.isEmpty()) {
+                        Text(
+                            text = if (replyTarget != null) "Add a reply..." else "Add a comment...",
+                            color = colors.textSecondary,
+                            fontSize = 14.sp,
                         )
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    IconButton(
-                        enabled = composerText.trim().isNotEmpty(),
-                        onClick = {
-                            onPostComment(composerText, replyTarget)
-                            composerText = ""
-                            replyTarget = null
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
-                            tint = if (composerText.trim().isNotEmpty()) colors.linkBlue else colors.textSecondary,
-                        )
-                    }
+                    BasicTextField(
+                        value = composerText,
+                        onValueChange = { composerText = it },
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
+                        cursorBrush = SolidColor(colors.textPrimary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                IconButton(
+                    enabled = composerText.trim().isNotEmpty(),
+                    onClick = {
+                        onPostComment(composerText, replyTarget)
+                        composerText = ""
+                        replyTarget = null
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        tint = if (composerText.trim().isNotEmpty()) colors.linkBlue else colors.textSecondary,
+                    )
                 }
             }
         }
@@ -2530,13 +3432,29 @@ private fun CommentRow(
     onViewReplies: () -> Unit,
 ) {
     val colors = YtTheme.colors
+    val showThreadLine = comment.repliesToken != null || replies.isNotEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        ChannelAvatar(url = comment.avatarUrl, channelName = comment.author, size = 30.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxHeight(),
+        ) {
+            ChannelAvatar(url = comment.avatarUrl, channelName = comment.author, size = 30.dp)
+            if (showThreadLine) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .weight(1f)
+                        .background(colors.divider),
+                )
+            }
+        }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             if (comment.isPinned) {
@@ -2663,6 +3581,8 @@ private fun YouTubeSlimSeekbar(
     durationSecs: Double,
     heatmap: List<AndroidHeatmapPoint>,
     chapters: List<AndroidChapter>,
+    sponsorSegments: List<AndroidSponsorSegment>,
+    cutSegments: List<AndroidCutSegment>,
     onScrubStart: (Float) -> Unit,
     onScrubMove: (Float) -> Unit,
     onScrubEnd: () -> Unit,
@@ -2670,28 +3590,43 @@ private fun YouTubeSlimSeekbar(
     modifier: Modifier = Modifier,
 ) {
     val hasHeatmap = heatmap.isNotEmpty() && durationSecs > 0.0
+    val currentOnTapSeek by rememberUpdatedState(onTapSeek)
+    val currentOnScrubStart by rememberUpdatedState(onScrubStart)
+    val currentOnScrubMove by rememberUpdatedState(onScrubMove)
+    val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val heatmapNorm = remember(heatmap, durationSecs) {
+        if (!hasHeatmap) emptyList()
+        else heatmap.map { pt ->
+            val midFrac = (((pt.startSecs + pt.endSecs) * 0.5) / durationSecs).toFloat().coerceIn(0f, 1f)
+            val normInt = pt.intensity.toFloat().coerceIn(0f, 1f)
+            midFrac to normInt
+        }
+    }
+    val heatmapPath = remember { Path() }
+    var cachedHeatmapKey by remember { mutableStateOf<Any?>(null) }
+
     Box(
         modifier = modifier
             .height(if (hasHeatmap) 34.dp else 22.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
-                    onTapSeek(frac)
+                    currentOnTapSeek(frac)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         val frac = if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
-                        onScrubStart(frac)
+                        currentOnScrubStart(frac)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val frac = if (size.width > 0) (change.position.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
-                        onScrubMove(frac)
+                        currentOnScrubMove(frac)
                     },
-                    onDragEnd = { onScrubEnd() },
-                    onDragCancel = { onScrubEnd() },
+                    onDragEnd = { currentOnScrubEnd() },
+                    onDragCancel = { currentOnScrubEnd() },
                 )
             },
         contentAlignment = Alignment.BottomCenter,
@@ -2699,28 +3634,29 @@ private fun YouTubeSlimSeekbar(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (hasHeatmap) 28.dp else 16.dp),
+                .height(if (hasHeatmap) 26.dp else 12.dp),
         ) {
             val trackHeight = (if (isDragging) 4.dp else 2.5.dp).toPx()
             val dotRadius = (if (isDragging) 7.5.dp else 5.5.dp).toPx()
-            val trackY = size.height - dotRadius - trackHeight / 2f
+            val trackY = (size.height - trackHeight - 1.dp.toPx()).coerceAtLeast(0f)
             val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
             // Most Replayed heatmap curve sitting directly above the seekbar track
             if (hasHeatmap) {
-                val maxCurveH = (trackY - 2.dp.toPx()).coerceAtLeast(6.dp.toPx())
-                val path = Path()
-                path.moveTo(0f, trackY)
-                heatmap.forEach { pt ->
-                    val midFrac = (((pt.startSecs + pt.endSecs) * 0.5) / durationSecs).toFloat().coerceIn(0f, 1f)
-                    val x = midFrac * size.width
-                    val y = trackY - (pt.intensity.toFloat().coerceIn(0f, 1f) * maxCurveH)
-                    path.lineTo(x, y)
+                val key = Triple(heatmapNorm, size.width, trackY)
+                if (cachedHeatmapKey != key) {
+                    val maxCurveH = (trackY - 2.dp.toPx()).coerceAtLeast(6.dp.toPx())
+                    heatmapPath.reset()
+                    heatmapPath.moveTo(0f, trackY)
+                    heatmapNorm.forEach { (midFrac, normInt) ->
+                        heatmapPath.lineTo(midFrac * size.width, trackY - (normInt * maxCurveH))
+                    }
+                    heatmapPath.lineTo(size.width, trackY)
+                    heatmapPath.close()
+                    cachedHeatmapKey = key
                 }
-                path.lineTo(size.width, trackY)
-                path.close()
                 drawPath(
-                    path = path,
+                    path = heatmapPath,
                     color = Color.White.copy(alpha = if (isDragging) 0.45f else 0.24f),
                 )
             }
@@ -2755,6 +3691,47 @@ private fun YouTubeSlimSeekbar(
                 )
             }
 
+            // SponsorBlock colored segment overlays along the seekbar track
+            if (sponsorSegments.isNotEmpty() && durationSecs > 0.0) {
+                sponsorSegments.forEach { seg ->
+                    val startFrac = (seg.start / durationSecs).toFloat().coerceIn(0f, 1f)
+                    val endFrac = (seg.end / durationSecs).toFloat().coerceIn(startFrac, 1f)
+                    val segX = startFrac * size.width
+                    val segW = ((endFrac - startFrac) * size.width).coerceAtLeast(3.dp.toPx())
+                    val segColor = when (seg.category) {
+                        AndroidSponsorCategory.SPONSOR -> Color(0xFF00D400)
+                        AndroidSponsorCategory.SELF_PROMO -> Color(0xFFFFFF00)
+                        AndroidSponsorCategory.INTERACTION -> Color(0xFFCC00FF)
+                        AndroidSponsorCategory.INTRO,
+                        AndroidSponsorCategory.OUTRO -> Color(0xFF00E5FF)
+                        AndroidSponsorCategory.HIGHLIGHT -> Color(0xFFFF1744)
+                        else -> Color(0xFF00BFA5)
+                    }
+                    drawRect(
+                        color = segColor.copy(alpha = 0.85f),
+                        topLeft = Offset(segX, trackY),
+                        size = Size(segW.coerceAtMost((size.width - segX).coerceAtLeast(0f)), trackHeight),
+                    )
+                }
+            }
+
+            // Auto-Cut & AI Cut colored segment overlays along seekbar track
+            if (cutSegments.isNotEmpty() && durationSecs > 0.0) {
+                cutSegments.forEach { seg ->
+                    if (!seg.enabled) return@forEach
+                    val startFrac = (seg.startSecs / durationSecs).toFloat().coerceIn(0f, 1f)
+                    val endFrac = (seg.endSecs / durationSecs).toFloat().coerceIn(startFrac, 1f)
+                    val segX = startFrac * size.width
+                    val segW = ((endFrac - startFrac) * size.width).coerceAtLeast(2.dp.toPx())
+                    val segColor = if (seg.isAi) Color(0xFFBA68C8) else Color(0xFF26A69A)
+                    drawRect(
+                        color = segColor.copy(alpha = 0.85f),
+                        topLeft = Offset(segX, trackY),
+                        size = Size(segW.coerceAtMost((size.width - segX).coerceAtLeast(0f)), trackHeight),
+                    )
+                }
+            }
+
             // Chapter boundary gap ticks across track
             if (chapters.size > 1 && durationSecs > 0.0) {
                 val gapW = 2.dp.toPx()
@@ -2776,6 +3753,272 @@ private fun YouTubeSlimSeekbar(
                 radius = dotRadius,
                 center = Offset(dotX, trackY + trackHeight / 2f),
             )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AiCutBottomSheet(
+    state: PlayerUiState,
+    defaultPreset: AndroidAiCutPreset,
+    onSetAutoRunMode: (String) -> Unit,
+    onToggleAutoRunAi: (Boolean) -> Unit,
+    onToggleAutoCut: () -> Unit,
+    onToggleAiCut: (Boolean) -> Unit,
+    onAnalyzeAi: (AndroidAiCutPreset?, Boolean) -> Unit,
+    onToggleSegment: (Int) -> Unit,
+    onSeekToMs: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = YtTheme.colors
+    var selectedPreset by remember(defaultPreset) { mutableStateOf(defaultPreset) }
+    val presets = listOf(
+        AndroidAiCutPreset.STORYTELLING_ONLY to "Storytelling only",
+        AndroidAiCutPreset.SKIP_DONATIONS_AND_BANTER to "Skip banter & donations",
+        AndroidAiCutPreset.HIGHLIGHTS_ONLY to "Highlights only",
+        AndroidAiCutPreset.CUSTOM to "Custom prompt",
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surfaceElevated,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.78f)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.AutoAwesome, null, tint = Color(0xFFBA68C8), modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "AI Cut & Auto-Cut",
+                        color = colors.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = colors.textPrimary)
+                }
+            }
+
+            // Silence Auto-Cut row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surfaceVariant)
+                    .clickable(onClick = onToggleAutoCut)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Silence Auto-Cut",
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (state.silenceCutSegments.isNotEmpty()) {
+                            "${state.silenceCutSegments.size} dead-air pauses detected"
+                        } else {
+                            "Speed up short pauses & skip long silences"
+                        },
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                Switch(
+                    checked = state.autoCutEnabled,
+                    onCheckedChange = { onToggleAutoCut() },
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text("Auto-Run in Queue / All Videos", color = colors.textSecondary, fontSize = 12.sp)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "off" to "Off",
+                    "queue" to "Queue only",
+                    "all" to "All videos",
+                ).forEach { (mode, label) ->
+                    val active = state.autoCutRunMode == mode
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                            .clickable { onSetAutoRunMode(mode) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+            if (state.autoCutRunMode != "off") {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surfaceVariant)
+                        .clickable { onToggleAutoRunAi(!state.autoRunAiCutEnabled) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-run AI Story Cut automatically", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text("Also analyze storytelling cuts when next video starts", color = colors.textSecondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = state.autoRunAiCutEnabled,
+                        onCheckedChange = onToggleAutoRunAi,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "AI Story / Live VOD Cut",
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(presets) { (preset, label) ->
+                    val active = preset == selectedPreset
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                            .clickable { selectedPreset = preset }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { onAnalyzeAi(selectedPreset, state.aiCutSegments.isNotEmpty()) },
+                    enabled = !state.isAnalyzingAiCut,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.linkBlue,
+                        contentColor = Color.Black,
+                    ),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (state.isAnalyzingAiCut) {
+                        CircularProgressIndicator(
+                            color = Color.Black,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Analyzing...", fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (state.aiCutSegments.isNotEmpty()) "Re-analyze" else "Analyze Story Cuts",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (state.aiCutSegments.isNotEmpty()) {
+                    Switch(
+                        checked = state.aiCutEnabled,
+                        onCheckedChange = onToggleAiCut,
+                    )
+                }
+            }
+
+            state.aiCutError?.let { err ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(err, color = colors.ytRed, fontSize = 12.sp)
+            }
+            state.aiCutModelUsed?.let { model ->
+                Spacer(modifier = Modifier.height(4.dp))
+                val totalAiSecs = state.aiCutSegments.filter { it.enabled }
+                    .sumOf { (it.endSecs - it.startSecs).coerceAtLeast(0.0) }.toLong()
+                Text(
+                    text = "Model: $model${if (state.aiCutFromCache) " (cached)" else ""} · ${state.aiCutSegments.size} segments · saves ${formatMillis(totalAiSecs * 1000L)}",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                itemsIndexed(state.aiCutSegments, key = { idx, s -> "ai_${idx}_${s.startSecs}" }) { idx, seg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSeekToMs((seg.startSecs * 1000.0).toLong()) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = seg.enabled,
+                            onCheckedChange = { onToggleSegment(idx) },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${formatMillis((seg.startSecs * 1000.0).toLong())} – ${formatMillis((seg.endSecs * 1000.0).toLong())}",
+                                color = Color(0xFFCE93D8),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = seg.reason.ifBlank { "Excluded segment" },
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

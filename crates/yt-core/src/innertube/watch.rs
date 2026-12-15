@@ -16,7 +16,7 @@ use crate::model::{
     LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
     PlaylistOption, PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter,
     SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel,
-    StoryboardSpec, TranscriptCue, VideoFormat, VideoItem, WatchData,
+    StoryboardSpec, TranscriptCue, UpNextFilterMode, VideoFormat, VideoItem, WatchData,
 };
 
 #[allow(unused_imports)]
@@ -522,7 +522,7 @@ pub async fn watch_web_solved(
     Ok(data)
 }
 
-pub(super) fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> WatchData {
+pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> WatchData {
     let vd = &player["videoDetails"];
     let title = vd["title"]
         .as_str()
@@ -1445,7 +1445,7 @@ pub(super) fn select_best_player_response(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All InnerTube player clients failed")))
 }
 
-pub(super) async fn player_tv(
+pub async fn player_tv(
     http: &reqwest::Client,
     video_id: &str,
     cfg: &WebConfig,
@@ -1512,7 +1512,7 @@ pub(super) async fn player_tv(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn player_web_with_ua(
+pub async fn player_web_with_ua(
     http: &reqwest::Client,
     video_id: &str,
     cfg: &WebConfig,
@@ -2032,4 +2032,129 @@ pub(super) fn parse_next_metadata(
         related_continuation,
         is_members_only,
     )
+}
+
+pub fn extract_related_topic_query(title: &str, channel: &str) -> String {
+    let mut cleaned = String::with_capacity(title.len());
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    for ch in title.chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '|' | '｜' | '•' | '/' if paren_depth == 0 && bracket_depth == 0 => {
+                cleaned.push(' ');
+            }
+            _ if paren_depth == 0 && bracket_depth == 0 => cleaned.push(ch),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = cleaned
+        .split_whitespace()
+        .filter(|w| !w.starts_with('#') && w.chars().any(|c| c.is_alphanumeric()))
+        .take(7)
+        .collect();
+    let base = words.join(" ");
+    if base.is_empty() {
+        channel.trim().to_owned()
+    } else {
+        base
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_related_chip_fallback(
+    http: &reqwest::Client,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    video_id: &str,
+    mode: UpNextFilterMode,
+    channel_name: &str,
+    video_title: &str,
+    base_related: &[VideoItem],
+    home_fallback: &[VideoItem],
+) -> Vec<VideoItem> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    seen.insert(video_id.to_owned());
+
+    fn push_unique(
+        out: &mut Vec<VideoItem>,
+        seen: &mut HashSet<String>,
+        list: &[VideoItem],
+    ) {
+        for it in list {
+            if !it.id.is_empty() && it.playlist_browse_id.is_none() && seen.insert(it.id.clone()) {
+                out.push(it.clone());
+            }
+        }
+    }
+
+    match mode {
+        UpNextFilterMode::All => {
+            push_unique(&mut out, &mut seen, base_related);
+        }
+        UpNextFilterMode::FromChannel => {
+            let ch_low = channel_name.trim().to_ascii_lowercase();
+            let matching: Vec<VideoItem> = base_related
+                .iter()
+                .filter(|it| {
+                    !ch_low.is_empty() && it.channel.trim().to_ascii_lowercase() == ch_low
+                })
+                .cloned()
+                .collect();
+            push_unique(&mut out, &mut seen, &matching);
+            if out.len() < 8 && !channel_name.trim().is_empty() {
+                if let Ok(page) = search(
+                    http,
+                    channel_name,
+                    encode_search_params(SearchFilter::default()).as_deref(),
+                    None,
+                    cfg,
+                    session,
+                )
+                .await
+                {
+                    let exact: Vec<VideoItem> = page
+                        .items
+                        .iter()
+                        .filter(|it| it.channel.trim().to_ascii_lowercase() == ch_low)
+                        .cloned()
+                        .collect();
+                    push_unique(&mut out, &mut seen, &exact);
+                    if out.len() < 5 {
+                        push_unique(&mut out, &mut seen, &page.items);
+                    }
+                }
+            }
+            if out.is_empty() {
+                push_unique(&mut out, &mut seen, base_related);
+            }
+        }
+        UpNextFilterMode::Related => {
+            let query = extract_related_topic_query(video_title, channel_name);
+            if !query.is_empty() {
+                if let Ok(page) = search(
+                    http,
+                    &query,
+                    encode_search_params(SearchFilter::default()).as_deref(),
+                    None,
+                    cfg,
+                    session,
+                )
+                .await
+                {
+                    push_unique(&mut out, &mut seen, &page.items);
+                }
+            }
+            push_unique(&mut out, &mut seen, base_related);
+        }
+        UpNextFilterMode::ForYou => {
+            push_unique(&mut out, &mut seen, home_fallback);
+            push_unique(&mut out, &mut seen, base_related);
+        }
+    }
+    out
 }

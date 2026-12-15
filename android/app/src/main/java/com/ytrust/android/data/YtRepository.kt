@@ -4,13 +4,34 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.webkit.CookieManager
 import com.ytrust.android.player.AndroidPoTokenMinter
+import com.ytrust.android.player.AndroidTvJscSolver
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.yt_core_ffi.AndroidAccountInfo
+import uniffi.yt_core_ffi.AndroidAiCutAnalysisResult
+import uniffi.yt_core_ffi.AndroidAiCutConfig
+import uniffi.yt_core_ffi.AndroidAiCutPreset
+import uniffi.yt_core_ffi.AndroidAiProvider
+import uniffi.yt_core_ffi.AndroidAutoCutConfig
+import uniffi.yt_core_ffi.AndroidAutoCutMode
+import uniffi.yt_core_ffi.AndroidAutoCutPreset
 import uniffi.yt_core_ffi.AndroidChannelPage
 import uniffi.yt_core_ffi.AndroidCommentPage
+import uniffi.yt_core_ffi.AndroidCutSegment
+import uniffi.yt_core_ffi.AndroidDeArrowBranding
 import uniffi.yt_core_ffi.AndroidFeedPage
 import uniffi.yt_core_ffi.AndroidHistoryPage
+import uniffi.yt_core_ffi.AndroidRelatedPage
+import uniffi.yt_core_ffi.AndroidUpNextFilterMode
+import uniffi.yt_core_ffi.AndroidLiveChatEmote
+import uniffi.yt_core_ffi.AndroidLiveChatPage
+import uniffi.yt_core_ffi.AndroidLiveChatPollAction
+import uniffi.yt_core_ffi.AndroidMixPage
 import uniffi.yt_core_ffi.AndroidNotificationsPage
 import uniffi.yt_core_ffi.AndroidPlaylistOption
 import uniffi.yt_core_ffi.AndroidPlaylistPage
@@ -20,11 +41,15 @@ import uniffi.yt_core_ffi.AndroidSearchFilter
 import uniffi.yt_core_ffi.AndroidSearchPage
 import uniffi.yt_core_ffi.AndroidShortsFeedMode
 import uniffi.yt_core_ffi.AndroidShortsPage
+import uniffi.yt_core_ffi.AndroidSponsorSegment
 import uniffi.yt_core_ffi.AndroidSubscribedChannel
 import uniffi.yt_core_ffi.AndroidTranscriptCue
+import uniffi.yt_core_ffi.AndroidTvDeviceCode
+import uniffi.yt_core_ffi.AndroidTvPollStatus
 import uniffi.yt_core_ffi.AndroidWatchData
 import uniffi.yt_core_ffi.AndroidWatchtimeHandle
 import uniffi.yt_core_ffi.YtAndroidClient
+import uniffi.yt_core_ffi.buildSilenceCuts
 import java.util.Locale
 
 class YtRepository(context: Context) {
@@ -32,6 +57,7 @@ class YtRepository(context: Context) {
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences("yt_rust_prefs", Context.MODE_PRIVATE)
     private val secureStore = SecureSessionStore(appContext)
+    private val feedCache = FeedCacheStore(appContext.filesDir)
 
     val client: YtAndroidClient by lazy {
         YtAndroidClient(appContext.filesDir.absolutePath)
@@ -41,24 +67,44 @@ class YtRepository(context: Context) {
         AndroidPoTokenMinter(appContext, client)
     }
 
+    val tvJscSolver: AndroidTvJscSolver by lazy {
+        AndroidTvJscSolver(appContext)
+    }
+
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initMutex = Mutex()
+
+    @Volatile
     private var initialized = false
 
-    private suspend fun ensureInitialized() {
-        if (!initialized) {
-            initialized = true
-            val savedRegion = prefs.getString("region_gl", null)
-                ?: Locale.getDefault().country.takeIf { it.length == 2 }
-                ?: "US"
-            val savedLocale = prefs.getString("locale_code", null)
-                ?: Locale.getDefault().language.takeIf { it == "id" || it == "en" }
-                ?: "en"
-            client.setRegion(savedRegion)
-            client.setLocale(savedLocale)
+    @Volatile
+    private var cachedAiConfig: AndroidAiCutConfig? = null
 
-            // Sync Keystore-encrypted session cookie into Rust client if present
-            val encryptedCookie = secureStore.loadCookie()
-            if (!encryptedCookie.isNullOrBlank() && !client.isSignedIn()) {
-                client.setSessionCookie(encryptedCookie)
+    fun prewarmInBackground() {
+        bgScope.launch {
+            runCatching { ensureInitialized() }
+            runCatching { cachedAiConfig = getAiCutConfig() }
+        }
+    }
+
+    private suspend fun ensureInitialized() {
+        if (initialized) return
+        initMutex.withLock {
+            if (!initialized) {
+                val savedRegion = prefs.getString("region_gl", null)
+                    ?: Locale.getDefault().country.takeIf { it.length == 2 }
+                    ?: "US"
+                val savedLocale = prefs.getString("locale_code", null)
+                    ?: Locale.getDefault().language.takeIf { it == "id" || it == "en" }
+                    ?: "en"
+                client.setRegion(savedRegion)
+                client.setLocale(savedLocale)
+
+                val encryptedCookie = secureStore.loadCookie()
+                if (!encryptedCookie.isNullOrBlank() && !client.isSignedIn()) {
+                    client.setSessionCookie(encryptedCookie)
+                }
+                initialized = true
             }
         }
     }
@@ -83,6 +129,200 @@ class YtRepository(context: Context) {
 
     fun setBackgroundPlaybackEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("background_playback", enabled).apply()
+    }
+
+    fun isAutoplayEnabled(): Boolean =
+        prefs.getBoolean("autoplay_enabled", true)
+
+    fun setAutoplayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("autoplay_enabled", enabled).apply()
+    }
+
+    fun getUpNextFilterMode(): AndroidUpNextFilterMode =
+        when (prefs.getString("up_next_filter_mode", "all")) {
+            "from_channel" -> AndroidUpNextFilterMode.FROM_CHANNEL
+            "related" -> AndroidUpNextFilterMode.RELATED
+            "for_you" -> AndroidUpNextFilterMode.FOR_YOU
+            else -> AndroidUpNextFilterMode.ALL
+        }
+
+    fun setUpNextFilterMode(mode: AndroidUpNextFilterMode) {
+        val key = when (mode) {
+            AndroidUpNextFilterMode.FROM_CHANNEL -> "from_channel"
+            AndroidUpNextFilterMode.RELATED -> "related"
+            AndroidUpNextFilterMode.FOR_YOU -> "for_you"
+            AndroidUpNextFilterMode.ALL -> "all"
+        }
+        prefs.edit().putString("up_next_filter_mode", key).apply()
+    }
+
+    fun getPreferredMaxQuality(): Int =
+        prefs.getInt("preferred_max_quality", 1080)
+
+    fun setPreferredMaxQuality(maxHeight: Int) {
+        prefs.edit().putInt("preferred_max_quality", maxHeight).apply()
+    }
+
+    fun getLocale(): String =
+        prefs.getString("locale_code", null)
+            ?: Locale.getDefault().language.takeIf { it == "id" || it == "en" }
+            ?: "en"
+
+    suspend fun setLocale(code: String) = withContext(Dispatchers.IO) {
+        prefs.edit().putString("locale_code", code).apply()
+        client.setLocale(code)
+    }
+
+    fun isSponsorBlockEnabled(): Boolean =
+        prefs.getBoolean("sponsorblock_enabled", true)
+
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("sponsorblock_enabled", enabled).apply()
+    }
+
+    fun isSponsorAutoSkip(): Boolean =
+        prefs.getBoolean("sponsorblock_autoskip", true)
+
+    fun setSponsorAutoSkip(autoSkip: Boolean) {
+        prefs.edit().putBoolean("sponsorblock_autoskip", autoSkip).apply()
+    }
+
+    fun isDeArrowEnabled(): Boolean =
+        prefs.getBoolean("dearrow_enabled", false)
+
+    fun setDeArrowEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("dearrow_enabled", enabled).apply()
+    }
+
+    fun isAutoCutDefaultEnabled(): Boolean =
+        getAutoCutRunMode() != "off"
+
+    fun setAutoCutDefaultEnabled(enabled: Boolean) {
+        setAutoCutRunMode(if (enabled) "all" else "off")
+    }
+
+    /** Matches Desktop AutoRunMode: "off", "queue", or "all". */
+    fun getAutoCutRunMode(): String {
+        val stored = prefs.getString("autocut_run_mode", null)
+        if (stored == "off" || stored == "queue" || stored == "all") return stored
+        return if (prefs.getBoolean("autocut_default_enabled", false)) "all" else "off"
+    }
+
+    fun setAutoCutRunMode(mode: String) {
+        val norm = when (mode) {
+            "queue", "all" -> mode
+            else -> "off"
+        }
+        prefs.edit()
+            .putString("autocut_run_mode", norm)
+            .putBoolean("autocut_default_enabled", norm != "off")
+            .apply()
+    }
+
+    fun isAutoRunAiCutEnabled(): Boolean =
+        prefs.getBoolean("autocut_autorun_ai", true)
+
+    fun setAutoRunAiCutEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("autocut_autorun_ai", enabled).apply()
+    }
+
+    fun getAutoCutConfig(): AndroidAutoCutConfig {
+        val mode = when (prefs.getString("autocut_mode", "hybrid")) {
+            "fadecut" -> AndroidAutoCutMode.FADE_CUT
+            else -> AndroidAutoCutMode.HYBRID
+        }
+        val preset = when (prefs.getString("autocut_preset", "normal")) {
+            "relaxed" -> AndroidAutoCutPreset.RELAXED
+            "tight" -> AndroidAutoCutPreset.TIGHT
+            else -> AndroidAutoCutPreset.NORMAL
+        }
+        return AndroidAutoCutConfig(
+            mode = mode,
+            preset = preset,
+            skipNonSpeechCues = prefs.getBoolean("autocut_skip_nonspeech", true),
+            fadeMs = 180u,
+        )
+    }
+
+    fun saveAutoCutConfig(cfg: AndroidAutoCutConfig) {
+        val modeStr = if (cfg.mode == AndroidAutoCutMode.FADE_CUT) "fadecut" else "hybrid"
+        val presetStr = when (cfg.preset) {
+            AndroidAutoCutPreset.RELAXED -> "relaxed"
+            AndroidAutoCutPreset.TIGHT -> "tight"
+            AndroidAutoCutPreset.NORMAL -> "normal"
+        }
+        prefs.edit()
+            .putString("autocut_mode", modeStr)
+            .putString("autocut_preset", presetStr)
+            .putBoolean("autocut_skip_nonspeech", cfg.skipNonSpeechCues)
+            .apply()
+    }
+
+    fun getAiCutConfig(): AndroidAiCutConfig {
+        cachedAiConfig?.let { return it }
+        val provider = when (prefs.getString("aicut_provider", "gemini")) {
+            "openai" -> AndroidAiProvider.OPEN_AI_COMPATIBLE
+            else -> AndroidAiProvider.GEMINI
+        }
+        val preset = when (prefs.getString("aicut_preset", "storytelling")) {
+            "banter" -> AndroidAiCutPreset.SKIP_DONATIONS_AND_BANTER
+            "highlights" -> AndroidAiCutPreset.HIGHLIGHTS_ONLY
+            "custom" -> AndroidAiCutPreset.CUSTOM
+            else -> AndroidAiCutPreset.STORYTELLING_ONLY
+        }
+        return AndroidAiCutConfig(
+            provider = provider,
+            geminiApiKey = secureStore.loadSecret("ai_gemini_key") ?: "",
+            geminiModel = prefs.getString("aicut_gemini_model", null) ?: "gemini-2.5-flash",
+            openaiBaseUrl = prefs.getString("aicut_openai_base_url", null) ?: "https://api.openai.com/v1",
+            openaiApiKey = secureStore.loadSecret("ai_openai_key") ?: "",
+            openaiModel = prefs.getString("aicut_openai_model", null) ?: "gpt-4o-mini",
+            autoRotateModels = prefs.getBoolean("aicut_auto_rotate", true),
+            fallbackModels = prefs.getString("aicut_fallback_models", null) ?: "",
+            fallbackSecondaryProvider = prefs.getBoolean("aicut_fallback_secondary", true),
+            preset = preset,
+            customPrompt = prefs.getString("aicut_custom_prompt", null)
+                ?: "Keep only the main storytelling parts. Cut donation readings, chat shoutouts, and off-topic banter.",
+        ).also { cachedAiConfig = it }
+    }
+
+    fun saveAiCutConfig(cfg: AndroidAiCutConfig) {
+        cachedAiConfig = cfg
+        val provStr = if (cfg.provider == AndroidAiProvider.OPEN_AI_COMPATIBLE) "openai" else "gemini"
+        val presetStr = when (cfg.preset) {
+            AndroidAiCutPreset.STORYTELLING_ONLY -> "storytelling"
+            AndroidAiCutPreset.SKIP_DONATIONS_AND_BANTER -> "banter"
+            AndroidAiCutPreset.HIGHLIGHTS_ONLY -> "highlights"
+            AndroidAiCutPreset.CUSTOM -> "custom"
+        }
+        prefs.edit()
+            .putString("aicut_provider", provStr)
+            .putString("aicut_gemini_model", cfg.geminiModel.trim())
+            .putString("aicut_openai_base_url", cfg.openaiBaseUrl.trim())
+            .putString("aicut_openai_model", cfg.openaiModel.trim())
+            .putBoolean("aicut_auto_rotate", cfg.autoRotateModels)
+            .putString("aicut_fallback_models", cfg.fallbackModels)
+            .putBoolean("aicut_fallback_secondary", cfg.fallbackSecondaryProvider)
+            .putString("aicut_preset", presetStr)
+            .putString("aicut_custom_prompt", cfg.customPrompt)
+            .apply()
+        bgScope.launch {
+            secureStore.saveSecret("ai_gemini_key", cfg.geminiApiKey.trim())
+            secureStore.saveSecret("ai_openai_key", cfg.openaiApiKey.trim())
+        }
+    }
+
+    suspend fun getAiCutConfigAsync(): AndroidAiCutConfig = withContext(Dispatchers.IO) {
+        getAiCutConfig()
+    }
+
+    fun hasAiCutConfigured(): Boolean {
+        val cfg = getAiCutConfig()
+        val hasGemini = cfg.geminiApiKey.isNotBlank() && cfg.geminiModel.isNotBlank()
+        val isLocalOpenAi = cfg.openaiBaseUrl.contains("127.0.0.1") || cfg.openaiBaseUrl.contains("localhost")
+        val hasOpenAi = cfg.openaiBaseUrl.isNotBlank() && cfg.openaiModel.isNotBlank() &&
+            (isLocalOpenAi || cfg.openaiApiKey.isNotBlank())
+        return hasGemini || hasOpenAi
     }
 
     fun getSearchHistory(): List<String> {
@@ -115,6 +355,7 @@ class YtRepository(context: Context) {
 
     suspend fun signInWithCookie(cookie: String): AndroidAccountInfo? = withContext(Dispatchers.IO) {
         ensureInitialized()
+        feedCache.clearAll()
         secureStore.saveCookie(cookie)
         client.setSessionCookie(cookie)
         runCatching { client.fetchAccountInfo() }.getOrNull()
@@ -122,6 +363,7 @@ class YtRepository(context: Context) {
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
         ensureInitialized()
+        feedCache.clearAll()
         secureStore.clear()
         client.setSessionCookie(null)
         withContext(Dispatchers.Main) {
@@ -137,12 +379,20 @@ class YtRepository(context: Context) {
         client.fetchAccountInfo()
     }
 
+    suspend fun loadCachedHome(): AndroidFeedPage? = withContext(Dispatchers.IO) {
+        feedCache.loadHome()
+    }
+
     suspend fun fetchHome(
         params: String? = null,
         continuation: String? = null,
     ): AndroidFeedPage = withContext(Dispatchers.IO) {
         ensureInitialized()
-        client.fetchHome(params, continuation)
+        val page = client.fetchHome(params, continuation)
+        if (params == null && continuation == null && page.items.isNotEmpty()) {
+            bgScope.launch { feedCache.saveHome(page) }
+        }
+        page
     }
 
     suspend fun fetchTrending(): AndroidFeedPage = withContext(Dispatchers.IO) {
@@ -193,23 +443,94 @@ class YtRepository(context: Context) {
         client.searchChannel(channelId, query, continuation)
     }
 
-    suspend fun fetchWatch(videoId: String): AndroidWatchData = withContext(Dispatchers.IO) {
+    suspend fun fetchWatch(
+        videoId: String,
+        forceFallback: Boolean = false,
+    ): AndroidWatchData = withContext(Dispatchers.IO) {
         ensureInitialized()
-        try {
-            client.fetchWatch(videoId)
-        } catch (primaryErr: Exception) {
-            val msg = primaryErr.message.orEmpty()
-            val needsPoToken = msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-                msg.contains("Sign in to confirm", ignoreCase = true) ||
-                msg.contains("bot", ignoreCase = true) ||
-                msg.contains("UNPLAYABLE", ignoreCase = true)
-            if (!needsPoToken) throw primaryErr
-
-            val bindingId = client.getPoBindingId().ifBlank { videoId }
-            val minted = runCatching { poTokenMinter.mint(bindingId, videoId) }.getOrNull()
-                ?: throw primaryErr
-            client.fetchWatchWithPot(videoId, minted.playerPot, minted.streamPot)
+        var primaryErr: Exception? = null
+        var sdFallback: AndroidWatchData? = null
+        if (!forceFallback) {
+            try {
+                val primary = client.fetchWatch(videoId)
+                val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
+                val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
+                    getPreferredMaxQuality() > 360
+                if (!isSdCapped) {
+                    return@withContext primary
+                }
+                sdFallback = primary
+            } catch (e: Exception) {
+                primaryErr = e
+            }
         }
+
+        val msg = primaryErr?.message.orEmpty()
+        val needsPoToken = forceFallback ||
+            sdFallback != null ||
+            msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+            msg.contains("Sign in to confirm", ignoreCase = true) ||
+            msg.contains("bot", ignoreCase = true) ||
+            msg.contains("UNPLAYABLE", ignoreCase = true)
+
+        if (needsPoToken) {
+            val bindingId = client.getPoBindingId()
+            if (bindingId.isNotBlank()) {
+                val minted = runCatching { poTokenMinter.mint(bindingId, videoId) }
+                    .onFailure { appendAppLog("WARN", "BotGuard", "PO mint failed for $videoId: ${it.message}") }
+                    .getOrNull()
+                if (minted != null) {
+                    runCatching {
+                        val webSolved = fetchWatchViaWebFallback(videoId, minted.playerPot, minted.streamPot)
+                        val webQ = webSolved.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
+                        if (webQ > 360u || webSolved.isLive || sdFallback == null) {
+                            return@withContext webSolved
+                        }
+                    }.onFailure {
+                        appendAppLog("WARN", "Fallback", "WEB+BotGuard failed for $videoId: ${it.message}")
+                    }
+                    runCatching {
+                        return@withContext client.fetchWatchWithPot(
+                            videoId,
+                            minted.playerPot,
+                            minted.streamPot,
+                        )
+                    }.onFailure {
+                        appendAppLog("WARN", "Fallback", "watch_with_pot failed for $videoId: ${it.message}")
+                    }
+                }
+            }
+        }
+
+        val tvResult = runCatching { fetchWatchViaTvFallback(videoId) }
+            .onFailure { appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}") }
+            .getOrNull()
+        if (tvResult != null) return@withContext tvResult
+        sdFallback?.let { return@withContext it }
+        throw (primaryErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
+    }
+
+    private suspend fun fetchWatchViaWebFallback(
+        videoId: String,
+        playerPot: String,
+        streamPot: String,
+    ): AndroidWatchData {
+        val prep = client.prepareWebWatch(
+            videoId,
+            playerPot,
+            streamPot,
+            tvJscSolver.cachedPlayerId(),
+        )
+        prep.readyWatch?.let { return it }
+        val (nMap, sigMap) = tvJscSolver.solve(prep)
+        return client.finalizeTvWatch(prep.challengeId, nMap, sigMap)
+    }
+
+    private suspend fun fetchWatchViaTvFallback(videoId: String): AndroidWatchData {
+        val prep = client.prepareTvWatch(videoId, tvJscSolver.cachedPlayerId())
+        prep.readyWatch?.let { return it }
+        val (nMap, sigMap) = tvJscSolver.solve(prep)
+        return client.finalizeTvWatch(prep.challengeId, nMap, sigMap)
     }
 
     suspend fun fetchComments(token: String): AndroidCommentPage = withContext(Dispatchers.IO) {
@@ -321,6 +642,15 @@ class YtRepository(context: Context) {
         client.fetchPlaylist(browseId, continuation)
     }
 
+    suspend fun fetchMixQueue(
+        playlistId: String,
+        videoId: String? = null,
+        continuation: String? = null,
+    ): AndroidMixPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchMixQueue(playlistId, videoId, continuation)
+    }
+
     private fun getSeenNotificationIds(): Set<String> =
         prefs.getStringSet("seen_notif_ids", emptySet()) ?: emptySet()
 
@@ -330,6 +660,11 @@ class YtRepository(context: Context) {
         val merged = (getSeenNotificationIds() + fresh).toList().takeLast(200).toSet()
         prefs.edit().putStringSet("seen_notif_ids", merged).apply()
     }
+
+    suspend fun loadCachedNotifications(): AndroidNotificationsPage? =
+        withContext(Dispatchers.IO) {
+            feedCache.loadNotifications()
+        }
 
     suspend fun fetchNotifications(): AndroidNotificationsPage = withContext(Dispatchers.IO) {
         ensureInitialized()
@@ -351,7 +686,9 @@ class YtRepository(context: Context) {
         } else {
             page.unseenCount
         }
-        page.copy(items = adjustedItems, unseenCount = adjustedUnseen)
+        val result = page.copy(items = adjustedItems, unseenCount = adjustedUnseen)
+        bgScope.launch { feedCache.saveNotifications(result) }
+        result
     }
 
     suspend fun fetchUnseenNotificationCount(): UInt = withContext(Dispatchers.IO) {
@@ -399,5 +736,145 @@ class YtRepository(context: Context) {
     ): List<AndroidTranscriptCue> = withContext(Dispatchers.IO) {
         ensureInitialized()
         client.fetchTranscript(transcriptParams, fallbackVttUrl)
+    }
+
+    suspend fun isTvLinked(): Boolean = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.isTvLinked()
+    }
+
+    suspend fun unlinkTv() = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.unlinkTv()
+    }
+
+    suspend fun startTvLink(): AndroidTvDeviceCode = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.startTvLink()
+    }
+
+    suspend fun pollTvLink(dc: AndroidTvDeviceCode): AndroidTvPollStatus = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.pollTvLink(dc)
+    }
+
+    suspend fun refreshLiveChat(videoId: String): AndroidLiveChatPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.refreshLiveChat(videoId)
+    }
+
+    suspend fun fetchLiveChat(
+        continuation: String,
+        playerOffsetMs: Long? = null,
+    ): AndroidLiveChatPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.fetchLiveChat(continuation, playerOffsetMs?.toULong())
+    }
+
+    suspend fun sendLiveChatMessage(
+        params: String,
+        message: String,
+        emotes: List<AndroidLiveChatEmote> = emptyList(),
+    ) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.sendLiveChatMessage(params, message, emotes)
+    }
+
+    suspend fun voteLiveChatPoll(
+        endpoint: String,
+        payloadJson: String,
+    ): AndroidLiveChatPollAction? = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.voteLiveChatPoll(endpoint, payloadJson)
+    }
+
+    suspend fun fetchSponsorSegments(videoId: String): List<AndroidSponsorSegment> =
+        withContext(Dispatchers.IO) {
+            client.fetchSponsorSegments(videoId)
+        }
+
+    suspend fun fetchDeArrow(videoId: String): AndroidDeArrowBranding? =
+        withContext(Dispatchers.IO) {
+            client.fetchDearrow(videoId)
+        }
+
+    suspend fun computeSilenceCuts(
+        cues: List<AndroidTranscriptCue>,
+        durationSecs: Double,
+    ): List<AndroidCutSegment> = withContext(Dispatchers.Default) {
+        buildSilenceCuts(cues, getAutoCutConfig(), durationSecs)
+    }
+
+    suspend fun fetchDislikes(videoId: String): String? = withContext(Dispatchers.IO) {
+        client.fetchDislikes(videoId)
+    }
+
+    fun appendAppLog(level: String, tag: String, message: String) {
+        bgScope.launch {
+            runCatching { client.appendAndroidLog(level, tag, message) }
+        }
+    }
+
+    suspend fun readRecentAppLogs(maxLines: Int = 160): String = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.readRecentAppLogs(maxLines.toUInt())
+    }
+
+    suspend fun clearAppLogs() = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.clearAppLogs()
+    }
+
+    suspend fun getLogFileSize(): Long = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.getLogFileSize().toLong()
+    }
+
+    suspend fun getWebConfigSummary(): String = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.getWebConfigSummary()
+    }
+
+    suspend fun pingSponsorBlockMs(): Long? = withContext(Dispatchers.IO) {
+        client.pingSponsorblockMs()?.toLong()
+    }
+
+    suspend fun analyzeAiCuts(
+        videoId: String,
+        videoTitle: String,
+        durationSecs: Double,
+        cues: List<AndroidTranscriptCue>,
+        presetOverride: AndroidAiCutPreset? = null,
+        forceRefresh: Boolean = false,
+    ): AndroidAiCutAnalysisResult = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val cfg = getAiCutConfig().let {
+            if (presetOverride != null) it.copy(preset = presetOverride) else it
+        }
+        client.analyzeAiCuts(videoId, videoTitle, durationSecs, cues, cfg, forceRefresh)
+    }
+
+    suspend fun fetchAiModels(cfg: AndroidAiCutConfig = getAiCutConfig()): List<String> =
+        withContext(Dispatchers.IO) {
+            client.fetchAiModels(cfg)
+        }
+
+    suspend fun loadRelatedChip(
+        videoId: String,
+        mode: AndroidUpNextFilterMode,
+        continuation: String?,
+        channelName: String,
+        videoTitle: String,
+    ): AndroidRelatedPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.loadRelatedChip(videoId, mode, continuation, channelName, videoTitle)
+    }
+
+    suspend fun loadMoreRelated(
+        videoId: String,
+        continuation: String,
+    ): AndroidRelatedPage = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        client.loadMoreRelated(videoId, continuation)
     }
 }

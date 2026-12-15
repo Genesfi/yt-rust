@@ -2,27 +2,30 @@ package com.ytrust.android.ui.components
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import com.ytrust.android.R
 import com.ytrust.android.ui.theme.YtTheme
 
@@ -63,6 +67,7 @@ enum class BottomTab(
     Home("Home", Icons.Filled.Home, Icons.Outlined.Home),
     Shorts("Shorts", Icons.Filled.Whatshot, Icons.Outlined.Whatshot),
     Subscriptions("Subscriptions", Icons.Filled.Subscriptions, Icons.Outlined.Subscriptions),
+    Notifications("Notifications", Icons.Filled.Notifications, Icons.Outlined.Notifications),
     You("You", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle),
 }
 
@@ -96,41 +101,14 @@ fun YouTubeBrandWordmark(modifier: Modifier = Modifier) {
 @Composable
 fun YouTubeTopBar(
     onSearchClick: () -> Unit,
-    onNotificationsClick: () -> Unit,
-    unseenNotificationCount: Int = 0,
     scrollBehavior: TopAppBarScrollBehavior? = null,
     titleContent: @Composable () -> Unit = { YouTubeBrandWordmark() },
+    extraActions: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = YtTheme.colors
     TopAppBar(
         title = titleContent,
         actions = {
-            IconButton(onClick = onNotificationsClick) {
-                Box {
-                    Icon(
-                        imageVector = Icons.Outlined.Notifications,
-                        contentDescription = "Notifications",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    if (unseenNotificationCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .clip(CircleShape)
-                                .background(colors.ytRed)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = if (unseenNotificationCount > 9) "9+" else "$unseenNotificationCount",
-                                color = Color.White,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-            }
             IconButton(onClick = onSearchClick) {
                 Icon(
                     imageVector = Icons.Outlined.Search,
@@ -139,6 +117,7 @@ fun YouTubeTopBar(
                     modifier = Modifier.size(24.dp),
                 )
             }
+            extraActions()
         },
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = colors.background,
@@ -156,6 +135,8 @@ fun YouTubeBottomBar(
     selectedTab: BottomTab,
     onSelectTab: (BottomTab) -> Unit,
     hasSubscriptionDot: Boolean = false,
+    unseenNotificationCount: Int = 0,
+    userAvatarUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = YtTheme.colors
@@ -187,21 +168,67 @@ fun YouTubeBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Box {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
-                            tint = colors.textPrimary,
-                            modifier = Modifier.size(24.dp),
-                        )
+                    Box(
+                        modifier = Modifier.size(width = 38.dp, height = 26.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (tab == BottomTab.You && !userAvatarUrl.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (selected) {
+                                            Modifier.border(1.5.dp, colors.textPrimary, CircleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                AsyncImage(
+                                    model = userAvatarUrl,
+                                    contentDescription = tab.label,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+
                         if (tab == BottomTab.Subscriptions && hasSubscriptionDot) {
                             Box(
                                 modifier = Modifier
-                                    .size(7.dp)
                                     .align(Alignment.TopEnd)
+                                    .offset(x = (-3).dp, y = 1.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(colors.ytRed),
                             )
+                        }
+
+                        if (tab == BottomTab.Notifications && unseenNotificationCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-2).dp)
+                                    .clip(CircleShape)
+                                    .background(colors.ytRed)
+                                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                            ) {
+                                Text(
+                                    text = if (unseenNotificationCount > 9) "9+" else "$unseenNotificationCount",
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    lineHeight = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(2.dp))
@@ -209,9 +236,12 @@ fun YouTubeBottomBar(
                         text = tab.label,
                         color = colors.textPrimary,
                         fontSize = 10.sp,
+                        letterSpacing = (-0.2).sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 2.dp),
                     )
                 }
             }

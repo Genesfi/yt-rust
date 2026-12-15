@@ -35,6 +35,7 @@ pub struct LiveChatPage {
     pub poll_interval_ms: u64,
     pub is_replay: bool,
     pub poll_action: Option<LiveChatPollAction>,
+    pub pinned_message: Option<LiveChatMessage>,
 }
 
 pub fn extract_live_chat_token_from_next(next: &Value) -> Option<String> {
@@ -840,10 +841,22 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
 
     let mut msgs = Vec::new();
     let mut poll_action: Option<LiveChatPollAction> = None;
+    let mut pinned_message: Option<LiveChatMessage> = None;
     if let Some(actions) = lc["actions"].as_array() {
         for act in actions {
             if let Some(pa) = extract_live_chat_poll_action(act) {
                 poll_action = Some(pa);
+            }
+            if let Some(banner) = act
+                .get("addBannerToLiveChatCommand")
+                .and_then(|b| b.get("bannerRenderer"))
+                .and_then(|b| b.get("liveChatBannerRenderer"))
+            {
+                let mut tmp = Vec::new();
+                push_chat_item(&banner["contents"], None, &mut tmp, &mut emotes);
+                if let Some(pm) = tmp.into_iter().next() {
+                    pinned_message = Some(pm);
+                }
             }
             if let Some(replay) = act.get("replayChatItemAction").filter(|x| x.is_object()) {
                 is_replay = true;
@@ -886,6 +899,7 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         poll_interval_ms,
         is_replay,
         poll_action,
+        pinned_message,
     }
 }
 

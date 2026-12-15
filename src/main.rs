@@ -1,8 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod ai_cut;
 mod audio_viz;
-mod autocut;
 mod backend;
 mod backup;
 mod diag;
@@ -17,7 +15,7 @@ mod updater;
 mod win_shell;
 mod ytdlp;
 
-pub use yt_core::{auth, i18n, innertube, jsc, model, proxy, region, sponsorblock};
+pub use yt_core::{ai_cut, auth, autocut, i18n, innertube, jsc, model, proxy, region, sponsorblock};
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};

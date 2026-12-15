@@ -610,11 +610,11 @@ pub async fn fetch_notifications_menu(
         .map(|n| format!("{}:{}", n.video_id.as_deref().unwrap_or(""), n.message))
         .collect();
 
-    // Fetch next-page continuation(s) (e.g. "More notifications" after "Important" section).
+    // Fetch at most one continuation page so notifications load quickly.
     let mut pending_tokens: Vec<String> = find_notification_continuations(&v);
     let mut tried_tokens: HashSet<String> = HashSet::new();
     let mut pages_fetched = 0usize;
-    while !pending_tokens.is_empty() && items.len() < 30 && pages_fetched < 3 {
+    while !pending_tokens.is_empty() && items.len() < 20 && pages_fetched < 1 {
         let tok = pending_tokens.remove(0);
         if !tried_tokens.insert(tok.clone()) {
             continue;

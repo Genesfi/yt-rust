@@ -1,6 +1,7 @@
 package com.ytrust.android.ui.screens.library
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,15 +17,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -61,15 +70,63 @@ import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidPlaylistPage
 import uniffi.yt_core_ffi.AndroidVideoItem
 
+private enum class PlaylistSortMode(val label: String) {
+    MANUAL("Manual"),
+    DATE_ADDED("Date added"),
+    NAME("Title"),
+    POPULAR("Popular"),
+}
+
+private fun parseCompactViews(views: String): Long {
+    val s = views.trim().uppercase()
+    val numToken = s.split(Regex("\\s+")).firstOrNull { w -> w.any { it.isDigit() } } ?: return 0L
+    val mult = when {
+        numToken.endsWith("B") || numToken.endsWith("M") && s.contains("MIL") -> 1_000_000_000.0
+        numToken.endsWith("M") || numToken.endsWith("JT") -> 1_000_000.0
+        numToken.endsWith("K") || numToken.endsWith("RB") -> 1_000.0
+        else -> 1.0
+    }
+    val cleaned = numToken.replace(",", ".").filter { it.isDigit() || it == '.' }
+    val base = cleaned.toDoubleOrNull() ?: return 0L
+    return (base * mult).toLong().coerceAtLeast(0L)
+}
+
+private fun sortPlaylistItems(
+    items: List<AndroidVideoItem>,
+    mode: PlaylistSortMode,
+    desc: Boolean,
+): List<AndroidVideoItem> {
+    if (items.size <= 1) return items
+    return when (mode) {
+        PlaylistSortMode.MANUAL -> if (desc) items.asReversed() else items
+        PlaylistSortMode.DATE_ADDED -> if (!desc) items.asReversed() else items
+        PlaylistSortMode.NAME -> {
+            val sorted = items.sortedBy { it.title.lowercase() }
+            if (desc) sorted.asReversed() else sorted
+        }
+        PlaylistSortMode.POPULAR -> {
+            val sorted = if (desc) {
+                items.sortedBy { parseCompactViews(it.viewsText) }
+            } else {
+                items.sortedByDescending { parseCompactViews(it.viewsText) }
+            }
+            sorted
+        }
+    }
+}
+
 @Composable
 fun PlaylistDetailScreen(
     browseId: String,
     repository: YtRepository,
     onBack: () -> Unit,
-    onPlayAll: (List<AndroidVideoItem>, Int) -> Unit,
+    onPlayAll: (List<AndroidVideoItem>, Int, String?) -> Unit,
+    onAddPlaylistToQueue: (String, List<AndroidVideoItem>, String?, Boolean) -> Unit = { _, _, _, _ -> },
+    onOpenChannel: (String) -> Unit = {},
     onMoreClick: (AndroidVideoItem) -> Unit,
     bottomContentPadding: Dp = 0.dp,
 ) {
+    val context = LocalContext.current
     val colors = YtTheme.colors
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -79,8 +136,16 @@ fun PlaylistDetailScreen(
     var continuation by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var isLoadingAllForSort by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(PlaylistSortMode.MANUAL) }
+    var sortDesc by remember { mutableStateOf(false) }
+
+    val displayedItems = remember(items, sortMode, sortDesc) {
+        sortPlaylistItems(items, sortMode, sortDesc)
+    }
+    val effectiveContinuation = if (sortMode == PlaylistSortMode.MANUAL && !sortDesc) continuation else null
 
     fun load() {
         scope.launch {
@@ -112,6 +177,32 @@ fun PlaylistDetailScreen(
             } catch (_: Exception) {
             } finally {
                 isLoadingMore = false
+            }
+        }
+    }
+
+    fun loadAllPages() {
+        val startTok = continuation ?: return
+        if (isLoadingAllForSort || isLoading) return
+        scope.launch {
+            isLoadingAllForSort = true
+            var nextTok: String? = startTok
+            val seen = items.mapTo(HashSet()) { it.id }
+            var current = items.toMutableList()
+            var steps = 0
+            try {
+                while (nextTok != null && steps < 15) {
+                    steps++
+                    val res = repository.fetchPlaylist(browseId, continuation = nextTok)
+                    val fresh = res.items.filter { seen.add(it.id) }
+                    current.addAll(fresh)
+                    items = current.toList()
+                    continuation = res.continuation
+                    nextTok = if (fresh.isEmpty()) null else res.continuation
+                }
+            } catch (_: Exception) {
+            } finally {
+                isLoadingAllForSort = false
             }
         }
     }
@@ -216,9 +307,22 @@ fun PlaylistDetailScreen(
                             fontWeight = FontWeight.ExtraBold,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
+                        val ownerCid = meta.ownerChannelId
+                        if (meta.ownerName.isNotBlank()) {
+                            Text(
+                                text = meta.ownerName,
+                                color = if (ownerCid != null) colors.linkBlue else colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (ownerCid != null) FontWeight.Medium else FontWeight.Normal,
+                                modifier = if (ownerCid != null) {
+                                    Modifier.clickable { onOpenChannel(ownerCid) }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
                         val infoLine = listOf(
-                            meta.ownerName,
-                            "${items.size} videos",
+                            "${items.size}${if (continuation != null) "+" else ""} videos",
                             meta.privacy.name.lowercase().replaceFirstChar { it.uppercase() },
                         ).filter { it.isNotBlank() }.joinToString(" · ")
                         Text(
@@ -243,8 +347,8 @@ fun PlaylistDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Button(
-                                enabled = items.isNotEmpty(),
-                                onClick = { onPlayAll(items, 0) },
+                                enabled = displayedItems.isNotEmpty(),
+                                onClick = { onPlayAll(displayedItems, 0, effectiveContinuation) },
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.chipSelectedBg,
@@ -259,8 +363,8 @@ fun PlaylistDetailScreen(
                                 Text("Play all", fontWeight = FontWeight.SemiBold)
                             }
                             Button(
-                                enabled = items.isNotEmpty(),
-                                onClick = { onPlayAll(items.shuffled(), 0) },
+                                enabled = displayedItems.isNotEmpty(),
+                                onClick = { onPlayAll(displayedItems.shuffled(), 0, effectiveContinuation) },
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.surfaceVariant,
@@ -273,6 +377,105 @@ fun PlaylistDetailScreen(
                                 Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Shuffle", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Button(
+                                enabled = displayedItems.isNotEmpty(),
+                                onClick = { onAddPlaylistToQueue(browseId, displayedItems, effectiveContinuation, true) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.surfaceVariant,
+                                    contentColor = colors.textPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp),
+                            ) {
+                                Icon(Icons.Outlined.QueuePlayNext, null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Play next", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Button(
+                                enabled = displayedItems.isNotEmpty(),
+                                onClick = { onAddPlaylistToQueue(browseId, displayedItems, effectiveContinuation, false) },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.surfaceVariant,
+                                    contentColor = colors.textPrimary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.PlaylistAdd, null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add to queue", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                        if (items.size > 1) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                items(PlaylistSortMode.entries) { mode ->
+                                    val active = sortMode == mode
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                                            .clickable {
+                                                if (sortMode == mode) {
+                                                    sortDesc = !sortDesc
+                                                } else {
+                                                    sortMode = mode
+                                                    sortDesc = false
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = mode.label,
+                                            color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        if (active) {
+                                            Icon(
+                                                imageVector = if (sortDesc) Icons.Filled.ArrowDownward else Icons.Filled.ArrowUpward,
+                                                contentDescription = null,
+                                                tint = colors.chipSelectedText,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (continuation != null && (sortMode != PlaylistSortMode.MANUAL || sortDesc)) {
+                                    item(key = "pl_load_all") {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(colors.linkBlue.copy(alpha = 0.2f))
+                                                .clickable(enabled = !isLoadingAllForSort) { loadAllPages() }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = if (isLoadingAllForSort) "Loading all..." else "Load all",
+                                                color = colors.linkBlue,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -295,10 +498,10 @@ fun PlaylistDetailScreen(
                     }
                 }
             } else {
-                itemsIndexed(items, key = { idx, v -> "pv_${idx}_${v.id}" }) { idx, video ->
+                itemsIndexed(displayedItems, key = { idx, v -> "pv_${idx}_${v.id}" }) { idx, video ->
                     CompactVideoCard(
                         video = video,
-                        onClick = { onPlayAll(items, idx) },
+                        onClick = { onPlayAll(displayedItems, idx, effectiveContinuation) },
                         onMoreClick = { onMoreClick(video) },
                     )
                 }
@@ -333,8 +536,17 @@ fun PlaylistDetailScreen(
                     onClick = {
                         showDeleteConfirm = false
                         scope.launch {
-                            runCatching { repository.deletePlaylist(browseId) }
-                            onBack()
+                            try {
+                                repository.deletePlaylist(browseId)
+                                Toast.makeText(context, "Playlist deleted", Toast.LENGTH_SHORT).show()
+                                onBack()
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    e.message ?: "Failed to delete playlist",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         }
                     },
                 ) {

@@ -1,5 +1,7 @@
 package com.ytrust.android.ui.screens.library
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,6 +77,7 @@ fun HistoryScreen(
     bottomContentPadding: Dp = 0.dp,
 ) {
     val colors = YtTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -98,7 +102,7 @@ fun HistoryScreen(
             error = null
             try {
                 val page = repository.fetchHistory(query = query?.takeIf { it.isNotBlank() })
-                items = page.items
+                items = page.items.distinctBy { it.id }
                 feedbackTokens = page.feedbackTokens
                 continuation = page.continuation
                 clearToken = page.clearToken
@@ -110,6 +114,12 @@ fun HistoryScreen(
                 isLoading = false
             }
         }
+    }
+
+    BackHandler(enabled = isSearchMode) {
+        isSearchMode = false
+        searchQuery = ""
+        load()
     }
 
     fun loadMore() {
@@ -263,8 +273,16 @@ fun HistoryScreen(
                                     showMenu = false
                                     val tok = pauseToken ?: return@DropdownMenuItem
                                     scope.launch {
-                                        runCatching { repository.sendFeedback(tok) }
-                                        load(searchQuery)
+                                        try {
+                                            repository.sendFeedback(tok)
+                                            load(searchQuery)
+                                        } catch (e: Exception) {
+                                            Toast.makeText(
+                                                context,
+                                                e.message ?: "Failed to update watch history",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
                                     }
                                 },
                             )
@@ -320,8 +338,20 @@ fun HistoryScreen(
                             if (remTok != null) {
                                 IconButton(
                                     onClick = {
+                                        val prev = items
                                         items = items.filterNot { it.id == video.id }
-                                        scope.launch { runCatching { repository.sendFeedback(remTok) } }
+                                        scope.launch {
+                                            try {
+                                                repository.sendFeedback(remTok)
+                                            } catch (e: Exception) {
+                                                items = prev
+                                                Toast.makeText(
+                                                    context,
+                                                    e.message ?: "Failed to remove item",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
@@ -374,8 +404,16 @@ fun HistoryScreen(
                         showClearConfirm = false
                         val tok = clearToken ?: return@TextButton
                         scope.launch {
-                            runCatching { repository.sendFeedback(tok) }
-                            items = emptyList()
+                            try {
+                                repository.sendFeedback(tok)
+                                items = emptyList()
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    e.message ?: "Failed to clear history",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
                         }
                     },
                 ) {

@@ -13,13 +13,17 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.player.YtPlayerController
@@ -42,9 +49,12 @@ import com.ytrust.android.ui.screens.channel.ChannelScreen
 import com.ytrust.android.ui.screens.channel.ChannelViewModel
 import com.ytrust.android.ui.screens.home.HomeScreen
 import com.ytrust.android.ui.screens.home.HomeViewModel
+import com.ytrust.android.ui.screens.home.TrendingScreen
 import com.ytrust.android.ui.screens.library.HistoryScreen
 import com.ytrust.android.ui.screens.library.PlaylistDetailScreen
+import com.ytrust.android.ui.screens.library.PlaylistsScreen
 import com.ytrust.android.ui.screens.notifications.NotificationsScreen
+import com.ytrust.android.ui.screens.notifications.NotificationsViewModel
 import com.ytrust.android.ui.screens.search.SearchScreen
 import com.ytrust.android.ui.screens.search.SearchViewModel
 import com.ytrust.android.ui.screens.shorts.ShortsScreen
@@ -61,7 +71,9 @@ import uniffi.yt_core_ffi.AndroidVideoItem
 sealed interface OverlayRoute {
     data object Search : OverlayRoute
     data object Notifications : OverlayRoute
+    data object Trending : OverlayRoute
     data object History : OverlayRoute
+    data object Playlists : OverlayRoute
     data class Channel(val channelId: String) : OverlayRoute
     data class PlaylistDetail(val browseId: String) : OverlayRoute
 }
@@ -93,16 +105,34 @@ fun YtRustRoot(
     var signInChooseAccount by remember { mutableStateOf(false) }
     var authRefreshTrigger by remember { mutableIntStateOf(0) }
     var unseenNotifications by remember { mutableIntStateOf(0) }
+    var userAvatarUrl by remember { mutableStateOf<String?>(null) }
 
     val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(repository))
     val shortsVm: ShortsViewModel = viewModel(factory = ShortsViewModel.factory(repository))
     val searchVm: SearchViewModel = viewModel(factory = SearchViewModel.factory(repository))
     val subsVm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.factory(repository))
+    val notifsVm: NotificationsViewModel = viewModel(factory = NotificationsViewModel.factory(repository))
+    val channelStores = remember { mutableStateMapOf<String, ViewModelStore>() }
+
+    LaunchedEffect(overlayStack.toList()) {
+        val activeChannels = overlayStack.filterIsInstance<OverlayRoute.Channel>().mapTo(HashSet()) { it.channelId }
+        val stale = channelStores.keys.filter { it !in activeChannels }
+        stale.forEach { cid -> channelStores.remove(cid)?.clear() }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            channelStores.values.forEach { it.clear() }
+            channelStores.clear()
+        }
+    }
 
     LaunchedEffect(authRefreshTrigger) {
         unseenNotifications = runCatching {
             repository.fetchUnseenNotificationCount().toInt()
         }.getOrDefault(0)
+        userAvatarUrl = runCatching {
+            if (repository.isSignedIn()) repository.fetchAccountInfo()?.avatarUrl else null
+        }.getOrNull()
     }
 
     LaunchedEffect(playerState.isFullscreen) {
@@ -113,11 +143,21 @@ fun YtRustRoot(
         val link = pendingDeepLink ?: return@LaunchedEffect
         when (link) {
             is DeepLinkTarget.Video -> {
-                playerController.playVideo(
-                    video = DeepLinkParser.placeholderVideoItem(link.videoId),
-                    expand = true,
-                    startMs = link.startSecs * 1000L,
-                )
+                val seed = DeepLinkParser.placeholderVideoItem(link.videoId)
+                val lid = link.listId
+                if (!lid.isNullOrBlank() && lid.startsWith("RD")) {
+                    playerController.startMix(lid, seed)
+                } else {
+                    playerController.playVideo(
+                        video = seed,
+                        expand = true,
+                        startMs = link.startSecs * 1000L,
+                    )
+                    if (!lid.isNullOrBlank()) {
+                        val bid = if (lid.startsWith("VL")) lid else "VL$lid"
+                        playerController.queuePlaylistById(bid, playNext = true)
+                    }
+                }
             }
             is DeepLinkTarget.Short -> {
                 playerController.exoPlayer.pause()
@@ -156,19 +196,25 @@ fun YtRustRoot(
     }
 
     val handleVideoOrPlaylistTap: (AndroidVideoItem) -> Unit = { item ->
+        val mixId = item.mixPlaylistId
         val plId = item.playlistBrowseId
-        if (!plId.isNullOrBlank() && item.id.isBlank()) {
-            openPlaylist(plId)
-        } else if (!plId.isNullOrBlank() && item.durationText.contains("video", ignoreCase = true)) {
-            openPlaylist(plId)
-        } else if (item.isShort) {
-            playerController.exoPlayer.pause()
-            if (playerState.isExpanded) playerController.minimize()
-            overlayStack.clear()
-            selectedTab = BottomTab.Shorts
-            shortsVm.openSeededShort(item)
-        } else {
-            playerController.playVideo(item)
+        when {
+            !mixId.isNullOrBlank() -> {
+                playerController.startMix(mixId, item)
+            }
+            !plId.isNullOrBlank() -> {
+                openPlaylist(plId)
+            }
+            item.isShort -> {
+                playerController.exoPlayer.pause()
+                if (playerState.isExpanded) playerController.minimize()
+                overlayStack.clear()
+                selectedTab = BottomTab.Shorts
+                shortsVm.openSeededShort(item)
+            }
+            else -> {
+                playerController.playVideo(item)
+            }
         }
     }
 
@@ -239,14 +285,9 @@ fun YtRustRoot(
                 .nestedScroll(topBarScrollBehavior.nestedScrollConnection),
             containerColor = colors.background,
             topBar = {
-                if (currentOverlay == null && selectedTab != BottomTab.Shorts) {
+                if (currentOverlay == null && selectedTab != BottomTab.Shorts && selectedTab != BottomTab.You) {
                     YouTubeTopBar(
                         onSearchClick = openSearch,
-                        onNotificationsClick = {
-                            if (playerState.isExpanded) playerController.minimize()
-                            overlayStack.add(OverlayRoute.Notifications)
-                        },
-                        unseenNotificationCount = unseenNotifications,
                         scrollBehavior = topBarScrollBehavior,
                     )
                 }
@@ -263,10 +304,13 @@ fun YtRustRoot(
                         selectedTab = selectedTab,
                         onSelectTab = { tab ->
                             overlayStack.clear()
+                            topBarScrollBehavior.state.heightOffset = 0f
                             if (playerState.isExpanded) playerController.minimize()
                             if (tab == BottomTab.Shorts) playerController.exoPlayer.pause()
                             selectedTab = tab
                         },
+                        unseenNotificationCount = unseenNotifications,
+                        userAvatarUrl = userAvatarUrl,
                     )
                 }
             },
@@ -276,119 +320,212 @@ fun YtRustRoot(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                when (currentOverlay) {
-                    is OverlayRoute.Search -> {
-                        SearchScreen(
-                            viewModel = searchVm,
-                            onBack = {
-                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
-                            },
-                            onVideoClick = handleVideoOrPlaylistTap,
-                            onChannelClick = openChannel,
-                            onMoreClick = { optionsSheetVideo = it },
-                            bottomContentPadding = miniPlayerHeight,
-                        )
-                    }
+                when (selectedTab) {
+                    BottomTab.Home -> HomeScreen(
+                        viewModel = homeVm,
+                        onVideoClick = handleVideoOrPlaylistTap,
+                        onChannelClick = openChannel,
+                        onMoreClick = { optionsSheetVideo = it },
+                        onExploreClick = {
+                            if (playerState.isExpanded) playerController.minimize()
+                            if (overlayStack.lastOrNull() !is OverlayRoute.Trending) {
+                                overlayStack.add(OverlayRoute.Trending)
+                            }
+                        },
+                        bottomContentPadding = 0.dp,
+                    )
 
-                    is OverlayRoute.Notifications -> {
-                        NotificationsScreen(
-                            repository = repository,
-                            onBack = {
-                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
-                            },
-                            onPlayVideo = handleVideoOrPlaylistTap,
-                            onOpenChannel = openChannel,
-                            onOpenSignIn = { openSignIn(false) },
-                            onSeenCleared = { unseenNotifications = 0 },
-                            bottomContentPadding = miniPlayerHeight,
-                        )
-                    }
+                    BottomTab.Shorts -> ShortsScreen(
+                        viewModel = shortsVm,
+                        onOpenChannel = openChannel,
+                        onShareShort = shareText,
+                        onOpenSignIn = { openSignIn(false) },
+                        onSaveShort = { vid -> saveToPlaylistVideoId = vid },
+                        onSearchClick = openSearch,
+                        onBackClick = { selectedTab = BottomTab.Home },
+                        isTabActive = isShortsActive && !playerState.isExpanded,
+                    )
 
-                    is OverlayRoute.History -> {
-                        HistoryScreen(
-                            repository = repository,
-                            onBack = {
-                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
-                            },
-                            onVideoClick = { playerController.playVideo(it) },
-                            onMoreClick = { optionsSheetVideo = it },
-                            bottomContentPadding = miniPlayerHeight,
-                        )
-                    }
+                    BottomTab.Subscriptions -> SubscriptionsScreen(
+                        viewModel = subsVm,
+                        onVideoClick = handleVideoOrPlaylistTap,
+                        onChannelClick = openChannel,
+                        onMoreClick = { optionsSheetVideo = it },
+                        onOpenSignIn = { openSignIn(false) },
+                        bottomContentPadding = 0.dp,
+                    )
 
-                    is OverlayRoute.PlaylistDetail -> {
-                        PlaylistDetailScreen(
-                            browseId = currentOverlay.browseId,
-                            repository = repository,
-                            onBack = {
-                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
-                            },
-                            onPlayAll = { list, idx -> playerController.playList(list, idx) },
-                            onMoreClick = { optionsSheetVideo = it },
-                            bottomContentPadding = miniPlayerHeight,
-                        )
-                    }
+                    BottomTab.Notifications -> NotificationsScreen(
+                        repository = repository,
+                        onBack = { selectedTab = BottomTab.Home },
+                        onPlayVideo = handleVideoOrPlaylistTap,
+                        onOpenChannel = openChannel,
+                        onOpenSignIn = { openSignIn(false) },
+                        onSeenCleared = { unseenNotifications = 0 },
+                        showTopBar = false,
+                        bottomContentPadding = 0.dp,
+                        viewModel = notifsVm,
+                    )
 
-                    is OverlayRoute.Channel -> {
-                        val channelVm: ChannelViewModel = viewModel(
-                            key = "channel_${currentOverlay.channelId}",
-                            factory = ChannelViewModel.factory(repository, currentOverlay.channelId),
-                        )
-                        ChannelScreen(
-                            viewModel = channelVm,
-                            onBack = {
-                                if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
-                            },
-                            onVideoClick = handleVideoOrPlaylistTap,
-                            onMoreClick = { optionsSheetVideo = it },
-                            onShareChannel = { url -> shareText("Channel", url) },
-                            bottomContentPadding = miniPlayerHeight,
-                        )
-                    }
+                    BottomTab.You -> YouScreen(
+                        repository = repository,
+                        playerController = playerController,
+                        themeMode = themeMode,
+                        authRefreshTrigger = authRefreshTrigger,
+                        onThemeModeChange = onThemeModeChange,
+                        onOpenSignIn = openSignIn,
+                        onAuthChanged = {
+                            authRefreshTrigger++
+                            homeVm.refresh()
+                            subsVm.refresh()
+                            notifsVm.load(refresh = true) { unseenNotifications = 0 }
+                        },
+                        onVideoClick = handleVideoOrPlaylistTap,
+                        onOpenChannel = openChannel,
+                        onOpenHistory = { overlayStack.add(OverlayRoute.History) },
+                        onOpenPlaylist = openPlaylist,
+                        onOpenPlaylists = { overlayStack.add(OverlayRoute.Playlists) },
+                        onOpenSearch = openSearch,
+                        onMoreClick = { optionsSheetVideo = it },
+                        bottomContentPadding = 0.dp,
+                    )
+                }
 
-                    null -> {
-                        when (selectedTab) {
-                            BottomTab.Home -> HomeScreen(
-                                viewModel = homeVm,
-                                onVideoClick = handleVideoOrPlaylistTap,
-                                onChannelClick = openChannel,
-                                onMoreClick = { optionsSheetVideo = it },
-                                bottomContentPadding = 0.dp,
-                            )
+                if (currentOverlay != null) {
+                    Surface(
+                        color = colors.background,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        when (currentOverlay) {
+                            is OverlayRoute.Search -> {
+                                SearchScreen(
+                                    viewModel = searchVm,
+                                    onBack = {
+                                        if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                    },
+                                    onVideoClick = handleVideoOrPlaylistTap,
+                                    onChannelClick = openChannel,
+                                    onMoreClick = { optionsSheetVideo = it },
+                                    bottomContentPadding = 0.dp,
+                                )
+                            }
 
-                            BottomTab.Shorts -> ShortsScreen(
-                                viewModel = shortsVm,
-                                onOpenChannel = openChannel,
-                                onShareShort = shareText,
-                                onOpenSignIn = { openSignIn(false) },
-                            )
+                            is OverlayRoute.Trending -> {
+                                TrendingScreen(
+                                    repository = repository,
+                                    onBack = {
+                                        if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                    },
+                                    onVideoClick = handleVideoOrPlaylistTap,
+                                    onChannelClick = openChannel,
+                                    onMoreClick = { optionsSheetVideo = it },
+                                    bottomContentPadding = 0.dp,
+                                )
+                            }
 
-                            BottomTab.Subscriptions -> SubscriptionsScreen(
-                                viewModel = subsVm,
-                                onVideoClick = handleVideoOrPlaylistTap,
-                                onChannelClick = openChannel,
-                                onMoreClick = { optionsSheetVideo = it },
-                                onOpenSignIn = { openSignIn(false) },
-                                bottomContentPadding = 0.dp,
-                            )
+                            is OverlayRoute.Notifications -> {
+                                NotificationsScreen(
+                                    repository = repository,
+                                    onBack = {
+                                        if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                    },
+                                    onPlayVideo = handleVideoOrPlaylistTap,
+                                    onOpenChannel = openChannel,
+                                    onOpenSignIn = { openSignIn(false) },
+                                    onSeenCleared = { unseenNotifications = 0 },
+                                    showTopBar = true,
+                                    bottomContentPadding = 0.dp,
+                                    viewModel = notifsVm,
+                                )
+                            }
 
-                            BottomTab.You -> YouScreen(
-                                repository = repository,
-                                themeMode = themeMode,
-                                authRefreshTrigger = authRefreshTrigger,
-                                onThemeModeChange = onThemeModeChange,
-                                onOpenSignIn = openSignIn,
-                                onAuthChanged = {
-                                    authRefreshTrigger++
-                                    homeVm.refresh()
-                                    subsVm.refresh()
-                                },
-                                onVideoClick = { playerController.playVideo(it) },
-                                onOpenChannel = openChannel,
-                                onOpenHistory = { overlayStack.add(OverlayRoute.History) },
-                                onOpenPlaylist = openPlaylist,
-                                bottomContentPadding = 0.dp,
-                            )
+                            is OverlayRoute.History -> {
+                                HistoryScreen(
+                                    repository = repository,
+                                    onBack = {
+                                        if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                    },
+                                    onVideoClick = handleVideoOrPlaylistTap,
+                                    onMoreClick = { optionsSheetVideo = it },
+                                    bottomContentPadding = 0.dp,
+                                )
+                            }
+
+                            is OverlayRoute.Playlists -> {
+                                PlaylistsScreen(
+                                    repository = repository,
+                                    onBack = {
+                                        if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                    },
+                                    onOpenPlaylist = openPlaylist,
+                                    onPlayPlaylist = { browseId, shuffle ->
+                                        playerController.playPlaylistById(browseId, shuffle)
+                                    },
+                                    onQueuePlaylist = { browseId, playNext ->
+                                        playerController.queuePlaylistById(browseId, playNext = playNext)
+                                    },
+                                    onSharePlaylist = shareText,
+                                    onCopyUrl = copyUrl,
+                                    bottomContentPadding = 0.dp,
+                                )
+                            }
+
+                            is OverlayRoute.PlaylistDetail -> {
+                                PlaylistDetailScreen(
+                                    browseId = currentOverlay.browseId,
+                                    repository = repository,
+                                    onBack = {
+                                        if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                    },
+                                    onPlayAll = { list, idx, cont ->
+                                        playerController.playList(
+                                            videos = list,
+                                            startIndex = idx,
+                                            expand = true,
+                                            playlistId = currentOverlay.browseId,
+                                            continuation = cont,
+                                        )
+                                    },
+                                    onAddPlaylistToQueue = { bid, loaded, cont, playNext ->
+                                        playerController.queuePlaylistById(
+                                            browseId = bid,
+                                            playNext = playNext,
+                                            initialItems = loaded,
+                                            initialContinuation = cont,
+                                        )
+                                    },
+                                    onOpenChannel = openChannel,
+                                    onMoreClick = { optionsSheetVideo = it },
+                                    bottomContentPadding = 0.dp,
+                                )
+                            }
+
+                            is OverlayRoute.Channel -> {
+                                val store = remember(currentOverlay.channelId) {
+                                    channelStores.getOrPut(currentOverlay.channelId) { ViewModelStore() }
+                                }
+                                val owner = remember(store) {
+                                    object : ViewModelStoreOwner {
+                                        override val viewModelStore: ViewModelStore = store
+                                    }
+                                }
+                                CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                                    val channelVm: ChannelViewModel = viewModel(
+                                        key = "channel_${currentOverlay.channelId}",
+                                        factory = ChannelViewModel.factory(repository, currentOverlay.channelId),
+                                    )
+                                    ChannelScreen(
+                                        viewModel = channelVm,
+                                        onBack = {
+                                            if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
+                                        },
+                                        onVideoClick = handleVideoOrPlaylistTap,
+                                        onMoreClick = { optionsSheetVideo = it },
+                                        onShareChannel = { url -> shareText("Channel", url) },
+                                        bottomContentPadding = 0.dp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -421,6 +558,7 @@ fun YtRustRoot(
                         authRefreshTrigger++
                         homeVm.refresh()
                         subsVm.refresh()
+                        notifsVm.load(refresh = true) { unseenNotifications = 0 }
                     }
                 },
                 onDismiss = { showSignInOverlay = false },
@@ -429,6 +567,13 @@ fun YtRustRoot(
     }
 
     optionsSheetVideo?.let { vid ->
+        val mixId = vid.mixPlaylistId
+        val plId = vid.playlistBrowseId
+        val shareUrl = when {
+            !mixId.isNullOrBlank() -> "https://www.youtube.com/watch?v=${vid.id}&list=$mixId"
+            !plId.isNullOrBlank() -> "https://www.youtube.com/playlist?list=${plId.removePrefix("VL")}"
+            else -> "https://youtu.be/${vid.id}"
+        }
         VideoOptionsBottomSheet(
             video = vid,
             onDismiss = { optionsSheetVideo = null },
@@ -436,6 +581,16 @@ fun YtRustRoot(
                 playerController.addPlayNext(vid)
                 Toast.makeText(context, "Added to Play Next", Toast.LENGTH_SHORT).show()
             },
+            onAddToQueue = {
+                playerController.addToQueue(vid)
+                Toast.makeText(context, "Added to queue", Toast.LENGTH_SHORT).show()
+            },
+            onOpenPlaylist = plId?.let { bid -> { openPlaylist(bid) } },
+            onPlayPlaylist = plId?.let { bid -> { playerController.playPlaylistById(bid) } },
+            onAddPlaylistToQueue = plId?.let { bid ->
+                { playNext -> playerController.queuePlaylistById(bid, playNext = playNext) }
+            },
+            onStartMix = mixId?.let { mId -> { playerController.startMix(mId, vid) } },
             onSaveToWatchLater = {
                 scope.launch {
                     try {
@@ -452,6 +607,8 @@ fun YtRustRoot(
                 {
                     scope.launch {
                         runCatching { repository.sendFeedback(tok) }
+                        homeVm.hideVideo(vid.id)
+                        subsVm.hideVideo(vid.id)
                         Toast.makeText(context, "Got it — we'll tune your feed", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -460,12 +617,16 @@ fun YtRustRoot(
                 {
                     scope.launch {
                         runCatching { repository.sendFeedback(tok) }
+                        vid.channelId?.let { cid ->
+                            homeVm.hideChannel(cid)
+                            subsVm.hideChannel(cid)
+                        }
                         Toast.makeText(context, "Channel hidden from recommendations", Toast.LENGTH_SHORT).show()
                     }
                 }
             },
-            onShare = { shareText(vid.title, "https://youtu.be/${vid.id}") },
-            onCopyLink = { copyUrl("https://youtu.be/${vid.id}") },
+            onShare = { shareText(vid.title, shareUrl) },
+            onCopyLink = { copyUrl(shareUrl) },
         )
     }
 
