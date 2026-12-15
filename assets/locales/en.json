@@ -551,7 +551,18 @@
     "theme_mode": {
       "system": "Follow System",
       "dark": "Dark",
+      "oled_black": "OLED Pure Black",
       "light": "Light"
+    },
+    "accent_preset": {
+      "youtube_blue": "YouTube Blue",
+      "youtube_red": "YouTube Red",
+      "emerald": "Emerald",
+      "purple": "Purple",
+      "amber": "Amber",
+      "pink": "Pink",
+      "cyan": "Cyan",
+      "custom": "Custom"
     },
     "app_logo": {
       "classic": "Classic Play",
@@ -844,8 +855,14 @@
     },
     "appearance": {
       "theme": "Theme",
-      "theme_desc": "Choose Dark, Light, or Follow System to match Windows 11 appearance.",
+      "theme_desc": "Choose Dark, OLED Pure Black, Light, or Follow System to match Windows 11 appearance.",
       "theme_toast": "Theme: {theme}",
+      "accent_color": "Accent color",
+      "accent_color_desc": "Choose a preset highlight color or pick a custom accent across buttons, tabs, and toggles.",
+      "accent_color_toast": "Accent color: {accent}",
+      "custom_accent_hex": "Custom hex",
+      "accent_from_thumbnail": "Accent from playing thumbnail",
+      "accent_from_thumbnail_desc": "Automatically adapt the accent color to the currently playing video's thumbnail.",
       "app_logo": "App logo",
       "app_logo_desc": "Choose the app badge style used in the top bar, window, Taskbar, and Task Manager.",
       "topbar_brand": "Show \"YT rs\" text in top bar",

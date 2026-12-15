@@ -1193,7 +1193,7 @@ fn primary_btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
         egui::Button::new(
             RichText::new(label)
                 .font(theme::semibold(13.0))
-                .color(Color32::from_rgb(15, 15, 15)),
+                .color(theme::on_accent()),
         )
         .fill(theme::yt_blue())
         .corner_radius(16)

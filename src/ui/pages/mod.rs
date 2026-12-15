@@ -476,7 +476,7 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(sign_in_label)
                                             .font(theme::semibold(12.5))
-                                            .color(Color32::from_rgb(15, 15, 15)),
+                                            .color(theme::on_accent()),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(16)

@@ -1955,8 +1955,22 @@ impl YtApp {
                     tiled_height,
                     tiled_rgba,
                     palette,
+                    accent_pair,
                 } => {
-                    if self.ambient_requested_key.as_deref() == Some(key.as_str()) {
+                    if let Some((dark_rgb, light_rgb)) = accent_pair {
+                        let is_playing = self.playing_video_id_for_accent() == Some(key.as_str());
+                        if is_playing || self.ambient_requested_key.as_deref() == Some(key.as_str())
+                        {
+                            self.playing_accent = Some((key.clone(), dark_rgb, light_rgb));
+                            self.sync_theme_and_accent(ctx);
+                        }
+                    }
+                    if width > 0
+                        && height > 0
+                        && tiled_width > 0
+                        && tiled_height > 0
+                        && self.ambient_requested_key.as_deref() == Some(key.as_str())
+                    {
                         let soft_img = egui::ColorImage::from_rgba_unmultiplied(
                             [width as usize, height as usize],
                             &rgba,

@@ -684,7 +684,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new(crate::i18n::t("common.create"))
                                         .font(theme::semibold(13.0))
-                                        .color(Color32::from_rgb(15, 15, 15)),
+                                        .color(theme::on_accent()),
                                 )
                                 .fill(theme::yt_blue())
                                 .corner_radius(16)
@@ -795,7 +795,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new(crate::i18n::t("common.save"))
                                         .font(theme::semibold(13.0))
-                                        .color(Color32::from_rgb(15, 15, 15)),
+                                        .color(theme::on_accent()),
                                 )
                                 .fill(theme::yt_blue())
                                 .corner_radius(16)
@@ -1427,7 +1427,7 @@ impl YtApp {
                                     crate::i18n::t("common.save")
                                 ))
                                     .font(theme::semibold(12.5))
-                                    .color(Color32::from_rgb(15, 15, 15)),
+                                    .color(theme::on_accent()),
                             )
                             .fill(theme::yt_blue())
                             .corner_radius(16),

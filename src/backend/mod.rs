@@ -4090,7 +4090,11 @@ impl Backend {
                                     wc.lock().await.clear();
                                 });
                             }
-                            Request::LoadAmbientArt { key, url } => {
+                            Request::LoadAmbientArt {
+                                key,
+                                url,
+                                include_textures,
+                            } => {
                                 tokio::spawn(async move {
                                     let Ok(resp) = http
                                         .get(&url)
@@ -4104,17 +4108,16 @@ impl Backend {
                                         return;
                                     };
                                     let ok = tokio::task::spawn_blocking(move || {
-                                        blur_ambient_art(&bytes)
+                                        blur_ambient_art(&bytes, include_textures)
                                     })
                                     .await
                                     .ok()
                                     .flatten();
-                                    if let Some((
-                                        (width, height, rgba),
-                                        (tiled_width, tiled_height, tiled_rgba),
-                                        palette,
-                                    )) = ok
-                                    {
+                                    if let Some(res) = ok {
+                                        let (width, height, rgba) =
+                                            res.soft.unwrap_or((0, 0, Vec::new()));
+                                        let (tiled_width, tiled_height, tiled_rgba) =
+                                            res.tiled.unwrap_or((0, 0, Vec::new()));
                                         let _ = resp_tx.send(Response::AmbientArtReady {
                                             key,
                                             width,
@@ -4123,7 +4126,8 @@ impl Backend {
                                             tiled_width,
                                             tiled_height,
                                             tiled_rgba,
-                                            palette,
+                                            palette: res.palette,
+                                            accent_pair: res.accent_pair,
                                         });
                                         wake();
                                     }

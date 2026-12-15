@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::ai_cut::AiCutConfig;
 use crate::autocut::AutoCutConfig;
 use crate::model::{
-    AmbientMode, BlockedChannel, ChannelGroup, EqPreset, HoverPreviewQuality, HwdecMode,
-    PoTokenMode, PreferredQuality, QualitySelectionMode, ShortcutConfig, SpectrumTheme,
-    SponsorAction, SponsorCategory, SubtitleColorPreset, UpNextFilterMode, VideoItem,
-    WindowMaterial, normalize_channel_groups,
+    AccentPreset, AmbientMode, BlockedChannel, ChannelGroup, EqPreset, HoverPreviewQuality,
+    HwdecMode, PoTokenMode, PreferredQuality, QualitySelectionMode, ShortcutConfig, SpectrumTheme,
+    SponsorAction, SponsorCategory, SubtitleColorPreset, ThemeMode, UpNextFilterMode, VideoItem,
+    WindowMaterial, format_hex_rgb, normalize_channel_groups,
 };
 
 pub const BACKUP_FORMAT_ID: &str = "yt-rust-backup";
@@ -133,6 +133,10 @@ pub struct BackupSettings {
 
     // Appearance & Shell
     pub language: String,
+    pub theme_mode: ThemeMode,
+    pub accent_preset: AccentPreset,
+    pub custom_accent: String,
+    pub accent_from_thumbnail: bool,
     pub window_material: WindowMaterial,
     pub ambient_mode: AmbientMode,
     pub ambient_opacity: f32,
@@ -199,6 +203,10 @@ impl Default for BackupSettings {
             dearrow_feed_cards: false,
             ryd_enabled: true,
             language: "auto".to_owned(),
+            theme_mode: ThemeMode::default(),
+            accent_preset: AccentPreset::default(),
+            custom_accent: format_hex_rgb(AccentPreset::DEFAULT_CUSTOM_RGB),
+            accent_from_thumbnail: false,
             window_material: WindowMaterial::default(),
             ambient_mode: AmbientMode::VideoAmbilight,
             ambient_opacity: 0.35,

@@ -826,7 +826,7 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(i18n::t("watch.actions.save"))
                                             .font(theme::semibold(12.0))
-                                            .color(Color32::from_rgb(15, 15, 15)),
+                                            .color(theme::on_accent()),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(7),
@@ -3737,7 +3737,7 @@ fn draw_comments_thread_ui(
                     egui::Button::new(
                         RichText::new("Reply")
                             .font(theme::semibold(12.0))
-                            .color(Color32::from_rgb(15, 15, 15)),
+                            .color(theme::on_accent()),
                     )
                     .fill(theme::yt_blue())
                     .corner_radius(14),

@@ -1207,16 +1207,18 @@ pub enum ThemeMode {
     #[default]
     System,
     Dark,
+    OledBlack,
     Light,
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 3] = [Self::System, Self::Dark, Self::Light];
+    pub const ALL: [Self; 4] = [Self::System, Self::Dark, Self::OledBlack, Self::Light];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::System => crate::i18n::t("models.theme_mode.system"),
             Self::Dark => crate::i18n::t("models.theme_mode.dark"),
+            Self::OledBlack => crate::i18n::t("models.theme_mode.oled_black"),
             Self::Light => crate::i18n::t("models.theme_mode.light"),
         }
     }
@@ -1225,16 +1227,119 @@ impl ThemeMode {
         match self {
             Self::System => "system",
             Self::Dark => "dark",
+            Self::OledBlack => "oled_black",
             Self::Light => "light",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        let trimmed = s.trim();
+        if trimmed == "oled" {
+            return Self::OledBlack;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|m| m.key() == trimmed)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AccentPreset {
+    #[default]
+    YouTubeBlue,
+    YouTubeRed,
+    Emerald,
+    Purple,
+    Amber,
+    Pink,
+    Cyan,
+    Custom,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 8] = [
+        Self::YouTubeBlue,
+        Self::YouTubeRed,
+        Self::Emerald,
+        Self::Purple,
+        Self::Amber,
+        Self::Pink,
+        Self::Cyan,
+        Self::Custom,
+    ];
+
+    pub const DEFAULT_CUSTOM_RGB: [u8; 3] = [62, 166, 255];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::YouTubeBlue => crate::i18n::t("models.accent_preset.youtube_blue"),
+            Self::YouTubeRed => crate::i18n::t("models.accent_preset.youtube_red"),
+            Self::Emerald => crate::i18n::t("models.accent_preset.emerald"),
+            Self::Purple => crate::i18n::t("models.accent_preset.purple"),
+            Self::Amber => crate::i18n::t("models.accent_preset.amber"),
+            Self::Pink => crate::i18n::t("models.accent_preset.pink"),
+            Self::Cyan => crate::i18n::t("models.accent_preset.cyan"),
+            Self::Custom => crate::i18n::t("models.accent_preset.custom"),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::YouTubeBlue => "youtube_blue",
+            Self::YouTubeRed => "youtube_red",
+            Self::Emerald => "emerald",
+            Self::Purple => "purple",
+            Self::Amber => "amber",
+            Self::Pink => "pink",
+            Self::Cyan => "cyan",
+            Self::Custom => "custom",
         }
     }
 
     pub fn from_key(s: &str) -> Self {
         Self::ALL
             .into_iter()
-            .find(|m| m.key() == s.trim())
+            .find(|p| p.key() == s.trim())
             .unwrap_or_default()
     }
+
+    /// Returns `(dark_rgb, light_rgb)` for this preset.
+    pub fn rgb_pair(self, custom_rgb: [u8; 3]) -> ([u8; 3], [u8; 3]) {
+        match self {
+            Self::YouTubeBlue => ([62, 166, 255], [6, 95, 212]),
+            Self::YouTubeRed => ([255, 78, 69], [204, 0, 0]),
+            Self::Emerald => ([52, 211, 153], [5, 150, 105]),
+            Self::Purple => ([168, 85, 247], [124, 58, 237]),
+            Self::Amber => ([251, 191, 36], [217, 119, 6]),
+            Self::Pink => ([251, 113, 133], [225, 29, 72]),
+            Self::Cyan => ([34, 211, 238], [8, 145, 178]),
+            Self::Custom => (
+                crate::theme::ensure_dark_bg_contrast(custom_rgb),
+                crate::theme::ensure_light_bg_contrast(custom_rgb),
+            ),
+        }
+    }
+
+    pub fn swatch_rgb(self, dark: bool, custom_rgb: [u8; 3]) -> [u8; 3] {
+        let (d, l) = self.rgb_pair(custom_rgb);
+        if dark { d } else { l }
+    }
+}
+
+pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+pub fn format_hex_rgb(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]

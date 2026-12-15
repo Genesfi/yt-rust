@@ -454,7 +454,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new(i18n::t("common.create"))
                                         .font(theme::semibold(12.5))
-                                        .color(Color32::from_rgb(15, 15, 15)),
+                                        .color(theme::on_accent()),
                                 )
                                 .fill(theme::yt_blue())
                                 .corner_radius(8),
@@ -1056,9 +1056,14 @@ fn draw_playlist_history_card(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let p_fill = if p_resp.hovered() {
-            theme::YT_RED
+            theme::yt_blue()
         } else {
             Color32::from_rgba_unmultiplied(15, 15, 18, 220)
+        };
+        let p_fg = if p_resp.hovered() {
+            theme::on_accent()
+        } else {
+            Color32::WHITE
         };
         ui.painter().rect_filled(p_rect, 12.0, p_fill);
         theme::draw_icon_centered(
@@ -1066,15 +1071,14 @@ fn draw_playlist_history_card(
             pos2(p_rect.left() + 14.0, p_rect.center().y),
             icon::PLAY,
             10.5,
-            Color32::WHITE,
+            p_fg,
         );
-        ui.painter().galley(
-            pos2(
-                p_rect.left() + 22.0,
-                p_rect.center().y - pgalley.size().y * 0.5,
-            ),
-            pgalley,
-            Color32::WHITE,
+        ui.painter().text(
+            pos2(p_rect.left() + 22.0, p_rect.center().y),
+            Align2::LEFT_CENTER,
+            play_lbl,
+            theme::semibold(11.5),
+            p_fg,
         );
         if p_resp.clicked() {
             sub_interacted = true;
@@ -2399,7 +2403,7 @@ fn draw_video_card_row(
                         ui.painter().rect_filled(
                             Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
                             0.0,
-                            Color32::from_rgb(255, 0, 0),
+                            theme::yt_blue(),
                         );
 
                         if hot {
@@ -2409,7 +2413,7 @@ fn draw_video_card_row(
                             ui.painter().circle_filled(
                                 knob_center,
                                 6.0,
-                                Color32::from_rgb(255, 0, 0),
+                                theme::yt_blue(),
                             );
                             ui.painter().circle_stroke(
                                 knob_center,
@@ -3296,7 +3300,7 @@ fn draw_thumbnail_with_hover(
             .rect_filled(track, 0.0, Color32::from_white_alpha(75));
         let fill_w = (size.x * pct.clamp(0.0, 1.0)).max(3.0);
         let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, bar_h));
-        ui.painter().rect_filled(fill, 0.0, Color32::from_rgb(255, 0, 0));
+        ui.painter().rect_filled(fill, 0.0, theme::yt_blue());
     }
 
     let badge_text = if let Some(p) = playing_frame {

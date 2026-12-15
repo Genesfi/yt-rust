@@ -500,7 +500,7 @@ impl YtApp {
                             ui.painter().rect_filled(
                                 Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
                                 0.0,
-                                theme::YT_RED,
+                                theme::yt_blue(),
                             );
                             let k_min = track.left() + 5.5;
                             let k_max = (track.right() - 5.5).max(k_min);
@@ -509,7 +509,7 @@ impl YtApp {
                                     fill_x.clamp(k_min, k_max),
                                     track.center().y,
                                 );
-                                ui.painter().circle_filled(knob_center, 6.0, theme::YT_RED);
+                                ui.painter().circle_filled(knob_center, 6.0, theme::yt_blue());
                                 ui.painter().circle_stroke(
                                     knob_center,
                                     6.0,
@@ -547,7 +547,7 @@ impl YtApp {
                         } else if is_live {
                             let (bar_rect, _) =
                                 ui.allocate_exact_size(Vec2::new(pip_w, 4.0), Sense::hover());
-                            ui.painter().rect_filled(bar_rect, 0.0, theme::YT_RED);
+                            ui.painter().rect_filled(bar_rect, 0.0, theme::yt_blue());
                         }
                         ctx.data_mut(|d| d.insert_temp(pip_seek_hot_id, bar_hot_this_frame));
 
@@ -1446,13 +1446,13 @@ impl YtApp {
                 ui.painter().rect_filled(
                     Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
                     1.5,
-                    theme::YT_RED.gamma_multiply(overlay_alpha),
+                    theme::yt_blue().gamma_multiply(overlay_alpha),
                 );
                 if hot {
                     ui.painter().circle_filled(
                         pos2(fill_x, track.center().y),
                         5.5,
-                        theme::YT_RED.gamma_multiply(overlay_alpha),
+                        theme::yt_blue().gamma_multiply(overlay_alpha),
                     );
                 }
             }

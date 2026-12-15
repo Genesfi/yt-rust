@@ -25,16 +25,17 @@ use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
-    AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo, ChannelNotificationParams, CommentItem,
-    CommunityPost, EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
-    LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistHistoryEntry,
-    PlaylistOption, PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter,
-    PoTokenMode, PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter,
-    ShortsFeedMode, ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction,
-    SponsorCategory, SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
+    AccentPreset, AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo,
+    ChannelNotificationParams, CommentItem, CommunityPost, EqPreset, FeedChip,
+    HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote, LiveChatMessage, LiveChatPoll,
+    LiveChatViewOption, NotificationMenuItem, PlaylistHistoryEntry, PlaylistOption,
+    PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
+    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortcutConfig,
+    ShortcutSlot, ShortsFeedMode, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
+    SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
     SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData,
-    WindowMaterial, matches_blocked_channel, normalize_playlist_history_id,
-    should_hide_video_item, upsert_playlist_history,
+    WindowMaterial, format_hex_rgb, matches_blocked_channel, normalize_playlist_history_id,
+    parse_hex_rgb, should_hide_video_item, upsert_playlist_history,
 };
 use crate::mpv::{
     AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, LibmpvDownloadProgress, LibmpvDownloadStage, MpvPlayer,
@@ -477,6 +478,11 @@ pub struct YtApp {
     pub(super) detected_yt_location: String,
     pub(super) location_search_query: String,
     pub(super) theme_mode: ThemeMode,
+    pub(super) accent_preset: AccentPreset,
+    pub(super) custom_accent_rgb: [u8; 3],
+    pub(super) custom_accent_hex: String,
+    pub(super) accent_from_thumbnail: bool,
+    pub(super) playing_accent: Option<(String, [u8; 3], [u8; 3])>,
     pub(super) app_logo: AppLogo,
     pub(super) logo_icon_synced: bool,
     pub(super) show_topbar_brand_text: bool,
@@ -484,6 +490,7 @@ pub struct YtApp {
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
     pub(super) ambient_requested_key: Option<String>,
+    pub(super) ambient_requested_with_tex: bool,
     pub(super) ambient_tex_soft: Option<(String, egui::TextureHandle)>,
     pub(super) ambient_tex_tiled: Option<(String, egui::TextureHandle)>,
     pub(super) ambient_prev_soft: Option<egui::TextureHandle>,
@@ -632,6 +639,9 @@ impl YtApp {
         let mut language = String::from("auto");
         let mut youtube_location = String::from("auto");
         let mut theme_mode = ThemeMode::System;
+        let mut accent_preset = AccentPreset::default();
+        let mut custom_accent_rgb = AccentPreset::DEFAULT_CUSTOM_RGB;
+        let mut accent_from_thumbnail = false;
         let mut app_logo = AppLogo::default();
         let mut show_topbar_brand_text = true;
         let mut window_material = WindowMaterial::None;
@@ -830,6 +840,15 @@ impl YtApp {
             }
             if let Some(tm) = storage.get_string("theme_mode") {
                 theme_mode = ThemeMode::from_key(&tm);
+            }
+            if let Some(ap) = storage.get_string("accent_preset") {
+                accent_preset = AccentPreset::from_key(&ap);
+            }
+            if let Some(ca) = storage.get_string("custom_accent").and_then(|s| parse_hex_rgb(&s)) {
+                custom_accent_rgb = ca;
+            }
+            if let Some(at) = storage.get_string("accent_from_thumbnail") {
+                accent_from_thumbnail = at == "1";
             }
             if let Some(al) = storage.get_string("app_logo") {
                 app_logo = AppLogo::from_key(&al);
@@ -1041,6 +1060,8 @@ impl YtApp {
         crate::i18n::init(&language, backend.data_dir());
         crate::ai_cut::load_or_migrate_private_keys(&backend.data_dir, &mut ai_cut_config);
 
+        let (acc_d, acc_l) = accent_preset.rgb_pair(custom_accent_rgb);
+        theme::set_accent_pair(acc_d, acc_l);
         theme::sync_active_theme(&cc.egui_ctx, theme_mode);
 
         let mut app = Self {
@@ -1448,6 +1469,11 @@ impl YtApp {
             detected_yt_location: String::from("US"),
             location_search_query: String::new(),
             theme_mode,
+            accent_preset,
+            custom_accent_rgb,
+            custom_accent_hex: format_hex_rgb(custom_accent_rgb),
+            accent_from_thumbnail,
+            playing_accent: None,
             app_logo,
             logo_icon_synced: false,
             show_topbar_brand_text,
@@ -1455,6 +1481,7 @@ impl YtApp {
             ambient_mode,
             ambient_opacity,
             ambient_requested_key: None,
+            ambient_requested_with_tex: false,
             ambient_tex_soft: None,
             ambient_tex_tiled: None,
             ambient_prev_soft: None,
@@ -3374,36 +3401,75 @@ impl YtApp {
         }
     }
 
-    fn sync_and_paint_ambient_backdrop(&mut self, ctx: &egui::Context, screen: egui::Rect) {
-        let wants_ambient = self.ambient_mode != AmbientMode::Off && !self.fullscreen;
-        if wants_ambient {
-            let target_id = self
+    pub(super) fn playing_video_id_for_accent(&self) -> Option<&str> {
+        if self.page == Page::Shorts {
+            self.shorts_slot
                 .watch
                 .as_ref()
                 .map(|w| w.id.as_str())
-                .filter(|id| !id.starts_with("local:"))
+                .filter(|id| !id.is_empty() && !id.starts_with("local:"))
+        } else {
+            self.watch
+                .as_ref()
+                .map(|w| w.id.as_str())
+                .filter(|id| !id.is_empty() && !id.starts_with("local:"))
                 .or_else(|| {
                     self.bg_player_tabs
                         .iter()
                         .filter_map(|b| b.watch.as_ref())
                         .map(|w| w.id.as_str())
-                        .find(|id| !id.starts_with("local:"))
+                        .find(|id| !id.is_empty() && !id.starts_with("local:"))
                 })
-                .or_else(|| {
-                    self.home_items
-                        .iter()
-                        .find(|it| !it.id.is_empty() && !it.id.starts_with("local:"))
-                        .map(|it| it.id.as_str())
-                })
-                .map(str::to_owned);
-            if let Some(vid) = target_id {
-                if self.ambient_requested_key.as_deref() != Some(vid.as_str()) {
-                    self.ambient_requested_key = Some(vid.clone());
-                    let _ = self.backend.tx.send(Request::LoadAmbientArt {
-                        key: vid.clone(),
-                        url: format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
-                    });
+        }
+    }
+
+    pub(super) fn effective_accent_pair(&self) -> ([u8; 3], [u8; 3]) {
+        if self.accent_from_thumbnail {
+            if let Some(vid) = self.playing_video_id_for_accent() {
+                if let Some((k, d, l)) = &self.playing_accent {
+                    if k == vid {
+                        return (*d, *l);
+                    }
                 }
+            }
+        }
+        self.accent_preset.rgb_pair(self.custom_accent_rgb)
+    }
+
+    pub(super) fn sync_theme_and_accent(&self, ctx: &egui::Context) {
+        let (acc_d, acc_l) = self.effective_accent_pair();
+        theme::set_accent_pair(acc_d, acc_l);
+        theme::sync_active_theme(ctx, self.theme_mode);
+    }
+
+    fn sync_and_paint_ambient_backdrop(&mut self, ctx: &egui::Context, screen: egui::Rect) {
+        let wants_ambient = self.ambient_mode != AmbientMode::Off && !self.fullscreen;
+        let wants_thumb_accent = self.accent_from_thumbnail;
+        let playing_id = self.playing_video_id_for_accent().map(str::to_owned);
+        let target_id = if wants_ambient {
+            playing_id.clone().or_else(|| {
+                self.home_items
+                    .iter()
+                    .find(|it| !it.id.is_empty() && !it.id.starts_with("local:"))
+                    .map(|it| it.id.as_str())
+                    .map(str::to_owned)
+            })
+        } else if wants_thumb_accent {
+            playing_id
+        } else {
+            None
+        };
+        if let Some(vid) = target_id {
+            let need_request = self.ambient_requested_key.as_deref() != Some(vid.as_str())
+                || (wants_ambient && !self.ambient_requested_with_tex);
+            if need_request {
+                self.ambient_requested_key = Some(vid.clone());
+                self.ambient_requested_with_tex = wants_ambient;
+                let _ = self.backend.tx.send(Request::LoadAmbientArt {
+                    key: vid.clone(),
+                    url: format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                    include_textures: wants_ambient,
+                });
             }
         }
 
@@ -3767,6 +3833,12 @@ impl eframe::App for YtApp {
         storage.set_string("language", self.language.clone());
         storage.set_string("youtube_location", self.youtube_location.clone());
         storage.set_string("theme_mode", self.theme_mode.key().into());
+        storage.set_string("accent_preset", self.accent_preset.key().into());
+        storage.set_string("custom_accent", format_hex_rgb(self.custom_accent_rgb));
+        storage.set_string(
+            "accent_from_thumbnail",
+            if self.accent_from_thumbnail { "1" } else { "0" }.into(),
+        );
         storage.set_string("app_logo", self.app_logo.key().into());
         storage.set_string(
             "show_topbar_brand_text",
@@ -3941,7 +4013,7 @@ impl eframe::App for YtApp {
         let _frame_guard = crate::diag::UiFrameGuard::begin(&frame_ctx);
 
         let ctx = ui.ctx().clone();
-        theme::sync_active_theme(&ctx, self.theme_mode);
+        self.sync_theme_and_accent(&ctx);
         self.schedule_retired_mpv_gl_cleanup(&ctx);
         crate::diag::set_ui_phase(crate::diag::UiPhase::DrainBackend);
         self.drain_backend(&ctx);

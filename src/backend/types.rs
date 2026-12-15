@@ -291,6 +291,7 @@ pub enum Request {
     LoadAmbientArt {
         key: String,
         url: String,
+        include_textures: bool,
     },
     CheckDropBoard,
     ProbeNetwork,
@@ -709,6 +710,7 @@ pub enum Response {
         tiled_height: u32,
         tiled_rgba: Vec<u8>,
         palette: [[u8; 3]; 4],
+        accent_pair: Option<([u8; 3], [u8; 3])>,
     },
     NetworkProbe {
         online: bool,

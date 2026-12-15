@@ -551,7 +551,18 @@
     "theme_mode": {
       "system": "Ikuti Sistem",
       "dark": "Gelap",
+      "oled_black": "Hitam Murni OLED",
       "light": "Terang"
+    },
+    "accent_preset": {
+      "youtube_blue": "Biru YouTube",
+      "youtube_red": "Merah YouTube",
+      "emerald": "Zamrud",
+      "purple": "Ungu",
+      "amber": "Kuning Amber",
+      "pink": "Merah Muda",
+      "cyan": "Sian",
+      "custom": "Kustom"
     },
     "app_logo": {
       "classic": "Classic Play",
@@ -844,8 +855,14 @@
     },
     "appearance": {
       "theme": "Tema",
-      "theme_desc": "Pilih Gelap, Terang, atau Ikuti Sistem sesuai tampilan Windows 11.",
+      "theme_desc": "Pilih Gelap, Hitam Murni OLED, Terang, atau Ikuti Sistem sesuai tampilan Windows 11.",
       "theme_toast": "Tema: {theme}",
+      "accent_color": "Warna aksen",
+      "accent_color_desc": "Pilih warna sorotan bawaan atau atur warna kustom untuk tombol, tab, dan sakelar.",
+      "accent_color_toast": "Warna aksen: {accent}",
+      "custom_accent_hex": "Kode hex kustom",
+      "accent_from_thumbnail": "Aksen dari thumbnail yang diputar",
+      "accent_from_thumbnail_desc": "Sesuaikan warna aksen secara otomatis mengikuti thumbnail video yang sedang diputar.",
       "app_logo": "Logo aplikasi",
       "app_logo_desc": "Pilih gaya lencana aplikasi di bilah atas, jendela, Taskbar, dan Task Manager.",
       "topbar_brand": "Tampilkan teks \"YT rs\" di topbar",
