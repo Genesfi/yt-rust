@@ -951,6 +951,40 @@ pub fn draw_miniplayer_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, colo
     painter.rect_filled(inner, 1.0, color);
 }
 
+/// Compact seekbar part-label icon (outlined tooltip pill with text line over a seekbar track).
+pub fn draw_seekbar_tag_icon(
+    painter: &egui::Painter,
+    c: egui::Pos2,
+    s: f32,
+    color: Color32,
+    active: bool,
+) {
+    let pill = egui::Rect::from_center_size(
+        egui::pos2(c.x, c.y - s * 0.16),
+        egui::vec2(s * 0.86, s * 0.48),
+    );
+    if active {
+        painter.rect_filled(pill, 2.0, color.gamma_multiply(0.22));
+    }
+    painter.rect_stroke(pill, 2.0, Stroke::new(1.35, color), egui::StrokeKind::Middle);
+    painter.line_segment(
+        [
+            egui::pos2(pill.left() + s * 0.20, pill.center().y),
+            egui::pos2(pill.right() - s * 0.20, pill.center().y),
+        ],
+        Stroke::new(1.25, color),
+    );
+    let bar_y = c.y + s * 0.30;
+    painter.line_segment(
+        [
+            egui::pos2(c.x - s * 0.44, bar_y),
+            egui::pos2(c.x + s * 0.44, bar_y),
+        ],
+        Stroke::new(1.4, color),
+    );
+    painter.circle_filled(egui::pos2(c.x - s * 0.06, bar_y), (s * 0.12).max(1.7), color);
+}
+
 /// Camera screenshot icon with optional DropBoard live cyan/blue status dot.
 pub fn draw_camera_icon(
     painter: &egui::Painter,

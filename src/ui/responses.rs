@@ -2050,6 +2050,7 @@ impl YtApp {
                 Response::AiCutReady {
                     video_id,
                     segments,
+                    keep_spans,
                     model,
                     from_cache,
                     error,
@@ -2063,6 +2064,7 @@ impl YtApp {
                         if error.is_none() {
                             let count = segments.len();
                             app.autocut.ai_segments = segments;
+                            app.autocut.ai_keep_spans = keep_spans;
                             app.autocut.ai_model_used = Some(model.clone());
                             app.autocut.ai_from_cache = from_cache;
                             app.autocut.ai_enabled = count > 0;

@@ -4527,10 +4527,11 @@ impl Backend {
                                     )
                                     .await
                                     {
-                                        Ok((segments, model, from_cache)) => {
+                                        Ok((segments, keep_spans, model, from_cache)) => {
                                             let _ = resp_tx.send(Response::AiCutReady {
                                                 video_id,
                                                 segments,
+                                                keep_spans,
                                                 model,
                                                 from_cache,
                                                 error: None,
@@ -4540,6 +4541,7 @@ impl Backend {
                                             let _ = resp_tx.send(Response::AiCutReady {
                                                 video_id,
                                                 segments: Vec::new(),
+                                                keep_spans: Vec::new(),
                                                 model: config.active_model().to_owned(),
                                                 from_cache: false,
                                                 error: Some(format!("{e:#}")),

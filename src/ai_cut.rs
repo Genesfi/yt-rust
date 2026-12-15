@@ -283,6 +283,11 @@ impl AiCutConfig {
         if self.preset == AiCutPreset::Custom {
             hasher.update(self.custom_prompt.trim().as_bytes());
         }
+        let lang_code = crate::i18n::active_code();
+        if !lang_code.eq_ignore_ascii_case("en") {
+            hasher.update(b"|lang=");
+            hasher.update(lang_code.as_bytes());
+        }
         let digest = hasher.finalize();
         let safe_vid: String = video_id
             .chars()
@@ -367,6 +372,8 @@ struct CachedAiCut {
     video_id: String,
     model: String,
     segments: Vec<AiCutSegment>,
+    #[serde(default)]
+    keep_spans: Vec<AiKeepSpan>,
 }
 
 fn cache_file_path(data_dir: &Path, cfg: &AiCutConfig, video_id: &str) -> PathBuf {
@@ -379,14 +386,14 @@ pub fn load_cached_ai_cuts(
     data_dir: &Path,
     cfg: &AiCutConfig,
     video_id: &str,
-) -> Option<(Vec<AiCutSegment>, String)> {
+) -> Option<(Vec<AiCutSegment>, Vec<AiKeepSpan>, String)> {
     let path = cache_file_path(data_dir, cfg, video_id);
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: CachedAiCut = serde_json::from_str(&raw).ok()?;
     if parsed.video_id != video_id {
         return None;
     }
-    Some((parsed.segments, parsed.model))
+    Some((parsed.segments, parsed.keep_spans, parsed.model))
 }
 
 pub fn save_cached_ai_cuts(
@@ -395,6 +402,7 @@ pub fn save_cached_ai_cuts(
     video_id: &str,
     model: &str,
     segments: &[AiCutSegment],
+    keep_spans: &[AiKeepSpan],
 ) {
     let path = cache_file_path(data_dir, cfg, video_id);
     if let Some(parent) = path.parent() {
@@ -404,6 +412,7 @@ pub fn save_cached_ai_cuts(
         video_id: video_id.to_owned(),
         model: model.to_owned(),
         segments: segments.to_vec(),
+        keep_spans: keep_spans.to_vec(),
     };
     if let Ok(json_str) = serde_json::to_string_pretty(&payload) {
         let _ = std::fs::write(path, json_str);
@@ -505,6 +514,16 @@ fn chunk_blocks(blocks: &[(f64, f64, String)], max_chars: usize) -> Vec<Vec<(f64
     chunks
 }
 
+fn active_ai_language_name() -> String {
+    let info = crate::i18n::active_locale_info();
+    let name = info.name.trim();
+    if name.is_empty() {
+        "English".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
 fn build_prompts(
     video_title: &str,
     video_duration: f64,
@@ -512,26 +531,33 @@ fn build_prompts(
     transcript_chunk: &str,
     keep_mode: bool,
 ) -> (String, String) {
+    let lang = active_ai_language_name();
     let system = if keep_mode {
-        "You are a precision video editor extracting ONLY the core storytelling/content from long livestreams, VODs, and podcasts. \
+        format!(
+            "You are a precision video editor extracting ONLY the core storytelling/content from long livestreams, VODs, and podcasts. \
 You analyze timestamped transcripts (where each line starts with `[seconds]`) and return ONLY valid JSON listing the timestamp ranges to KEEP.\n\
 Everything OUTSIDE your `keep` ranges will be automatically cut out (including intro chat, viewer Q&A, live chat banter, donation readings, AFK breaks, and outro).\n\
 Rules:\n\
-1. Return strictly a JSON object with this schema: {\"keep\": [{\"start\": <number seconds>, \"end\": <number seconds>, \"topic\": \"<short 2-5 word English title>\"}]}.\n\
-2. `start` and `end` MUST be numbers in seconds matching the `[seconds]` markers in the transcript.\n\
-3. Be strict about excluding viewer chat, greetings, banter, donation/Saweria/Trakteer/Superchat reads, and stream setup — ONLY put genuine storytelling/narrative/core-topic segments in `keep`.\n\
-4. If the speaker interrupts a story to chat with viewers or read donations and later returns to the story, split `keep` into separate ranges around the interruption (even for 15+ second interruptions).\n\
-5. Include clean sentence boundaries (start right when the story begins, end right when it pauses or finishes).\n\
-6. If this transcript chunk contains NO matching story/highlight content at all, return {\"keep\": []}."
+1. Return strictly a JSON object with this schema: {{\"keep\": [{{\"start\": <number seconds>, \"end\": <number seconds>, \"topic\": \"<short 2-5 word {lang} title>\"}}]}}.\n\
+2. Write every `topic` title naturally in {lang}.\n\
+3. `start` and `end` MUST be numbers in seconds matching the `[seconds]` markers in the transcript.\n\
+4. Be strict about excluding viewer chat, greetings, banter, donation/Saweria/Trakteer/Superchat reads, and stream setup — ONLY put genuine storytelling/narrative/core-topic segments in `keep`.\n\
+5. If the speaker interrupts a story to chat with viewers or read donations and later returns to the story, split `keep` into separate ranges around the interruption (even for 15+ second interruptions).\n\
+6. Include clean sentence boundaries (start right when the story begins, end right when it pauses or finishes).\n\
+7. If this transcript chunk contains NO matching story/highlight content at all, return {{\"keep\": []}}."
+        )
     } else {
-        "You are a precision video editor for long-form livestreams, VODs, podcasts, and storytelling videos. \
+        format!(
+            "You are a precision video editor for long-form livestreams, VODs, podcasts, and storytelling videos. \
 You analyze timestamped transcripts (where each line starts with `[seconds]`) and return ONLY valid JSON listing the timestamp ranges to CUT OUT.\n\
 Rules:\n\
-1. Return strictly a JSON object with this schema: {\"cuts\": [{\"start\": <number seconds>, \"end\": <number seconds>, \"reason\": \"<short 2-5 word English label>\"}]}.\n\
-2. `start` and `end` MUST be numbers in seconds matching the `[seconds]` markers in the transcript.\n\
-3. Catch BOTH donation readings AND unpaid viewer chat interactions/banter/greetings/intro/outro that interrupt the main topic.\n\
-4. Merge adjacent cuts into one clean range. Do not emit cuts shorter than 4 seconds.\n\
-5. If nothing should be cut, return {\"cuts\": []}."
+1. Return strictly a JSON object with this schema: {{\"cuts\": [{{\"start\": <number seconds>, \"end\": <number seconds>, \"reason\": \"<short 2-5 word {lang} label>\"}}]}}.\n\
+2. Write every `reason` label naturally in {lang}.\n\
+3. `start` and `end` MUST be numbers in seconds matching the `[seconds]` markers in the transcript.\n\
+4. Catch BOTH donation readings AND unpaid viewer chat interactions/banter/greetings/intro/outro that interrupt the main topic.\n\
+5. Merge adjacent cuts into one clean range. Do not emit cuts shorter than 4 seconds.\n\
+6. If nothing should be cut, return {{\"cuts\": []}}."
+        )
     };
 
     let dur_info = if video_duration > 1.0 {
@@ -542,7 +568,7 @@ Rules:\n\
     let user = format!(
         "Video title: {video_title}\n{dur_info}Editing goal: {instruction}\n\nTranscript (timestamps in seconds):\n{transcript_chunk}"
     );
-    (system.to_owned(), user)
+    (system, user)
 }
 
 fn parse_timestamp_value(v: &Value) -> Option<f64> {
@@ -577,7 +603,7 @@ fn strip_code_fences(raw: &str) -> &str {
     s
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AiKeepSpan {
     pub start: f64,
     pub end: f64,
@@ -628,7 +654,7 @@ pub fn parse_ai_edit_json(raw: &str, video_duration: f64) -> anyhow::Result<Pars
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|r| !r.is_empty())
-                .unwrap_or("Story")
+                .unwrap_or_else(|| crate::i18n::t("watch.transcript.ai_story_fallback"))
                 .chars()
                 .take(40)
                 .collect();
@@ -670,7 +696,7 @@ pub fn parse_ai_edit_json(raw: &str, video_duration: f64) -> anyhow::Result<Pars
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|r| !r.is_empty())
-            .unwrap_or("Off-topic segment")
+            .unwrap_or_else(|| crate::i18n::t("watch.transcript.ai_cut_fallback"))
             .chars()
             .take(48)
             .collect();
@@ -685,14 +711,14 @@ pub fn parse_ai_edit_json(raw: &str, video_duration: f64) -> anyhow::Result<Pars
     Ok(ParsedAiEdit::Cuts(normalize_ai_segments(out)))
 }
 
-/// Converts a list of kept story/highlight spans into the complementary cut segments
-/// covering intro chat, mid-stream viewer banter/donations, and outro chatter.
-pub fn invert_keep_spans_to_cuts(
+/// Merges overlapping or adjacent keep spans (< 3s apart) and returns both the
+/// complementary cut segments and the merged keep spans (so UI can display active topics).
+pub fn invert_keep_spans_with_topics(
     mut keeps: Vec<AiKeepSpan>,
     video_duration: f64,
-) -> Vec<AiCutSegment> {
+) -> (Vec<AiCutSegment>, Vec<AiKeepSpan>) {
     if keeps.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     keeps.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.end.total_cmp(&b.end)));
 
@@ -714,6 +740,10 @@ pub fn invert_keep_spans_to_cuts(
     let pad_in = 0.6_f64;
     let pad_out = 0.5_f64;
 
+    let intro_prefix = crate::i18n::t("watch.transcript.ai_intro_prefix");
+    let break_prefix = crate::i18n::t("watch.transcript.ai_break_prefix");
+    let outro_label = crate::i18n::t("watch.transcript.ai_outro_label");
+
     // 1. Intro / pre-story chatter before the first story begins.
     let first = &merged[0];
     let intro_end = (first.start - pad_in).max(0.0);
@@ -721,7 +751,7 @@ pub fn invert_keep_spans_to_cuts(
         cuts.push(AiCutSegment {
             start: 1.0,
             end: intro_end,
-            reason: format!("Intro & chat -> {}", first.topic),
+            reason: format!("{intro_prefix} -> {}", first.topic),
             enabled: true,
         });
     }
@@ -734,7 +764,7 @@ pub fn invert_keep_spans_to_cuts(
             cuts.push(AiCutSegment {
                 start: cut_start,
                 end: cut_end,
-                reason: format!("Chat / break -> {}", pair[1].topic),
+                reason: format!("{break_prefix} -> {}", pair[1].topic),
                 enabled: true,
             });
         }
@@ -749,14 +779,23 @@ pub fn invert_keep_spans_to_cuts(
                 cuts.push(AiCutSegment {
                     start: outro_start,
                     end: outro_end,
-                    reason: "Outro & closing chat".to_owned(),
+                    reason: outro_label.to_owned(),
                     enabled: true,
                 });
             }
         }
     }
 
-    normalize_ai_segments(cuts)
+    (normalize_ai_segments(cuts), merged)
+}
+
+/// Converts a list of kept story/highlight spans into the complementary cut segments
+/// covering intro chat, mid-stream viewer banter/donations, and outro chatter.
+pub fn invert_keep_spans_to_cuts(
+    keeps: Vec<AiKeepSpan>,
+    video_duration: f64,
+) -> Vec<AiCutSegment> {
+    invert_keep_spans_with_topics(keeps, video_duration).0
 }
 
 #[cfg(test)]
@@ -1080,7 +1119,7 @@ pub async fn analyze_transcript_for_cuts(
     video_duration: f64,
     cues: &[TranscriptCue],
     force_refresh: bool,
-) -> anyhow::Result<(Vec<AiCutSegment>, String, bool)> {
+) -> anyhow::Result<(Vec<AiCutSegment>, Vec<AiKeepSpan>, String, bool)> {
     if cues.is_empty() {
         anyhow::bail!("Transcript is empty");
     }
@@ -1089,8 +1128,8 @@ pub async fn analyze_transcript_for_cuts(
     }
 
     if !force_refresh {
-        if let Some((cached, model)) = load_cached_ai_cuts(data_dir, cfg, video_id) {
-            return Ok((cached, model, true));
+        if let Some((cached, keep_spans, model)) = load_cached_ai_cuts(data_dir, cfg, video_id) {
+            return Ok((cached, keep_spans, model, true));
         }
     }
 
@@ -1185,13 +1224,13 @@ pub async fn analyze_transcript_for_cuts(
         }
     }
 
-    let merged = if !all_keeps.is_empty() {
-        invert_keep_spans_to_cuts(all_keeps, effective_dur)
+    let (merged, merged_keeps) = if !all_keeps.is_empty() {
+        invert_keep_spans_with_topics(all_keeps, effective_dur)
     } else {
-        normalize_ai_segments(all_cuts)
+        (normalize_ai_segments(all_cuts), Vec::new())
     };
-    save_cached_ai_cuts(data_dir, cfg, video_id, &used_model, &merged);
-    Ok((merged, used_model, false))
+    save_cached_ai_cuts(data_dir, cfg, video_id, &used_model, &merged, &merged_keeps);
+    Ok((merged, merged_keeps, used_model, false))
 }
 
 #[cfg(test)]

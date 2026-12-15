@@ -280,6 +280,7 @@ pub struct YtApp {
     pub(super) autocut: AutoCutRuntime,
     pub(super) autocut_config: AutoCutConfig,
     pub(super) ai_cut_config: AiCutConfig,
+    pub(super) show_ai_seekbar_parts: bool,
     pub(super) ai_api_key_revealed: bool,
     pub(super) ai_models_loading: bool,
     pub(super) ai_fetched_models: Vec<String>,
@@ -671,6 +672,7 @@ impl YtApp {
         let mut sleep_fade_enabled = true;
         let mut autocut_config = AutoCutConfig::default();
         let mut ai_cut_config = AiCutConfig::default();
+        let mut show_ai_seekbar_parts = true;
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -822,6 +824,9 @@ impl YtApp {
                 if let Ok(parsed) = serde_json::from_str::<AiCutConfig>(&aic) {
                     ai_cut_config = parsed;
                 }
+            }
+            if let Some(sp) = storage.get_string("show_ai_seekbar_parts") {
+                show_ai_seekbar_parts = sp != "0";
             }
             if let Some(pt) = storage.get_string("po_token_mode") {
                 po_token_mode = match pt.as_str() {
@@ -1268,6 +1273,7 @@ impl YtApp {
             autocut: AutoCutRuntime::default(),
             autocut_config,
             ai_cut_config,
+            show_ai_seekbar_parts,
             ai_api_key_revealed: false,
             ai_models_loading: false,
             ai_fetched_models: Vec::new(),
@@ -3921,6 +3927,10 @@ impl eframe::App for YtApp {
         if let Ok(aic) = serde_json::to_string(&self.ai_cut_config.without_secrets()) {
             storage.set_string("ai_cut_config", aic);
         }
+        storage.set_string(
+            "show_ai_seekbar_parts",
+            if self.show_ai_seekbar_parts { "1" } else { "0" }.into(),
+        );
         crate::ai_cut::save_private_keys(&self.backend.data_dir, &self.ai_cut_config);
         if let Some((px, py)) = self.win_pip_last_pos {
             storage.set_string("win_pip_pos", format!("{px},{py}"));

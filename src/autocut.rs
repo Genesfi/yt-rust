@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ai_cut::AiCutSegment;
+use crate::ai_cut::{AiCutSegment, AiKeepSpan};
 use crate::model::TranscriptCue;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -182,6 +182,13 @@ impl Default for AutoCutConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiSeekbarPart {
+    pub label: String,
+    pub is_cut: bool,
+    pub start: f64,
+    pub end: f64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoCutKind {
     FadeCut,
@@ -270,6 +277,7 @@ pub struct AutoCutRuntime {
     pub ai_from_cache: bool,
     pub ai_panel_open: bool,
     pub ai_segments: Vec<AiCutSegment>,
+    pub ai_keep_spans: Vec<AiKeepSpan>,
     pub ai_saved_secs: f64,
     /// Effective sorted, non-overlapping active segments (merged from enabled Silence + AI sources).
     pub segments: Vec<AutoCutSegment>,
@@ -311,6 +319,7 @@ impl Default for AutoCutRuntime {
             ai_from_cache: false,
             ai_panel_open: false,
             ai_segments: Vec::new(),
+            ai_keep_spans: Vec::new(),
             ai_saved_secs: 0.0,
             segments: Vec::new(),
             total_saved_secs: 0.0,
@@ -449,6 +458,69 @@ impl AutoCutRuntime {
         self.segments
             .get(idx)
             .filter(|s| pos >= s.start - 0.2 && pos <= s.end + 0.2)
+    }
+
+    /// Resolves which AI transcript part (kept story topic or AI cut reason) covers `pos`.
+    pub fn ai_seekbar_part_at(&self, pos: f64, video_duration: f64) -> Option<AiSeekbarPart> {
+        if self.ai_segments.is_empty() && self.ai_keep_spans.is_empty() {
+            return None;
+        }
+        let cut_idx = self.ai_segments.partition_point(|s| s.end < pos);
+        if let Some(seg) = self.ai_segments.get(cut_idx) {
+            if seg.enabled && pos >= seg.start && pos <= seg.end {
+                let label = seg.reason.trim();
+                if !label.is_empty() {
+                    return Some(AiSeekbarPart {
+                        label: label.to_owned(),
+                        is_cut: true,
+                        start: seg.start,
+                        end: seg.end,
+                    });
+                }
+            }
+        }
+        if !self.ai_keep_spans.is_empty() {
+            let keep_idx = self.ai_keep_spans.partition_point(|k| k.end < pos);
+            for candidate in [
+                self.ai_keep_spans.get(keep_idx),
+                keep_idx.checked_sub(1).and_then(|i| self.ai_keep_spans.get(i)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if pos >= candidate.start - 0.65
+                    && pos <= candidate.end + 0.65
+                    && !candidate.topic.trim().is_empty()
+                {
+                    return Some(AiSeekbarPart {
+                        label: candidate.topic.trim().to_owned(),
+                        is_cut: false,
+                        start: candidate.start,
+                        end: candidate.end,
+                    });
+                }
+            }
+        }
+        // Fallback for older cached `ai_cuts/*.json` files that only stored cut segments
+        // with `"Intro & chat -> <topic>"` / `"Chat / break -> <topic>"` reasons.
+        if let Some(prev) = cut_idx.checked_sub(1).and_then(|i| self.ai_segments.get(i)) {
+            if let Some((_, topic)) = prev.reason.split_once("-> ") {
+                let topic = topic.trim();
+                if !topic.is_empty() {
+                    let end = self
+                        .ai_segments
+                        .get(cut_idx)
+                        .map_or(video_duration, |n| n.start);
+                    return Some(AiSeekbarPart {
+                        label: topic.to_owned(),
+                        is_cut: false,
+                        start: prev.end,
+                        end,
+                    });
+                }
+            }
+        }
+        None
     }
 
     /// Returns a subtle label to display on the player surface while actively cutting/boosting,
@@ -753,5 +825,65 @@ mod tests {
         assert!((smooth_fade_curve(1.0) - 1.0).abs() < 1e-6);
         assert!(smooth_fade_curve(0.25) < smooth_fade_curve(0.5));
         assert!(smooth_fade_curve(0.75) > smooth_fade_curve(0.5));
+    }
+
+    #[test]
+    fn resolves_ai_seekbar_parts_from_keep_spans_and_cached_cut_reasons() {
+        let mut rt = AutoCutRuntime::default();
+        rt.ai_segments = vec![
+            AiCutSegment {
+                start: 1.0,
+                end: 100.0,
+                reason: "Intro & chat -> Email: Ana".to_owned(),
+                enabled: true,
+            },
+            AiCutSegment {
+                start: 300.0,
+                end: 340.0,
+                reason: "Chat / break -> Email: Budi".to_owned(),
+                enabled: true,
+            },
+            AiCutSegment {
+                start: 500.0,
+                end: 590.0,
+                reason: "Outro & closing chat".to_owned(),
+                enabled: true,
+            },
+        ];
+
+        // Legacy cache fallback (no `ai_keep_spans` populated)
+        let intro = rt.ai_seekbar_part_at(50.0, 600.0).expect("intro cut");
+        assert!(intro.is_cut);
+        assert_eq!(intro.label, "Intro & chat -> Email: Ana");
+
+        let story1 = rt.ai_seekbar_part_at(200.0, 600.0).expect("kept story 1");
+        assert!(!story1.is_cut);
+        assert_eq!(story1.label, "Email: Ana");
+
+        let story2 = rt.ai_seekbar_part_at(420.0, 600.0).expect("kept story 2");
+        assert!(!story2.is_cut);
+        assert_eq!(story2.label, "Email: Budi");
+
+        let outro = rt.ai_seekbar_part_at(550.0, 600.0).expect("outro cut");
+        assert!(outro.is_cut);
+        assert_eq!(outro.label, "Outro & closing chat");
+        assert!(rt.ai_seekbar_part_at(595.0, 600.0).is_none());
+
+        // With explicit keep spans (covers story even when no intro cut existed)
+        rt.ai_keep_spans = vec![
+            AiKeepSpan {
+                start: 100.6,
+                end: 299.5,
+                topic: "Email: Ana (Exact)".to_owned(),
+            },
+            AiKeepSpan {
+                start: 340.6,
+                end: 499.5,
+                topic: "Email: Budi (Exact)".to_owned(),
+            },
+        ];
+        let exact1 = rt.ai_seekbar_part_at(200.0, 600.0).expect("exact story 1");
+        assert!(!exact1.is_cut);
+        assert_eq!(exact1.label, "Email: Ana (Exact)");
     }
 }

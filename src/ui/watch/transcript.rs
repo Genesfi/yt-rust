@@ -463,6 +463,46 @@ impl YtApp {
                                         {
                                             open_ai_settings = true;
                                         }
+
+                                        if has_results {
+                                            let show_parts = self.show_ai_seekbar_parts;
+                                            let tip = if show_parts {
+                                                i18n::t("watch.player.ai_seekbar_parts_on_tip")
+                                            } else {
+                                                i18n::t("watch.player.ai_seekbar_parts_off_tip")
+                                            };
+                                            let (tag_rect, tag_resp) = ui.allocate_exact_size(
+                                                vec2(26.0, 22.0),
+                                                Sense::click(),
+                                            );
+                                            let hov = tag_resp.hovered();
+                                            if hov {
+                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            let fill = if show_parts {
+                                                ai_accent
+                                            } else if hov {
+                                                theme::chip_hover()
+                                            } else {
+                                                theme::chip()
+                                            };
+                                            ui.painter().rect_filled(tag_rect, 7.0, fill);
+                                            let ico_col = if show_parts {
+                                                Color32::from_rgb(18, 14, 28)
+                                            } else {
+                                                theme::text_dim()
+                                            };
+                                            theme::draw_seekbar_tag_icon(
+                                                ui.painter(),
+                                                tag_rect.center(),
+                                                13.0,
+                                                ico_col,
+                                                show_parts,
+                                            );
+                                            if tag_resp.on_hover_text(tip).clicked() {
+                                                self.show_ai_seekbar_parts = !self.show_ai_seekbar_parts;
+                                            }
+                                        }
                                     }
                                 });
 

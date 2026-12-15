@@ -730,6 +730,7 @@ pub enum Response {
     AiCutReady {
         video_id: String,
         segments: Vec<crate::ai_cut::AiCutSegment>,
+        keep_spans: Vec<crate::ai_cut::AiKeepSpan>,
         model: String,
         from_cache: bool,
         error: Option<String>,
