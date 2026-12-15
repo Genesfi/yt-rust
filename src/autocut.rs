@@ -233,7 +233,9 @@ pub enum AutoCutPhase {
     Idle,
     FadeOut {
         seg_start: f64,
+        seg_bounds: (f64, f64),
         target: f64,
+        exact_seek: bool,
         source: AutoCutSource,
         reason: Option<String>,
         started_at: Instant,
@@ -241,6 +243,7 @@ pub enum AutoCutPhase {
     },
     Seeking {
         seg_start: f64,
+        seg_bounds: (f64, f64),
         target: f64,
         source: AutoCutSource,
         reason: Option<String>,
@@ -575,6 +578,30 @@ impl AutoCutRuntime {
     }
 }
 
+/// Computes `(target_secs, use_exact_seek)` for a FadeCut jump from `pos` to `seg_end`.
+/// Returns `None` if `pos` is already within 0.35s of the effective target.
+pub fn resolve_fade_cut_target(
+    pos: f64,
+    seg_end: f64,
+    video_duration: f64,
+) -> Option<(f64, bool)> {
+    let is_outro = video_duration > 2.0 && seg_end >= video_duration - 2.5;
+    let target = if is_outro {
+        (video_duration - 0.15).max(0.0)
+    } else if video_duration > 1.0 {
+        seg_end.min((video_duration - 0.35).max(0.0))
+    } else {
+        seg_end
+    };
+    if target <= pos + 0.35 {
+        return None;
+    }
+    let use_exact_seek = is_outro
+        || (target - pos) <= 6.0
+        || (video_duration > 2.0 && target >= video_duration - 8.0);
+    Some((target, use_exact_seek))
+}
+
 /// Zero-allocation check returning `true` when a caption cue contains only non-speech annotations
 /// such as `[Music]`, `[Applause]`, `(laughter)`, `♪ ♪`, or punctuation.
 /// Mixed cues like `[gasps] Oh no.` return `false` because actual speech remains.
@@ -885,5 +912,29 @@ mod tests {
         let exact1 = rt.ai_seekbar_part_at(200.0, 600.0).expect("exact story 1");
         assert!(!exact1.is_cut);
         assert_eq!(exact1.label, "Email: Ana (Exact)");
+    }
+
+    #[test]
+    fn resolves_outro_and_short_fade_cut_targets_without_keyframe_backtracking() {
+        // Outro segment near end of video must seek accurately close to EOF (0.15s before dur)
+        let (target, exact) =
+            resolve_fade_cut_target(7340.0, 7375.0, 7376.0).expect("outro should seek");
+        assert!((target - 7375.85).abs() < 1e-6);
+        assert!(exact);
+
+        // Already at the very end -> do not re-seek
+        assert!(resolve_fade_cut_target(7375.6, 7375.0, 7376.0).is_none());
+
+        // Short mid-video cut (<= 6s) uses exact seek to avoid backwards keyframe jumps
+        let (short_t, short_exact) =
+            resolve_fade_cut_target(1000.0, 1004.5, 7376.0).expect("short cut");
+        assert!((short_t - 1004.5).abs() < 1e-6);
+        assert!(short_exact);
+
+        // Long mid-video cut uses fast keyframe seek
+        let (long_t, long_exact) =
+            resolve_fade_cut_target(10.0, 1800.0, 7376.0).expect("long cut");
+        assert!((long_t - 1800.0).abs() < 1e-6);
+        assert!(!long_exact);
     }
 }
