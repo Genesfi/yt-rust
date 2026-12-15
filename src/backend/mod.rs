@@ -3317,8 +3317,14 @@ impl Backend {
                                 });
                                 if let Ok(outcome) = rx.await {
                                     match outcome {
-                                        login::Outcome::Cookie(cookie) => {
-                                            let mut s = Session::from_cookie(cookie);
+                                        login::Outcome::Cookie {
+                                            cookie,
+                                            session_index,
+                                        } => {
+                                            let mut s = Session::from_cookie_with_index(
+                                                cookie,
+                                                session_index,
+                                            );
                                             cfg = innertube::fetch_web_config(&http, Some(&s))
                                                 .await;
                                             detected_gl = cfg.gl.clone();

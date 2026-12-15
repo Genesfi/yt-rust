@@ -93,10 +93,15 @@ pub(crate) fn write_private_file(data_dir: &Path, name: &str, contents: &str) {
 }
 
 impl Session {
+    #[cfg(test)]
     pub fn from_cookie(cookie: String) -> Self {
+        Self::from_cookie_with_index(cookie, 0)
+    }
+
+    pub fn from_cookie_with_index(cookie: String, session_index: u32) -> Self {
         Self {
             cookie,
-            session_index: 0,
+            session_index,
             visitor_data: None,
             account_name: None,
             account_avatar: None,

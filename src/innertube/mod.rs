@@ -155,8 +155,12 @@ pub async fn fetch_web_config(
     http: &reqwest::Client,
     session: Option<&Session>,
 ) -> WebConfig {
+    let url = match session {
+        Some(s) if s.session_index > 0 => format!("{ORIGIN}/?authuser={}", s.session_index),
+        _ => ORIGIN.to_owned(),
+    };
     let mut req = http
-        .get(ORIGIN)
+        .get(&url)
         .header("User-Agent", WEB_UA)
         .timeout(Duration::from_secs(10));
     req = match session {
