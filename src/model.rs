@@ -594,7 +594,7 @@ pub struct CaptionTrack {
     pub is_auto: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptCue {
     pub start_secs: f64,
     pub end_secs: f64,

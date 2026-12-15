@@ -379,8 +379,7 @@ impl YtApp {
         let is_live = w.is_live;
         let has_chat = w.live_chat_token.is_some() || !self.live_chat.is_empty();
         let has_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
-        let has_transcript = !w.id.starts_with("local:")
-            && (w.transcript_params.is_some() || !w.captions.is_empty());
+        let has_transcript = !is_live;
         let mut load_transcript = false;
         if has_chat || has_queue || has_transcript {
             let draw_panel_tab = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
@@ -465,7 +464,7 @@ impl YtApp {
                     && draw_panel_tab(ui, i18n::t("watch.panels.transcript"), self.right_tab == RightTab::Transcript)
                 {
                     self.right_tab = RightTab::Transcript;
-                    if self.transcript.is_empty() && !self.transcript_loading {
+                    if self.transcript.is_empty() && !self.transcript_loading && !self.stt.running {
                         load_transcript = true;
                     }
                 }

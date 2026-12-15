@@ -2120,6 +2120,105 @@ impl YtApp {
                         ));
                     }
                 }
+                Response::TranscriptSttProgress {
+                    job_id,
+                    video_id,
+                    progress,
+                    status,
+                    partial_cues,
+                    detected_lang,
+                } => {
+                    let cfg = self.autocut_config;
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if !app.stt.running || app.stt.active_job_id != job_id {
+                            return;
+                        }
+                        app.stt.progress = progress;
+                        app.stt.status = status;
+                        if detected_lang.is_some() {
+                            app.stt.detected_lang = detected_lang;
+                        }
+                        if !partial_cues.is_empty() && partial_cues.len() > app.transcript.len() {
+                            app.transcript = partial_cues;
+                            app.transcript_error = None;
+                            app.transcript_last_active_idx = None;
+                            let dur = app.playback.duration;
+                            app.autocut.rebuild(&app.transcript, cfg, dur);
+                        }
+                    });
+                }
+                Response::TranscriptSttDone {
+                    job_id,
+                    video_id,
+                    cues,
+                    detected_lang,
+                    engine,
+                    from_cache,
+                    srt_path,
+                    error,
+                } => {
+                    let cfg = self.autocut_config;
+                    let ai_cfg = self.ai_cut_config.clone();
+                    let auto_inject = self.stt_config.auto_inject_cc;
+                    let in_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
+                    let mut toast_msg: Option<String> = None;
+                    self.with_matching_slot(&video_id, |app, is_shorts| {
+                        if !app.stt.running || app.stt.active_job_id != job_id {
+                            return;
+                        }
+                        app.stt.running = false;
+                        app.stt.active_job_id = 0;
+                        app.stt.cancel = None;
+                        if let Some(err) = error {
+                            if err != "Cancelled" {
+                                app.stt.error = Some(err.clone());
+                                app.stt.status.clear();
+                                app.stt.is_partial = !app.transcript.is_empty();
+                                toast_msg = Some(i18n::tf(
+                                    "watch.transcript.stt_failed",
+                                    &[("err", &err)],
+                                ));
+                            }
+                            return;
+                        }
+                        app.stt.progress = 1.0;
+                        app.stt.status.clear();
+                        app.stt.error = None;
+                        app.stt.is_partial = false;
+                        app.stt.detected_lang = detected_lang.clone();
+                        app.stt.engine_used = Some(engine);
+                        app.stt.from_cache = from_cache;
+                        app.transcript = cues;
+                        app.transcript_error = None;
+                        app.transcript_last_active_idx = None;
+                        let dur = app.playback.duration;
+                        app.autocut.rebuild(&app.transcript, cfg, dur);
+                        app.maybe_auto_run_autocut_with(cfg, &ai_cfg, is_shorts, in_queue);
+                        if auto_inject {
+                            if let Some(srt) = srt_path {
+                                app.attach_stt_subtitle_track(&srt, detected_lang.as_deref());
+                            }
+                        }
+                        toast_msg = Some(i18n::tf(
+                            "watch.transcript.stt_done",
+                            &[("count", &app.transcript.len().to_string())],
+                        ));
+                    });
+                    if let Some(msg) = toast_msg {
+                        self.toast(msg);
+                    }
+                }
+                Response::SttToolsStatus {
+                    status,
+                    error,
+                    done,
+                } => {
+                    if done {
+                        self.stt_tools_downloading = false;
+                    }
+                    self.stt_tools_error = error;
+                    self.stt_tools_status = (!status.is_empty()).then_some(status);
+                }
                 Response::RelatedChipLoaded {
                     video_id,
                     mode,

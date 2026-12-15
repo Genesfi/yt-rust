@@ -95,6 +95,7 @@ impl YtApp {
             &mut slot.transcript_caption_idx,
         );
         std::mem::swap(&mut self.autocut, &mut slot.autocut);
+        std::mem::swap(&mut self.stt, &mut slot.stt);
         std::mem::swap(&mut self.used_ytdlp, &mut slot.used_ytdlp);
         std::mem::swap(&mut self.stream_source, &mut slot.stream_source);
         std::mem::swap(&mut self.sponsor_segments, &mut slot.sponsor_segments);
@@ -593,6 +594,7 @@ impl YtApp {
                 }
             }
             self.cancel_stream_pair(&next.active_stream_urls);
+            next.stt.cancel_and_reset();
             self.retire_mpv(next.mpv.take());
             drop(next);
             self.active_player_tab = next_bg_idx;
@@ -600,6 +602,7 @@ impl YtApp {
         } else if let Some(bg_idx) = self.bg_slot_index_for_tab(tab_idx) {
             let mut bg = self.bg_player_tabs.remove(bg_idx);
             self.cancel_stream_pair(&bg.active_stream_urls);
+            bg.stt.cancel_and_reset();
             self.retire_mpv(bg.mpv.take());
             drop(bg);
             if tab_idx < self.active_player_tab {
@@ -1494,6 +1497,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+        self.stt.cancel_and_reset();
         self.used_ytdlp = false;
         self.stream_source.clear();
         self.player_menu = PlayerMenu::None;
@@ -1654,6 +1658,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+        self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.last_pointer_move = Instant::now();
         self.comments.clear();

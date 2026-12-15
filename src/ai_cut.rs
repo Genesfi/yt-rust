@@ -390,7 +390,9 @@ pub fn load_cached_ai_cuts(
     let path = cache_file_path(data_dir, cfg, video_id);
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: CachedAiCut = serde_json::from_str(&raw).ok()?;
-    if parsed.video_id != video_id {
+    if parsed.video_id != video_id
+        || (parsed.segments.is_empty() && parsed.keep_spans.is_empty())
+    {
         return None;
     }
     Some((parsed.segments, parsed.keep_spans, parsed.model))
@@ -405,6 +407,10 @@ pub fn save_cached_ai_cuts(
     keep_spans: &[AiKeepSpan],
 ) {
     let path = cache_file_path(data_dir, cfg, video_id);
+    if segments.is_empty() && keep_spans.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -571,7 +577,7 @@ Rules:\n\
     (system, user)
 }
 
-fn parse_timestamp_value(v: &Value) -> Option<f64> {
+pub(crate) fn parse_timestamp_value(v: &Value) -> Option<f64> {
     if let Some(n) = v.as_f64() {
         return n.is_finite().then_some(n);
     }
@@ -587,7 +593,7 @@ fn parse_timestamp_value(v: &Value) -> Option<f64> {
     }
 }
 
-fn strip_code_fences(raw: &str) -> &str {
+pub(crate) fn strip_code_fences(raw: &str) -> &str {
     let s = raw.trim();
     if let Some(rest) = s.strip_prefix("```") {
         let rest = rest
@@ -826,13 +832,13 @@ pub fn normalize_ai_segments(mut segs: Vec<AiCutSegment>) -> Vec<AiCutSegment> {
     merged
 }
 
-struct AiCallError {
-    rotatable: bool,
-    short_reason: String,
-    message: String,
+pub(crate) struct AiCallError {
+    pub(crate) rotatable: bool,
+    pub(crate) short_reason: String,
+    pub(crate) message: String,
 }
 
-fn summarize_http_error(status: reqwest::StatusCode, msg: &str) -> String {
+pub(crate) fn summarize_http_error(status: reqwest::StatusCode, msg: &str) -> String {
     let low = msg.to_ascii_lowercase();
     let code = status.as_u16();
     if low.contains("limit: 0") || (low.contains("free_tier") && low.contains("limit")) {
@@ -854,7 +860,7 @@ fn summarize_http_error(status: reqwest::StatusCode, msg: &str) -> String {
     }
 }
 
-fn is_rotatable_http_error(status: reqwest::StatusCode, msg: &str) -> bool {
+pub(crate) fn is_rotatable_http_error(status: reqwest::StatusCode, msg: &str) -> bool {
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS
         || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
         || status == reqwest::StatusCode::INTERNAL_SERVER_ERROR
@@ -1319,5 +1325,24 @@ mod tests {
         // 3. Outro cut: ~2880.5s .. ~3599s
         assert!((cuts[2].start - 2880.5).abs() < 0.2);
         assert!((cuts[2].end - 3599.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn ignores_empty_cached_ai_cuts() {
+        let dir = std::env::temp_dir().join(format!(
+            "yt_rust_ai_cut_empty_cache_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = AiCutConfig::default();
+        let path = cache_file_path(&dir, &cfg, "vid123");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"video_id":"vid123","model":"test","segments":[],"keep_spans":[]}"#,
+        )
+        .unwrap();
+        assert!(load_cached_ai_cuts(&dir, &cfg, "vid123").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -353,6 +353,14 @@ pub enum Request {
     FetchAiModels {
         config: crate::ai_cut::AiCutConfig,
     },
+    GenerateTranscriptFromAudio {
+        req: crate::stt::SttRequest,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    DownloadSttTools {
+        backend: crate::stt::WhisperBackend,
+        model: crate::stt::WhisperModelPreset,
+    },
     SetLocation(String),
 }
 
@@ -739,6 +747,29 @@ pub enum Response {
         provider: crate::ai_cut::AiProvider,
         models: Vec<String>,
         error: Option<String>,
+    },
+    TranscriptSttProgress {
+        job_id: u64,
+        video_id: String,
+        progress: f32,
+        status: String,
+        partial_cues: Vec<TranscriptCue>,
+        detected_lang: Option<String>,
+    },
+    TranscriptSttDone {
+        job_id: u64,
+        video_id: String,
+        cues: Vec<TranscriptCue>,
+        detected_lang: Option<String>,
+        engine: String,
+        from_cache: bool,
+        srt_path: Option<std::path::PathBuf>,
+        error: Option<String>,
+    },
+    SttToolsStatus {
+        status: String,
+        error: Option<String>,
+        done: bool,
     },
     RelatedChipLoaded {
         video_id: String,

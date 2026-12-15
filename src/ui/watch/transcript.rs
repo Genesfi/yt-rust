@@ -5,6 +5,7 @@ use egui::{
 
 use crate::ai_cut::AiCutPreset;
 use crate::autocut::{AutoCutKind, AutoCutMode, AutoCutPreset, AutoCutSource, AutoRunMode};
+use crate::stt::{STT_LANGUAGE_CHOICES, SttEngine, WhisperBackend, WhisperModelPreset};
 use crate::i18n;
 use crate::theme::{self, icon};
 use crate::ui::cards::icon_circle_button;
@@ -147,7 +148,31 @@ impl YtApp {
                         {
                             self.export_transcript_file(&w.title, true);
                         }
+                        if !w.is_live
+                            && !self.stt.running
+                            && (self.stt.engine_used.is_some() || self.stt.is_partial)
+                        {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            icon::SPARKLES,
+                                            i18n::t("watch.transcript.stt_retranscribe")
+                                        ))
+                                        .font(theme::medium(11.0)),
+                                    )
+                                    .fill(theme::chip())
+                                    .corner_radius(7),
+                                )
+                                .on_hover_text(i18n::t("watch.transcript.stt_retranscribe_tip"))
+                                .clicked()
+                            {
+                                self.start_stt_transcription(true);
+                            }
+                        }
                     } else if !self.transcript_loading
+                        && !self.stt.running
                         && ui
                             .add(
                                 egui::Button::new(
@@ -419,7 +444,10 @@ impl YtApp {
                                         .corner_radius(7);
                                         let run_resp = ui.add_enabled(configured, run_btn);
                                         if run_resp.clicked() {
-                                            trigger_ai_analyze = Some(has_results);
+                                            trigger_ai_analyze = Some(
+                                                has_results
+                                                    || self.autocut.ai_model_used.is_some(),
+                                            );
                                         }
 
                                         if has_results {
@@ -788,6 +816,120 @@ impl YtApp {
                 ui.separator();
                 ui.add_space(4.0);
 
+                if self.stt.running {
+                    let ai_accent = Color32::from_rgb(168, 132, 255);
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(168, 132, 255, 16))
+                        .stroke(Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(168, 132, 255, 70),
+                        ))
+                        .corner_radius(8)
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width((ui.available_width() - 4.0).max(80.0));
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                let pct = (self.stt.progress * 100.0).round() as u32;
+                                let status = if self.stt.status.is_empty() {
+                                    i18n::t("watch.transcript.stt_running").to_owned()
+                                } else {
+                                    self.stt.status.clone()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{status} ({pct}%)"))
+                                            .font(theme::medium(11.5))
+                                            .color(ai_accent),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(i18n::t("common.cancel"))
+                                                    .font(theme::medium(10.5)),
+                                            )
+                                            .fill(theme::chip())
+                                            .corner_radius(6),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.cancel_stt_transcription();
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::ProgressBar::new(self.stt.progress.clamp(0.0, 1.0))
+                                    .desired_height(4.0)
+                                    .fill(ai_accent),
+                            );
+                        });
+                    ui.add_space(6.0);
+                } else if self.stt.is_partial && !self.transcript.is_empty() {
+                    let ai_accent = Color32::from_rgb(168, 132, 255);
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(168, 132, 255, 14))
+                        .stroke(Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(168, 132, 255, 65),
+                        ))
+                        .corner_radius(8)
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width((ui.available_width() - 4.0).max(80.0));
+                            ui.horizontal(|ui| {
+                                let notice_txt = if self.stt.error.is_some() {
+                                    i18n::t("watch.transcript.stt_stopped_error")
+                                } else {
+                                    i18n::t("watch.transcript.stt_partial_notice")
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(notice_txt)
+                                            .font(theme::regular(11.0))
+                                            .color(theme::text_dim()),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(format!(
+                                                    "{} {}",
+                                                    icon::SPARKLES,
+                                                    i18n::t("watch.transcript.stt_retranscribe")
+                                                ))
+                                                .font(theme::semibold(10.5))
+                                                .color(Color32::from_rgb(18, 14, 28)),
+                                            )
+                                            .fill(ai_accent)
+                                            .corner_radius(6),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.start_stt_transcription(true);
+                                    }
+                                });
+                            });
+                            if let Some(err) = &self.stt.error {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(err)
+                                            .font(theme::regular(10.5))
+                                            .color(Color32::from_rgb(255, 128, 128)),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
+
                 if self.transcript_loading {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -805,14 +947,181 @@ impl YtApp {
                             .font(theme::regular(12.0))
                             .color(theme::text_dim()),
                     );
-                    return;
                 }
-                if self.transcript.is_empty() {
-                    ui.label(
-                        RichText::new(i18n::t("watch.transcript.no_transcript"))
-                            .font(theme::regular(12.5))
-                            .color(theme::text_dim()),
-                    );
+                if self.transcript.is_empty() && !self.stt.running {
+                    let ai_accent = Color32::from_rgb(168, 132, 255);
+                    if self.transcript_error.is_none() {
+                        ui.label(
+                            RichText::new(i18n::t("watch.transcript.no_transcript"))
+                                .font(theme::regular(12.5))
+                                .color(theme::text_dim()),
+                        );
+                        ui.add_space(8.0);
+                    } else {
+                        ui.add_space(6.0);
+                    }
+                    Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(168, 132, 255, 14))
+                        .stroke(Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(168, 132, 255, 65),
+                        ))
+                        .corner_radius(9)
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width((ui.available_width() - 4.0).max(80.0));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    icon::SPARKLES,
+                                    i18n::t("watch.transcript.stt_card_title")
+                                ))
+                                .font(theme::semibold(12.5))
+                                .color(theme::text()),
+                            );
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(i18n::t("watch.transcript.stt_card_desc"))
+                                        .font(theme::regular(11.0))
+                                        .color(theme::text_dim()),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                for eng in SttEngine::ALL {
+                                    let active = self.stt_config.engine == eng;
+                                    let btn = egui::Button::new(
+                                        RichText::new(eng.short_label())
+                                            .font(theme::medium(10.5))
+                                            .color(if active {
+                                                Color32::from_rgb(18, 14, 28)
+                                            } else {
+                                                theme::text()
+                                            }),
+                                    )
+                                    .fill(if active { ai_accent } else { theme::chip() })
+                                    .corner_radius(6);
+                                    if ui.add(btn).clicked() {
+                                        self.stt_config.engine = eng;
+                                    }
+                                }
+                            });
+                            if self.stt_config.engine == SttEngine::LocalWhisper {
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    egui::ComboBox::from_id_salt("stt_panel_whisper_model")
+                                        .selected_text(self.stt_config.whisper_model.label())
+                                        .width(170.0)
+                                        .show_ui(ui, |ui| {
+                                            for m in WhisperModelPreset::ALL {
+                                                ui.selectable_value(
+                                                    &mut self.stt_config.whisper_model,
+                                                    m,
+                                                    m.label(),
+                                                );
+                                            }
+                                        });
+                                    for backend in WhisperBackend::ALL {
+                                        let active = self.stt_config.whisper_backend == backend;
+                                        let short_lbl = match backend {
+                                            WhisperBackend::Cpu => "CPU",
+                                            WhisperBackend::NvidiaCuda => "CUDA",
+                                        };
+                                        let btn = egui::Button::new(
+                                            RichText::new(short_lbl)
+                                                .font(theme::medium(10.5))
+                                                .color(if active {
+                                                    Color32::from_rgb(18, 14, 28)
+                                                } else {
+                                                    theme::text()
+                                                }),
+                                        )
+                                        .fill(if active { ai_accent } else { theme::chip() })
+                                        .corner_radius(6);
+                                        if ui.add(btn).on_hover_text(backend.label()).clicked() {
+                                            self.stt_config.whisper_backend = backend;
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                let cur_lang_lbl = STT_LANGUAGE_CHOICES
+                                    .iter()
+                                    .find(|(code, _)| {
+                                        code.eq_ignore_ascii_case(&self.stt_config.language)
+                                    })
+                                    .map(|(_, l)| *l)
+                                    .unwrap_or(self.stt_config.language.as_str());
+                                egui::ComboBox::from_id_salt("stt_panel_lang_pick")
+                                    .width(126.0)
+                                    .selected_text(cur_lang_lbl)
+                                    .show_ui(ui, |ui| {
+                                        for (code, lbl) in STT_LANGUAGE_CHOICES {
+                                            if ui
+                                                .selectable_label(
+                                                    self.stt_config.language == code,
+                                                    lbl,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.stt_config.language = code.to_owned();
+                                            }
+                                        }
+                                    });
+                                let start_btn = egui::Button::new(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        icon::SPARKLES,
+                                        i18n::t("watch.transcript.stt_generate_btn")
+                                    ))
+                                    .font(theme::semibold(11.5))
+                                    .color(Color32::from_rgb(18, 14, 28)),
+                                )
+                                .fill(ai_accent)
+                                .corner_radius(7);
+                                if ui.add(start_btn).clicked() {
+                                    self.start_stt_transcription(false);
+                                }
+                                if self.stt_config.engine != SttEngine::LocalWhisper {
+                                    let cfg_btn = egui::Button::new(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            icon::SETTINGS,
+                                            i18n::t("watch.transcript.api_short")
+                                        ))
+                                        .font(theme::medium(10.5))
+                                        .color(theme::text_dim()),
+                                    )
+                                    .fill(theme::chip())
+                                    .corner_radius(7);
+                                    if ui
+                                        .add(cfg_btn)
+                                        .on_hover_text(i18n::t("watch.transcript.open_ai_settings_tip"))
+                                        .clicked()
+                                    {
+                                        self.settings_tab = SettingsTab::Ai;
+                                        self.page = Page::Settings;
+                                    }
+                                }
+                            });
+                            if let Some(err) = &self.stt.error {
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(err)
+                                            .font(theme::regular(10.5))
+                                            .color(Color32::from_rgb(255, 128, 128)),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        });
                     return;
                 }
 

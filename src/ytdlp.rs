@@ -1146,6 +1146,13 @@ pub fn default_downloads_dir(data_dir: &Path) -> PathBuf {
     }
 }
 
+#[derive(Clone, Copy)]
+enum YtdlpDownloadMode {
+    Video(u32),
+    AudioM4a,
+    RawAudio,
+}
+
 fn run_ytdlp_download(
     bin: &Path,
     runtime: Option<&str>,
@@ -1153,8 +1160,7 @@ fn run_ytdlp_download(
     out_dir: &Path,
     cookie: Option<&str>,
     vid: &str,
-    audio_only: bool,
-    max_height: u32,
+    mode: YtdlpDownloadMode,
     on_progress: &Arc<dyn Fn(DownloadProgress) + Send + Sync>,
 ) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(out_dir)?;
@@ -1163,7 +1169,10 @@ fn run_ytdlp_download(
         .transpose()?;
     let out_dir_str = out_dir.to_string_lossy().into_owned();
     let mut cmd = Command::new(bin);
-    let fmt = format!("bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best");
+    let tpl = match mode {
+        YtdlpDownloadMode::RawAudio => "stt_raw_%(id)s.%(ext)s",
+        _ => "%(title).100B [%(id)s].%(ext)s",
+    };
     cmd.args([
         "--no-warnings",
         "--no-playlist",
@@ -1175,7 +1184,7 @@ fn run_ytdlp_download(
         "-P",
         &out_dir_str,
         "-o",
-        "%(title).100B [%(id)s].%(ext)s",
+        tpl,
         "--print",
         "after_move:filepath",
     ]);
@@ -1183,10 +1192,17 @@ fn run_ytdlp_download(
     if let Some(ref jar) = _jar {
         cmd.arg("--cookies").arg(&jar.path);
     }
-    if audio_only {
-        cmd.args(["-x", "--audio-format", "m4a", "-f", "bestaudio/best"]);
-    } else {
-        cmd.args(["-f", &fmt, "--merge-output-format", "mp4"]);
+    match mode {
+        YtdlpDownloadMode::RawAudio => {
+            cmd.args(["-f", "bestaudio/best"]);
+        }
+        YtdlpDownloadMode::AudioM4a => {
+            cmd.args(["-x", "--audio-format", "m4a", "-f", "bestaudio/best"]);
+        }
+        YtdlpDownloadMode::Video(max_height) => {
+            let fmt = format!("bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best");
+            cmd.args(["-f", &fmt, "--merge-output-format", "mp4"]);
+        }
     }
     cmd.arg(format!("https://www.youtube.com/watch?v={vid}"));
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -1252,6 +1268,47 @@ pub async fn download_video(
     max_height: u32,
     on_progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
 ) -> anyhow::Result<PathBuf> {
+    let out_dir = custom_dir
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_downloads_dir(data_dir));
+    let mode = if audio_only {
+        YtdlpDownloadMode::AudioM4a
+    } else {
+        YtdlpDownloadMode::Video(max_height)
+    };
+    download_with_mode(http, data_dir, &out_dir, cookie, video_id, mode, on_progress).await
+}
+
+/// Downloads the raw best-audio stream for Speech-to-Text fallback without requiring ffmpeg postprocessing.
+pub async fn download_raw_audio(
+    http: &reqwest::Client,
+    data_dir: &Path,
+    out_dir: &Path,
+    cookie: Option<&str>,
+    video_id: &str,
+) -> anyhow::Result<PathBuf> {
+    download_with_mode(
+        http,
+        data_dir,
+        out_dir,
+        cookie,
+        video_id,
+        YtdlpDownloadMode::RawAudio,
+        |_| {},
+    )
+    .await
+}
+
+async fn download_with_mode(
+    http: &reqwest::Client,
+    data_dir: &Path,
+    out_dir: &Path,
+    cookie: Option<&str>,
+    video_id: &str,
+    mode: YtdlpDownloadMode,
+    on_progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
+) -> anyhow::Result<PathBuf> {
     let (bin_res, runtime) = tokio::join!(
         ensure_ytdlp(http, data_dir),
         resolve_js_runtime(http, data_dir),
@@ -1259,10 +1316,7 @@ pub async fn download_video(
     let bin = bin_res?;
     let data_dir_owned = data_dir.to_path_buf();
     let cookie = cookie.filter(|c| !c.trim().is_empty()).map(str::to_owned);
-    let out_dir = custom_dir
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| default_downloads_dir(data_dir));
+    let out_dir_owned = out_dir.to_path_buf();
     let vid = video_id.to_owned();
     let progress_cb: Arc<dyn Fn(DownloadProgress) + Send + Sync> = Arc::new(on_progress);
     tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
@@ -1270,11 +1324,10 @@ pub async fn download_video(
             &bin,
             runtime.as_deref(),
             &data_dir_owned,
-            &out_dir,
+            &out_dir_owned,
             None,
             &vid,
-            audio_only,
-            max_height,
+            mode,
             &progress_cb,
         );
         match first {
@@ -1286,11 +1339,10 @@ pub async fn download_video(
                             &bin,
                             runtime.as_deref(),
                             &data_dir_owned,
-                            &out_dir,
+                            &out_dir_owned,
                             Some(c),
                             &vid,
-                            audio_only,
-                            max_height,
+                            mode,
                             &progress_cb,
                         );
                     }

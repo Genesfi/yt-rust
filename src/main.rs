@@ -19,6 +19,7 @@ mod potoken;
 mod proxy;
 mod region;
 mod sponsorblock;
+mod stt;
 mod theme;
 mod ui;
 mod updater;

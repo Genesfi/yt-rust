@@ -22,6 +22,7 @@ use egui::{Align, Color32, Frame, Layout, Margin, ViewportCommand};
 use crate::ai_cut::AiCutConfig;
 use crate::audio_viz::AudioSpectrumHandle;
 use crate::autocut::{AutoCutConfig, AutoCutRuntime};
+use crate::stt::{SttConfig, SttRuntime};
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
@@ -280,6 +281,12 @@ pub struct YtApp {
     pub(super) autocut: AutoCutRuntime,
     pub(super) autocut_config: AutoCutConfig,
     pub(super) ai_cut_config: AiCutConfig,
+    pub(super) stt: SttRuntime,
+    pub(super) stt_config: SttConfig,
+    pub(super) next_stt_job_id: u64,
+    pub(super) stt_tools_downloading: bool,
+    pub(super) stt_tools_status: Option<String>,
+    pub(super) stt_tools_error: Option<String>,
     pub(super) show_ai_seekbar_parts: bool,
     pub(super) ai_api_key_revealed: bool,
     pub(super) ai_models_loading: bool,
@@ -672,6 +679,7 @@ impl YtApp {
         let mut sleep_fade_enabled = true;
         let mut autocut_config = AutoCutConfig::default();
         let mut ai_cut_config = AiCutConfig::default();
+        let mut stt_config = SttConfig::default();
         let mut show_ai_seekbar_parts = true;
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
@@ -823,6 +831,11 @@ impl YtApp {
             if let Some(aic) = storage.get_string("ai_cut_config") {
                 if let Ok(parsed) = serde_json::from_str::<AiCutConfig>(&aic) {
                     ai_cut_config = parsed;
+                }
+            }
+            if let Some(stc) = storage.get_string("stt_config") {
+                if let Ok(parsed) = serde_json::from_str::<SttConfig>(&stc) {
+                    stt_config = parsed;
                 }
             }
             if let Some(sp) = storage.get_string("show_ai_seekbar_parts") {
@@ -1273,6 +1286,12 @@ impl YtApp {
             autocut: AutoCutRuntime::default(),
             autocut_config,
             ai_cut_config,
+            stt: SttRuntime::default(),
+            stt_config,
+            next_stt_job_id: 0,
+            stt_tools_downloading: false,
+            stt_tools_status: None,
+            stt_tools_error: None,
             show_ai_seekbar_parts,
             ai_api_key_revealed: false,
             ai_models_loading: false,
@@ -3926,6 +3945,9 @@ impl eframe::App for YtApp {
         }
         if let Ok(aic) = serde_json::to_string(&self.ai_cut_config.without_secrets()) {
             storage.set_string("ai_cut_config", aic);
+        }
+        if let Ok(stc) = serde_json::to_string(&self.stt_config) {
+            storage.set_string("stt_config", stc);
         }
         storage.set_string(
             "show_ai_seekbar_parts",

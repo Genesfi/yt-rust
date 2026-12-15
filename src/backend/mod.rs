@@ -4574,6 +4574,156 @@ impl Backend {
                                     wake();
                                 });
                             }
+                            Request::GenerateTranscriptFromAudio { mut req, cancel } => {
+                                req.cookie = session.as_ref().map(|s| s.cookie.clone());
+                                tokio::spawn(async move {
+                                    let job_id = req.job_id;
+                                    let video_id = req.video_id.clone();
+                                    let tx_prog = resp_tx.clone();
+                                    let wake_prog = wake.clone();
+                                    let vid_prog = video_id.clone();
+                                    match crate::stt::transcribe_audio_to_cues(
+                                        &http,
+                                        &data_dir,
+                                        req,
+                                        cancel,
+                                        move |progress, status, partial_cues, detected_lang| {
+                                            let _ = tx_prog.send(Response::TranscriptSttProgress {
+                                                job_id,
+                                                video_id: vid_prog.clone(),
+                                                progress,
+                                                status,
+                                                partial_cues,
+                                                detected_lang,
+                                            });
+                                            wake_prog();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        Ok((cues, detected_lang, engine, from_cache)) => {
+                                            let srt_path =
+                                                crate::stt::write_stt_srt(&data_dir, &video_id, &cues);
+                                            let _ = resp_tx.send(Response::TranscriptSttDone {
+                                                job_id,
+                                                video_id,
+                                                cues,
+                                                detected_lang,
+                                                engine,
+                                                from_cache,
+                                                srt_path,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let msg = format!("{e:#}");
+                                            if msg != "Cancelled" {
+                                                log::warn!("stt failed for {video_id}: {msg}");
+                                            }
+                                            let _ = resp_tx.send(Response::TranscriptSttDone {
+                                                job_id,
+                                                video_id,
+                                                cues: Vec::new(),
+                                                detected_lang: None,
+                                                engine: String::new(),
+                                                from_cache: false,
+                                                srt_path: None,
+                                                error: Some(msg),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::DownloadSttTools { backend, model } => {
+                                tokio::spawn(async move {
+                                    let tx1 = resp_tx.clone();
+                                    let wake1 = wake.clone();
+                                    if let Err(e) = crate::stt::ensure_ffmpeg(
+                                        &http,
+                                        &data_dir,
+                                        None,
+                                        &|status| {
+                                            let _ = tx1.send(Response::SttToolsStatus {
+                                                status,
+                                                error: None,
+                                                done: false,
+                                            });
+                                            wake1();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        let _ = resp_tx.send(Response::SttToolsStatus {
+                                            status: String::new(),
+                                            error: Some(format!("{e:#}")),
+                                            done: true,
+                                        });
+                                        wake();
+                                        return;
+                                    }
+                                    let tx2 = resp_tx.clone();
+                                    let wake2 = wake.clone();
+                                    if let Err(e) = crate::stt::ensure_whisper_cli(
+                                        &http,
+                                        &data_dir,
+                                        backend,
+                                        None,
+                                        &|status| {
+                                            let _ = tx2.send(Response::SttToolsStatus {
+                                                status,
+                                                error: None,
+                                                done: false,
+                                            });
+                                            wake2();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        let _ = resp_tx.send(Response::SttToolsStatus {
+                                            status: String::new(),
+                                            error: Some(format!("{e:#}")),
+                                            done: true,
+                                        });
+                                        wake();
+                                        return;
+                                    }
+                                    let tx3 = resp_tx.clone();
+                                    let wake3 = wake.clone();
+                                    match crate::stt::ensure_whisper_model(
+                                        &http,
+                                        &data_dir,
+                                        model,
+                                        None,
+                                        &|status| {
+                                            let _ = tx3.send(Response::SttToolsStatus {
+                                                status,
+                                                error: None,
+                                                done: false,
+                                            });
+                                            wake3();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        Ok(_) => {
+                                            let _ = resp_tx.send(Response::SttToolsStatus {
+                                                status: "Ready".to_owned(),
+                                                error: None,
+                                                done: true,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::SttToolsStatus {
+                                                status: String::new(),
+                                                error: Some(format!("{e:#}")),
+                                                done: true,
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
                         }
                     }
                 });

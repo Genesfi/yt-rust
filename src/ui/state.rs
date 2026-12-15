@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
+use crate::stt::SttRuntime;
 use crate::model::{
     ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
     PlaylistHistoryEntry, SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
@@ -308,6 +309,7 @@ pub(crate) struct PlayerSlot {
     pub transcript_last_active_idx: Option<usize>,
     pub transcript_caption_idx: usize,
     pub autocut: AutoCutRuntime,
+    pub stt: SttRuntime,
     pub used_ytdlp: bool,
     pub stream_source: String,
     pub sponsor_segments: Vec<SponsorSegment>,
@@ -419,6 +421,7 @@ impl PlayerSlot {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             autocut: AutoCutRuntime::default(),
+            stt: SttRuntime::default(),
             used_ytdlp: false,
             stream_source: String::new(),
             sponsor_segments: Vec::new(),
@@ -536,6 +539,7 @@ impl PlayerSlot {
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
         self.autocut.reset_for_new_video();
+        self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.comments.clear();
         self.comments_next_token = None;
