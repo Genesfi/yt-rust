@@ -21,8 +21,7 @@ use tao::window::WindowBuilder;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
 pub use yt_core::botguard::{
-    BOTGUARD_BRIDGE, ORIGIN_URL, USER_AGENT, parse_challenge_data, parse_integrity_token_data,
-    string_to_u8, u8_to_base64url,
+    BOTGUARD_BRIDGE, ORIGIN_URL, USER_AGENT, string_to_u8, u8_to_base64url,
 };
 
 pub const FLAG: &str = "--potoken";
@@ -675,6 +674,7 @@ async fn generate_integrity_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yt_core::botguard::{parse_challenge_data, parse_integrity_token_data};
 
     #[test]
     fn u8_csv_converts_to_url_safe_base64() {

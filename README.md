@@ -4,11 +4,12 @@
 
 # yt-rust
 
-**A fast, lightweight native desktop YouTube client built in Rust**  
-Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates.io/crates/egui) OpenGL, hardware-accelerated [`libmpv`](https://mpv.io/), and Windows-native shell & DWM integration.
+**A fast, lightweight native desktop & mobile YouTube client powered by Rust**  
+Desktop powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates.io/crates/egui) OpenGL and [`libmpv`](https://mpv.io/) (Windows, macOS, Linux); Android powered by Kotlin + Jetpack Compose + Media3 ExoPlayer sharing the same pure-Rust `yt-core` engine.
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
-[![Platform Windows](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4.svg?logo=windows)](https://github.com)
+[![Platform Desktop](https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-0078D4.svg?logo=windows)](https://github.com)
+[![Platform Android](https://img.shields.io/badge/Android-0.1.0--alpha.1%20Preview-3DDC84.svg?logo=android)](android/README.md)
 [![GUI egui](https://img.shields.io/badge/GUI-eframe%20%2F%20egui-3EA6FF.svg)](https://crates.io/crates/egui)
 [![Media libmpv](https://img.shields.io/badge/Player-libmpv%20OpenGL-FF0033.svg)](https://mpv.io/)
 [![RAM Footprint](https://img.shields.io/badge/RAM-~200--300%20MB%20(1--2%20tabs)-2EA043.svg)](#key-features)
@@ -90,7 +91,20 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 - **Embedded WebView2 Sign-In**: Secure Google authentication stored in Windows Credential Manager (`keyring`) with automatic cookie rotation.
 - **Synced Library & Feeds**: Two-way Watch History (`FEhistory` + `videostats`), personalized Home topic chips & YouTube Mix radio cards, Subscriptions filters (`All` / `Unwatched` / `Live`), Trending, Playlists, **Save to Playlist** modal, Channel pages (`Home` / `Videos` / `Shorts` / `Live` / `Podcasts` / `Playlists`, `Latest` / `Popular` / `Oldest` sort chips, sticky full-width tab bar, `Play All` / `Shuffle`, and in-channel search), thumbnail `Members only` badges, drag-to-scroll pill bars, and bell notifications (`All` / `Live` / `Videos` filters + right-click video context menu).
 - **Interactive Engagement & Queue**: Top/Newest comments with expandable replies, clickable `MM:SS` / `H:MM:SS` timestamps across descriptions/comments/replies, comment posting, polished live & replay **Live Chat** (resizable splitter, `Top chat` / `Live chat` view selector, green channel member names & custom member/mod/owner badges, full searchable categorized emoji picker, inline emoji icons inside the multiline 200-char composer, fast 1–1.8s polling & instant send echo), persistent drag-reorderable Play Queue, and **Save Queue as Playlist**.
-- **Community Integrations & Offline Downloads**: Optional **SponsorBlock** auto-skip per category, **DeArrow** title/thumbnail replacement, **Return YouTube Dislike** counts, and a built-in `yt-dlp` Downloads manager with live progress and offline playback.
+- **Community Integrations & Offline Downloads**: Optional **SponsorBlock** auto-skip per category, **DeArrow** title/thumbnail replacement, **Return YouTube Dislike** counts, and a built-in `yt-dlp` multi-batch Downloads manager with size estimation, format/resolution picker, live progress, pause/resume/cancel, and offline playback.
+
+---
+
+## Android Edition (`v0.1.0-alpha.1` — Early Preview)
+
+> **Status:** Early Preview (`0.1.0-alpha.1`). Core playback, feeds, Shorts, auth, background audio, PiP, and community tools are already playable on `arm64-v8a` and `x86_64` (Android 8.0+), while offline downloads and full desktop theme/i18n parity are still in active development.
+
+- **Shared Pure-Rust Core**: Uses the same `crates/yt-core` InnerTube, EJS solver, BotGuard/PO Token, SponsorBlock, DeArrow, proxy, and auth engine via [UniFFI](crates/yt-core-ffi/Cargo.toml).
+- **Native Jetpack Compose & Media3 ExoPlayer**: Home, Search, Subscriptions, Channels, Library/History, Bell Notifications, swipe-to-miniplayer, adaptive tablet layout, and full-screen vertical Shorts reel.
+- **Auth & Playback Security**: In-app Google WebView sign-in backed by Android Keystore, on-demand BotGuard PO Token minting, and TV OAuth linking.
+- **Player & Extras**: Background `MediaSessionService` playback, Picture-in-Picture (PiP), Sleep Timer, deep links, CC & auto-translate, Most Replayed heatmap, chapters, transcripts, Audio-Only / track selection, Live Chat & Replay, SponsorBlock/DeArrow, and AI / Auto-Cut.
+
+See [android/README.md](android/README.md) for setup details and [android/ROADMAP.md](android/ROADMAP.md) for remaining preview milestones.
 
 ---
 
@@ -98,46 +112,56 @@ Powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https://crates
 
 | Module | Purpose |
 | :--- | :--- |
-| `src/main.rs` | Application entry point, `--login` / `--potoken` subprocess dispatch, `eframe` OpenGL (`Glow`) & transparent backdrop setup, crash diagnostics |
+| `crates/yt-core/` | Shared pure-Rust engine: `innertube/`, `jsc.rs` (EJS solver), `botguard.rs`, `tv_challenge.rs`, `proxy.rs`, `auth.rs`, `sponsorblock.rs`, `i18n.rs`, `region.rs`, `model.rs`, `autocut.rs`, and `ai_cut.rs` |
+| `crates/yt-core-ffi/` | UniFFI Rust-to-Kotlin bridge (`libyt_core_ffi.so`) exposing `yt-core` to Android |
+| `android/` | Native Android client (Kotlin, Jetpack Compose, Media3 ExoPlayer, background `MediaSessionService`, PiP, WebView sign-in & PO Token bridge) |
+| `src/main.rs` | Desktop entry point, `--login` / `--potoken` subprocess dispatch, `eframe` OpenGL (`Glow`) & transparent backdrop setup, crash diagnostics |
 | `src/diag.rs` | Rotating file + stderr logger (`app.log`) and background UI/GL hang watchdog (`hang.log`) |
-| `src/ui/` | Modular UI (`mod.rs`, `topbar.rs`, `sidebar.rs`, `cards.rs`, `pages.rs`, `watch.rs`) covering pages, multi-tab player (up to 8 tabs), YouTube-style Settings submenus, heatmap/Jump ahead, smart Windows PiP, Sleep Timer, and responsive Settings |
-| `src/innertube.rs` | InnerTube API client and parsers for feeds, watch/HLS (`144p–4K` + iOS Kids fallback), Most Replayed heatmaps, Shorts, channels, community posts, playlists, comments, transcripts, live chat, captions, and notifications |
-| `src/backend.rs` | Async Tokio worker managing API requests, 3.5h watch/hover prefetch cache, Shorts 2-ahead prefetching, PO Token lifecycle, blurred ambient art generation, avatar/thumb disk cache, and watchtime reporting |
-| `src/potoken.rs` | On-demand BotGuard PO Token minter in an isolated hidden WebView2 (`tao` + `wry`) child process |
-| `src/mpv.rs` | Event-driven async `libmpv-2.dll` loader (`mpv_observe_property`), tabbed OpenGL FBO renderers with stale-frame suppression, GPU Video Ambilight sampling, `loudnessDb`/EQ filters, `AspectMode`, keep-display-awake, and auto-downloader |
+| `src/ui/` | Modular desktop UI covering Home/Search/Subscriptions/Channel/Library/Queue/Downloads pages, multi-tab player (up to 8 tabs), Settings submenus, OLED/accent themes, heatmap, PiP, and Sleep Timer |
+| `src/backend/` | Async Tokio worker managing API requests, watch/hover prefetch cache, Shorts prefetching, PO Token lifecycle, ambient art generation, disk cache, and watchtime reporting |
+| `src/potoken.rs` & `src/login.rs` | Embedded WebView2 / WebKit Google sign-in & on-demand BotGuard PO Token minter in an isolated child process |
+| `src/mpv.rs` | Event-driven async `libmpv` loader (`mpv_observe_property`), tabbed OpenGL FBO renderers, GPU Video Ambilight sampling, `loudnessDb`/EQ filters, `AspectMode`, and auto-downloader |
 | `src/audio_viz.rs` | Windows WASAPI loopback audio capture and pure-Rust FFT spectrum/wave analyzer for Audio-Only mode |
-| `src/proxy.rs` | Multi-worker localhost HTTP byte-range prefetch proxy, single-variant HLS filter, Shorts opening-segment preloader, and IPv4/IPv6 family pinning |
-| `src/ytdlp.rs` | `yt-dlp` fallback resolver with PO Token extractor args and offline media downloader |
-| `src/win_shell.rs` | Windows Tray icon, Taskbar `ITaskbarList3` preview buttons, `IMMNotificationClient` audio output watcher, multi-monitor PiP display recovery (`WM_DISPLAYCHANGE` + `EnumDisplayMonitors`), and DWM Acrylic/Mica integration |
-| `src/os_media.rs` | Windows SMTC media session & hardware media key handling (`souvlaki`) |
-| `src/auth.rs` & `src/login.rs` | Embedded WebView2 Google OAuth cookie capture & `SAPISIDHASH` request signing |
-| `src/sponsorblock.rs` | SponsorBlock segment skip, DeArrow branding, and Return YouTube Dislike lookups |
+| `src/ytdlp.rs` & `src/stt.rs` | `yt-dlp` fallback resolver, multi-batch offline media downloader, and audio-to-transcript STT integration (Gemini, Whisper API, Local Whisper) |
+| `src/win_shell.rs` & `src/os_media.rs` | Windows Tray icon, Taskbar preview buttons, audio output watcher, multi-monitor PiP recovery, DWM Acrylic/Mica integration, and SMTC hardware media keys (`souvlaki`) |
 | `src/images.rs` | Pooled HTTP image loader, bounded GPU texture cache with oversized thumbnail downscaling, and disk caching |
-| `src/i18n.rs` | Runtime multi-language localization (`en` / `id` + contributor `assets/locales/*.json` auto-discovery and `<data_dir>/locales/` live reload) |
-| `src/model.rs` & `src/theme.rs` | Data models, theme palette, translucent/acrylic surface helpers, bundled fonts, and crisp procedural/supersampled icons |
+| `src/theme.rs`, `src/backup.rs`, `src/updater.rs` | Theme presets (OLED/custom accents/thumbnail-adaptive), settings/data backup import-export, and in-app updater |
 | `build.rs` | Locale auto-discovery codegen (`assets/locales/*.json`) and Windows `.rc` icon resource & SegmentHeap manifest embedding (`winresource`) |
 
 ---
 
 ## Build & Run
 
-### Requirements
+### Desktop (Windows / macOS / Linux)
 - [Rust toolchain](https://rustup.rs/) (**Edition 2024**)
-- **Windows WebView2 Runtime** (pre-installed on Windows 10/11 — used for Google sign-in and optional on-demand BotGuard PO Token minting)
+- **Windows WebView2 Runtime** (pre-installed on Windows 10/11) or **WebKitGTK / GTK 3** on Linux — used for Google sign-in and optional on-demand BotGuard PO Token minting
+- `libmpv` (`mpv` via Homebrew on macOS, `libmpv2` on Linux, or auto-downloaded inside **Settings › Downloads & Engine** on Windows)
 - *Optional*: `ffmpeg` on `PATH` for muxing high-resolution video/audio downloads via `yt-dlp`
 
 ```bash
-# Run all unit tests
-cargo test --locked
+# Run workspace unit tests
+cargo test --workspace --locked
 
-# Build optimized release binary
+# Build optimized desktop release binary
 cargo build --release
 
-# Launch release binary
+# Launch release binary (Windows)
 ./target/release/yt-rust.exe
 ```
 
-> **Tip:** If `libmpv-2.dll` is not yet installed, open **Settings › Downloads & Engine** in the app and click **Download libmpv-2.dll** (or place `libmpv-2.dll` beside `yt-rust.exe`).
+> **Tip:** On Windows, if `libmpv-2.dll` is not yet installed, open **Settings › Downloads & Engine** in the app and click **Download libmpv-2.dll** (or place `libmpv-2.dll` beside `yt-rust.exe`).
+
+### Android (Preview)
+Requires Android SDK 35, Android NDK, `cargo-ndk`, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`). See [android/README.md](android/README.md) for full details:
+
+```powershell
+# 1. Build Rust UniFFI shared libraries (.so) & Kotlin bindings
+./android/scripts/build-rust.ps1
+
+# 2. Build debug APK
+cd android
+./gradlew :app:assembleDebug
+```
 
 ---
 

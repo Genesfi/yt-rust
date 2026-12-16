@@ -1,5 +1,37 @@
 # Release Notes
 
+## v0.3.6
+
+### New
+- **Transcript & Speech-to-Text**
+  - Audio-to-transcript generation powered by **Gemini**, **Whisper API**, or **Local Whisper** (`Base` default)
+  - AI-generated transcript parts now appear directly on the watch seekbar with an icon toggle and locale-aware labels
+- **Multi-batch Downloads & Queue**
+  - Built-in `yt-dlp` download queue with batch enqueueing, format/size estimation, **Video + Audio (MP4)** or **Audio-Only (M4A)** selection, and resolution picker
+  - Optional subtitle and thumbnail embedding, configurable parallel downloads (`1x` / `2x` / `3x`), and Pause / Resume / Cancel / Retry controls
+- **Themes & Accents**
+  - Added **OLED Pure Black** theme preset
+  - Customizable accent swatches, centered custom hex input, thumbnail-adaptive accents, and a **Default** YouTube preset (YouTube Red seekbar/HD/CC markers paired with YouTube Blue UI accents)
+- **Playlists, Accounts & Live Chat**
+  - App-local playlist history with resume-from-last-track playback
+  - Preserved `session_index` when adding or switching Google accounts
+  - Chronological Subscriptions notification merging and bell pagination fixes
+  - Dynamically sized Live Chat "Jump to latest" pill for localized labels
+
+### Fixed
+- **Playback & BotGuard fallback**
+  - Per-video `UNPLAYABLE` errors (e.g. members-only videos) no longer trigger false bot-block cooldowns
+  - Improved GVS PO Token recovery with video-ID binding and IPv4 BotGuard alignment, dedicated `tv-player-ias.js` solver handling for `TVHTML5`, and coalesced `Watch` requests
+- **Auto-Cut**
+  - Fixed outro seek loops and backwards keyframe jumps near the end of videos
+
+### Android (`v0.1.0-alpha.1` — Early Preview)
+- First public Android Early Preview build (`arm64-v8a` / `x86_64`, Android 8.0+), built with **Kotlin + Jetpack Compose + Media3 ExoPlayer** and sharing the Rust `yt-core` engine via **UniFFI** (`crates/yt-core-ffi`)
+- **Browsing & Auth**: Home, Search, Subscriptions, Channels, Library/History, Bell Notifications, Google WebView Sign-In with Android Keystore, on-demand BotGuard PO Token minting, and TV OAuth linking
+- **Player & Shorts**: Fullscreen vertical Shorts reel, swipe-to-miniplayer, CC & auto-translate, Most Replayed heatmap seekbar, chapters, transcripts, audio track selection & Audio-Only mode, and gesture controls
+- **Background & Extras**: Background `MediaSessionService` playback, Picture-in-Picture (PiP), Sleep Timer, YouTube deep links, adaptive tablet layout, SponsorBlock & DeArrow, Live Chat & Replay, playlists/mix/queue parity, and AI / Auto-Cut
+- *Note*: This is an early preview release — offline downloads and full desktop theme/i18n parity are planned in [android/ROADMAP.md](android/ROADMAP.md)
+
 ## v0.3.5
 
 ### New

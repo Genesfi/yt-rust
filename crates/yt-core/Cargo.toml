@@ -1,6 +1,6 @@
 [package]
 name = "yt-core"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Shared pure-Rust YouTube InnerTube, EJS solver, proxy, auth, and community API core for yt-rust"
