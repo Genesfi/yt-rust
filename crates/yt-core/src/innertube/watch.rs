@@ -321,6 +321,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         heatmap: parse_heatmap(next),
         storyboard: None,
         comments_token,
+        comments_count_text: parse_comments_count_text(next),
         live_chat_token,
         related,
         related_chips,
@@ -629,7 +630,9 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
         let content_length = f["contentLength"]
             .as_str()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+            .or_else(|| f["contentLength"].as_u64())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| crate::proxy::extract_clen_from_url(url));
         let has_audio = f["audioQuality"].is_string() || f["audioChannels"].is_number();
         video_formats.push(VideoFormat {
             itag,
@@ -715,6 +718,7 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
         heatmap,
         storyboard,
         comments_token,
+        comments_count_text: next.as_ref().map(parse_comments_count_text).unwrap_or_default(),
         live_chat_token,
         related,
         related_chips,
@@ -1046,7 +1050,9 @@ pub(super) fn parse_audio_tracks(adaptive: &[Value]) -> Vec<AudioTrack> {
         let content_length = f["contentLength"]
             .as_str()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+            .or_else(|| f["contentLength"].as_u64())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| crate::proxy::extract_clen_from_url(url));
         let at = &f["audioTrack"];
         let id = at["id"].as_str().unwrap_or("default").to_owned();
         let label = at["displayName"]
@@ -1792,6 +1798,54 @@ pub(super) fn check_playability(resp: &Value) -> anyhow::Result<()> {
         anyhow::bail!("{code}: {reason}");
     }
     Ok(())
+}
+
+pub(super) fn parse_comments_count_text(next: &Value) -> String {
+    // 1. Engagement panel header ("engagement-panel-comments-section" -> contextualInfo e.g. "1.2K")
+    if let Some(panels) = next["engagementPanels"].as_array() {
+        for p in panels {
+            let renderer = &p["engagementPanelSectionListRenderer"];
+            let id = renderer["panelIdentifier"].as_str().unwrap_or("");
+            let target = renderer["targetId"].as_str().unwrap_or("");
+            if id.contains("comment") || target.contains("comment") {
+                let hdr = &renderer["header"]["engagementPanelTitleHeaderRenderer"];
+                if let Some(c) = text(&hdr["contextualInfo"]).filter(|s| !s.is_empty()) {
+                    return c;
+                }
+            }
+        }
+    }
+    // 2. Entry point header inside watch results (commentsEntryPointHeaderRenderer.commentCount)
+    if let Some(contents) =
+        next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"].as_array()
+    {
+        for item in contents {
+            if let Some(c) = text(&item["commentsEntryPointHeaderRenderer"]["commentCount"])
+                .filter(|s| !s.is_empty())
+            {
+                return c;
+            }
+            if let Some(arr) = item["itemSectionRenderer"]["contents"].as_array() {
+                for entry in arr {
+                    if let Some(c) = text(&entry["commentsEntryPointHeaderRenderer"]["commentCount"])
+                        .filter(|s| !s.is_empty())
+                    {
+                        return c;
+                    }
+                    if let Some(raw) = text(&entry["commentsHeaderRenderer"]["countText"])
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Some(tok) = raw.split_whitespace().next() {
+                            if tok.chars().any(|ch| ch.is_ascii_digit()) {
+                                return tok.to_owned();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 pub(super) fn parse_next_metadata(

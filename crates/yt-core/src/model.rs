@@ -949,6 +949,7 @@ pub struct WatchData {
     pub heatmap: Vec<(f64, f64, f32)>,
     pub storyboard: Option<StoryboardSpec>,
     pub comments_token: Option<String>,
+    pub comments_count_text: String,
     pub live_chat_token: Option<String>,
     pub related: Vec<VideoItem>,
     pub related_chips: Vec<FeedChip>,

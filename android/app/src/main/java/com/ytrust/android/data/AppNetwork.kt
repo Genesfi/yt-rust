@@ -11,6 +11,8 @@ import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,13 +20,33 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 object AppNetwork {
     private const val MAX_MEDIA_CACHE_BYTES = 120L * 1024L * 1024L
 
+    /**
+     * Prefers IPv4 ahead of IPv6 on dual-stack networks so HLS/direct `googlevideo.com` requests
+     * match the IPv4-signed stream URLs produced by `yt-core`'s IPv4-first player client, while
+     * automatically falling back to IPv6 on IPv6-only cellular/Wi-Fi networks.
+     */
+    private val preferIpv4Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            if (all.size <= 1) return all
+            val v4 = all.filterIsInstance<Inet4Address>()
+            if (v4.isEmpty() || v4.size == all.size) return all
+            val rest = all.filterNot { it is Inet4Address }
+            return v4 + rest
+        }
+    }
+
+    /** Shared client for UI thumbnails (Coil) and lightweight non-streaming calls. */
     val sharedOkHttp: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 40
@@ -33,8 +55,29 @@ object AppNetwork {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    /**
+     * Dedicated client for ExoPlayer media streaming so scrolling thumbnails never starve
+     * playback sockets, with IPv4-first DNS matching Rust InnerTube and generous read timeouts
+     * that outlast upstream chunk retries in `StreamProxy`.
+     */
+    val mediaOkHttp: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 16
+        }
+        OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .dns(preferIpv4Dns)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
@@ -57,8 +100,12 @@ object AppNetwork {
     }
 
     @OptIn(UnstableApi::class)
+    fun buildLoadErrorHandlingPolicy(minRetryCount: Int = 5): LoadErrorHandlingPolicy =
+        DefaultLoadErrorHandlingPolicy(minRetryCount)
+
+    @OptIn(UnstableApi::class)
     fun buildHttpDataSourceFactory(userAgent: String): OkHttpDataSource.Factory =
-        OkHttpDataSource.Factory(sharedOkHttp)
+        OkHttpDataSource.Factory(mediaOkHttp)
             .setUserAgent(userAgent)
 
     @OptIn(UnstableApi::class)

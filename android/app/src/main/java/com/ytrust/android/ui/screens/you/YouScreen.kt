@@ -83,12 +83,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,8 +119,12 @@ import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.screens.library.StackedPlaylistRow
 import com.ytrust.android.ui.theme.YtTheme
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidAccountInfo
@@ -131,10 +139,133 @@ import uniffi.yt_core_ffi.AndroidTvDeviceCode
 import uniffi.yt_core_ffi.AndroidTvPollStatus
 import uniffi.yt_core_ffi.AndroidVideoItem
 
+data class YouUiState(
+    val isSignedIn: Boolean = false,
+    val tvLinked: Boolean = false,
+    val accountInfo: AndroidAccountInfo? = null,
+    val historyItems: List<AndroidVideoItem> = emptyList(),
+    val playlists: List<AndroidPlaylistSummary> = emptyList(),
+    val isLoadingHistory: Boolean = false,
+    val isLoadingPlaylists: Boolean = false,
+)
+
+class YouViewModel(
+    private val repository: YtRepository,
+) : ViewModel() {
+    private val _state = MutableStateFlow(YouUiState())
+    val state: StateFlow<YouUiState> = _state.asStateFlow()
+
+    private var lastLoadedAtMs: Long = 0L
+    private var loadJob: Job? = null
+
+    init {
+        // Keep recently watched regular videos at the front of the You tab strip immediately.
+        viewModelScope.launch {
+            repository.recentWatchedVideos.collect { recent ->
+                if (recent.isNotEmpty()) {
+                    _state.update { cur ->
+                        val merged = (recent + cur.historyItems).distinctBy { it.id }
+                        cur.copy(historyItems = merged)
+                    }
+                }
+            }
+        }
+        loadLibrary(force = true)
+    }
+
+    fun refreshIfStale(maxAgeMs: Long = 15_000L) {
+        val now = System.currentTimeMillis()
+        if (now - lastLoadedAtMs >= maxAgeMs || _state.value.historyItems.isEmpty()) {
+            loadLibrary(force = false)
+        }
+    }
+
+    fun loadLibrary(force: Boolean = true) {
+        if (!force && loadJob?.isActive == true) return
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            val tv = runCatching { repository.isTvLinked() }.getOrDefault(false)
+            val signed = repository.isSignedIn()
+            if (!signed) {
+                lastLoadedAtMs = System.currentTimeMillis()
+                _state.value = YouUiState(isSignedIn = false, tvLinked = tv)
+                return@launch
+            }
+            _state.update { it.copy(isSignedIn = true, tvLinked = tv) }
+
+            // 1. Instantly hydrate History from disk/memory cache (0 ms) so UI never stalls blank.
+            if (_state.value.historyItems.isEmpty()) {
+                val cachedHist = runCatching { repository.loadCachedHistory() }.getOrDefault(emptyList())
+                if (cachedHist.isNotEmpty()) {
+                    _state.update { it.copy(historyItems = cachedHist) }
+                } else {
+                    _state.update { it.copy(isLoadingHistory = true) }
+                }
+            }
+
+            lastLoadedAtMs = System.currentTimeMillis()
+
+            // 2. Fetch History, Account Info, and Playlists independently so History renders immediately
+            // without waiting on account info or 100+ playlist thumbnails.
+            launch {
+                val fresh = runCatching { repository.fetchHistory() }.getOrNull()
+                _state.update { cur ->
+                    val localRecent = repository.recentWatchedVideos.value
+                    val freshItems = fresh?.items.orEmpty()
+                    val merged = when {
+                        freshItems.isNotEmpty() -> (localRecent + freshItems).distinctBy { it.id }
+                        else -> cur.historyItems
+                    }
+                    cur.copy(historyItems = merged, isLoadingHistory = false)
+                }
+            }
+            launch {
+                val acc = runCatching { repository.fetchAccountInfo() }.getOrNull()
+                if (acc != null) {
+                    _state.update { it.copy(accountInfo = acc) }
+                }
+            }
+            launch {
+                if (_state.value.playlists.isEmpty()) {
+                    _state.update { it.copy(isLoadingPlaylists = true) }
+                }
+                val pls = runCatching { repository.fetchPlaylists() }.getOrNull()
+                _state.update { cur ->
+                    cur.copy(
+                        playlists = pls ?: cur.playlists,
+                        isLoadingPlaylists = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setTvLinked(linked: Boolean) {
+        _state.update { it.copy(tvLinked = linked) }
+    }
+
+    fun clearOnSignOut() {
+        loadJob?.cancel()
+        lastLoadedAtMs = 0L
+        _state.value = YouUiState()
+    }
+
+    companion object {
+        fun factory(repository: YtRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return YouViewModel(repository) as T
+                }
+            }
+    }
+}
+
 @Composable
 fun YouScreen(
     repository: YtRepository,
     playerController: YtPlayerController,
+    viewModel: YouViewModel,
     themeMode: String,
     authRefreshTrigger: Int,
     onThemeModeChange: (String) -> Unit,
@@ -153,12 +284,20 @@ fun YouScreen(
     val context = LocalContext.current
     val colors = YtTheme.colors
     val scope = rememberCoroutineScope()
+    val uiState by viewModel.state.collectAsState()
 
-    var isSignedIn by remember { mutableStateOf(false) }
-    var tvLinked by remember { mutableStateOf(false) }
-    var accountInfo by remember { mutableStateOf<AndroidAccountInfo?>(null) }
-    var historyItems by remember { mutableStateOf<List<AndroidVideoItem>>(emptyList()) }
-    var playlists by remember { mutableStateOf<List<AndroidPlaylistSummary>>(emptyList()) }
+    val isSignedIn = uiState.isSignedIn
+    val tvLinked = uiState.tvLinked
+    val accountInfo = uiState.accountInfo
+    val historyItems = uiState.historyItems
+    val playlists = uiState.playlists
+    val isLoadingHistory = uiState.isLoadingHistory
+    // Put regular watched videos first on the 16:9 History strip (YouTube's FEhistory puts the
+    // Shorts shelf at index 0 ahead of the last regular video you watched).
+    val displayHistoryItems = remember(historyItems) {
+        val regularVideos = historyItems.filter { !it.isShort }
+        if (regularVideos.isNotEmpty()) regularVideos else historyItems
+    }
     var selectedLibChip by remember { mutableIntStateOf(0) } // 0=All, 1=Playlists, 2=Watch later, 3=Liked
 
     var currentRegion by remember { mutableStateOf(repository.getRegion()) }
@@ -174,28 +313,14 @@ fun YouScreen(
     var showAccountsSheet by remember { mutableStateOf(false) }
     var historyCleared by remember { mutableStateOf(false) }
 
-    fun loadLibrary() {
-        scope.launch {
-            tvLinked = runCatching { repository.isTvLinked() }.getOrDefault(false)
-            val signed = repository.isSignedIn()
-            isSignedIn = signed
-            if (!signed) {
-                accountInfo = null
-                historyItems = emptyList()
-                playlists = emptyList()
-                return@launch
-            }
-            val accDef = async { runCatching { repository.fetchAccountInfo() }.getOrNull() }
-            val histDef = async { runCatching { repository.fetchHistory() }.getOrNull() }
-            val plDef = async { runCatching { repository.fetchPlaylists() }.getOrDefault(emptyList()) }
-            accountInfo = accDef.await()
-            historyItems = histDef.await()?.items.orEmpty()
-            playlists = plDef.await()
-        }
+    LaunchedEffect(Unit) {
+        viewModel.refreshIfStale()
     }
 
     LaunchedEffect(authRefreshTrigger) {
-        loadLibrary()
+        if (authRefreshTrigger > 0) {
+            viewModel.loadLibrary(force = true)
+        }
     }
 
     LaunchedEffect(showSettingsSheet) {
@@ -216,7 +341,7 @@ fun YouScreen(
                 delay(intervalMs)
                 when (repository.pollTvLink(dc)) {
                     AndroidTvPollStatus.APPROVED -> {
-                        tvLinked = true
+                        viewModel.setTvLinked(true)
                         showTvLinkDialog = false
                         Toast.makeText(context, "Linked with YouTube TV!", Toast.LENGTH_SHORT).show()
                         break
@@ -403,7 +528,7 @@ fun YouScreen(
                             if (tvLinked) {
                                 scope.launch {
                                     repository.unlinkTv()
-                                    tvLinked = false
+                                    viewModel.setTvLinked(false)
                                     Toast.makeText(context, "TV link removed", Toast.LENGTH_SHORT).show()
                                 }
                             } else {
@@ -441,17 +566,42 @@ fun YouScreen(
                     onTitleClick = onOpenHistory,
                     onActionClick = onOpenHistory,
                 )
-                if (historyItems.isNotEmpty()) {
+                if (displayHistoryItems.isNotEmpty()) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(historyItems.take(15), key = { "yh_${it.id}" }) { vid ->
+                        items(displayHistoryItems.take(15), key = { "yh_${it.id}" }) { vid ->
                             HorizontalMiniVideoCard(
                                 video = vid,
                                 onClick = { onVideoClick(vid) },
                                 onMoreClick = { onMoreClick(vid) },
                             )
+                        }
+                    }
+                } else if (isLoadingHistory) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(3) {
+                            Column(modifier = Modifier.width(156.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.surfaceVariant),
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.85f)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(colors.surfaceVariant),
+                                )
+                            }
                         }
                     }
                 } else {
@@ -607,10 +757,7 @@ fun YouScreen(
                             showAccountsSheet = false
                             scope.launch {
                                 repository.signOut()
-                                isSignedIn = false
-                                accountInfo = null
-                                historyItems = emptyList()
-                                playlists = emptyList()
+                                viewModel.clearOnSignOut()
                                 onAuthChanged()
                             }
                         },
@@ -646,7 +793,7 @@ fun YouScreen(
                 if (tvLinked) {
                     scope.launch {
                         repository.unlinkTv()
-                        tvLinked = false
+                        viewModel.setTvLinked(false)
                         Toast.makeText(context, "TV link removed", Toast.LENGTH_SHORT).show()
                     }
                 } else {
@@ -680,7 +827,7 @@ fun YouScreen(
                 showCreatePlaylistDialog = false
                 scope.launch {
                     runCatching { repository.createPlaylist(title, null, privacy, emptyList()) }
-                    loadLibrary()
+                    viewModel.loadLibrary(force = true)
                 }
             },
         )

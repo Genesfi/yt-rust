@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -96,12 +97,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -591,6 +597,22 @@ class ShortsViewModel(
     fun getPreferredMaxQuality(): Int =
         repository.getPreferredMaxQuality().coerceIn(360, 1080)
 
+    suspend fun proxyStreamUrl(
+        rawUrl: String,
+        contentLength: Long,
+        userAgent: String,
+        prefetchBlocks: Int = 0,
+    ): String = repository.proxyStreamUrl(rawUrl, contentLength, userAgent, prefetchBlocks)
+
+    suspend fun proxyHlsUrl(rawUrl: String, maxHeight: Int): String =
+        repository.proxyHlsUrl(rawUrl, maxHeight, isLive = false)
+
+    suspend fun prefetchHlsShort(hlsUrl: String, maxHeight: Int) =
+        repository.prefetchHlsShort(hlsUrl, maxHeight)
+
+    suspend fun cancelIdleProxySessions(keepUrls: List<String>) =
+        repository.cancelIdleProxySessions(keepUrls)
+
     fun reloadWatchWithFallback(videoId: String) {
         if (_state.value.loadingWatchIds.contains(videoId)) return
         _state.update {
@@ -650,16 +672,15 @@ fun ShortsScreen(
 
     val exoPlayer = remember {
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 30_000, 450, 1_200)
+            .setBufferDurationsMs(12_000, 35_000, 800, 1_800)
+            .setBackBuffer(5_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val cacheFactory = DefaultMediaSourceFactory(
-            AppNetwork.buildCachedDataSourceFactory(
-                context = context,
+            AppNetwork.buildHttpDataSourceFactory(
                 userAgent = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36",
-                useCache = true,
             ),
-        )
+        ).setLoadErrorHandlingPolicy(AppNetwork.buildLoadErrorHandlingPolicy())
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -688,10 +709,14 @@ fun ShortsScreen(
     var showTapHud by remember { mutableStateOf(false) }
     var tapHudPlaying by remember { mutableStateOf(true) }
     var attachedVideoId by remember { mutableStateOf<String?>(null) }
+    var attachedWatchRef by remember { mutableStateOf<AndroidWatchData?>(null) }
     var attachedQualityCap by remember { mutableIntStateOf(viewModel.getPreferredMaxQuality()) }
     var activeMaxHeightCap by remember { mutableIntStateOf(viewModel.getPreferredMaxQuality()) }
     var bufferingStartedElapsedMs by remember { mutableLongStateOf(0L) }
     var retriedFallbackVideoId by remember { mutableStateOf<String?>(null) }
+    var shortStepDownCount by remember { mutableIntStateOf(0) }
+    val prefetchedProxyByRawUrl = remember { HashMap<String, String>() }
+    var activeShortProxyUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     val recentRebuffersElapsed = remember { ArrayDeque<Long>() }
     var showOverflowMenu by remember { mutableStateOf(false) }
     val density = LocalDensity.current
@@ -729,7 +754,8 @@ fun ShortsScreen(
                 val curId = attachedVideoId
                 if (curId != null && retriedFallbackVideoId != curId) {
                     retriedFallbackVideoId = curId
-                    activeMaxHeightCap = activeMaxHeightCap.coerceAtMost(720)
+                    shortStepDownCount = 0
+                    activeMaxHeightCap = viewModel.getPreferredMaxQuality()
                     viewModel.reloadWatchWithFallback(curId)
                 } else {
                     val msg = error.message?.take(80) ?: "Short playback error"
@@ -799,7 +825,7 @@ fun ShortsScreen(
         }
     }
 
-    // Stall watchdog + adaptive step-down for Shorts (1080 -> 720 -> 480 -> 360)
+    // Stall watchdog & smart fallback recovery for Shorts (recover source before crushing to 360p)
     LaunchedEffect(isShortBuffering, activeItem?.id, isTabActive, userPaused) {
         if (!isShortBuffering || !isTabActive || userPaused) return@LaunchedEffect
         val item = activeItem ?: return@LaunchedEffect
@@ -810,20 +836,32 @@ fun ShortsScreen(
             } else {
                 0L
             }
-            if (stalledFor >= 4_500L || recentRebuffersElapsed.size >= 2) {
+            if (stalledFor >= 7_500L || recentRebuffersElapsed.size >= 3) {
                 recentRebuffersElapsed.clear()
                 bufferingStartedElapsedMs = SystemClock.elapsedRealtime()
-                val nextCap = when {
-                    activeMaxHeightCap > 720 -> 720
-                    activeMaxHeightCap > 480 -> 480
-                    activeMaxHeightCap > 360 -> 360
-                    else -> activeMaxHeightCap
-                }
-                if (nextCap < activeMaxHeightCap) {
-                    activeMaxHeightCap = nextCap
-                } else if (retriedFallbackVideoId != item.id) {
+                val canFallback = retriedFallbackVideoId != item.id
+                if (canFallback && (!firstFrameRendered || shortStepDownCount >= 1)) {
+                    // Startup stall or repeated stall -> switch to TV OAuth / WEB+BotGuard at preferred quality.
                     retriedFallbackVideoId = item.id
+                    shortStepDownCount = 0
+                    activeMaxHeightCap = viewModel.getPreferredMaxQuality()
                     viewModel.reloadWatchWithFallback(item.id)
+                } else {
+                    val nextCap = when {
+                        activeMaxHeightCap > 720 -> 720
+                        activeMaxHeightCap > 480 -> 480
+                        !canFallback && activeMaxHeightCap > 360 -> 360
+                        else -> activeMaxHeightCap
+                    }
+                    if (nextCap < activeMaxHeightCap) {
+                        shortStepDownCount++
+                        activeMaxHeightCap = nextCap
+                    } else if (canFallback) {
+                        retriedFallbackVideoId = item.id
+                        shortStepDownCount = 0
+                        activeMaxHeightCap = viewModel.getPreferredMaxQuality()
+                        viewModel.reloadWatchWithFallback(item.id)
+                    }
                 }
                 break
             }
@@ -837,6 +875,9 @@ fun ShortsScreen(
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
             attachedVideoId = null
+            attachedWatchRef = null
+            activeShortProxyUrls = emptyList()
+            viewModel.cancelIdleProxySessions(emptyList())
             return@LaunchedEffect
         }
         val switchingVideo = attachedVideoId != item.id
@@ -845,39 +886,88 @@ fun ShortsScreen(
             positionMs = 0L
             durationMs = 0L
             bufferingStartedElapsedMs = 0L
+            shortStepDownCount = 0
             recentRebuffersElapsed.clear()
+            val preferredCap = viewModel.getPreferredMaxQuality()
+            if (activeMaxHeightCap != preferredCap) {
+                activeMaxHeightCap = preferredCap
+            }
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
         }
         val watch = activeWatch ?: return@LaunchedEffect
-        if (!switchingVideo && attachedQualityCap == activeMaxHeightCap && exoPlayer.mediaItemCount > 0) {
+        val watchChanged = attachedWatchRef !== watch
+        if (!switchingVideo && !watchChanged && attachedQualityCap == activeMaxHeightCap && exoPlayer.mediaItemCount > 0) {
             return@LaunchedEffect
         }
 
         val resumePos = if (!switchingVideo) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
-        val source = buildShortsMediaSource(context, watch, activeMaxHeightCap)
-        if (source != null) {
+        val built = buildShortsMediaSource(
+            context = context,
+            watch = watch,
+            maxHeightCap = activeMaxHeightCap,
+            viewModel = viewModel,
+            prefetchedProxyByRawUrl = prefetchedProxyByRawUrl,
+        )
+        if (built != null) {
             attachedVideoId = watch.id
+            attachedWatchRef = watch
             attachedQualityCap = activeMaxHeightCap
+            activeShortProxyUrls = built.proxyUrls
             if (switchingVideo) userPaused = false
-            exoPlayer.setMediaSource(source, resumePos)
+            exoPlayer.setMediaSource(built.source, resumePos)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = !userPaused
             exoPlayer.playbackParameters = PlaybackParameters(if (isHolding2x) 2.0f else 1.0f)
+            // Keep active Short + prefetched upcoming Short sessions alive, evict older idle ones.
+            val keep = (activeShortProxyUrls + prefetchedProxyByRawUrl.values).distinct()
+            viewModel.cancelIdleProxySessions(keep)
         } else {
             Toast.makeText(context, "No playable Short stream found", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Pre-buffer next Short media prefix (~1.4 MB video + ~350 KB audio) into SimpleCache once current starts playing
+    // Pre-buffer next Short into StreamProxy bounded RAM cache (0ms swipe start, zero SimpleCache disk churn)
+    // only after the active Short has enough buffer ahead so it never starves playback.
     LaunchedEffect(firstFrameRendered, pagerState.currentPage, state.watchCache, activeMaxHeightCap) {
         if (!firstFrameRendered || !isTabActive) return@LaunchedEffect
+        delay(800L)
+        repeat(6) {
+            val ahead = exoPlayer.bufferedPosition - exoPlayer.currentPosition
+            if (ahead >= 1_800L) return@repeat
+            delay(350L)
+        }
         val nextItem = state.items.getOrNull(pagerState.currentPage + 1) ?: return@LaunchedEffect
         val nextWatch = state.watchCache[nextItem.id] ?: return@LaunchedEffect
         val sel = selectShortsStreams(nextWatch, activeMaxHeightCap) ?: return@LaunchedEffect
-        AppNetwork.precacheUrlPrefix(context, sel.videoUrl, nextWatch.userAgent, 1_400_000L)
-        sel.audioUrl?.let { aUrl ->
-            AppNetwork.precacheUrlPrefix(context, aUrl, nextWatch.userAgent, 350_000L)
+        if (sel.isHlsMaster) {
+            viewModel.prefetchHlsShort(sel.videoUrl, activeMaxHeightCap)
+        } else {
+            if (!prefetchedProxyByRawUrl.containsKey(sel.videoUrl)) {
+                val pv = viewModel.proxyStreamUrl(
+                    rawUrl = sel.videoUrl,
+                    contentLength = sel.videoContentLength,
+                    userAgent = nextWatch.userAgent,
+                    prefetchBlocks = 2,
+                )
+                if (pv.startsWith("http://127.0.0.1:")) {
+                    if (prefetchedProxyByRawUrl.size >= 8) prefetchedProxyByRawUrl.clear()
+                    prefetchedProxyByRawUrl[sel.videoUrl] = pv
+                }
+            }
+            sel.audioUrl?.let { aUrl ->
+                if (!prefetchedProxyByRawUrl.containsKey(aUrl)) {
+                    val pa = viewModel.proxyStreamUrl(
+                        rawUrl = aUrl,
+                        contentLength = sel.audioContentLength,
+                        userAgent = nextWatch.userAgent,
+                        prefetchBlocks = 1,
+                    )
+                    if (pa.startsWith("http://127.0.0.1:")) {
+                        prefetchedProxyByRawUrl[aUrl] = pa
+                    }
+                }
+            }
         }
     }
 
@@ -1033,10 +1123,17 @@ fun ShortsScreen(
                             } ?: false,
                             isLoadingWatch = (isLoadingWatch && watch == null) || (isCurrent && isShortBuffering && !userPaused),
                             watchError = watchErr,
-                            progressFraction = if (isCurrent && durationMs > 0L) {
-                                (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                            positionMs = if (isCurrent) positionMs else 0L,
+                            durationMs = if (isCurrent) {
+                                durationMs.takeIf { it > 0L }
+                                    ?: ((watch?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
                             } else {
-                                0f
+                                0L
+                            },
+                            onSeekTo = { targetMs ->
+                                val clamped = targetMs.coerceAtLeast(0L)
+                                positionMs = clamped
+                                exoPlayer.seekTo(clamped)
                             },
                             isHolding2x = isHolding2x && isCurrent,
                             showTapHud = showTapHud && isCurrent,
@@ -1076,126 +1173,143 @@ fun ShortsScreen(
                 }
             }
 
-            // Official YouTube Shorts Top Bar: Shorts + Volume / Search / Overflow + Translucent Pill Chips
-            Column(
+            // Compact single-row Shorts Top Bar so controls stay sleek and never block the video
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0x99000000), Color.Transparent),
+                            colors = listOf(Color(0x66000000), Color.Transparent),
                         ),
                     )
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (state.isSeeded) {
-                            IconButton(onClick = onBackClick) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White,
-                                )
-                            }
-                        } else {
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        Text(
-                            text = "Shorts",
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { isMuted = !isMuted }) {
+                    if (state.isSeeded) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x55000000))
+                                .clickable(onClick = onBackClick),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
-                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
                                 tint = Color.White,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
-                        IconButton(onClick = onSearchClick) {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Search",
-                                tint = Color.White,
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showOverflowMenu = true }) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreHoriz,
-                                    contentDescription = "More options",
-                                    tint = Color.White,
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Refresh Shorts") },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.loadFeed(state.mode)
-                                    },
-                                )
-                                activeItem?.let { cur ->
-                                    val isCurDisliked = state.dislikedOverrides[cur.id]
-                                        ?: activeWatch?.isDisliked
-                                        ?: false
-                                    DropdownMenuItem(
-                                        text = { Text(if (isCurDisliked) "Remove dislike" else "Dislike") },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            viewModel.toggleDislike(cur.id)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Save to playlist") },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            onSaveShort(cur.id)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Share") },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            onShareShort(cur.title, "https://youtube.com/shorts/${cur.id}")
-                                        },
-                                    )
-                                }
-                            }
-                        }
                     }
+                    ShortsModePill(
+                        label = "For You",
+                        icon = Icons.Filled.Whatshot,
+                        selected = state.mode == AndroidShortsFeedMode.RECOMMENDED && !state.isSeeded,
+                        onClick = { viewModel.switchMode(AndroidShortsFeedMode.RECOMMENDED) },
+                    )
+                    ShortsModePill(
+                        label = "Subs",
+                        icon = Icons.Filled.Subscriptions,
+                        selected = state.mode == AndroidShortsFeedMode.SUBSCRIPTIONS && !state.isSeeded,
+                        onClick = { viewModel.switchMode(AndroidShortsFeedMode.SUBSCRIPTIONS) },
+                    )
                 }
 
-                LazyRow(
-                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    item(key = "pill_subs") {
-                        ShortsModePill(
-                            label = "Subscriptions",
-                            icon = Icons.Filled.Subscriptions,
-                            selected = state.mode == AndroidShortsFeedMode.SUBSCRIPTIONS && !state.isSeeded,
-                            onClick = { viewModel.switchMode(AndroidShortsFeedMode.SUBSCRIPTIONS) },
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x44000000))
+                            .clickable { isMuted = !isMuted },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    item(key = "pill_foryou") {
-                        ShortsModePill(
-                            label = "For You",
-                            icon = Icons.Filled.Whatshot,
-                            selected = state.mode == AndroidShortsFeedMode.RECOMMENDED && !state.isSeeded,
-                            onClick = { viewModel.switchMode(AndroidShortsFeedMode.RECOMMENDED) },
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x44000000))
+                            .clickable(onClick = onSearchClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Search",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
                         )
+                    }
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x44000000))
+                                .clickable { showOverflowMenu = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreHoriz,
+                                contentDescription = "More options",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Refresh Shorts") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.loadFeed(state.mode)
+                                },
+                            )
+                            activeItem?.let { cur ->
+                                val isCurDisliked = state.dislikedOverrides[cur.id]
+                                    ?: activeWatch?.isDisliked
+                                    ?: false
+                                DropdownMenuItem(
+                                    text = { Text(if (isCurDisliked) "Remove dislike" else "Dislike") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.toggleDislike(cur.id)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Save to playlist") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onSaveShort(cur.id)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onShareShort(cur.title, "https://youtube.com/shorts/${cur.id}")
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1205,7 +1319,7 @@ fun ShortsScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 56.dp)
+                        .padding(top = 44.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(Color(0xAA000000))
                         .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1237,30 +1351,30 @@ private fun ShortsModePill(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Color(0x88383838) else Color(0x661C1C1C))
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Color(0x88383838) else Color(0x4D1C1C1C))
             .then(
                 if (selected) {
-                    Modifier.border(1.dp, Color(0x88FFFFFF), RoundedCornerShape(20.dp))
+                    Modifier.border(0.8.dp, Color(0x88FFFFFF), RoundedCornerShape(16.dp))
                 } else {
                     Modifier
                 },
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = Color.White,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(13.dp),
         )
         Text(
             text = label,
             color = Color.White,
-            fontSize = 13.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -1279,7 +1393,9 @@ private fun ShortPageItem(
     isSubscribed: Boolean,
     isLoadingWatch: Boolean,
     watchError: String?,
-    progressFraction: Float,
+    positionMs: Long,
+    durationMs: Long,
+    onSeekTo: (Long) -> Unit,
     isHolding2x: Boolean,
     showTapHud: Boolean,
     tapHudPlaying: Boolean,
@@ -1373,15 +1489,15 @@ private fun ShortPageItem(
             )
         }
 
-        // Bottom gradient scrim so channel/title and right rail stay readable
+        // Compact bottom gradient scrim so text stays readable without darkening the whole frame
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(260.dp)
+                .height(185.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0xCC000000)),
+                        colors = listOf(Color.Transparent, Color(0xB8000000)),
                     ),
                 ),
         )
@@ -1439,13 +1555,13 @@ private fun ShortPageItem(
             }
         }
 
-        // Right vertical action rail (matches official YouTube 2026 Shorts screenshot)
+        // Sleek compact right vertical action rail hugging the edge
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 10.dp, bottom = 16.dp),
+                .padding(end = 6.dp, bottom = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ShortRailAction(
                 icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
@@ -1461,7 +1577,7 @@ private fun ShortPageItem(
             )
             ShortRailAction(
                 icon = Icons.Outlined.ChatBubbleOutline,
-                label = "Comments",
+                label = watch?.commentsCountText?.takeIf { it.isNotBlank() } ?: "Comments",
                 tint = Color.White,
                 onClick = onCommentClick,
             )
@@ -1480,9 +1596,9 @@ private fun ShortPageItem(
             val soundCover = watch?.channelAvatarUrl ?: item.channelAvatarUrl
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .border(1.5.dp, Color.White, RoundedCornerShape(7.dp))
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .border(1.2.dp, Color.White, RoundedCornerShape(6.dp))
                     .background(Color(0xFF272727))
                     .clickable(enabled = !(watch?.channelId ?: item.channelId).isNullOrBlank(), onClick = onChannelClick),
             ) {
@@ -1497,12 +1613,12 @@ private fun ShortPageItem(
             }
         }
 
-        // Bottom-left channel, Subscribe pill & clean title overlay (matches official YT Shorts)
+        // Bottom-left channel, Subscribe pill & clean title overlay
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 74.dp, bottom = 16.dp),
+                .padding(start = 12.dp, end = 64.dp, bottom = 22.dp),
         ) {
             val channelName = watch?.channel?.takeIf { it.isNotBlank() } ?: item.channel
             val avatarUrl = watch?.channelAvatarUrl ?: item.channelAvatarUrl
@@ -1569,20 +1685,139 @@ private fun ShortPageItem(
             )
         }
 
-        // Ultra-slim bottom progress bar along the edge
-        Box(
+        // Interactive scrubbable bottom seekbar (tap or drag horizontally to seek)
+        ShortsScrubSeekbar(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            enabled = isCurrent && durationMs > 0L,
+            onSeekTo = onSeekTo,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .background(Color(0x4DFFFFFF)),
-        ) {
+                .fillMaxWidth(),
+        )
+    }
+}
+
+private fun formatShortDuration(ms: Long): String {
+    val totalSecs = (ms.coerceAtLeast(0L) / 1000L)
+    val mins = totalSecs / 60L
+    val secs = totalSecs % 60L
+    return "$mins:${secs.toString().padStart(2, '0')}"
+}
+
+@Composable
+private fun ShortsScrubSeekbar(
+    positionMs: Long,
+    durationMs: Long,
+    enabled: Boolean,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var barWidthPx by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val playbackFraction = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val displayFraction = if (isScrubbing) scrubFraction else playbackFraction
+    val displayPosMs = if (isScrubbing) {
+        (scrubFraction * durationMs.toFloat()).toLong()
+    } else {
+        positionMs
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (isScrubbing && durationMs > 0L) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(progressFraction)
-                    .height(2.5.dp)
-                    .background(Color(0xFFFF0033)),
-            )
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "${formatShortDuration(displayPosMs)} / ${formatShortDuration(durationMs)}",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+
+        // Generous 24dp touch strip at bottom edge so thumb scrubbing works smoothly without fighting vertical pager
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .onSizeChanged { barWidthPx = it.width }
+                .pointerInput(enabled, durationMs) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures { offset ->
+                        val w = barWidthPx.coerceAtLeast(1)
+                        val frac = (offset.x / w.toFloat()).coerceIn(0f, 1f)
+                        onSeekTo((frac * durationMs.toFloat()).toLong())
+                    }
+                }
+                .pointerInput(enabled, durationMs) {
+                    if (!enabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val w = barWidthPx.coerceAtLeast(1)
+                            isScrubbing = true
+                            scrubFraction = (offset.x / w.toFloat()).coerceIn(0f, 1f)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val w = barWidthPx.coerceAtLeast(1)
+                            scrubFraction = (change.position.x / w.toFloat()).coerceIn(0f, 1f)
+                        },
+                        onDragEnd = {
+                            val targetMs = (scrubFraction * durationMs.toFloat()).toLong()
+                            isScrubbing = false
+                            onSeekTo(targetMs)
+                        },
+                        onDragCancel = {
+                            isScrubbing = false
+                        },
+                    )
+                },
+            contentAlignment = Alignment.BottomStart,
+        ) {
+            val barHeight = if (isScrubbing) 5.dp else 3.dp
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(barHeight)
+                    .background(Color(0x55FFFFFF)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(displayFraction)
+                        .height(barHeight)
+                        .background(Color(0xFFFF0033)),
+                )
+            }
+            if (isScrubbing && barWidthPx > 0) {
+                val thumbSizePx = with(LocalDensity.current) { 12.dp.roundToPx() }
+                val xPx = ((displayFraction * barWidthPx) - thumbSizePx / 2f)
+                    .roundToInt()
+                    .coerceIn(0, (barWidthPx - thumbSizePx).coerceAtLeast(0))
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .offset { IntOffset(xPx, 0) }
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFF0033))
+                        .border(1.5.dp, Color.White, CircleShape),
+                )
+            }
         }
     }
 }
@@ -1599,20 +1834,27 @@ private fun ShortRailAction(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 1.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = tint,
-            modifier = Modifier.size(28.dp),
+            modifier = Modifier.size(24.dp),
         )
-        Spacer(modifier = Modifier.height(3.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             color = Color.White,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.Medium,
+            style = TextStyle(
+                shadow = Shadow(
+                    color = Color(0xAA000000),
+                    offset = Offset(0f, 1f),
+                    blurRadius = 3f,
+                ),
+            ),
         )
     }
 }
@@ -1991,7 +2233,18 @@ private fun ShortsCommentsPanel(
 private data class SelectedShortsStream(
     val videoUrl: String,
     val audioUrl: String?,
+    val videoContentLength: Long = 0L,
+    val audioContentLength: Long = 0L,
+    val isHlsMaster: Boolean = false,
 )
+
+private data class BuiltShortsSource(
+    val source: MediaSource,
+    val proxyUrls: List<String>,
+)
+
+private fun isShortsHlsUrl(url: String): Boolean =
+    url.contains(".m3u8", ignoreCase = true) || url.contains("/manifest/hls", ignoreCase = true)
 
 private fun selectShortsStreams(watch: AndroidWatchData, maxHeightCap: Int): SelectedShortsStream? {
     val cap = maxHeightCap.coerceIn(360, 1080).toUInt()
@@ -2000,15 +2253,10 @@ private fun selectShortsStreams(watch: AndroidWatchData, maxHeightCap: Int): Sel
         .maxByOrNull { it.qualityClass }
         ?: watch.videoFormats.filter { it.hasAudio }.minByOrNull { it.qualityClass }
 
-    val audioUrl = watch.audioTracks.firstOrNull { it.isDefault }?.url
-        ?: watch.audioTracks.firstOrNull()?.url
-        ?: watch.audioUrl
-
-    // Prefer single-connection progressive muxed (usually 720p22 / 360p18) when stepped down <= 720p
-    // to eliminate dual-socket MergingMediaSource overhead under slow connections.
-    if (cap <= 720u && mergedBest != null && mergedBest.qualityClass >= 360u) {
-        return SelectedShortsStream(mergedBest.url, null)
-    }
+    val audioTrack = watch.audioTracks.firstOrNull { it.isDefault }
+        ?: watch.audioTracks.firstOrNull()
+    val audioUrl = audioTrack?.url ?: watch.audioUrl
+    val audioLen = audioTrack?.contentLength?.toLong() ?: 0L
 
     // Prefer hardware-friendly AVC1/VP9 over heavy AV1 at identical resolution to cut decode/rebuffer stalls
     val videoOnlyBest = watch.videoFormats
@@ -2021,46 +2269,115 @@ private fun selectShortsStreams(watch: AndroidWatchData, maxHeightCap: Int): Sel
         ?: watch.videoFormats.filter { !it.hasAudio }.minByOrNull { it.qualityClass }
 
     val hls = watch.hlsUrl
+    // If formats came from an HLS master manifest (VisionOS/Safari HLS), play the single trimmed
+    // master HLS playlist so video & audio stay natively synced instead of dropping audio or merging two HLS sources.
+    val chosenIsHls = videoOnlyBest?.let { isShortsHlsUrl(it.url) } == true ||
+        (videoOnlyBest == null && mergedBest?.let { isShortsHlsUrl(it.url) } == true)
+    if (chosenIsHls && !hls.isNullOrBlank()) {
+        return SelectedShortsStream(videoUrl = hls, audioUrl = null, isHlsMaster = true)
+    }
+
+    // Prefer single-connection progressive muxed (usually 720p22 / 360p18) when stepped down <= 720p
+    // and no higher non-HLS quality is needed.
+    if (cap <= 720u && mergedBest != null && !isShortsHlsUrl(mergedBest.url) && mergedBest.qualityClass >= 360u) {
+        return SelectedShortsStream(
+            videoUrl = mergedBest.url,
+            audioUrl = null,
+            videoContentLength = mergedBest.contentLength.toLong(),
+        )
+    }
+
     return when {
         videoOnlyBest != null && !audioUrl.isNullOrBlank() ->
-            SelectedShortsStream(videoOnlyBest.url, audioUrl)
+            SelectedShortsStream(
+                videoUrl = videoOnlyBest.url,
+                audioUrl = audioUrl,
+                videoContentLength = videoOnlyBest.contentLength.toLong(),
+                audioContentLength = audioLen,
+            )
         mergedBest != null ->
-            SelectedShortsStream(mergedBest.url, null)
+            SelectedShortsStream(
+                videoUrl = mergedBest.url,
+                audioUrl = null,
+                videoContentLength = mergedBest.contentLength.toLong(),
+            )
         !hls.isNullOrBlank() ->
-            SelectedShortsStream(hls, null)
+            SelectedShortsStream(videoUrl = hls, audioUrl = null, isHlsMaster = true)
         else -> null
     }
 }
 
 @OptIn(UnstableApi::class)
-private fun buildShortsMediaSource(
+private suspend fun buildShortsMediaSource(
     context: Context,
     watch: AndroidWatchData,
     maxHeightCap: Int,
-): MediaSource? {
-    val dsFactory = AppNetwork.buildCachedDataSourceFactory(
-        context = context,
-        userAgent = watch.userAgent,
-        useCache = true,
-    )
+    viewModel: ShortsViewModel,
+    prefetchedProxyByRawUrl: MutableMap<String, String>,
+): BuiltShortsSource? {
+    val loadErrorPolicy = AppNetwork.buildLoadErrorHandlingPolicy()
     val sel = selectShortsStreams(watch, maxHeightCap) ?: return null
-    val isHls = sel.videoUrl.contains(".m3u8", ignoreCase = true)
-    if (isHls) {
-        return HlsMediaSource.Factory(dsFactory)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(sel.videoUrl)))
+    val proxyUrls = mutableListOf<String>()
+
+    fun buildDs(url: String): androidx.media3.datasource.DataSource.Factory {
+        val isLocalProxy = url.startsWith("http://127.0.0.1:")
+        val isHls = isShortsHlsUrl(url)
+        return AppNetwork.buildCachedDataSourceFactory(
+            context = context,
+            userAgent = watch.userAgent,
+            useCache = !isLocalProxy && !isHls,
+        )
     }
-    val vSource = ProgressiveMediaSource.Factory(dsFactory)
-        .createMediaSource(MediaItem.fromUri(Uri.parse(sel.videoUrl)))
+
+    if (sel.isHlsMaster) {
+        val proxiedHls = viewModel.proxyHlsUrl(sel.videoUrl, maxHeightCap)
+        if (proxiedHls.startsWith("http://127.0.0.1:")) proxyUrls.add(proxiedHls)
+        val src = HlsMediaSource.Factory(buildDs(proxiedHls))
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .setAllowChunklessPreparation(true)
+            .createMediaSource(MediaItem.fromUri(Uri.parse(proxiedHls)))
+        return BuiltShortsSource(src, proxyUrls)
+    }
+
+    suspend fun resolveUrl(raw: String, len: Long): String {
+        if (isShortsHlsUrl(raw)) return raw
+        prefetchedProxyByRawUrl.remove(raw)?.let { cachedProxy ->
+            proxyUrls.add(cachedProxy)
+            return cachedProxy
+        }
+        val proxied = viewModel.proxyStreamUrl(raw, len, watch.userAgent, prefetchBlocks = 0)
+        if (proxied.startsWith("http://127.0.0.1:")) proxyUrls.add(proxied)
+        return proxied
+    }
+
+    val finalVideoUrl = resolveUrl(sel.videoUrl, sel.videoContentLength)
     val aUrl = sel.audioUrl
-    if (aUrl.isNullOrBlank()) {
-        return vSource
-    }
-    val aSource = if (aUrl.contains(".m3u8", ignoreCase = true)) {
-        HlsMediaSource.Factory(dsFactory)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(aUrl)))
+    val finalAudioUrl = if (!aUrl.isNullOrBlank()) resolveUrl(aUrl, sel.audioContentLength) else null
+    val vIsHls = isShortsHlsUrl(finalVideoUrl)
+    val aIsHls = finalAudioUrl != null && isShortsHlsUrl(finalAudioUrl)
+
+    val vSource: MediaSource = if (vIsHls) {
+        HlsMediaSource.Factory(buildDs(finalVideoUrl))
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .setAllowChunklessPreparation(!aIsHls)
+            .createMediaSource(MediaItem.fromUri(Uri.parse(finalVideoUrl)))
     } else {
-        ProgressiveMediaSource.Factory(dsFactory)
-            .createMediaSource(MediaItem.fromUri(Uri.parse(aUrl)))
+        ProgressiveMediaSource.Factory(buildDs(finalVideoUrl))
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .createMediaSource(MediaItem.fromUri(Uri.parse(finalVideoUrl)))
     }
-    return MergingMediaSource(true, vSource, aSource)
+    if (finalAudioUrl.isNullOrBlank()) {
+        return BuiltShortsSource(vSource, proxyUrls)
+    }
+    val aSource: MediaSource = if (aIsHls) {
+        HlsMediaSource.Factory(buildDs(finalAudioUrl))
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .setAllowChunklessPreparation(!vIsHls)
+            .createMediaSource(MediaItem.fromUri(Uri.parse(finalAudioUrl)))
+    } else {
+        ProgressiveMediaSource.Factory(buildDs(finalAudioUrl))
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .createMediaSource(MediaItem.fromUri(Uri.parse(finalAudioUrl)))
+    }
+    return BuiltShortsSource(MergingMediaSource(true, vSource, aSource), proxyUrls)
 }

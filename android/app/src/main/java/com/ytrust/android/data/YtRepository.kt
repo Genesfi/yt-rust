@@ -8,6 +8,9 @@ import com.ytrust.android.player.AndroidTvJscSolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -46,6 +49,7 @@ import uniffi.yt_core_ffi.AndroidSubscribedChannel
 import uniffi.yt_core_ffi.AndroidTranscriptCue
 import uniffi.yt_core_ffi.AndroidTvDeviceCode
 import uniffi.yt_core_ffi.AndroidTvPollStatus
+import uniffi.yt_core_ffi.AndroidVideoItem
 import uniffi.yt_core_ffi.AndroidWatchData
 import uniffi.yt_core_ffi.AndroidWatchtimeHandle
 import uniffi.yt_core_ffi.YtAndroidClient
@@ -79,6 +83,30 @@ class YtRepository(context: Context) {
 
     @Volatile
     private var cachedAiConfig: AndroidAiCutConfig? = null
+
+    private val _recentWatchedVideos = MutableStateFlow<List<AndroidVideoItem>>(emptyList())
+    val recentWatchedVideos: StateFlow<List<AndroidVideoItem>> = _recentWatchedVideos.asStateFlow()
+
+    fun recordLocalWatchHistory(video: AndroidVideoItem) {
+        if (video.id.isBlank() || video.isShort) return
+        val updated = (listOf(video) + _recentWatchedVideos.value.filterNot { it.id == video.id }).take(20)
+        _recentWatchedVideos.value = updated
+        bgScope.launch {
+            val cached = feedCache.loadHistory()
+            val merged = (listOf(video) + cached.filterNot { it.id == video.id }).take(40)
+            feedCache.saveHistory(merged)
+        }
+    }
+
+    suspend fun loadCachedHistory(): List<AndroidVideoItem> = withContext(Dispatchers.IO) {
+        val disk = feedCache.loadHistory()
+        val local = _recentWatchedVideos.value
+        if (local.isEmpty()) {
+            disk
+        } else {
+            (local + disk).distinctBy { it.id }
+        }
+    }
 
     fun prewarmInBackground() {
         bgScope.launch {
@@ -356,6 +384,7 @@ class YtRepository(context: Context) {
     suspend fun signInWithCookie(cookie: String): AndroidAccountInfo? = withContext(Dispatchers.IO) {
         ensureInitialized()
         feedCache.clearAll()
+        _recentWatchedVideos.value = emptyList()
         secureStore.saveCookie(cookie)
         client.setSessionCookie(cookie)
         runCatching { client.fetchAccountInfo() }.getOrNull()
@@ -364,6 +393,7 @@ class YtRepository(context: Context) {
     suspend fun signOut() = withContext(Dispatchers.IO) {
         ensureInitialized()
         feedCache.clearAll()
+        _recentWatchedVideos.value = emptyList()
         secureStore.clear()
         client.setSessionCookie(null)
         withContext(Dispatchers.Main) {
@@ -446,6 +476,7 @@ class YtRepository(context: Context) {
     suspend fun fetchWatch(
         videoId: String,
         forceFallback: Boolean = false,
+        allowWebViewPoToken: Boolean = true,
     ): AndroidWatchData = withContext(Dispatchers.IO) {
         ensureInitialized()
         var primaryErr: Exception? = null
@@ -465,6 +496,21 @@ class YtRepository(context: Context) {
             }
         }
 
+        val tvLinked = runCatching { client.isTvLinked() }.getOrDefault(false)
+        // Fast-path fallback: when TV OAuth is linked (matching Desktop), try TVHTML5+EJS first
+        // (~0.5s) instead of blocking up to 25s waiting for a BotGuard WebView PO token.
+        if (tvLinked) {
+            val tvFast = runCatching { fetchWatchViaTvFallback(videoId) }
+                .onFailure { appendAppLog("WARN", "Fallback", "TV OAuth fallback failed for $videoId: ${it.message}") }
+                .getOrNull()
+            if (tvFast != null) {
+                val tvMaxQ = tvFast.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
+                if (tvMaxQ > 360u || tvFast.isLive || sdFallback == null) {
+                    return@withContext tvFast
+                }
+            }
+        }
+
         val msg = primaryErr?.message.orEmpty()
         val needsPoToken = forceFallback ||
             sdFallback != null ||
@@ -476,7 +522,9 @@ class YtRepository(context: Context) {
         if (needsPoToken) {
             val bindingId = client.getPoBindingId()
             if (bindingId.isNotBlank()) {
-                val minted = runCatching { poTokenMinter.mint(bindingId, videoId) }
+                val minted = runCatching {
+                    poTokenMinter.mint(bindingId, videoId, allowWebView = allowWebViewPoToken)
+                }
                     .onFailure { appendAppLog("WARN", "BotGuard", "PO mint failed for $videoId: ${it.message}") }
                     .getOrNull()
                 if (minted != null) {
@@ -502,12 +550,55 @@ class YtRepository(context: Context) {
             }
         }
 
-        val tvResult = runCatching { fetchWatchViaTvFallback(videoId) }
-            .onFailure { appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}") }
-            .getOrNull()
-        if (tvResult != null) return@withContext tvResult
+        if (!tvLinked) {
+            val tvResult = runCatching { fetchWatchViaTvFallback(videoId) }
+                .onFailure { appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}") }
+                .getOrNull()
+            if (tvResult != null) return@withContext tvResult
+        }
         sdFallback?.let { return@withContext it }
         throw (primaryErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
+    }
+
+    suspend fun proxyStreamUrl(
+        rawUrl: String,
+        contentLength: Long,
+        userAgent: String,
+        prefetchBlocks: Int = 0,
+    ): String = withContext(Dispatchers.IO) {
+        runCatching {
+            client.proxyStreamUrl(
+                rawUrl,
+                contentLength.coerceAtLeast(0L).toULong(),
+                userAgent,
+                prefetchBlocks.coerceAtLeast(0).toUInt(),
+            )
+        }.getOrDefault(rawUrl)
+    }
+
+    suspend fun proxyHlsUrl(
+        rawUrl: String,
+        maxHeight: Int,
+        isLive: Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        runCatching {
+            client.proxyHlsUrl(rawUrl, maxHeight.coerceAtLeast(0).toUInt(), isLive)
+        }.getOrDefault(rawUrl)
+    }
+
+    suspend fun prefetchHlsShort(
+        hlsUrl: String,
+        maxHeight: Int,
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            client.prefetchHlsShort(hlsUrl, maxHeight.coerceAtLeast(0).toUInt())
+        }
+    }
+
+    suspend fun cancelIdleProxySessions(keepUrls: List<String>) = withContext(Dispatchers.IO) {
+        runCatching {
+            client.cancelIdleProxySessions(keepUrls)
+        }
     }
 
     private suspend fun fetchWatchViaWebFallback(
@@ -626,7 +717,11 @@ class YtRepository(context: Context) {
         continuation: String? = null,
     ): AndroidHistoryPage = withContext(Dispatchers.IO) {
         ensureInitialized()
-        client.fetchHistory(query, continuation)
+        val page = client.fetchHistory(query, continuation)
+        if (query.isNullOrBlank() && continuation.isNullOrBlank() && page.items.isNotEmpty()) {
+            bgScope.launch { feedCache.saveHistory(page.items) }
+        }
+        page
     }
 
     suspend fun fetchPlaylists(): List<AndroidPlaylistSummary> = withContext(Dispatchers.IO) {

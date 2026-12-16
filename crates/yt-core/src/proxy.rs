@@ -47,11 +47,25 @@ pub fn ip_family_of_url(url: &str) -> Option<IpFamily> {
     }
 }
 
+/// Extracts `clen=<bytes>` (content length) from a `googlevideo.com` URL query or path when JSON
+/// `contentLength` is absent.
+pub fn extract_clen_from_url(url: &str) -> u64 {
+    url.split(['?', '&'])
+        .find_map(|p| p.strip_prefix("clen="))
+        .or_else(|| url.split_once("/clen/").map(|(_, rest)| rest))
+        .and_then(|s| s.split(['/', '&', '?']).next())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
 fn shared_v4_client() -> Option<&'static reqwest::Client> {
     static V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
     V4.get_or_init(|| {
         reqwest::Client::builder()
             .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+            .connect_timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .ok()
     })
@@ -63,6 +77,9 @@ fn shared_v6_client() -> Option<&'static reqwest::Client> {
     V6.get_or_init(|| {
         reqwest::Client::builder()
             .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+            .connect_timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .tcp_keepalive(Duration::from_secs(30))
             .build()
             .ok()
     })
@@ -126,6 +143,9 @@ pub fn youtube_player_client<'a>(fallback: &'a reqwest::Client) -> &'a reqwest::
             reqwest::Client::builder()
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+                .connect_timeout(Duration::from_secs(8))
+                .pool_idle_timeout(Duration::from_secs(30))
+                .tcp_keepalive(Duration::from_secs(30))
                 .build()
                 .ok()
         })

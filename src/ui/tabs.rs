@@ -1571,6 +1571,7 @@ impl YtApp {
             heatmap: Vec::new(),
             storyboard: None,
             comments_token: None,
+            comments_count_text: String::new(),
             live_chat_token: None,
             related: Vec::new(),
             related_chips: Vec::new(),

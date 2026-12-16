@@ -296,6 +296,7 @@ object AndroidDiagnostics {
         val feedBytes = listOf(
             "home_cache.json",
             "notif_cache.json",
+            "history_cache.json",
             "web_config_cache.json",
             "player_sts.txt",
         ).sumOf { File(filesDir, it).let { f -> if (f.exists()) f.length() else 0L } }
@@ -356,7 +357,7 @@ object AndroidDiagnostics {
         }
 
         val filesDir = appCtx.filesDir
-        for (name in listOf("home_cache.json", "notif_cache.json", "web_config_cache.json", "player_sts.txt")) {
+        for (name in listOf("home_cache.json", "notif_cache.json", "history_cache.json", "web_config_cache.json", "player_sts.txt")) {
             val f = File(filesDir, name)
             if (f.exists()) {
                 freed += f.length()

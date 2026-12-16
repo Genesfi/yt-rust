@@ -7,11 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, OnceCell, RwLock};
 use yt_core::auth::{Session, TvAuth, TvDeviceCode, TvPollResult};
 use yt_core::botguard;
 use yt_core::innertube::{self, PlayerClient, WebConfig};
-use yt_core::model::{LiveChatEmote, PoTokens, SearchFilter, VideoItem, WatchData};
+use yt_core::model::{
+    LiveChatEmote, PlaylistSummary, PoTokens, SearchFilter, SidebarChannel, VideoItem, WatchData,
+};
+use yt_core::proxy::StreamProxy;
 use yt_core::tv_challenge::{
     BUNDLED_EJS_CORE, BUNDLED_EJS_LIB, apply_solved_streaming_challenges,
     collect_streaming_challenges, fetch_tv_player_js_with_cached,
@@ -43,6 +46,8 @@ pub struct YtAndroidClient {
     pending_tv_watches: RwLock<HashMap<String, PendingTvWatch>>,
     last_home_items: RwLock<Vec<VideoItem>>,
     last_watch_related: RwLock<HashMap<String, Vec<VideoItem>>>,
+    proxy: OnceCell<Option<StreamProxy>>,
+    guide_cache: RwLock<Option<(Instant, Vec<SidebarChannel>, Vec<PlaylistSummary>)>>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -82,6 +87,8 @@ impl YtAndroidClient {
             pending_tv_watches: RwLock::new(HashMap::new()),
             last_home_items: RwLock::new(Vec::new()),
             last_watch_related: RwLock::new(HashMap::new()),
+            proxy: OnceCell::new(),
+            guide_cache: RwLock::new(None),
         }))
     }
 
@@ -119,6 +126,7 @@ impl YtAndroidClient {
             }
         }
         *self.cfg_initialized.write().await = false;
+        *self.guide_cache.write().await = None;
         let _ = tokio::task::spawn_blocking(move || {
             let _ = std::fs::remove_file(web_config_cache_path(&dir));
         })
@@ -237,7 +245,7 @@ impl YtAndroidClient {
                 return Ok(page.channels.into_iter().map(Into::into).collect());
             }
         }
-        let (channels, _) = innertube::fetch_guide_fast(&self.http, &cfg, sess).await?;
+        let (channels, _) = self.fetch_guide_cached(&cfg, sess).await?;
         Ok(channels.into_iter().map(Into::into).collect())
     }
 
@@ -304,8 +312,25 @@ impl YtAndroidClient {
             _ => None,
         };
 
-        let (data, client) =
-            innertube::watch_with_pot(&self.http, &video_id, &cfg, sess_ref, pot.as_ref()).await?;
+        // Prefer IPv4 for YouTube InnerTube player requests (matches desktop) so dual-stack ISPs
+        // with throttled/bot-flagged IPv6 ranges get clean IPv4-signed streams.
+        let yt_http = yt_core::proxy::youtube_player_client(&self.http);
+        let mut watch_res =
+            innertube::watch_with_pot(yt_http, &video_id, &cfg, sess_ref, pot.as_ref()).await;
+        if let Err(ref e) = watch_res {
+            let is_connect = e.chain().any(|c| {
+                c.downcast_ref::<reqwest::Error>()
+                    .is_some_and(|re| re.is_connect())
+            });
+            if is_connect && !yt_core::proxy::ipv4_disabled() {
+                log::warn!("IPv4 connect failed for YouTube player; falling back to dual-stack HTTP");
+                yt_core::proxy::mark_ipv4_connect_failed();
+                watch_res =
+                    innertube::watch_with_pot(&self.http, &video_id, &cfg, sess_ref, pot.as_ref())
+                        .await;
+            }
+        }
+        let (data, client) = watch_res?;
         let ua = match client {
             PlayerClient::VisionOs => innertube::VISIONOS_UA.to_owned(),
             PlayerClient::AndroidVr => {
@@ -318,6 +343,79 @@ impl YtAndroidClient {
         };
         let label = client.label().to_owned();
         Ok(self.enrich_and_wrap_watch(&video_id, data, ua, label).await)
+    }
+
+    /// Wraps a progressive/adaptive `googlevideo.com` URL in the local chunked `&range=a-b`
+    /// `StreamProxy` (4 parallel workers, IP-family matched) to bypass YouTube single-socket
+    /// throttling, matching Desktop playback performance.
+    pub async fn proxy_stream_url(
+        &self,
+        raw_url: String,
+        content_length: u64,
+        user_agent: String,
+        prefetch_blocks: u32,
+    ) -> String {
+        if raw_url.is_empty()
+            || raw_url.starts_with("http://127.0.0.1:")
+            || raw_url.contains(".m3u8")
+            || raw_url.contains("/manifest/hls")
+            || raw_url.contains("range=")
+        {
+            return raw_url;
+        }
+        let effective_len = if content_length > 0 {
+            content_length
+        } else {
+            yt_core::proxy::extract_clen_from_url(&raw_url)
+        };
+        if effective_len == 0 {
+            return raw_url;
+        }
+        let Some(proxy) = self.ensure_proxy().await else {
+            return raw_url;
+        };
+        if prefetch_blocks > 0 {
+            proxy.register_prefetch_blocks_with_ua(
+                &raw_url,
+                effective_len,
+                &user_agent,
+                prefetch_blocks as usize,
+            )
+        } else {
+            proxy.register_with_ua(&raw_url, effective_len, &user_agent)
+        }
+    }
+
+    /// Wraps an HLS master playlist URL in `StreamProxy` so ExoPlayer receives a trimmed
+    /// single-variant manifest (1 video variant <= `max_height` + 1 matching original audio
+    /// rendition) with native A/V timestamp sync and zero 30-variant probing delay.
+    pub async fn proxy_hls_url(&self, raw_url: String, max_height: u32, is_live: bool) -> String {
+        if raw_url.is_empty() || raw_url.starts_with("http://127.0.0.1:") {
+            return raw_url;
+        }
+        let Some(proxy) = self.ensure_proxy().await else {
+            return raw_url;
+        };
+        proxy.register_hls(&raw_url, max_height, is_live)
+    }
+
+    /// Preloads an upcoming VOD Short's HLS master playlist, selected variant playlists, init map,
+    /// and opening segment into bounded RAM cache for instant Shorts transitions.
+    pub async fn prefetch_hls_short(&self, hls_url: String, max_height: u32) {
+        if hls_url.is_empty() {
+            return;
+        }
+        if let Some(proxy) = self.ensure_proxy().await {
+            proxy.prefetch_hls_short(&hls_url, max_height);
+        }
+    }
+
+    /// Cancels idle `StreamProxy` sessions not referenced by `keep_urls` to keep RAM low.
+    pub async fn cancel_idle_proxy_sessions(&self, keep_urls: Vec<String>) {
+        if let Some(Some(proxy)) = self.proxy.get() {
+            let refs: Vec<&str> = keep_urls.iter().map(String::as_str).collect();
+            proxy.cancel_idle_sessions_except(&refs);
+        }
     }
 
     pub async fn load_related_chip(
@@ -457,6 +555,7 @@ impl YtAndroidClient {
         let (cfg, session) = self.ensure_config().await;
         let sess = require_session(&session)?;
         innertube::set_subscribe(&self.http, &channel_id, subscribe, &cfg, sess).await?;
+        *self.guide_cache.write().await = None;
         Ok(())
     }
 
@@ -535,6 +634,7 @@ impl YtAndroidClient {
             sess,
         )
         .await?;
+        *self.guide_cache.write().await = None;
         Ok(())
     }
 
@@ -542,6 +642,7 @@ impl YtAndroidClient {
         let (cfg, session) = self.ensure_config().await;
         let sess = require_session(&session)?;
         innertube::delete_playlist(&self.http, &playlist_id, &cfg, sess).await?;
+        *self.guide_cache.write().await = None;
         Ok(())
     }
 
@@ -574,7 +675,7 @@ impl YtAndroidClient {
     pub async fn fetch_playlists(&self) -> Result<Vec<AndroidPlaylistSummary>, YtError> {
         let (cfg, session) = self.ensure_config().await;
         let sess = require_session(&session)?;
-        let (_, mut playlists) = innertube::fetch_guide_fast(&self.http, &cfg, sess).await?;
+        let (_, mut playlists) = self.fetch_guide_cached(&cfg, sess).await?;
         let missing: Vec<String> = playlists
             .iter()
             .filter(|p| p.thumbnail_url.is_none())
@@ -644,7 +745,7 @@ impl YtAndroidClient {
         let (menu_res, sub_res, guide_res) = tokio::join!(
             innertube::fetch_notifications_menu(&self.http, &cfg, sess),
             innertube::subscriptions_feed(&self.http, None, &cfg, sess),
-            innertube::fetch_guide_fast(&self.http, &cfg, sess),
+            self.fetch_guide_cached(&cfg, sess),
         );
         let (native_items, native_unseen, native_seen_token) = match menu_res {
             Ok(v) => v,
@@ -1217,8 +1318,9 @@ impl YtAndroidClient {
         cached_player_id: Option<String>,
     ) -> Result<AndroidTvWatchPrep, YtError> {
         let (cfg, session) = self.ensure_config().await;
+        let yt_http = yt_core::proxy::youtube_player_client(&self.http);
         let (player_id, sts, base_js) = fetch_tv_player_js_with_cached(
-            &self.http,
+            yt_http,
             &self.data_dir,
             cached_player_id.as_deref(),
         )
@@ -1235,7 +1337,7 @@ impl YtAndroidClient {
                     session.as_ref(),
                 );
                 let player_fut = innertube::player_web_with_ua(
-                    &self.http,
+                    yt_http,
                     &video_id,
                     &cfg,
                     session.as_ref(),
@@ -1291,7 +1393,7 @@ impl YtAndroidClient {
                     "InnerTube (TVHTML5)".to_owned()
                 };
                 let player_fut = innertube::player_tv(
-                    &self.http,
+                    yt_http,
                     &video_id,
                     &cfg,
                     session.as_ref().filter(|_| tv_bearer.is_none()),
@@ -1410,8 +1512,9 @@ impl YtAndroidClient {
                 .map(|f| f.quality_class())
                 .collect();
             if data.is_live || data.video_formats.is_empty() || cur_max_h <= 360 {
+                let hls_http = yt_core::proxy::client_for_url(&self.http, &hls);
                 let (fmts, audio) =
-                    innertube::fetch_hls_variants_with_ua(&self.http, &hls, &ua).await;
+                    innertube::fetch_hls_variants_with_ua(hls_http, &hls, &ua).await;
                 let hls_max_h = fmts.iter().map(|f| f.quality_class()).max().unwrap_or(0);
                 let hls_tiers: HashSet<u32> = fmts.iter().map(|f| f.quality_class()).collect();
                 let hls_only_dubbed_muxed = audio.is_empty()
@@ -1453,6 +1556,40 @@ impl YtAndroidClient {
         }
 
         AndroidWatchData::from_watch(data, ua, label)
+    }
+
+    async fn ensure_proxy(&self) -> Option<StreamProxy> {
+        self.proxy
+            .get_or_init(|| async {
+                match StreamProxy::start(self.http.clone()).await {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        log::warn!("Failed to start Android local StreamProxy: {e:#}");
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
+    }
+
+    async fn fetch_guide_cached(
+        &self,
+        cfg: &WebConfig,
+        sess: &Session,
+    ) -> anyhow::Result<(Vec<SidebarChannel>, Vec<PlaylistSummary>)> {
+        const GUIDE_CACHE_TTL: Duration = Duration::from_secs(60);
+        {
+            let guard = self.guide_cache.read().await;
+            if let Some((at, channels, playlists)) = guard.as_ref() {
+                if at.elapsed() < GUIDE_CACHE_TTL {
+                    return Ok((channels.clone(), playlists.clone()));
+                }
+            }
+        }
+        let (channels, playlists) = innertube::fetch_guide_fast(&self.http, cfg, sess).await?;
+        *self.guide_cache.write().await = Some((Instant::now(), channels.clone(), playlists.clone()));
+        Ok((channels, playlists))
     }
 
     async fn ensure_config(&self) -> (WebConfig, Option<Session>) {

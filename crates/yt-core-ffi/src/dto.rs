@@ -795,6 +795,7 @@ pub struct AndroidWatchData {
     pub chapters: Vec<AndroidChapter>,
     pub heatmap: Vec<AndroidHeatmapPoint>,
     pub comments_token: Option<String>,
+    pub comments_count_text: String,
     pub live_chat_token: Option<String>,
     pub related: Vec<AndroidVideoItem>,
     pub related_chips: Vec<AndroidFeedChip>,
@@ -850,6 +851,7 @@ impl AndroidWatchData {
                 })
                 .collect(),
             comments_token: w.comments_token,
+            comments_count_text: w.comments_count_text,
             live_chat_token: w.live_chat_token,
             related: w.related.into_iter().map(Into::into).collect(),
             related_chips: w.related_chips.into_iter().map(Into::into).collect(),

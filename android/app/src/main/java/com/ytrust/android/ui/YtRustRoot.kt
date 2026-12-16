@@ -64,6 +64,7 @@ import com.ytrust.android.ui.screens.subscriptions.SubscriptionsViewModel
 import com.ytrust.android.ui.screens.watch.WatchPlayerOverlay
 import com.ytrust.android.ui.screens.watch.YouTubeMiniPlayerBar
 import com.ytrust.android.ui.screens.you.YouScreen
+import com.ytrust.android.ui.screens.you.YouViewModel
 import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidVideoItem
@@ -112,6 +113,7 @@ fun YtRustRoot(
     val searchVm: SearchViewModel = viewModel(factory = SearchViewModel.factory(repository))
     val subsVm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.factory(repository))
     val notifsVm: NotificationsViewModel = viewModel(factory = NotificationsViewModel.factory(repository))
+    val youVm: YouViewModel = viewModel(factory = YouViewModel.factory(repository))
     val channelStores = remember { mutableStateMapOf<String, ViewModelStore>() }
 
     LaunchedEffect(overlayStack.toList()) {
@@ -370,6 +372,7 @@ fun YtRustRoot(
                     BottomTab.You -> YouScreen(
                         repository = repository,
                         playerController = playerController,
+                        viewModel = youVm,
                         themeMode = themeMode,
                         authRefreshTrigger = authRefreshTrigger,
                         onThemeModeChange = onThemeModeChange,
@@ -379,6 +382,7 @@ fun YtRustRoot(
                             homeVm.refresh()
                             subsVm.refresh()
                             notifsVm.load(refresh = true) { unseenNotifications = 0 }
+                            youVm.loadLibrary(force = true)
                         },
                         onVideoClick = handleVideoOrPlaylistTap,
                         onOpenChannel = openChannel,

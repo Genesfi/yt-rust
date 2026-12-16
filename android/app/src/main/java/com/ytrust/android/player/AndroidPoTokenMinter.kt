@@ -55,7 +55,11 @@ class AndroidPoTokenMinter(
     private var mintDeferred: CompletableDeferred<Pair<String, String>>? = null
     private var activeSessionNonce: Long = 0L
 
-    suspend fun mint(bindingId: String, videoId: String): MintedPoTokens = mutex.withLock {
+    suspend fun mint(
+        bindingId: String,
+        videoId: String,
+        allowWebView: Boolean = true,
+    ): MintedPoTokens = mutex.withLock {
         idleCleanupJob?.cancel()
         try {
             val now = System.currentTimeMillis()
@@ -65,6 +69,9 @@ class AndroidPoTokenMinter(
             }
 
             if (!minterReady) {
+                if (!allowWebView) {
+                    throw IllegalStateException("Skipping WebView BotGuard mint while in background")
+                }
                 initMinter()
             }
 

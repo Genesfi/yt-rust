@@ -12,6 +12,7 @@ import java.io.File
 internal class FeedCacheStore(private val filesDir: File) {
     private val homeFile = File(filesDir, "home_cache.json")
     private val notifFile = File(filesDir, "notif_cache.json")
+    private val historyFile = File(filesDir, "history_cache.json")
 
     fun loadHome(): AndroidFeedPage? = runCatching {
         if (!homeFile.exists()) return null
@@ -128,6 +129,31 @@ internal class FeedCacheStore(private val filesDir: File) {
         }
     }
 
+    fun loadHistory(): List<AndroidVideoItem> = runCatching {
+        if (!historyFile.exists()) return emptyList()
+        val root = JSONObject(historyFile.readText())
+        val itemsArr = root.optJSONArray("items") ?: return emptyList()
+        val items = ArrayList<AndroidVideoItem>(itemsArr.length())
+        for (i in 0 until itemsArr.length()) {
+            items.add(jsonToVideo(itemsArr.getJSONObject(i)))
+        }
+        items
+    }.getOrDefault(emptyList())
+
+    fun saveHistory(items: List<AndroidVideoItem>) {
+        if (items.isEmpty()) return
+        runCatching {
+            val root = JSONObject()
+            val itemsArr = JSONArray()
+            for (item in items.take(40)) {
+                itemsArr.put(videoToJson(item))
+            }
+            root.put("savedAtMs", System.currentTimeMillis())
+            root.put("items", itemsArr)
+            writeAtomically(historyFile, root.toString())
+        }
+    }
+
     private fun writeAtomically(target: File, content: String) {
         val tmp = File(filesDir, "${target.name}.tmp")
         tmp.writeText(content)
@@ -140,6 +166,7 @@ internal class FeedCacheStore(private val filesDir: File) {
     fun clearAll() {
         runCatching { homeFile.delete() }
         runCatching { notifFile.delete() }
+        runCatching { historyFile.delete() }
     }
 
     private fun optStr(obj: JSONObject, key: String): String? =
