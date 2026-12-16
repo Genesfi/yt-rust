@@ -8,7 +8,7 @@ mod watch;
 mod tests;
 
 pub use media::encode_base64;
-pub use types::{PlaybackCursor, Request, Response};
+pub use types::{DownloadControlAction, PlaybackCursor, Request, Response};
 pub use watch::pick_format_index;
 
 use std::collections::HashMap;
@@ -357,6 +357,11 @@ impl Backend {
                     > = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
                     let hover_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     let stream_recover_gen: Arc<std::sync::Mutex<HashMap<String, u64>>> =
+                        Arc::new(std::sync::Mutex::new(HashMap::new()));
+                    let watch_req_inflight: Arc<
+                        std::sync::Mutex<HashMap<String, (PreferredQuality, u64)>>,
+                    > = Arc::new(std::sync::Mutex::new(HashMap::new()));
+                    let download_controls: Arc<std::sync::Mutex<HashMap<u64, Arc<AtomicU8>>>> =
                         Arc::new(std::sync::Mutex::new(HashMap::new()));
                     {
                         let rot_http = http.clone();
@@ -2393,41 +2398,243 @@ impl Backend {
                                 });
                             }
                             Request::DownloadVideo {
+                                job_id,
                                 video_id,
                                 title,
-                                audio_only,
-                                max_height,
+                                options,
                                 output_dir,
                             } => {
                                 let cookie = session.as_ref().map(|s| s.cookie.clone());
+                                let ctrl = Arc::new(AtomicU8::new(ytdlp::DL_CTRL_RUNNING));
+                                if let Ok(mut g) = download_controls.lock() {
+                                    g.insert(job_id, ctrl.clone());
+                                }
+                                let controls_map = download_controls.clone();
                                 tokio::spawn(async move {
-                                    let vid_prog = video_id.clone();
                                     let tx_prog = resp_tx.clone();
                                     let wake_prog = wake.clone();
-                                    let result = ytdlp::download_video(
+                                    let outcome = ytdlp::download_video_controlled(
                                         &http,
                                         &data_dir,
                                         output_dir.as_deref(),
                                         cookie.as_deref(),
                                         &video_id,
-                                        audio_only,
-                                        max_height,
+                                        options,
+                                        ctrl,
                                         move |progress| {
                                             let _ = tx_prog.send(Response::DownloadProgress {
-                                                video_id: vid_prog.clone(),
-                                                audio_only,
+                                                job_id,
                                                 progress,
                                             });
                                             wake_prog();
                                         },
                                     )
-                                    .await
-                                    .map_err(|e| format!("{e:#}"));
+                                    .await;
+                                    if let Ok(mut g) = controls_map.lock() {
+                                        g.remove(&job_id);
+                                    }
                                     let _ = resp_tx.send(Response::VideoDownloaded {
-                                        video_id,
-                                        audio_only,
+                                        job_id,
                                         title,
+                                        outcome,
+                                    });
+                                    wake();
+                                });
+                            }
+                            Request::ControlDownload { job_id, action } => {
+                                if let Ok(g) = download_controls.lock() {
+                                    if let Some(ctrl) = g.get(&job_id) {
+                                        let flag = match action {
+                                            DownloadControlAction::Pause => ytdlp::DL_CTRL_PAUSED,
+                                            DownloadControlAction::Cancel => {
+                                                ytdlp::DL_CTRL_CANCELLED
+                                            }
+                                        };
+                                        ctrl.store(flag, Ordering::Release);
+                                    }
+                                }
+                            }
+                            Request::ProbeDownloadFormats { video_id } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                let wc_clone = watch_cache.clone();
+                                tokio::spawn(async move {
+                                    let cached_probe = {
+                                        let wc = wc_clone.lock().await;
+                                        wc.get(&video_id).map(|(data, ..)| {
+                                            ytdlp::build_download_probe_from_watch(&video_id, data)
+                                        })
+                                    };
+                                    let result = if let Some(p) = cached_probe
+                                        .filter(|p| !p.video_options.is_empty())
+                                    {
+                                        Ok(p)
+                                    } else {
+                                        let yt_http = crate::proxy::youtube_player_client(&http);
+                                        match innertube::watch(
+                                            yt_http,
+                                            &video_id,
+                                            &cfg_clone,
+                                            sess_clone.as_ref(),
+                                        )
+                                        .await
+                                        {
+                                            Ok((data, _)) if !data.video_formats.is_empty() => Ok(
+                                                ytdlp::build_download_probe_from_watch(
+                                                    &video_id, &data,
+                                                ),
+                                            ),
+                                            _ => {
+                                                let cookie =
+                                                    sess_clone.as_ref().map(|s| s.cookie.as_str());
+                                                ytdlp::resolve_video(
+                                                    &http,
+                                                    &data_dir,
+                                                    cookie,
+                                                    &video_id,
+                                                    2160,
+                                                    None,
+                                                    None,
+                                                    false,
+                                                )
+                                                .await
+                                                .map(|s| {
+                                                    ytdlp::build_download_probe_from_ytdlp(
+                                                        &video_id, &s,
+                                                    )
+                                                })
+                                                .map_err(|e| format!("{e:#}"))
+                                            }
+                                        }
+                                    };
+                                    let _ = resp_tx.send(Response::DownloadProbeReady {
+                                        video_id,
                                         result,
+                                    });
+                                    wake();
+                                });
+                            }
+                            Request::ResolveBatchDownload { raw_input } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    let mut seen_ids = std::collections::HashSet::new();
+                                    let mut items: Vec<VideoItem> = Vec::new();
+                                    let mut playlist_title: Option<String> = None;
+                                    let mut direct_ids: Vec<String> = Vec::new();
+                                    let mut playlist_ids: Vec<String> = Vec::new();
+
+                                    for tok in raw_input
+                                        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        if let Some(pid) = innertube::extract_playlist_browse_id(tok)
+                                        {
+                                            if !playlist_ids.contains(&pid) {
+                                                playlist_ids.push(pid);
+                                            }
+                                        } else if let Some(vid) = innertube::extract_video_id(tok) {
+                                            if seen_ids.insert(vid.clone()) {
+                                                direct_ids.push(vid);
+                                            }
+                                        }
+                                    }
+
+                                    let mut last_err: Option<String> = None;
+                                    for pid in playlist_ids {
+                                        let mut cont: Option<String> = None;
+                                        for page_idx in 0..5 {
+                                            match innertube::playlist_feed(
+                                                &http,
+                                                &pid,
+                                                cont.as_deref(),
+                                                &cfg_clone,
+                                                sess_clone.as_ref(),
+                                            )
+                                            .await
+                                            {
+                                                Ok((meta, page)) => {
+                                                    if page_idx == 0
+                                                        && playlist_title.is_none()
+                                                        && !meta.title.is_empty()
+                                                    {
+                                                        playlist_title = Some(meta.title);
+                                                    }
+                                                    for it in page.items {
+                                                        if it.playlist_browse_id.is_none()
+                                                            && seen_ids.insert(it.id.clone())
+                                                        {
+                                                            items.push(it);
+                                                        }
+                                                    }
+                                                    cont = page.continuation;
+                                                    if cont.is_none() || items.len() >= 200 {
+                                                        break;
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    last_err = Some(format!("{e:#}"));
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !direct_ids.is_empty() {
+                                        let yt_http = crate::proxy::youtube_player_client(&http);
+                                        let resolve_meta = direct_ids.len() <= 12;
+                                        for vid in direct_ids {
+                                            let mut item = VideoItem {
+                                                id: vid.clone(),
+                                                title: format!("Video {vid}"),
+                                                thumbnail_url: format!(
+                                                    "https://i.ytimg.com/vi/{vid}/mqdefault.jpg"
+                                                ),
+                                                ..Default::default()
+                                            };
+                                            if resolve_meta {
+                                                if let Ok((data, _)) = innertube::watch(
+                                                    yt_http,
+                                                    &vid,
+                                                    &cfg_clone,
+                                                    sess_clone.as_ref(),
+                                                )
+                                                .await
+                                                {
+                                                    if !data.title.is_empty() {
+                                                        item.title = data.title;
+                                                    }
+                                                    item.channel = data.channel;
+                                                    if data.duration_secs > 0.0 {
+                                                        let secs = data.duration_secs as u64;
+                                                        let h = secs / 3600;
+                                                        let m = (secs % 3600) / 60;
+                                                        let s = secs % 60;
+                                                        item.duration_text = if h > 0 {
+                                                            format!("{h}:{m:02}:{s:02}")
+                                                        } else {
+                                                            format!("{m}:{s:02}")
+                                                        };
+                                                    }
+                                                }
+                                            }
+                                            items.push(item);
+                                        }
+                                    }
+
+                                    let error = if items.is_empty() {
+                                        Some(last_err.unwrap_or_else(|| {
+                                            "No valid YouTube video or playlist URLs found"
+                                                .to_owned()
+                                        }))
+                                    } else {
+                                        None
+                                    };
+                                    let _ = resp_tx.send(Response::BatchDownloadResolved {
+                                        title: playlist_title,
+                                        items,
+                                        error,
                                     });
                                     wake();
                                 });
@@ -2437,15 +2644,66 @@ impl Backend {
                                 quality,
                                 sync_history,
                             } => {
+                                let should_coalesce = watch_req_inflight
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.get(&video_id).copied())
+                                    .is_some_and(|(q, req_gen)| {
+                                        q == quality
+                                            && is_video_gen_current(
+                                                &stream_recover_gen,
+                                                &video_id,
+                                                req_gen,
+                                            )
+                                    });
+                                if should_coalesce {
+                                    log::info!("Coalescing duplicate Watch request for {video_id}");
+                                    continue;
+                                }
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
                                 let play_gen = cursor_bg.generation.fetch_add(1, Ordering::AcqRel) + 1;
-                                let _ = bump_video_gen(&stream_recover_gen, &video_id);
+                                let my_watch_gen = bump_video_gen(&stream_recover_gen, &video_id);
+                                if let Ok(mut g) = watch_req_inflight.lock() {
+                                    g.insert(video_id.clone(), (quality, my_watch_gen));
+                                }
+                                let watch_gens = stream_recover_gen.clone();
+                                let inflight_map = watch_req_inflight.clone();
                                 cursor_bg.update(0.0, false);
                                 cursor_bg.notify.notify_waiters();
                                 let cur_clone = cursor_bg.clone();
                                 tokio::spawn(async move {
+                                    struct WatchInflightGuard {
+                                        map: Arc<
+                                            std::sync::Mutex<
+                                                HashMap<String, (PreferredQuality, u64)>,
+                                            >,
+                                        >,
+                                        video_id: String,
+                                        req_gen: u64,
+                                    }
+                                    impl Drop for WatchInflightGuard {
+                                        fn drop(&mut self) {
+                                            if let Ok(mut g) = self.map.lock() {
+                                                if g.get(&self.video_id)
+                                                    .is_some_and(|&(_, cur)| cur == self.req_gen)
+                                                {
+                                                    g.remove(&self.video_id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _inflight_guard = WatchInflightGuard {
+                                        map: inflight_map,
+                                        video_id: video_id.clone(),
+                                        req_gen: my_watch_gen,
+                                    };
+                                    let check_vid = video_id.clone();
+                                    let check_gens = watch_gens.clone();
+                                    let is_superseded = move || {
+                                        !is_video_gen_current(&check_gens, &check_vid, my_watch_gen)
+                                    };
                                     let sb_http = http.clone();
                                     let sb_id = video_id.clone();
                                     let sb_tx = resp_tx.clone();
@@ -2613,11 +2871,12 @@ impl Backend {
                                     let res = match cached_short {
                                         Some(resp) => Ok(resp),
                                         None => {
-                                            let resolved = resolve_watch(
+                                            let resolved = resolve_watch_inner(
                                                 &http,
                                                 &data_dir,
                                                 &video_id,
                                                 quality,
+                                                None,
                                                 &cfg_clone,
                                                 sess_clone.as_ref(),
                                                 proxy_clone.as_ref(),
@@ -2625,8 +2884,10 @@ impl Backend {
                                                 &jsc_cli,
                                                 po_mode,
                                                 0,
+                                                false,
                                                 true,
                                                 Some((&resp_tx, &wake)),
+                                                Some(&is_superseded),
                                             )
                                             .await;
                                             if let Ok(Response::WatchReady {
@@ -2664,6 +2925,13 @@ impl Backend {
                                             resolved
                                         }
                                     };
+                                    drop(_inflight_guard);
+                                    if is_superseded() {
+                                        log::info!(
+                                            "Dropping superseded Watch result for {video_id}"
+                                        );
+                                        return;
+                                    }
                                     match res {
                                         Ok(res) => {
                                             let _ = resp_tx.send(res);

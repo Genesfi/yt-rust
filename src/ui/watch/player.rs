@@ -1071,7 +1071,7 @@ impl YtApp {
                 pos2(track.left() + track.width() * frac, track.bottom()),
             );
             cui.painter()
-                .rect_filled(fill, h * 0.5, theme::yt_blue().gamma_multiply(alpha));
+                .rect_filled(fill, h * 0.5, theme::yt_red_or_accent().gamma_multiply(alpha));
 
             // Transcript Auto-Cut & AI Cut markers (rendered subtly under SponsorBlock markers)
             if self.autocut.is_active() && !is_live && dur > 0.0 && !self.autocut.segments.is_empty()
@@ -1227,7 +1227,7 @@ impl YtApp {
                             format!("{delta}")
                         };
                         let knob_painter = ui.painter().with_clip_rect(video_rect);
-                        let text_col = theme::on_accent().gamma_multiply(pop_t * alpha);
+                        let text_col = theme::on_yt_red_or_accent().gamma_multiply(pop_t * alpha);
                         let galley = knob_painter.layout_no_wrap(
                             label,
                             theme::bold(12.5),
@@ -1257,7 +1257,7 @@ impl YtApp {
                         knob_painter.rect_filled(
                             pill,
                             pill_h * 0.5,
-                            theme::yt_blue().gamma_multiply(alpha),
+                            theme::yt_red_or_accent().gamma_multiply(alpha),
                         );
                         if pop_t > 0.25 {
                             knob_painter.galley(
@@ -1274,7 +1274,7 @@ impl YtApp {
                 cui.painter().circle_filled(
                     pos2(knob_x, track.center().y),
                     knob_r,
-                    theme::yt_blue().gamma_multiply(alpha),
+                    theme::yt_red_or_accent().gamma_multiply(alpha),
                 );
             }
 
@@ -2035,7 +2035,7 @@ impl YtApp {
                 icon::SETTINGS,
                 17.0,
                 if self.player_menu.is_settings_family() {
-                    theme::yt_blue().gamma_multiply(alpha)
+                    theme::yt_red_or_accent().gamma_multiply(alpha)
                 } else {
                     white
                 },
@@ -2061,14 +2061,14 @@ impl YtApp {
                 ui.painter().rect_filled(
                     hd_rect,
                     2.0,
-                    theme::yt_blue().gamma_multiply(alpha),
+                    theme::yt_red_or_accent().gamma_multiply(alpha),
                 );
                 ui.painter().text(
                     hd_rect.center(),
                     Align2::CENTER_CENTER,
                     badge_txt,
                     theme::bold(6.5),
-                    theme::on_accent().gamma_multiply(alpha),
+                    theme::on_yt_red_or_accent().gamma_multiply(alpha),
                 );
             }
             if gear_resp.on_hover_text(i18n::t("nav.settings")).clicked() {
@@ -2110,7 +2110,7 @@ impl YtApp {
                             pos2(box_r.left() + 2.0, box_r.bottom() + 2.5),
                             pos2(box_r.right() - 2.0, box_r.bottom() + 2.5),
                         ],
-                        Stroke::new(2.0, theme::yt_blue().gamma_multiply(alpha)),
+                        Stroke::new(2.0, theme::yt_red_or_accent().gamma_multiply(alpha)),
                     );
                 }
                 if cc_resp.on_hover_text(i18n::t("watch.player.captions_tip")).clicked() {

@@ -232,15 +232,72 @@ pub(crate) enum HudIcon {
     VolumeMuted,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DownloadState {
+    Queued,
+    Downloading,
+    Paused,
+    Failed,
+    Completed,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveDownload {
+    pub id: u64,
     pub video_id: String,
     pub title: String,
     pub audio_only: bool,
+    pub max_height: u32,
+    pub embed_subs: bool,
+    pub embed_thumbnail: bool,
+    pub state: DownloadState,
     pub percent: f32,
+    pub downloaded_size: String,
     pub speed: String,
     pub total_size: String,
+    pub eta: String,
     pub status: String,
+    pub error: Option<String>,
+    pub output_path: Option<std::path::PathBuf>,
+    pub batch_label: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BatchDownloadEntry {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration_secs: f64,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum DownloadModalTarget {
+    Single {
+        video_id: String,
+        title: String,
+        duration_secs: f64,
+        probe: Option<crate::ytdlp::DownloadProbeInfo>,
+        probing: bool,
+        probe_error: Option<String>,
+    },
+    Batch {
+        heading: String,
+        items: Vec<BatchDownloadEntry>,
+        url_input: String,
+        resolving: bool,
+        resolve_error: Option<String>,
+        search_filter: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DownloadModalState {
+    pub target: DownloadModalTarget,
+    pub audio_only: bool,
+    pub selected_height: u32,
+    pub embed_subs: bool,
+    pub embed_thumbnail: bool,
 }
 
 #[derive(Clone, Debug)]

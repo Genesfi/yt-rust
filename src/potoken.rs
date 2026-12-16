@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -20,8 +21,8 @@ use tao::window::WindowBuilder;
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
 pub use yt_core::botguard::{
-    BOTGUARD_BRIDGE, CREATE_URL, GENERATE_IT_URL, GOOGLE_API_KEY, ORIGIN_URL, REQUEST_KEY,
-    USER_AGENT, parse_challenge_data, parse_integrity_token_data, string_to_u8, u8_to_base64url,
+    BOTGUARD_BRIDGE, ORIGIN_URL, USER_AGENT, parse_challenge_data, parse_integrity_token_data,
+    string_to_u8, u8_to_base64url,
 };
 
 pub const FLAG: &str = "--potoken";
@@ -291,9 +292,17 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
             let _ = stdin_proxy.send_event(ChildMsg::Quit);
         })?;
 
-    let http = reqwest::Client::builder()
+    // Prefer IPv4 for BotGuard Create/GenerateIT so minted PO tokens match the IPv4-bound
+    // YouTube InnerTube player client on dual-stack ISPs (falling back to dual-stack on IPv6-only).
+    let http_fallback = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .build()?;
+    let http_v4 = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .build()
+        .ok();
+    let http = (http_v4, http_fallback);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_name("potoken-http")
@@ -322,10 +331,12 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
     };
 
     let start_init = |proxy: tao::event_loop::EventLoopProxy<ChildMsg>,
-                      http: reqwest::Client,
+                      http: (Option<reqwest::Client>, reqwest::Client),
                       handle: tokio::runtime::Handle| {
         handle.spawn(async move {
-            let res = fetch_challenge(&http).await.map_err(|e| format!("{e:#}"));
+            let res = fetch_challenge(&http.0, &http.1)
+                .await
+                .map_err(|e| format!("{e:#}"));
             let _ = proxy.send_event(ChildMsg::ChallengeJson(res));
         });
     };
@@ -478,7 +489,7 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
                         let p = loop_proxy.clone();
                         let h = http.clone();
                         rt.spawn(async move {
-                            let res = generate_integrity_token(&h, &bg_resp)
+                            let res = generate_integrity_token(&h.0, &h.1, &bg_resp)
                                 .await
                                 .map_err(|e| format!("{e:#}"));
                             let _ = p.send_event(ChildMsg::IntegrityToken(res));
@@ -627,15 +638,38 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn fetch_challenge(http: &reqwest::Client) -> anyhow::Result<String> {
-    yt_core::botguard::fetch_challenge(http, Some(USER_AGENT)).await
+fn is_reqwest_connect_err(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(|re| re.is_connect()))
+}
+
+async fn fetch_challenge(
+    http_v4: &Option<reqwest::Client>,
+    http_fallback: &reqwest::Client,
+) -> anyhow::Result<String> {
+    if let Some(v4) = http_v4 {
+        match yt_core::botguard::fetch_challenge(v4, Some(USER_AGENT)).await {
+            Ok(res) => return Ok(res),
+            Err(e) if is_reqwest_connect_err(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    yt_core::botguard::fetch_challenge(http_fallback, Some(USER_AGENT)).await
 }
 
 async fn generate_integrity_token(
-    http: &reqwest::Client,
+    http_v4: &Option<reqwest::Client>,
+    http_fallback: &reqwest::Client,
     bg_response: &str,
 ) -> anyhow::Result<(String, u64)> {
-    yt_core::botguard::generate_integrity_token(http, bg_response, Some(USER_AGENT)).await
+    if let Some(v4) = http_v4 {
+        match yt_core::botguard::generate_integrity_token(v4, bg_response, Some(USER_AGENT)).await {
+            Ok(res) => return Ok(res),
+            Err(e) if is_reqwest_connect_err(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    yt_core::botguard::generate_integrity_token(http_fallback, bg_response, Some(USER_AGENT)).await
 }
 
 #[cfg(test)]

@@ -1321,6 +1321,7 @@ impl ThemeMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum AccentPreset {
     #[default]
+    Default,
     YouTubeBlue,
     YouTubeRed,
     Emerald,
@@ -1332,7 +1333,8 @@ pub enum AccentPreset {
 }
 
 impl AccentPreset {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Default,
         Self::YouTubeBlue,
         Self::YouTubeRed,
         Self::Emerald,
@@ -1347,6 +1349,7 @@ impl AccentPreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Default => crate::i18n::t("models.accent_preset.default"),
             Self::YouTubeBlue => crate::i18n::t("models.accent_preset.youtube_blue"),
             Self::YouTubeRed => crate::i18n::t("models.accent_preset.youtube_red"),
             Self::Emerald => crate::i18n::t("models.accent_preset.emerald"),
@@ -1360,6 +1363,7 @@ impl AccentPreset {
 
     pub fn key(self) -> &'static str {
         match self {
+            Self::Default => "default",
             Self::YouTubeBlue => "youtube_blue",
             Self::YouTubeRed => "youtube_red",
             Self::Emerald => "emerald",
@@ -1381,7 +1385,7 @@ impl AccentPreset {
     /// Returns `(dark_rgb, light_rgb)` for this preset.
     pub fn rgb_pair(self, custom_rgb: [u8; 3]) -> ([u8; 3], [u8; 3]) {
         match self {
-            Self::YouTubeBlue => ([62, 166, 255], [6, 95, 212]),
+            Self::Default | Self::YouTubeBlue => ([62, 166, 255], [6, 95, 212]),
             Self::YouTubeRed => ([255, 78, 69], [204, 0, 0]),
             Self::Emerald => ([52, 211, 153], [5, 150, 105]),
             Self::Purple => ([168, 85, 247], [124, 58, 237]),

@@ -15,6 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
+pub use crate::botguard::replace_pot_in_url;
 pub use crate::tv_challenge::{
     BUNDLED_EJS_CORE as CORE, BUNDLED_EJS_LIB as LIB, apply_solved_streaming_challenges,
     collect_streaming_challenges, extract_manifest_n, player_id, replace_manifest_n,
@@ -36,6 +37,21 @@ fn solver_tag_for(lib: &str, core: &str) -> String {
         "{:02x}{:02x}{:02x}{:02x}",
         digest[0], digest[1], digest[2], digest[3]
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlayerVariant {
+    Tcl,
+    Tv,
+}
+
+impl PlayerVariant {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Tcl => "tcl",
+            Self::Tv => "tv",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -65,8 +81,9 @@ enum Job {
 pub struct Solver {
     dir: PathBuf,
     worker: Mutex<Option<Sender<Job>>>,
-    player: tokio::sync::Mutex<Option<(Player, Instant)>>,
-    failed: Mutex<Option<Instant>>,
+    players: tokio::sync::Mutex<HashMap<PlayerVariant, (Player, Instant)>>,
+    prepare_lock: tokio::sync::Mutex<()>,
+    failed: Mutex<HashMap<PlayerVariant, Instant>>,
     auto_updated: std::sync::atomic::AtomicBool,
 }
 
@@ -75,8 +92,9 @@ impl Solver {
         Self {
             dir: data_dir.join("ejs"),
             worker: Mutex::new(None),
-            player: tokio::sync::Mutex::new(None),
-            failed: Mutex::new(None),
+            players: tokio::sync::Mutex::new(HashMap::new()),
+            prepare_lock: tokio::sync::Mutex::new(()),
+            failed: Mutex::new(HashMap::new()),
             auto_updated: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -175,8 +193,8 @@ impl Solver {
         std::fs::rename(&core_tmp, solver_dir.join("yt.solver.core.min.js"))?;
         let _ = std::fs::write(solver_dir.join("version.txt"), &tag);
 
-        *self.player.lock().await = None;
-        *self.failed.lock().unwrap() = None;
+        self.players.lock().await.clear();
+        self.failed.lock().unwrap().clear();
         log::info!(
             "jsc: updated EJS solver to v{tag} (tag={})",
             solver_tag_for(&lib, &core)
@@ -185,30 +203,72 @@ impl Solver {
     }
 
     pub async fn player(&self, http: &reqwest::Client) -> anyhow::Result<Player> {
-        let mut cached = self.player.lock().await;
-        if let Some((p, _)) = cached.as_ref().filter(|(_, at)| at.elapsed() < PLAYER_TTL) {
+        self.player_variant(http, PlayerVariant::Tcl).await
+    }
+
+    pub async fn player_tv(&self, http: &reqwest::Client) -> anyhow::Result<Player> {
+        self.player_variant(http, PlayerVariant::Tv).await
+    }
+
+    async fn player_variant(
+        &self,
+        http: &reqwest::Client,
+        variant: PlayerVariant,
+    ) -> anyhow::Result<Player> {
+        if let Some((p, _)) = self
+            .players
+            .lock()
+            .await
+            .get(&variant)
+            .filter(|(_, at)| at.elapsed() < PLAYER_TTL)
+        {
+            return Ok(p.clone());
+        }
+        let _prep = self.prepare_lock.lock().await;
+        if let Some((p, _)) = self
+            .players
+            .lock()
+            .await
+            .get(&variant)
+            .filter(|(_, at)| at.elapsed() < PLAYER_TTL)
+        {
             return Ok(p.clone());
         }
         if self
             .failed
             .lock()
             .unwrap()
+            .get(&variant)
             .is_some_and(|at| at.elapsed() < Duration::from_secs(300))
         {
-            anyhow::bail!("player solver preparation failed recently");
+            anyhow::bail!("player solver preparation ({}) failed recently", variant.tag());
         }
-        let res = self.prepare(http).await;
+        let res = self.prepare_variant(http, variant).await;
         match &res {
-            Ok(p) => *cached = Some((p.clone(), Instant::now())),
+            Ok(p) => {
+                self.players
+                    .lock()
+                    .await
+                    .insert(variant, (p.clone(), Instant::now()));
+            }
             Err(e) => {
-                log::warn!("jsc: player solver preparation failed: {e:#}");
-                *self.failed.lock().unwrap() = Some(Instant::now());
+                log::warn!("jsc: player solver preparation ({}) failed: {e:#}", variant.tag());
+                self.failed.lock().unwrap().insert(variant, Instant::now());
             }
         }
         res
     }
 
+    #[allow(dead_code)]
     async fn prepare(&self, http: &reqwest::Client) -> anyhow::Result<Player> {
+        self.prepare_variant(http, PlayerVariant::Tcl).await
+    }
+
+    async fn prepare_variant(
+        &self,
+        http: &reqwest::Client,
+        variant: PlayerVariant,
+    ) -> anyhow::Result<Player> {
         let iframe = http
             .get("https://www.youtube.com/iframe_api")
             .timeout(Duration::from_secs(8))
@@ -221,7 +281,8 @@ impl Solver {
             .ok_or_else(|| anyhow::anyhow!("no player version in iframe_api"))?;
         let (mut lib, mut core) = self.load_solver_scripts();
         let mut tag = solver_tag_for(&lib, &core);
-        let mut cache_key = format!("{id}_tcl_{tag}");
+        let vtag = variant.tag();
+        let mut cache_key = format!("{id}_{vtag}_{tag}");
         let mut script = self.dir.join(format!("{cache_key}.js"));
         let sts = match std::fs::read_to_string(self.dir.join(format!("{cache_key}.sts")))
             .ok()
@@ -230,32 +291,48 @@ impl Solver {
             Some(sts) if script.exists() => sts,
             _ => {
                 let t = Instant::now();
-                // YouTube's TVHTML5 and WEB_SAFARI clients require the 8-digit STS `tcl` player
-                // variant (`FORCE_STS_V8` in yt-dlp) to avoid HTTP 403 on solved stream URLs.
+                // YouTube's TVHTML5 client uses `tv-player-ias.js` (5-digit STS), while WEB and
+                // WEB_SAFARI require the 8-digit STS `tcl` variant (`FORCE_STS_V8` in yt-dlp).
+                let tv_url = format!(
+                    "https://www.youtube.com/s/player/{id}/tv-player-ias.vflset/tv-player-ias.js"
+                );
                 let tcl_url = format!(
                     "https://www.youtube.com/s/player/{id}/player_es6_tcl.vflset/en_US/base.js"
                 );
                 let ias_url = format!(
                     "https://www.youtube.com/s/player/{id}/player_ias.vflset/en_US/base.js"
                 );
-                let base = match http
-                    .get(&tcl_url)
-                    .timeout(Duration::from_secs(15))
-                    .send()
-                    .await
-                    .and_then(|r| r.error_for_status())
-                {
-                    Ok(resp) => resp.text().await?,
-                    Err(e) => {
-                        log::warn!("jsc: tcl player fetch failed ({e}); falling back to player_ias");
-                        http.get(&ias_url)
-                            .timeout(Duration::from_secs(15))
-                            .send()
-                            .await?
-                            .error_for_status()?
-                            .text()
-                            .await?
+                let urls: &[&str] = match variant {
+                    PlayerVariant::Tv => &[&tv_url, &tcl_url, &ias_url],
+                    PlayerVariant::Tcl => &[&tcl_url, &ias_url],
+                };
+                let mut base_opt = None;
+                let mut last_fetch_err = None;
+                for (i, url) in urls.iter().enumerate() {
+                    match http
+                        .get(*url)
+                        .timeout(Duration::from_secs(15))
+                        .send()
+                        .await
+                        .and_then(|r| r.error_for_status())
+                    {
+                        Ok(resp) => {
+                            base_opt = Some(resp.text().await?);
+                            break;
+                        }
+                        Err(e) => {
+                            if i + 1 < urls.len() {
+                                log::warn!(
+                                    "jsc: {vtag} player fetch failed ({e}); trying fallback variant"
+                                );
+                            }
+                            last_fetch_err = Some(e);
+                        }
                     }
+                }
+                let base = match base_opt {
+                    Some(b) => b,
+                    None => return Err(last_fetch_err.unwrap().into()),
                 };
                 let sts = signature_timestamp(&base)
                     .ok_or_else(|| anyhow::anyhow!("no signatureTimestamp in player {id}"))?;
@@ -279,7 +356,7 @@ impl Solver {
                         if self.update_solver(http).await.is_ok() {
                             let (new_lib, new_core) = self.load_solver_scripts();
                             tag = solver_tag_for(&new_lib, &new_core);
-                            cache_key = format!("{id}_tcl_{tag}");
+                            cache_key = format!("{id}_{vtag}_{tag}");
                             script = self.dir.join(format!("{cache_key}.js"));
                             lib = new_lib;
                             core = new_core;
@@ -297,10 +374,19 @@ impl Solver {
                     }
                     Err(err) => return Err(err),
                 };
+                // Keep sibling variant caches for the same `(id, tag)` (e.g. `tcl` + `tv`),
+                // pruning only stale player IDs or older solver tags.
+                let keep_tcl = format!("{id}_tcl_{tag}.");
+                let keep_tv = format!("{id}_tv_{tag}.");
                 if let Ok(old) = std::fs::read_dir(&self.dir) {
                     for f in old.flatten() {
-                        if f.path().is_file() {
-                            let _ = std::fs::remove_file(f.path());
+                        let p = f.path();
+                        if p.is_file() {
+                            let name = f.file_name();
+                            let s = name.to_string_lossy();
+                            if !s.starts_with(&keep_tcl) && !s.starts_with(&keep_tv) {
+                                let _ = std::fs::remove_file(p);
+                            }
                         }
                     }
                 }
@@ -308,7 +394,7 @@ impl Solver {
                 std::fs::write(&script, pre)?;
                 std::fs::write(self.dir.join(format!("{cache_key}.sts")), sts.to_string())?;
                 log::info!(
-                    "jsc: preprocessed YouTube player {id} (sts={sts}, tag={tag}) in {:?}",
+                    "jsc: preprocessed YouTube player {id} ({vtag}, sts={sts}, tag={tag}) in {:?}",
                     t.elapsed()
                 );
                 sts
@@ -727,6 +813,23 @@ mod tests {
         assert!(hls_url.contains("/pot/new_pot_tok/file/index.m3u8"));
         assert!(v_url.contains("pot=new_pot_tok") && !v_url.contains("pot=old"));
         assert!(a_url.contains("pot=new_pot_tok"));
+    }
+
+    #[test]
+    fn replaces_existing_pot_in_hls_and_query_urls() {
+        let hls = "https://manifest.googlevideo.com/api/manifest/hls_variant/id/abc/pot/old_tok/file/index.m3u8";
+        assert_eq!(
+            replace_pot_in_url(hls, "vid_tok"),
+            "https://manifest.googlevideo.com/api/manifest/hls_variant/id/abc/pot/vid_tok/file/index.m3u8"
+        );
+        let hls_no_pot = "https://manifest.googlevideo.com/api/manifest/hls_variant/id/abc/file/index.m3u8";
+        assert_eq!(
+            replace_pot_in_url(hls_no_pot, "vid_tok"),
+            "https://manifest.googlevideo.com/api/manifest/hls_variant/id/abc/pot/vid_tok/file/index.m3u8"
+        );
+        let direct = "https://rr1.googlevideo.com/videoplayback?itag=18&pot=old_tok&n=abc";
+        let replaced = replace_pot_in_url(direct, "vid_tok");
+        assert!(replaced.contains("pot=vid_tok") && !replaced.contains("pot=old_tok"));
     }
 
     #[test]

@@ -1056,12 +1056,12 @@ fn draw_playlist_history_card(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let p_fill = if p_resp.hovered() {
-            theme::yt_blue()
+            theme::yt_red_or_accent()
         } else {
             Color32::from_rgba_unmultiplied(15, 15, 18, 220)
         };
         let p_fg = if p_resp.hovered() {
-            theme::on_accent()
+            theme::on_yt_red_or_accent()
         } else {
             Color32::WHITE
         };
@@ -2403,7 +2403,7 @@ fn draw_video_card_row(
                         ui.painter().rect_filled(
                             Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
                             0.0,
-                            theme::yt_blue(),
+                            theme::yt_red_or_accent(),
                         );
 
                         if hot {
@@ -2413,7 +2413,7 @@ fn draw_video_card_row(
                             ui.painter().circle_filled(
                                 knob_center,
                                 6.0,
-                                theme::yt_blue(),
+                                theme::yt_red_or_accent(),
                             );
                             ui.painter().circle_stroke(
                                 knob_center,
@@ -3300,7 +3300,7 @@ fn draw_thumbnail_with_hover(
             .rect_filled(track, 0.0, Color32::from_white_alpha(75));
         let fill_w = (size.x * pct.clamp(0.0, 1.0)).max(3.0);
         let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, bar_h));
-        ui.painter().rect_filled(fill, 0.0, theme::yt_blue());
+        ui.painter().rect_filled(fill, 0.0, theme::yt_red_or_accent());
     }
 
     let badge_text = if let Some(p) = playing_frame {

@@ -2277,21 +2277,10 @@ impl YtApp {
             let to_dl: Vec<VideoItem> = visible_items
                 .iter()
                 .filter(|it| it.playlist_browse_id.is_none())
-                .take(15)
                 .cloned()
                 .collect();
-            let count = to_dl.len();
-            for it in to_dl {
-                self.start_download(it.id, it.title, audio_only);
-            }
-            if count > 0 {
-                let count_str = count.to_string();
-                let key = if count == 1 {
-                    "pages.playlists.queued_download_one"
-                } else {
-                    "pages.playlists.queued_download_many"
-                };
-                self.toast(crate::i18n::tf(key, &[("count", &count_str)]));
+            if !to_dl.is_empty() {
+                self.open_batch_download_modal(heading.clone(), to_dl, audio_only);
             }
         } else if hero_delete_clicked {
             self.playlist_delete_confirm = Some((browse_id.clone(), heading.clone()));
@@ -2385,7 +2374,8 @@ impl YtApp {
                 }
                 PlaylistRowAction::OpenPlaylistPicker(it) => self.open_playlist_picker(it),
                 PlaylistRowAction::Download { item, audio_only } => {
-                    self.start_download(item.id, item.title, audio_only);
+                    let dur = crate::ytdlp::parse_duration_text_secs(&item.duration_text);
+                    self.open_download_modal(item.id, item.title, audio_only, dur);
                 }
                 PlaylistRowAction::CopyUrl(id) => {
                     ctx.copy_text(format!("https://www.youtube.com/watch?v={id}"));

@@ -182,21 +182,38 @@ pub fn u8_to_base64url(csv: &str) -> anyhow::Result<String> {
     Ok(encode_base64url(&bytes))
 }
 
-pub fn apply_pot_to_hls_url(hls_raw: &str, pot: &str) -> Option<String> {
-    let mut u = url::Url::parse(hls_raw).ok()?;
+/// Inserts or replaces the `pot` token in a YouTube stream or HLS manifest URL.
+/// Handles `/api/manifest/.../pot/<tok>/...` path-encoded parameters as well as `?pot=` query params.
+pub fn replace_pot_in_url(raw_url: &str, pot: &str) -> String {
+    let Ok(mut u) = url::Url::parse(raw_url) else {
+        return raw_url.to_owned();
+    };
     let path = u.path().to_owned();
-    if path.contains("/api/manifest/") && !path.contains("/pot/") {
+    if path.contains("/api/manifest/") {
+        if let Some(idx) = path.find("/pot/") {
+            let after = &path[idx + 5..];
+            let end_offset = after.find('/').unwrap_or(after.len());
+            let rest = &after[end_offset..];
+            let new_path = format!("{}/pot/{pot}{rest}", &path[..idx]);
+            u.set_path(&new_path);
+            return u.into();
+        }
         if let Some(idx) = path.rfind("/file/") {
             let new_path = format!("{}/pot/{pot}{}", &path[..idx], &path[idx..]);
             u.set_path(&new_path);
-            return Some(u.into());
+            return u.into();
         }
     }
     let mut pairs: Vec<(String, String)> = u.query_pairs().into_owned().collect();
     pairs.retain(|(k, _)| k != "pot");
     pairs.push(("pot".to_owned(), pot.to_owned()));
     u.query_pairs_mut().clear().extend_pairs(pairs);
-    Some(u.into())
+    u.into()
+}
+
+pub fn apply_pot_to_hls_url(hls_raw: &str, pot: &str) -> Option<String> {
+    url::Url::parse(hls_raw).ok()?;
+    Some(replace_pot_in_url(hls_raw, pot))
 }
 
 pub fn append_pot_to_url(raw: &str, pot: &str) -> Option<String> {

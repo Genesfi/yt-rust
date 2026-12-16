@@ -1,43 +1,276 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+pub const DL_CTRL_RUNNING: u8 = 0;
+pub const DL_CTRL_PAUSED: u8 = 1;
+pub const DL_CTRL_CANCELLED: u8 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DownloadProgress {
     pub percent: f32,
     pub speed: String,
     pub total_size: String,
+    pub downloaded_size: String,
+    pub eta: String,
     pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadOptions {
+    pub audio_only: bool,
+    pub max_height: u32,
+    pub embed_subs: bool,
+    pub embed_thumbnail: bool,
+}
+
+impl Default for DownloadOptions {
+    fn default() -> Self {
+        Self {
+            audio_only: false,
+            max_height: 1080,
+            embed_subs: false,
+            embed_thumbnail: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DownloadFormatOption {
+    pub height: u32,
+    pub fps: u32,
+    pub est_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DownloadProbeInfo {
+    pub title: Option<String>,
+    pub duration_secs: f64,
+    pub video_options: Vec<DownloadFormatOption>,
+    pub audio_est_bytes: Option<u64>,
+    pub audio_bitrate_kbps: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    Completed(PathBuf),
+    Paused,
+    Cancelled,
+    Failed(String),
+}
+
+pub fn format_download_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Rough duration-based size estimate (used for playlist/batch items before per-video probing).
+pub fn estimate_bytes_for_duration(
+    duration_secs: f64,
+    audio_only: bool,
+    max_height: u32,
+) -> Option<u64> {
+    if duration_secs <= 0.0 || !duration_secs.is_finite() {
+        return None;
+    }
+    let kbps: f64 = if audio_only {
+        135.0
+    } else if max_height >= 2160 {
+        16_000.0
+    } else if max_height >= 1440 {
+        8_500.0
+    } else if max_height >= 1080 {
+        4_200.0
+    } else if max_height >= 720 {
+        2_200.0
+    } else if max_height >= 480 {
+        1_000.0
+    } else if max_height >= 360 {
+        550.0
+    } else {
+        300.0
+    };
+    Some(((kbps * 1000.0 / 8.0) * duration_secs) as u64)
+}
+
+/// Parse duration text like `"12:34"` or `"1:05:20"` into seconds.
+pub fn parse_duration_text_secs(s: &str) -> f64 {
+    let parts: Vec<f64> = s
+        .trim()
+        .split(':')
+        .filter_map(|p| p.trim().parse::<f64>().ok())
+        .collect();
+    match parts.as_slice() {
+        [m, sec] => m * 60.0 + sec,
+        [h, m, sec] => h * 3600.0 + m * 60.0 + sec,
+        _ => 0.0,
+    }
+}
+
+fn build_probe_from_formats(
+    title: Option<String>,
+    duration_secs: f64,
+    video_formats: &[VideoFormat],
+    audio_tracks: &[AudioTrack],
+    audio_content_length: u64,
+) -> DownloadProbeInfo {
+    let audio_bytes = audio_tracks
+        .first()
+        .map(|t| t.content_length)
+        .filter(|&n| n > 0)
+        .or((audio_content_length > 0).then_some(audio_content_length))
+        .or_else(|| estimate_bytes_for_duration(duration_secs, true, 0));
+
+    let audio_bitrate_kbps = if let (Some(bytes), true) = (audio_bytes, duration_secs > 1.0) {
+        let kbps = ((bytes as f64 * 8.0) / duration_secs / 1000.0).round() as u32;
+        (kbps >= 32 && kbps <= 512).then_some(kbps)
+    } else {
+        Some(128)
+    };
+
+    let mut by_tier: std::collections::BTreeMap<u32, &VideoFormat> = std::collections::BTreeMap::new();
+    for f in video_formats {
+        let tier = f.quality_class();
+        if tier == 0 {
+            continue;
+        }
+        let replace = match by_tier.get(&tier) {
+            None => true,
+            Some(prev) => {
+                let score = |x: &VideoFormat| {
+                    (
+                        u8::from(!x.has_audio),
+                        u8::from(x.content_length > 0),
+                        x.fps,
+                        x.bitrate,
+                    )
+                };
+                score(f) > score(prev)
+            }
+        };
+        if replace {
+            by_tier.insert(tier, f);
+        }
+    }
+
+    let mut video_options: Vec<DownloadFormatOption> = by_tier
+        .into_iter()
+        .rev()
+        .map(|(tier, f)| {
+            let v_bytes = if f.content_length > 0 {
+                Some(f.content_length)
+            } else if f.bitrate > 0 && duration_secs > 0.0 {
+                Some(((f.bitrate as f64 / 8.0) * duration_secs) as u64)
+            } else {
+                estimate_bytes_for_duration(duration_secs, false, tier)
+            };
+            let est_bytes = match (v_bytes, f.has_audio, audio_bytes) {
+                (Some(v), false, Some(a)) => Some(v.saturating_add(a)),
+                (Some(v), _, _) => Some(v),
+                (None, _, _) => estimate_bytes_for_duration(duration_secs, false, tier),
+            };
+            DownloadFormatOption {
+                height: tier,
+                fps: f.fps.max(30),
+                est_bytes,
+            }
+        })
+        .collect();
+    video_options.sort_by(|a, b| b.height.cmp(&a.height));
+
+    DownloadProbeInfo {
+        title,
+        duration_secs,
+        video_options,
+        audio_est_bytes: audio_bytes,
+        audio_bitrate_kbps,
+    }
+}
+
+pub fn build_download_probe_from_watch(
+    _video_id: &str,
+    data: &crate::model::WatchData,
+) -> DownloadProbeInfo {
+    let title = (!data.title.is_empty()).then(|| data.title.clone());
+    build_probe_from_formats(
+        title,
+        data.duration_secs,
+        &data.video_formats,
+        &data.audio_tracks,
+        data.audio_content_length,
+    )
+}
+
+pub fn build_download_probe_from_ytdlp(
+    _video_id: &str,
+    streams: &YtdlpStreams,
+) -> DownloadProbeInfo {
+    build_probe_from_formats(
+        streams.title.clone(),
+        streams.duration_secs,
+        &streams.video_formats,
+        &streams.audio_tracks,
+        streams.audio_content_length,
+    )
+}
+
+fn clean_prog_field(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() || s == "N/A" || s == "NA" || s == "Unknown" {
+        String::new()
+    } else {
+        s.to_owned()
+    }
 }
 
 pub fn parse_progress_line(line: &str) -> Option<DownloadProgress> {
     let trimmed = line.trim();
     if let Some(rest) = trimmed.strip_prefix("DLPROG:") {
-        let mut parts = rest.splitn(3, '|');
+        let mut parts = rest.splitn(5, '|');
         let pct_str = parts.next().unwrap_or("").trim().trim_end_matches('%');
-        let raw_speed = parts.next().unwrap_or("").trim();
-        let raw_size = parts.next().unwrap_or("").trim();
+        let speed = clean_prog_field(parts.next().unwrap_or(""));
+        let total_size = clean_prog_field(parts.next().unwrap_or(""));
+        let downloaded_size = clean_prog_field(parts.next().unwrap_or(""));
+        let eta = clean_prog_field(parts.next().unwrap_or(""));
         let percent = pct_str
             .parse::<f32>()
             .map(|p| (p / 100.0).clamp(0.0, 1.0))
             .unwrap_or(0.0);
-        let speed = if raw_speed.is_empty() || raw_speed == "N/A" || raw_speed == "Unknown" {
-            String::new()
-        } else {
-            raw_speed.to_owned()
-        };
-        let total_size = if raw_size.is_empty() || raw_size == "N/A" || raw_size == "Unknown" {
-            String::new()
-        } else {
-            raw_size.to_owned()
-        };
         return Some(DownloadProgress {
             percent,
             speed,
             total_size,
+            downloaded_size,
+            eta,
             status: "Downloading...".to_owned(),
+        });
+    }
+    if trimmed.starts_with("[EmbedSubtitle]") {
+        return Some(DownloadProgress {
+            percent: 1.0,
+            status: "Embedding subtitles...".to_owned(),
+            ..Default::default()
+        });
+    }
+    if trimmed.starts_with("[EmbedThumbnail]") {
+        return Some(DownloadProgress {
+            percent: 1.0,
+            status: "Embedding thumbnail...".to_owned(),
+            ..Default::default()
         });
     }
     if trimmed.starts_with("[Merger]")
@@ -46,9 +279,8 @@ pub fn parse_progress_line(line: &str) -> Option<DownloadProgress> {
     {
         return Some(DownloadProgress {
             percent: 1.0,
-            speed: String::new(),
-            total_size: String::new(),
             status: "Merging & finalizing...".to_owned(),
+            ..Default::default()
         });
     }
     None
@@ -1148,11 +1380,42 @@ pub fn default_downloads_dir(data_dir: &Path) -> PathBuf {
 
 #[derive(Clone, Copy)]
 enum YtdlpDownloadMode {
-    Video(u32),
-    AudioM4a,
+    Video {
+        max_height: u32,
+        embed_subs: bool,
+        embed_thumbnail: bool,
+    },
+    AudioM4a {
+        embed_thumbnail: bool,
+    },
     RawAudio,
 }
 
+fn cleanup_partial_files(out_dir: &Path, vid: &str) {
+    let marker = format!("[{vid}]");
+    let Ok(rd) = std::fs::read_dir(out_dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = ent.file_name();
+        let name = name.to_string_lossy();
+        if name.contains(&marker)
+            && (name.ends_with(".part")
+                || name.ends_with(".ytdl")
+                || name.contains(".part-Frag")
+                || name.ends_with(".temp.mp4")
+                || name.ends_with(".temp.m4a"))
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_ytdlp_download(
     bin: &Path,
     runtime: Option<&str>,
@@ -1161,12 +1424,27 @@ fn run_ytdlp_download(
     cookie: Option<&str>,
     vid: &str,
     mode: YtdlpDownloadMode,
+    control: &Arc<AtomicU8>,
     on_progress: &Arc<dyn Fn(DownloadProgress) + Send + Sync>,
-) -> anyhow::Result<PathBuf> {
-    std::fs::create_dir_all(out_dir)?;
-    let _jar = cookie
+) -> DownloadOutcome {
+    if let Err(e) = std::fs::create_dir_all(out_dir) {
+        return DownloadOutcome::Failed(format!("{e:#}"));
+    }
+    match control.load(Ordering::Acquire) {
+        DL_CTRL_PAUSED => return DownloadOutcome::Paused,
+        DL_CTRL_CANCELLED => {
+            cleanup_partial_files(out_dir, vid);
+            return DownloadOutcome::Cancelled;
+        }
+        _ => {}
+    }
+    let _jar = match cookie
         .map(|c| TempCookieJar::create(data_dir, c))
-        .transpose()?;
+        .transpose()
+    {
+        Ok(j) => j,
+        Err(e) => return DownloadOutcome::Failed(format!("{e:#}")),
+    };
     let out_dir_str = out_dir.to_string_lossy().into_owned();
     let mut cmd = Command::new(bin);
     let tpl = match mode {
@@ -1176,11 +1454,12 @@ fn run_ytdlp_download(
     cmd.args([
         "--no-warnings",
         "--no-playlist",
+        "--continue",
         "--restrict-filenames",
         "--newline",
         "--progress",
         "--progress-template",
-        "download:DLPROG:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._total_bytes_estimate_str,progress._total_bytes_str)s",
+        "download:DLPROG:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._total_bytes_estimate_str,progress._total_bytes_str)s|%(progress._downloaded_bytes_str)s|%(progress._eta_str)s",
         "-P",
         &out_dir_str,
         "-o",
@@ -1189,6 +1468,9 @@ fn run_ytdlp_download(
         "after_move:filepath",
     ]);
     apply_js_runtime(&mut cmd, runtime);
+    if let Some(ff) = crate::stt::find_ffmpeg(data_dir) {
+        cmd.arg("--ffmpeg-location").arg(ff);
+    }
     if let Some(ref jar) = _jar {
         cmd.arg("--cookies").arg(&jar.path);
     }
@@ -1196,12 +1478,27 @@ fn run_ytdlp_download(
         YtdlpDownloadMode::RawAudio => {
             cmd.args(["-f", "bestaudio/best"]);
         }
-        YtdlpDownloadMode::AudioM4a => {
+        YtdlpDownloadMode::AudioM4a { embed_thumbnail } => {
             cmd.args(["-x", "--audio-format", "m4a", "-f", "bestaudio/best"]);
+            if embed_thumbnail {
+                cmd.arg("--embed-thumbnail");
+            }
         }
-        YtdlpDownloadMode::Video(max_height) => {
-            let fmt = format!("bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best");
+        YtdlpDownloadMode::Video {
+            max_height,
+            embed_subs,
+            embed_thumbnail,
+        } => {
+            let fmt = format!(
+                "bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]/best"
+            );
             cmd.args(["-f", &fmt, "--merge-output-format", "mp4"]);
+            if embed_subs {
+                cmd.args(["--write-subs", "--embed-subs", "--sub-langs", "en.*,id.*"]);
+            }
+            if embed_thumbnail {
+                cmd.arg("--embed-thumbnail");
+            }
         }
     }
     cmd.arg(format!("https://www.youtube.com/watch?v={vid}"));
@@ -1213,15 +1510,20 @@ fn run_ytdlp_download(
         cmd.creation_flags(0x0800_0000);
     }
 
-    let mut child = cmd.spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("missing yt-dlp stdout"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("missing yt-dlp stderr"))?;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return DownloadOutcome::Failed(format!("{e:#}")),
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return DownloadOutcome::Failed("missing yt-dlp stdout".to_owned());
+    };
+    let Some(stderr) = child.stderr.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return DownloadOutcome::Failed("missing yt-dlp stderr".to_owned());
+    };
     let err_handle = std::thread::spawn(move || {
         let mut errs = String::new();
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -1232,52 +1534,107 @@ fn run_ytdlp_download(
         }
         errs
     });
-
-    let mut last_path: Option<PathBuf> = None;
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        if let Some(prog) = parse_progress_line(&line) {
-            on_progress(prog);
-        } else {
-            let t = line.trim();
-            if !t.is_empty() && !t.starts_with('[') {
-                last_path = Some(PathBuf::from(t));
+    let prog_cb = on_progress.clone();
+    let ctrl_out = control.clone();
+    let out_handle = std::thread::spawn(move || {
+        let mut last_path: Option<PathBuf> = None;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if ctrl_out.load(Ordering::Acquire) != DL_CTRL_RUNNING {
+                break;
+            }
+            if let Some(prog) = parse_progress_line(&line) {
+                prog_cb(prog);
+            } else {
+                let t = line.trim();
+                if !t.is_empty() && !t.starts_with('[') {
+                    last_path = Some(PathBuf::from(t));
+                }
             }
         }
-    }
-    let status = child.wait()?;
+        last_path
+    });
+
+    let status = loop {
+        match control.load(Ordering::Acquire) {
+            DL_CTRL_PAUSED => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return DownloadOutcome::Paused;
+            }
+            DL_CTRL_CANCELLED => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                cleanup_partial_files(out_dir, vid);
+                return DownloadOutcome::Cancelled;
+            }
+            _ => {}
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(Duration::from_millis(90)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return DownloadOutcome::Failed(format!("{e:#}"));
+            }
+        }
+    };
+
+    let last_path = out_handle.join().ok().flatten();
     let err_text = err_handle.join().unwrap_or_default();
+    match control.load(Ordering::Acquire) {
+        DL_CTRL_PAUSED => return DownloadOutcome::Paused,
+        DL_CTRL_CANCELLED => {
+            cleanup_partial_files(out_dir, vid);
+            return DownloadOutcome::Cancelled;
+        }
+        _ => {}
+    }
     if !status.success() {
         let msg = err_text
             .lines()
             .rfind(|l| l.contains("ERROR"))
             .unwrap_or("yt-dlp download failed");
-        anyhow::bail!("{}", msg.trim());
+        return DownloadOutcome::Failed(msg.trim().to_owned());
     }
-    Ok(last_path.unwrap_or_else(|| out_dir.to_path_buf()))
+    DownloadOutcome::Completed(last_path.unwrap_or_else(|| out_dir.to_path_buf()))
 }
 
-/// Downloads a video (MP4) or audio (M4A/Opus) into the configured download folder (or Downloads/yt-rust) via yt-dlp.
+/// Downloads a video (MP4) or audio (M4A) with full options and pause/cancel control.
 /// Tries without account cookies first and retries with cookies only when YouTube requires auth.
-pub async fn download_video(
+#[allow(clippy::too_many_arguments)]
+pub async fn download_video_controlled(
     http: &reqwest::Client,
     data_dir: &Path,
     custom_dir: Option<&Path>,
     cookie: Option<&str>,
     video_id: &str,
-    audio_only: bool,
-    max_height: u32,
+    options: DownloadOptions,
+    control: Arc<AtomicU8>,
     on_progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
-) -> anyhow::Result<PathBuf> {
+) -> DownloadOutcome {
     let out_dir = custom_dir
         .filter(|p| !p.as_os_str().is_empty())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_downloads_dir(data_dir));
-    let mode = if audio_only {
-        YtdlpDownloadMode::AudioM4a
+    let mode = if options.audio_only {
+        YtdlpDownloadMode::AudioM4a {
+            embed_thumbnail: options.embed_thumbnail,
+        }
     } else {
-        YtdlpDownloadMode::Video(max_height)
+        YtdlpDownloadMode::Video {
+            max_height: options.max_height,
+            embed_subs: options.embed_subs,
+            embed_thumbnail: options.embed_thumbnail,
+        }
     };
-    download_with_mode(http, data_dir, &out_dir, cookie, video_id, mode, on_progress).await
+    download_with_mode(http, data_dir, &out_dir, cookie, video_id, mode, control, on_progress).await
 }
 
 /// Downloads the raw best-audio stream for Speech-to-Text fallback without requiring ffmpeg postprocessing.
@@ -1288,18 +1645,27 @@ pub async fn download_raw_audio(
     cookie: Option<&str>,
     video_id: &str,
 ) -> anyhow::Result<PathBuf> {
-    download_with_mode(
+    let ctrl = Arc::new(AtomicU8::new(DL_CTRL_RUNNING));
+    match download_with_mode(
         http,
         data_dir,
         out_dir,
         cookie,
         video_id,
         YtdlpDownloadMode::RawAudio,
+        ctrl,
         |_| {},
     )
     .await
+    {
+        DownloadOutcome::Completed(p) => Ok(p),
+        DownloadOutcome::Failed(e) => anyhow::bail!("{e}"),
+        DownloadOutcome::Paused => anyhow::bail!("Download paused"),
+        DownloadOutcome::Cancelled => anyhow::bail!("Download cancelled"),
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_with_mode(
     http: &reqwest::Client,
     data_dir: &Path,
@@ -1307,19 +1673,23 @@ async fn download_with_mode(
     cookie: Option<&str>,
     video_id: &str,
     mode: YtdlpDownloadMode,
+    control: Arc<AtomicU8>,
     on_progress: impl Fn(DownloadProgress) + Send + Sync + 'static,
-) -> anyhow::Result<PathBuf> {
+) -> DownloadOutcome {
     let (bin_res, runtime) = tokio::join!(
         ensure_ytdlp(http, data_dir),
         resolve_js_runtime(http, data_dir),
     );
-    let bin = bin_res?;
+    let bin = match bin_res {
+        Ok(b) => b,
+        Err(e) => return DownloadOutcome::Failed(format!("{e:#}")),
+    };
     let data_dir_owned = data_dir.to_path_buf();
     let cookie = cookie.filter(|c| !c.trim().is_empty()).map(str::to_owned);
     let out_dir_owned = out_dir.to_path_buf();
     let vid = video_id.to_owned();
     let progress_cb: Arc<dyn Fn(DownloadProgress) + Send + Sync> = Arc::new(on_progress);
-    tokio::task::spawn_blocking(move || -> anyhow::Result<PathBuf> {
+    match tokio::task::spawn_blocking(move || -> DownloadOutcome {
         let first = run_ytdlp_download(
             &bin,
             runtime.as_deref(),
@@ -1328,30 +1698,34 @@ async fn download_with_mode(
             None,
             &vid,
             mode,
+            &control,
             &progress_cb,
         );
         match first {
-            Ok(path) => Ok(path),
-            Err(e) => {
-                if is_auth_required_error(&format!("{e:#}")) {
-                    if let Some(c) = cookie.as_deref() {
-                        return run_ytdlp_download(
-                            &bin,
-                            runtime.as_deref(),
-                            &data_dir_owned,
-                            &out_dir_owned,
-                            Some(c),
-                            &vid,
-                            mode,
-                            &progress_cb,
-                        );
-                    }
+            DownloadOutcome::Failed(ref e) if is_auth_required_error(e) => {
+                if let Some(c) = cookie.as_deref() {
+                    return run_ytdlp_download(
+                        &bin,
+                        runtime.as_deref(),
+                        &data_dir_owned,
+                        &out_dir_owned,
+                        Some(c),
+                        &vid,
+                        mode,
+                        &control,
+                        &progress_cb,
+                    );
                 }
-                Err(e)
+                first
             }
+            other => other,
         }
     })
-    .await?
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => DownloadOutcome::Failed(format!("{e:#}")),
+    }
 }
 
 #[cfg(test)]
@@ -1368,6 +1742,28 @@ mod tests {
         let m = parse_progress_line("[Merger] Merging formats into \"test.mp4\"").unwrap();
         assert_eq!(m.percent, 1.0);
         assert_eq!(m.status, "Merging & finalizing...");
+
+        let p5 = parse_progress_line("DLPROG: 65.0%| 5.20MiB/s| 100.00MiB| 65.00MiB| 00:07").unwrap();
+        assert!((p5.percent - 0.65).abs() < 0.001);
+        assert_eq!(p5.downloaded_size, "65.00MiB");
+        assert_eq!(p5.eta, "00:07");
+
+        let sub = parse_progress_line("[EmbedSubtitle] Embedding subtitles in \"test.mp4\"").unwrap();
+        assert_eq!(sub.status, "Embedding subtitles...");
+        let thumb = parse_progress_line("[EmbedThumbnail] Adding thumbnail to \"test.mp4\"").unwrap();
+        assert_eq!(thumb.status, "Embedding thumbnail...");
+    }
+
+    #[test]
+    fn estimates_download_sizes_and_formats_bytes() {
+        assert_eq!(super::parse_duration_text_secs("10:00"), 600.0);
+        assert_eq!(super::parse_duration_text_secs("1:05:30"), 3930.0);
+        let a = super::estimate_bytes_for_duration(600.0, true, 0).unwrap();
+        let v720 = super::estimate_bytes_for_duration(600.0, false, 720).unwrap();
+        let v1080 = super::estimate_bytes_for_duration(600.0, false, 1080).unwrap();
+        assert!(a < v720 && v720 < v1080);
+        assert!(super::format_download_size(1536 * 1024).contains("MB"));
+        assert!(super::format_download_size(2 * 1024 * 1024 * 1024).contains("GB"));
     }
 
     #[test]

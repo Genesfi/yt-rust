@@ -1803,7 +1803,12 @@ impl YtApp {
                         i18n::t("watch.actions.download_audio"),
                         false,
                     ) {
-                        app.start_download(w.id.clone(), w.title.clone(), true);
+                        app.open_download_modal(
+                            w.id.clone(),
+                            w.title.clone(),
+                            true,
+                            w.duration_secs,
+                        );
                         ui.close();
                     }
                     super::cards::draw_menu_divider(ui);
@@ -1912,7 +1917,12 @@ impl YtApp {
                     ))
                     .clicked()
                 {
-                    app.start_download(w.id.clone(), w.title.clone(), false);
+                    app.open_download_modal(
+                        w.id.clone(),
+                        w.title.clone(),
+                        false,
+                        w.duration_secs,
+                    );
                 }
             };
 

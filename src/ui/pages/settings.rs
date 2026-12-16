@@ -1727,65 +1727,166 @@ impl YtApp {
                         let active = self.accent_preset == preset;
                         let [sr, sg, sb] = preset.swatch_rgb(dark, self.custom_accent_rgb);
                         let swatch_col = Color32::from_rgb(sr, sg, sb);
-                        let lbl = preset.label();
-                        let galley = ui.painter().layout_no_wrap(
-                            lbl.to_owned(),
-                            if active {
-                                theme::semibold(12.0)
-                            } else {
-                                theme::medium(12.0)
-                            },
-                            if active {
-                                theme::text()
-                            } else {
-                                theme::text_dim()
-                            },
+                        let is_swatch_only = !matches!(
+                            preset,
+                            crate::model::AccentPreset::Default | crate::model::AccentPreset::Custom
                         );
-                        let w = (14.0 + 8.0 + galley.size().x + 22.0).ceil();
-                        let (rect, resp) =
-                            ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                        let fill = if active {
-                            swatch_col.gamma_multiply(0.18)
-                        } else if resp.hovered() {
-                            if theme::is_translucent() {
-                                theme::hover_overlay(24)
+
+                        let resp = if is_swatch_only {
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                            let resp = resp
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text(preset.label());
+                            let bg_fill = if active {
+                                swatch_col.gamma_multiply(0.22)
+                            } else if resp.hovered() {
+                                if theme::is_translucent() {
+                                    theme::hover_overlay(24)
+                                } else {
+                                    theme::chip_hover()
+                                }
+                            } else if theme::is_translucent() {
+                                theme::hover_overlay(12)
                             } else {
-                                theme::chip_hover()
+                                theme::chip()
+                            };
+                            ui.painter().circle_filled(rect.center(), 15.0, bg_fill);
+                            if active {
+                                ui.painter().circle_stroke(
+                                    rect.center(),
+                                    15.0,
+                                    Stroke::new(1.75, swatch_col),
+                                );
+                            } else if resp.hovered() {
+                                ui.painter().circle_stroke(
+                                    rect.center(),
+                                    15.0,
+                                    Stroke::new(1.0, theme::card_stroke()),
+                                );
                             }
-                        } else if theme::is_translucent() {
-                            theme::hover_overlay(12)
-                        } else {
-                            theme::chip()
-                        };
-                        let stroke_col = if active {
-                            swatch_col
-                        } else {
-                            theme::card_stroke()
-                        };
-                        ui.painter().rect_filled(rect, 10.0, fill);
-                        ui.painter().rect_stroke(
-                            rect,
-                            10.0,
-                            Stroke::new(if active { 1.5 } else { 1.0 }, stroke_col),
-                            egui::StrokeKind::Inside,
-                        );
-                        let dot_center = pos2(rect.left() + 16.0, rect.center().y);
-                        ui.painter().circle_filled(dot_center, 6.5, swatch_col);
-                        ui.painter().circle_stroke(
-                            dot_center,
-                            6.5,
-                            Stroke::new(1.0, theme::hover_overlay(48)),
-                        );
-                        ui.painter().galley(
-                            pos2(rect.left() + 29.0, rect.center().y - galley.size().y * 0.5),
-                            galley,
+                            ui.painter().circle_filled(rect.center(), 9.5, swatch_col);
+                            ui.painter().circle_stroke(
+                                rect.center(),
+                                9.5,
+                                Stroke::new(1.0, theme::hover_overlay(48)),
+                            );
                             if active {
-                                theme::text()
+                                let luma = (0.299 * sr as f32 + 0.587 * sg as f32 + 0.114 * sb as f32)
+                                    / 255.0;
+                                let chk_col = if luma > 0.55 {
+                                    Color32::from_rgb(15, 15, 15)
+                                } else {
+                                    Color32::WHITE
+                                };
+                                theme::draw_icon_centered(
+                                    ui.painter(),
+                                    rect.center(),
+                                    icon::CHECK,
+                                    10.5,
+                                    chk_col,
+                                );
+                            }
+                            resp
+                        } else {
+                            let lbl = preset.label();
+                            let galley = ui.painter().layout_no_wrap(
+                                lbl.to_owned(),
+                                if active {
+                                    theme::semibold(12.0)
+                                } else {
+                                    theme::medium(12.0)
+                                },
+                                if active {
+                                    theme::text()
+                                } else {
+                                    theme::text_dim()
+                                },
+                            );
+                            let is_default = preset == crate::model::AccentPreset::Default;
+                            let w = if is_default {
+                                (galley.size().x + 26.0).ceil()
                             } else {
-                                theme::text_dim()
-                            },
-                        );
+                                (14.0 + 8.0 + galley.size().x + 22.0).ceil()
+                            };
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+                            let mut resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                            if is_default {
+                                resp = resp.on_hover_text(i18n::t(
+                                    "settings.appearance.accent_default_tip",
+                                ));
+                            }
+                            let fill = if active {
+                                if is_default {
+                                    theme::hover_overlay(28)
+                                } else {
+                                    swatch_col.gamma_multiply(0.18)
+                                }
+                            } else if resp.hovered() {
+                                if theme::is_translucent() {
+                                    theme::hover_overlay(24)
+                                } else {
+                                    theme::chip_hover()
+                                }
+                            } else if theme::is_translucent() {
+                                theme::hover_overlay(12)
+                            } else {
+                                theme::chip()
+                            };
+                            let stroke_col = if active {
+                                if is_default {
+                                    theme::text_dim()
+                                } else {
+                                    swatch_col
+                                }
+                            } else {
+                                theme::card_stroke()
+                            };
+                            ui.painter().rect_filled(rect, 10.0, fill);
+                            ui.painter().rect_stroke(
+                                rect,
+                                10.0,
+                                Stroke::new(if active { 1.5 } else { 1.0 }, stroke_col),
+                                egui::StrokeKind::Inside,
+                            );
+                            if is_default {
+                                ui.painter().galley(
+                                    pos2(
+                                        rect.center().x - galley.size().x * 0.5,
+                                        rect.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    if active {
+                                        theme::text()
+                                    } else {
+                                        theme::text_dim()
+                                    },
+                                );
+                            } else {
+                                let dot_center = pos2(rect.left() + 16.0, rect.center().y);
+                                ui.painter().circle_filled(dot_center, 6.5, swatch_col);
+                                ui.painter().circle_stroke(
+                                    dot_center,
+                                    6.5,
+                                    Stroke::new(1.0, theme::hover_overlay(48)),
+                                );
+                                ui.painter().galley(
+                                    pos2(
+                                        rect.left() + 29.0,
+                                        rect.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    if active {
+                                        theme::text()
+                                    } else {
+                                        theme::text_dim()
+                                    },
+                                );
+                            }
+                            resp
+                        };
+
                         if resp.clicked() {
                             self.accent_preset = preset;
                             self.sync_theme_and_accent(&ctx);
@@ -1797,39 +1898,73 @@ impl YtApp {
                     }
                 });
                 if self.accent_preset == crate::model::AccentPreset::Custom {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        ui.label(
-                            RichText::new(i18n::t("settings.appearance.custom_accent_hex"))
-                                .font(theme::medium(12.5))
-                                .color(theme::text_dim()),
-                        );
-                        let prev_rgb = self.custom_accent_rgb;
-                        if ui.color_edit_button_srgb(&mut self.custom_accent_rgb).changed()
-                            && self.custom_accent_rgb != prev_rgb
-                        {
-                            self.custom_accent_hex =
-                                crate::model::format_hex_rgb(self.custom_accent_rgb);
-                            self.sync_theme_and_accent(&ctx);
-                        }
-                        let te = ui.add_sized(
-                            Vec2::new(96.0, 28.0),
-                            egui::TextEdit::singleline(&mut self.custom_accent_hex)
-                                .char_limit(7)
-                                .hint_text("#3EA6FF"),
-                        );
-                        if te.changed() {
-                            if let Some(rgb) = crate::model::parse_hex_rgb(&self.custom_accent_hex) {
-                                self.custom_accent_rgb = rgb;
-                                self.sync_theme_and_accent(&ctx);
+                    ui.add_space(10.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 32.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.label(
+                                RichText::new(i18n::t("settings.appearance.custom_accent_hex"))
+                                    .font(theme::medium(12.5))
+                                    .color(theme::text_dim()),
+                            );
+                            ui.scope(|ui| {
+                                ui.spacing_mut().interact_size = Vec2::new(40.0, 28.0);
+                                let prev_rgb = self.custom_accent_rgb;
+                                if ui.color_edit_button_srgb(&mut self.custom_accent_rgb).changed()
+                                    && self.custom_accent_rgb != prev_rgb
+                                {
+                                    self.custom_accent_hex =
+                                        crate::model::format_hex_rgb(self.custom_accent_rgb);
+                                    self.sync_theme_and_accent(&ctx);
+                                }
+                            });
+                            let (hex_rect, _) = ui.allocate_exact_size(
+                                Vec2::new(94.0, 28.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(hex_rect, 8.0, theme::chip());
+                            ui.painter().rect_stroke(
+                                hex_rect,
+                                8.0,
+                                Stroke::new(1.0, theme::card_stroke()),
+                                egui::StrokeKind::Inside,
+                            );
+                            let inner = Rect::from_min_max(
+                                pos2(hex_rect.left() + 8.0, hex_rect.center().y - 9.0),
+                                pos2(hex_rect.right() - 8.0, hex_rect.center().y + 9.0),
+                            );
+                            let mut hex_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(inner)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                            );
+                            let te = hex_ui.add_sized(
+                                inner.size(),
+                                egui::TextEdit::singleline(&mut self.custom_accent_hex)
+                                    .char_limit(7)
+                                    .frame(Frame::NONE)
+                                    .margin(Margin::ZERO)
+                                    .align(egui::Align2::CENTER_CENTER)
+                                    .hint_text("#3EA6FF")
+                                    .font(theme::medium(12.5))
+                                    .desired_width(inner.width()),
+                            );
+                            if te.changed() {
+                                if let Some(rgb) =
+                                    crate::model::parse_hex_rgb(&self.custom_accent_hex)
+                                {
+                                    self.custom_accent_rgb = rgb;
+                                    self.sync_theme_and_accent(&ctx);
+                                }
                             }
-                        }
-                        if te.lost_focus() {
-                            self.custom_accent_hex =
-                                crate::model::format_hex_rgb(self.custom_accent_rgb);
-                        }
-                    });
+                            if te.lost_focus() {
+                                self.custom_accent_hex =
+                                    crate::model::format_hex_rgb(self.custom_accent_rgb);
+                            }
+                        },
+                    );
                 }
                 settings_divider(ui);
                 let prev_thumb = self.accent_from_thumbnail;
