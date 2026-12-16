@@ -313,6 +313,25 @@ pub(super) fn is_hard_unplayable_error(msg: &str) -> bool {
         || lc.contains("this video is unavailable")
 }
 
+/// Returns `true` only when an anonymous InnerTube player error indicates an IP-level bot check
+/// (e.g. `LOGIN_REQUIRED` / "Sign in to confirm you're not a bot"), rather than a per-video
+/// restriction such as members-only, age-restricted, private, paid, or geo-blocked `UNPLAYABLE`.
+pub(super) fn is_anon_ip_bot_block(msg: &str) -> bool {
+    let lc = msg.to_ascii_lowercase();
+    let per_video_restriction = is_hard_unplayable_error(msg)
+        || lc.contains("confirm your age")
+        || lc.contains("age-restricted")
+        || lc.contains("join this channel")
+        || lc.contains("private video")
+        || lc.contains("requires payment");
+    if per_video_restriction {
+        return false;
+    }
+    lc.contains("sign in to confirm")
+        || lc.contains("not a bot")
+        || lc.contains("login_required")
+}
+
 /// Detects YouTube's `LIVE_STREAM_OFFLINE` playability state (scheduled livestream / premiere
 /// waiting room) and extracts the clean human-readable countdown/waiting message.
 pub(super) fn parse_live_stream_offline_reason(msg: &str) -> Option<String> {
@@ -759,6 +778,74 @@ pub(super) async fn probe_and_wrap_solved_watch(
         return Some((proxied, None, idx));
     }
     None
+}
+
+/// Probes solved stream URLs, and if preflight fails (e.g. HTTP 403 under YouTube's
+/// video-ID-bound GVS PO-token experiment), retries preflight with the already-minted
+/// video-ID-bound PO token (`po_tokens.player`) without extra player API or BotGuard calls.
+#[allow(clippy::too_many_arguments)]
+async fn probe_and_wrap_solved_watch_with_pot_fallback(
+    http: &reqwest::Client,
+    data: &mut WatchData,
+    quality: PreferredQuality,
+    proxy: Option<&StreamProxy>,
+    ua: &str,
+    prefetch_blocks: usize,
+    po_tokens: Option<&crate::potoken::PoTokens>,
+    upgraded_hls: &mut bool,
+) -> Option<(String, Option<String>, Option<usize>)> {
+    if let Some(res) =
+        probe_and_wrap_solved_watch(http, data, quality, proxy, ua, prefetch_blocks).await
+    {
+        return Some(res);
+    }
+    let alt_pot = po_tokens
+        .filter(|p| !p.player.is_empty() && p.player != p.stream)
+        .map(|p| p.player.as_str())?;
+    if let Some(ref mut hls) = data.hls_url {
+        *hls = crate::jsc::replace_pot_in_url(hls, alt_pot);
+    }
+    for f in &mut data.video_formats {
+        f.url = crate::jsc::replace_pot_in_url(&f.url, alt_pot);
+    }
+    if let Some(ref mut a) = data.audio_url {
+        *a = crate::jsc::replace_pot_in_url(a, alt_pot);
+    }
+    for t in &mut data.audio_tracks {
+        t.url = crate::jsc::replace_pot_in_url(&t.url, alt_pot);
+    }
+    if let Some(hls) = data.hls_url.clone() {
+        let hls_formats_only = *upgraded_hls
+            || data
+                .video_formats
+                .iter()
+                .all(|f| f.url.contains(".m3u8") || f.url.contains("/manifest/hls"));
+        if hls_formats_only {
+            let (fmts, audio) = innertube::fetch_hls_variants_with_ua(
+                crate::proxy::client_for_url(http, &hls),
+                &hls,
+                ua,
+            )
+            .await;
+            if !fmts.is_empty() {
+                data.video_formats = fmts;
+                *upgraded_hls = true;
+            }
+            if !audio.is_empty() {
+                data.audio_url = audio.first().map(|t| t.url.clone());
+                data.audio_content_length = 0;
+                data.audio_tracks = audio;
+            }
+        }
+    }
+    let res = probe_and_wrap_solved_watch(http, data, quality, proxy, ua, prefetch_blocks).await;
+    if res.is_some() {
+        log::info!(
+            "potoken: video-ID-bound GVS PO token recovered preflight for {}",
+            data.id
+        );
+    }
+    res
 }
 
 pub(super) static ANON_BOT_BLOCKED_AT: std::sync::Mutex<Option<std::time::Instant>> =
@@ -1292,13 +1379,23 @@ pub(super) async fn resolve_web_native(
             let client_tag = if use_safari { "WEB_SAFARI" } else { "WEB" };
             match res {
                 Ok(mut data) => {
-                    let upgraded_hls = populate_hls_variants_if_needed(http, &mut data, ua).await;
+                    let mut upgraded_hls =
+                        populate_hls_variants_if_needed(http, &mut data, ua).await;
                     let max_h = max_watch_height(&data);
                     let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
                     let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
                     if let Some((v_url, a_url, idx)) =
-                        probe_and_wrap_solved_watch(http, &data, quality, proxy, ua, attempt_prefetch)
-                            .await
+                        probe_and_wrap_solved_watch_with_pot_fallback(
+                            http,
+                            &mut data,
+                            quality,
+                            proxy,
+                            ua,
+                            attempt_prefetch,
+                            req_pot,
+                            &mut upgraded_hls,
+                        )
+                        .await
                     {
                         let has_hls = upgraded_hls || (use_safari && data.hls_url.is_some());
                         let source = match (used_po, has_hls) {
@@ -1514,13 +1611,21 @@ pub(super) async fn resolve_web_native(
         let client_tag = if use_safari { "WEB_SAFARI" } else { "WEB" };
         match res {
             Ok(mut data) => {
-                let upgraded_hls = populate_hls_variants_if_needed(http, &mut data, ua).await;
+                let mut upgraded_hls = populate_hls_variants_if_needed(http, &mut data, ua).await;
                 let max_h = max_watch_height(&data);
                 let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
                 let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
-                if let Some((v_url, a_url, idx)) =
-                    probe_and_wrap_solved_watch(http, &data, quality, proxy, ua, attempt_prefetch)
-                        .await
+                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch_with_pot_fallback(
+                    http,
+                    &mut data,
+                    quality,
+                    proxy,
+                    ua,
+                    attempt_prefetch,
+                    anon_pot.as_ref(),
+                    &mut upgraded_hls,
+                )
+                .await
                 {
                     let has_hls = upgraded_hls || (use_safari && data.hls_url.is_some());
                     let source = match (anon_pot.is_some(), has_hls) {
@@ -1815,10 +1920,15 @@ pub(super) async fn resolve_watch_inner(
                 strict_auth = lc.contains("confirm your age")
                     || lc.contains("age-restricted")
                     || lc.contains("members-only")
-                    || lc.contains("members on level");
-                blocked_hint = ytdlp::is_auth_required_error(&inner_msg)
+                    || lc.contains("members on level")
+                    || lc.contains("join this channel")
+                    || lc.contains("private video")
+                    || lc.contains("requires payment");
+                let ip_bot_blocked = is_anon_ip_bot_block(&inner_msg);
+                blocked_hint = ip_bot_blocked
+                    || ytdlp::is_auth_required_error(&inner_msg)
                     || inner_msg.contains("UNPLAYABLE");
-                if blocked_hint {
+                if ip_bot_blocked {
                     mark_anon_bot_blocked();
                 }
                 log::warn!("InnerTube watch failed ({inner_msg}), trying native TVHTML5/WEB_SAFARI/WEB+jsc");
@@ -2025,4 +2135,42 @@ pub fn pick_format_index_for_duration(
         }
     }
     Some(base_idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn anon_ip_bot_block_ignores_per_video_restrictions() {
+        assert!(!is_anon_ip_bot_block(
+            "UNPLAYABLE: This video is available to this channel's members on level: Bocah Nanas (or any higher level). Join this YouTube channel from your computer or mobile app."
+        ));
+        assert!(!is_anon_ip_bot_block(
+            "UNPLAYABLE: Join this channel from your computer or mobile app to get access to members-only content like this video."
+        ));
+        assert!(!is_anon_ip_bot_block(
+            "LOGIN_REQUIRED: Sign in to confirm your age"
+        ));
+        assert!(!is_anon_ip_bot_block(
+            "LOGIN_REQUIRED: This video is private"
+        ));
+        assert!(!is_anon_ip_bot_block(
+            "UNPLAYABLE: The uploader has not made this video available in your country"
+        ));
+        assert!(!is_anon_ip_bot_block(
+            "UNPLAYABLE: This video requires payment to watch"
+        ));
+    }
+
+    #[test]
+    fn anon_ip_bot_block_detects_bot_checks() {
+        assert!(is_anon_ip_bot_block(
+            "LOGIN_REQUIRED: Sign in to confirm you're not a bot"
+        ));
+        assert!(is_anon_ip_bot_block(
+            "LOGIN_REQUIRED: Sign in to confirm you’re not a bot"
+        ));
+        assert!(is_anon_ip_bot_block("LOGIN_REQUIRED: Stream unavailable"));
+    }
 }

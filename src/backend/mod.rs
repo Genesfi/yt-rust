@@ -358,6 +358,9 @@ impl Backend {
                     let hover_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     let stream_recover_gen: Arc<std::sync::Mutex<HashMap<String, u64>>> =
                         Arc::new(std::sync::Mutex::new(HashMap::new()));
+                    let watch_req_inflight: Arc<
+                        std::sync::Mutex<HashMap<String, (PreferredQuality, u64)>>,
+                    > = Arc::new(std::sync::Mutex::new(HashMap::new()));
                     {
                         let rot_http = http.clone();
                         let rot_sess = shared_session.clone();
@@ -2437,15 +2440,66 @@ impl Backend {
                                 quality,
                                 sync_history,
                             } => {
+                                let should_coalesce = watch_req_inflight
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.get(&video_id).copied())
+                                    .is_some_and(|(q, req_gen)| {
+                                        q == quality
+                                            && is_video_gen_current(
+                                                &stream_recover_gen,
+                                                &video_id,
+                                                req_gen,
+                                            )
+                                    });
+                                if should_coalesce {
+                                    log::info!("Coalescing duplicate Watch request for {video_id}");
+                                    continue;
+                                }
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
                                 let play_gen = cursor_bg.generation.fetch_add(1, Ordering::AcqRel) + 1;
-                                let _ = bump_video_gen(&stream_recover_gen, &video_id);
+                                let my_watch_gen = bump_video_gen(&stream_recover_gen, &video_id);
+                                if let Ok(mut g) = watch_req_inflight.lock() {
+                                    g.insert(video_id.clone(), (quality, my_watch_gen));
+                                }
+                                let watch_gens = stream_recover_gen.clone();
+                                let inflight_map = watch_req_inflight.clone();
                                 cursor_bg.update(0.0, false);
                                 cursor_bg.notify.notify_waiters();
                                 let cur_clone = cursor_bg.clone();
                                 tokio::spawn(async move {
+                                    struct WatchInflightGuard {
+                                        map: Arc<
+                                            std::sync::Mutex<
+                                                HashMap<String, (PreferredQuality, u64)>,
+                                            >,
+                                        >,
+                                        video_id: String,
+                                        req_gen: u64,
+                                    }
+                                    impl Drop for WatchInflightGuard {
+                                        fn drop(&mut self) {
+                                            if let Ok(mut g) = self.map.lock() {
+                                                if g.get(&self.video_id)
+                                                    .is_some_and(|&(_, cur)| cur == self.req_gen)
+                                                {
+                                                    g.remove(&self.video_id);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let _inflight_guard = WatchInflightGuard {
+                                        map: inflight_map,
+                                        video_id: video_id.clone(),
+                                        req_gen: my_watch_gen,
+                                    };
+                                    let check_vid = video_id.clone();
+                                    let check_gens = watch_gens.clone();
+                                    let is_superseded = move || {
+                                        !is_video_gen_current(&check_gens, &check_vid, my_watch_gen)
+                                    };
                                     let sb_http = http.clone();
                                     let sb_id = video_id.clone();
                                     let sb_tx = resp_tx.clone();
@@ -2613,11 +2667,12 @@ impl Backend {
                                     let res = match cached_short {
                                         Some(resp) => Ok(resp),
                                         None => {
-                                            let resolved = resolve_watch(
+                                            let resolved = resolve_watch_inner(
                                                 &http,
                                                 &data_dir,
                                                 &video_id,
                                                 quality,
+                                                None,
                                                 &cfg_clone,
                                                 sess_clone.as_ref(),
                                                 proxy_clone.as_ref(),
@@ -2625,8 +2680,10 @@ impl Backend {
                                                 &jsc_cli,
                                                 po_mode,
                                                 0,
+                                                false,
                                                 true,
                                                 Some((&resp_tx, &wake)),
+                                                Some(&is_superseded),
                                             )
                                             .await;
                                             if let Ok(Response::WatchReady {
@@ -2664,6 +2721,13 @@ impl Backend {
                                             resolved
                                         }
                                     };
+                                    drop(_inflight_guard);
+                                    if is_superseded() {
+                                        log::info!(
+                                            "Dropping superseded Watch result for {video_id}"
+                                        );
+                                        return;
+                                    }
                                     match res {
                                         Ok(res) => {
                                             let _ = resp_tx.send(res);

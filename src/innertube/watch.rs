@@ -389,7 +389,7 @@ pub async fn watch_tv_solved(
     use_cookies: bool,
     tv_bearer: Option<&str>,
 ) -> anyhow::Result<WatchData> {
-    let js_player = jsc.player(http).await?;
+    let js_player = jsc.player_tv(http).await?;
     let mut player = player_tv(
         http,
         video_id,

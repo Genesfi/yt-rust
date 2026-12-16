@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -298,9 +299,17 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
             let _ = stdin_proxy.send_event(ChildMsg::Quit);
         })?;
 
-    let http = reqwest::Client::builder()
+    // Prefer IPv4 for BotGuard Create/GenerateIT so minted PO tokens match the IPv4-bound
+    // YouTube InnerTube player client on dual-stack ISPs (falling back to dual-stack on IPv6-only).
+    let http_fallback = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .build()?;
+    let http_v4 = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .build()
+        .ok();
+    let http = (http_v4, http_fallback);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_name("potoken-http")
@@ -329,10 +338,12 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
     };
 
     let start_init = |proxy: tao::event_loop::EventLoopProxy<ChildMsg>,
-                      http: reqwest::Client,
+                      http: (Option<reqwest::Client>, reqwest::Client),
                       handle: tokio::runtime::Handle| {
         handle.spawn(async move {
-            let res = fetch_challenge(&http).await.map_err(|e| format!("{e:#}"));
+            let res = fetch_challenge(&http.0, &http.1)
+                .await
+                .map_err(|e| format!("{e:#}"));
             let _ = proxy.send_event(ChildMsg::ChallengeJson(res));
         });
     };
@@ -485,7 +496,7 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
                         let p = loop_proxy.clone();
                         let h = http.clone();
                         rt.spawn(async move {
-                            let res = generate_integrity_token(&h, &bg_resp)
+                            let res = generate_integrity_token(&h.0, &h.1, &bg_resp)
                                 .await
                                 .map_err(|e| format!("{e:#}"));
                             let _ = p.send_event(ChildMsg::IntegrityToken(res));
@@ -634,9 +645,12 @@ fn run_child(profile_dir: PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn botguard_post(http: &reqwest::Client, url: &str, body: String) -> anyhow::Result<String> {
-    Ok(http
-        .post(url)
+async fn botguard_post_once(
+    http: &reqwest::Client,
+    url: &str,
+    body: String,
+) -> Result<String, reqwest::Error> {
+    http.post(url)
         .header("User-Agent", USER_AGENT)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json+protobuf")
@@ -648,20 +662,40 @@ async fn botguard_post(http: &reqwest::Client, url: &str, body: String) -> anyho
         .await?
         .error_for_status()?
         .text()
-        .await?)
+        .await
 }
 
-async fn fetch_challenge(http: &reqwest::Client) -> anyhow::Result<String> {
-    let raw = botguard_post(http, CREATE_URL, format!("[\"{REQUEST_KEY}\"]")).await?;
+async fn botguard_post(
+    http_v4: &Option<reqwest::Client>,
+    http_fallback: &reqwest::Client,
+    url: &str,
+    body: String,
+) -> anyhow::Result<String> {
+    if let Some(v4) = http_v4 {
+        match botguard_post_once(v4, url, body.clone()).await {
+            Ok(txt) => return Ok(txt),
+            Err(e) if e.is_connect() => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(botguard_post_once(http_fallback, url, body).await?)
+}
+
+async fn fetch_challenge(
+    http_v4: &Option<reqwest::Client>,
+    http_fallback: &reqwest::Client,
+) -> anyhow::Result<String> {
+    let raw = botguard_post(http_v4, http_fallback, CREATE_URL, format!("[\"{REQUEST_KEY}\"]")).await?;
     parse_challenge_data(&raw)
 }
 
 async fn generate_integrity_token(
-    http: &reqwest::Client,
+    http_v4: &Option<reqwest::Client>,
+    http_fallback: &reqwest::Client,
     bg_response: &str,
 ) -> anyhow::Result<(String, u64)> {
     let body = serde_json::to_string(&[REQUEST_KEY, bg_response])?;
-    let raw = botguard_post(http, GENERATE_IT_URL, body).await?;
+    let raw = botguard_post(http_v4, http_fallback, GENERATE_IT_URL, body).await?;
     parse_integrity_token_data(&raw)
 }
 
