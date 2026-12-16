@@ -306,11 +306,13 @@ jobs:
           build_target "aarch64-linux-android" "arm64-v8a" "aarch64-linux-android26" "AARCH64_LINUX_ANDROID" "aarch64_linux_android"
           build_target "x86_64-linux-android" "x86_64" "x86_64-linux-android26" "X86_64_LINUX_ANDROID" "x86_64_linux_android"
 
+          cargo build -p yt-core-ffi --lib --locked
           mkdir -p android/app/src/main/java
           cargo run -p yt-core-ffi --bin uniffi-bindgen --locked -- generate \
-            --library "target/aarch64-linux-android/release/libyt_core_ffi.so" \
+            --library "target/debug/libyt_core_ffi.so" \
             --language kotlin \
             --out-dir "android/app/src/main/java"
+          test -f "android/app/src/main/java/uniffi/yt_core_ffi/yt_core_ffi.kt"
       - name: Decode release keystore (if configured)
         id: sign
         env:

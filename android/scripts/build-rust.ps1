@@ -93,14 +93,30 @@ try {
     }
 
     Write-Host "`nGenerating Kotlin UniFFI bindings..." -ForegroundColor Green
+    $BindgenLib = $FirstSoPath
+    if ($Profile -eq "release") {
+        # Release builds enable `strip = true`, which removes `.symtab` metadata needed by uniffi-bindgen.
+        $HostLibCmd = if ($VcVars) {
+            "call `"$VcVars`" >NUL && cargo build -p yt-core-ffi --lib --locked"
+        } else {
+            "cargo build -p yt-core-ffi --lib --locked"
+        }
+        cmd /c $HostLibCmd
+        if ($LASTEXITCODE -ne 0) { throw "host yt-core-ffi debug build failed" }
+        $BindgenLib = Join-Path $RepoRoot "target\debug\yt_core_ffi.dll"
+    }
+
     $BindgenCmd = if ($VcVars) {
-        "call `"$VcVars`" >NUL && cargo run -p yt-core-ffi --bin uniffi-bindgen -- generate --library `"$FirstSoPath`" --language kotlin --out-dir `"$BindingsOut`""
+        "call `"$VcVars`" >NUL && cargo run -p yt-core-ffi --bin uniffi-bindgen --locked -- generate --library `"$BindgenLib`" --language kotlin --out-dir `"$BindingsOut`""
     } else {
-        "cargo run -p yt-core-ffi --bin uniffi-bindgen -- generate --library `"$FirstSoPath`" --language kotlin --out-dir `"$BindingsOut`""
+        "cargo run -p yt-core-ffi --bin uniffi-bindgen --locked -- generate --library `"$BindgenLib`" --language kotlin --out-dir `"$BindingsOut`""
     }
 
     cmd /c $BindgenCmd
     if ($LASTEXITCODE -ne 0) { throw "uniffi-bindgen failed" }
+    if (-not (Test-Path (Join-Path $BindingsOut "uniffi\yt_core_ffi\yt_core_ffi.kt"))) {
+        throw "uniffi-bindgen did not emit yt_core_ffi.kt"
+    }
 
     Write-Host "`nRust Android build & Kotlin bindings complete!" -ForegroundColor Cyan
 } finally {
