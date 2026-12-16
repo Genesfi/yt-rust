@@ -150,6 +150,33 @@ pub fn extract_video_id(input: &str) -> Option<String> {
     None
 }
 
+/// Extracts a playlist browseId (e.g. `VLPL...`) from a YouTube playlist URL or `list=` query.
+pub fn extract_playlist_browse_id(input: &str) -> Option<String> {
+    let s = input.trim();
+    if let Ok(u) = url::Url::parse(s) {
+        let host = u.host_str().unwrap_or_default().to_ascii_lowercase();
+        if host.contains("youtube.com") || host.contains("youtu.be") || host.contains("youtube-nocookie.com") {
+            if let Some((_, list)) = u.query_pairs().find(|(k, _)| k == "list") {
+                let id = list.trim();
+                if !id.is_empty() && !id.starts_with("RD") {
+                    return Some(if id.starts_with("VL") {
+                        id.to_owned()
+                    } else {
+                        format!("VL{id}")
+                    });
+                }
+            }
+        }
+    }
+    if (s.starts_with("PL") || s.starts_with("OLAK") || s.starts_with("UU"))
+        && s.len() >= 12
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Some(format!("VL{s}"));
+    }
+    None
+}
+
 /// Scrape live INNERTUBE_CLIENT_VERSION, VISITOR_DATA, and GL from www.youtube.com.
 pub async fn fetch_web_config(
     http: &reqwest::Client,

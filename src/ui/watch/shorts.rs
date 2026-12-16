@@ -511,7 +511,7 @@ impl YtApp {
                         );
                     },
                 ) {
-                    self.start_download(w.id.clone(), w.title.clone(), false);
+                    self.open_download_modal(w.id.clone(), w.title.clone(), false, w.duration_secs);
                 }
             }
 

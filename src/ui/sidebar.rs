@@ -6,6 +6,7 @@ use crate::backend::Request;
 use crate::i18n;
 use crate::theme::{self, icon};
 
+use super::state::DownloadState;
 use super::{Page, YtApp};
 
 const SIDEBAR_DEFAULT_W: f32 = 208.0;
@@ -509,12 +510,24 @@ impl YtApp {
                                     }
                                 }
 
-                                let dl_label = if self.active_downloads.is_empty() {
+                                let pending_dl_count = self
+                                    .active_downloads
+                                    .iter()
+                                    .filter(|d| {
+                                        matches!(
+                                            d.state,
+                                            DownloadState::Queued
+                                                | DownloadState::Downloading
+                                                | DownloadState::Paused
+                                        )
+                                    })
+                                    .count();
+                                let dl_label = if pending_dl_count == 0 {
                                     i18n::t("nav.downloads").to_owned()
                                 } else {
                                     i18n::tf(
                                         "nav.downloads_active",
-                                        &[("count", &self.active_downloads.len().to_string())],
+                                        &[("count", &pending_dl_count.to_string())],
                                     )
                                 };
                                 if sidebar_item_alpha(

@@ -7,7 +7,7 @@ use crate::model::{
     CommentItem, HoverPreviewQuality, UpNextFilterMode, VideoItem,
 };
 use crate::mpv::{MpvPlayer, PlaybackState};
-use crate::ui::state::{Page, RightTab};
+use crate::ui::state::{BatchDownloadEntry, DownloadModalTarget, DownloadState, Page, RightTab};
 use crate::ui::{YtApp, shuffle_vec};
 
 impl YtApp {
@@ -1528,15 +1528,11 @@ impl YtApp {
                         &[("level", level.label())],
                     ));
                 }
-                Response::DownloadProgress {
-                    video_id,
-                    audio_only,
-                    progress,
-                } => {
+                Response::DownloadProgress { job_id, progress } => {
                     if let Some(dl) = self
                         .active_downloads
                         .iter_mut()
-                        .find(|d| d.video_id == video_id && d.audio_only == audio_only)
+                        .find(|d| d.id == job_id && d.state == DownloadState::Downloading)
                     {
                         dl.percent = progress.percent.max(dl.percent);
                         if !progress.speed.is_empty() {
@@ -1545,32 +1541,162 @@ impl YtApp {
                         if !progress.total_size.is_empty() {
                             dl.total_size = progress.total_size;
                         }
+                        if !progress.downloaded_size.is_empty() {
+                            dl.downloaded_size = progress.downloaded_size;
+                        }
+                        if !progress.eta.is_empty() {
+                            dl.eta = progress.eta;
+                        }
                         if !progress.status.is_empty() {
                             dl.status = progress.status;
                         }
                     }
                 }
                 Response::VideoDownloaded {
-                    video_id,
-                    audio_only,
+                    job_id,
                     title,
-                    result,
+                    outcome,
                 } => {
-                    self.active_downloads
-                        .retain(|d| !(d.video_id == video_id && d.audio_only == audio_only));
-                    match result {
-                        Ok(path) => {
+                    match outcome {
+                        crate::ytdlp::DownloadOutcome::Completed(path) => {
+                            if let Some(dl) =
+                                self.active_downloads.iter_mut().find(|d| d.id == job_id)
+                            {
+                                dl.state = DownloadState::Completed;
+                                dl.percent = 1.0;
+                                dl.speed.clear();
+                                dl.eta.clear();
+                                dl.error = None;
+                                dl.status = i18n::t("pages.downloads.status_done").to_owned();
+                                dl.output_path = Some(path.clone());
+                            }
                             let fname = path
                                 .file_name()
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("file");
                             self.toast(i18n::tf("playback.downloaded_file", &[("file", fname)]));
                         }
-                        Err(e) => {
+                        crate::ytdlp::DownloadOutcome::Paused => {
+                            if let Some(dl) =
+                                self.active_downloads.iter_mut().find(|d| d.id == job_id)
+                            {
+                                if dl.state != DownloadState::Queued {
+                                    dl.state = DownloadState::Paused;
+                                    dl.speed.clear();
+                                    dl.eta.clear();
+                                    dl.status =
+                                        i18n::t("pages.downloads.status_paused").to_owned();
+                                }
+                            }
+                        }
+                        crate::ytdlp::DownloadOutcome::Cancelled => {
+                            self.active_downloads.retain(|d| d.id != job_id);
+                        }
+                        crate::ytdlp::DownloadOutcome::Failed(err) => {
+                            if let Some(dl) =
+                                self.active_downloads.iter_mut().find(|d| d.id == job_id)
+                            {
+                                dl.state = DownloadState::Failed;
+                                dl.speed.clear();
+                                dl.eta.clear();
+                                dl.status = i18n::t("pages.downloads.status_failed").to_owned();
+                                dl.error = Some(err.clone());
+                            }
                             self.last_error = Some(i18n::tf(
                                 "playback.download_failed",
-                                &[("title", &title), ("err", &e.to_string())],
+                                &[("title", &title), ("err", &err)],
                             ));
+                        }
+                    }
+                    self.pump_download_queue();
+                }
+                Response::DownloadProbeReady { video_id, result } => {
+                    if let Some(modal) = self.download_modal.as_mut() {
+                        if let DownloadModalTarget::Single {
+                            video_id: ref mvid,
+                            ref mut title,
+                            ref mut duration_secs,
+                            ref mut probe,
+                            ref mut probing,
+                            ref mut probe_error,
+                        } = modal.target
+                        {
+                            if *mvid == video_id {
+                                *probing = false;
+                                match result {
+                                    Ok(info) => {
+                                        if let Some(ref t) = info.title {
+                                            if title.is_empty() || title.starts_with("Video ") {
+                                                *title = t.clone();
+                                            }
+                                        }
+                                        if info.duration_secs > 0.0 {
+                                            *duration_secs = info.duration_secs;
+                                        }
+                                        if !info.video_options.is_empty() {
+                                            let best_fit = info
+                                                .video_options
+                                                .iter()
+                                                .find(|o| o.height <= modal.selected_height)
+                                                .or_else(|| info.video_options.first())
+                                                .map(|o| o.height);
+                                            if let Some(h) = best_fit {
+                                                modal.selected_height = h;
+                                            }
+                                        }
+                                        *probe = Some(info);
+                                        *probe_error = None;
+                                    }
+                                    Err(e) => {
+                                        *probe_error = Some(e);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Response::BatchDownloadResolved {
+                    title,
+                    items,
+                    error,
+                } => {
+                    if let Some(modal) = self.download_modal.as_mut() {
+                        if let DownloadModalTarget::Batch {
+                            ref mut heading,
+                            items: ref mut existing,
+                            ref mut url_input,
+                            ref mut resolving,
+                            ref mut resolve_error,
+                            ..
+                        } = modal.target
+                        {
+                            *resolving = false;
+                            if let Some(err) = error {
+                                *resolve_error = Some(err);
+                            } else {
+                                *resolve_error = None;
+                                if let Some(t) = title {
+                                    if heading.is_empty() {
+                                        *heading = t;
+                                    }
+                                }
+                                let mut seen: std::collections::HashSet<String> =
+                                    existing.iter().map(|e| e.video_id.clone()).collect();
+                                for it in items {
+                                    if seen.insert(it.id.clone()) {
+                                        existing.push(BatchDownloadEntry {
+                                            video_id: it.id,
+                                            title: it.title,
+                                            channel: it.channel,
+                                            duration_secs: crate::ytdlp::parse_duration_text_secs(
+                                                &it.duration_text,
+                                            ),
+                                            selected: true,
+                                        });
+                                    }
+                                }
+                                url_input.clear();
+                            }
                         }
                     }
                 }

@@ -12,6 +12,12 @@ use crate::model::{
 };
 use crate::mpv;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadControlAction {
+    Pause,
+    Cancel,
+}
+
 pub enum Request {
     LoadHome {
         params: Option<String>,
@@ -249,11 +255,21 @@ pub enum Request {
         params: String,
     },
     DownloadVideo {
+        job_id: u64,
         video_id: String,
         title: String,
-        audio_only: bool,
-        max_height: u32,
+        options: crate::ytdlp::DownloadOptions,
         output_dir: Option<PathBuf>,
+    },
+    ControlDownload {
+        job_id: u64,
+        action: DownloadControlAction,
+    },
+    ProbeDownloadFormats {
+        video_id: String,
+    },
+    ResolveBatchDownload {
+        raw_input: String,
     },
     SignIn {
         choose_account: bool,
@@ -643,15 +659,22 @@ pub enum Response {
         level: NotificationLevel,
     },
     DownloadProgress {
-        video_id: String,
-        audio_only: bool,
+        job_id: u64,
         progress: crate::ytdlp::DownloadProgress,
     },
     VideoDownloaded {
-        video_id: String,
-        audio_only: bool,
+        job_id: u64,
         title: String,
-        result: Result<PathBuf, String>,
+        outcome: crate::ytdlp::DownloadOutcome,
+    },
+    DownloadProbeReady {
+        video_id: String,
+        result: Result<crate::ytdlp::DownloadProbeInfo, String>,
+    },
+    BatchDownloadResolved {
+        title: Option<String>,
+        items: Vec<VideoItem>,
+        error: Option<String>,
     },
     SponsorSegments {
         video_id: String,

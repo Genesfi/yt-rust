@@ -23,7 +23,8 @@ use crate::ai_cut::AiCutConfig;
 use crate::audio_viz::AudioSpectrumHandle;
 use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::stt::{SttConfig, SttRuntime};
-use crate::backend::{Backend, Request};
+use crate::backend::{Backend, DownloadControlAction, Request};
+use crate::i18n;
 use crate::innertube;
 use crate::model::{
     AccentPreset, AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo,
@@ -55,7 +56,8 @@ use playback::{
     should_upgrade_to_target, sleep_fade_gain,
 };
 use state::{
-    ActiveDownload, ChannelGroupModal, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
+    ActiveDownload, BatchDownloadEntry, ChannelGroupModal, DownloadModalState, DownloadModalTarget,
+    DownloadState, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
     PlayerMenu, PlayerSlot, RightTab, SettingsTab, ShortsOutgoing, SleepTimer, SubsFilter,
     WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
@@ -360,6 +362,11 @@ pub struct YtApp {
     pub(super) shorts_paused_video: bool,
     pub(super) history_feedback_tokens: HashMap<String, String>,
     pub(super) active_downloads: Vec<ActiveDownload>,
+    pub(super) next_download_id: u64,
+    pub(super) download_concurrency: usize,
+    pub(super) download_embed_subs: bool,
+    pub(super) download_embed_thumbnail: bool,
+    pub(super) download_modal: Option<DownloadModalState>,
 
     pub(super) playback: PlaybackState,
     pub(super) watch_loading_since: Option<Instant>,
@@ -1359,6 +1366,11 @@ impl YtApp {
             shorts_left_at: None,
             history_feedback_tokens: HashMap::new(),
             active_downloads: Vec::new(),
+            next_download_id: 1,
+            download_concurrency: 2,
+            download_embed_subs: false,
+            download_embed_thumbnail: false,
+            download_modal: None,
             channel_avatars: HashMap::new(),
             avatar_requested: HashSet::new(),
             right_tab: RightTab::UpNext,
@@ -2893,37 +2905,297 @@ impl YtApp {
         self.playlist_modal_opened_at = Some(Instant::now());
     }
 
-    pub(super) fn start_download(&mut self, video_id: String, title: String, audio_only: bool) {
-        let kind = if audio_only { "audio" } else { "video" };
-        self.toast(format!("Downloading {kind}: {title}"));
-        if let Some(existing) = self
-            .active_downloads
-            .iter_mut()
-            .find(|d| d.video_id == video_id && d.audio_only == audio_only)
-        {
-            existing.title = title.clone();
-            existing.percent = 0.0;
-            existing.speed.clear();
-            existing.total_size.clear();
-            existing.status = "Starting...".to_owned();
+    pub(super) fn open_download_modal(
+        &mut self,
+        video_id: String,
+        title: String,
+        audio_only: bool,
+        duration_secs: f64,
+    ) {
+        let local_watch = self
+            .watch
+            .as_ref()
+            .filter(|w| w.id == video_id && !w.video_formats.is_empty())
+            .or_else(|| {
+                self.bg_player_tabs.iter().find_map(|s| {
+                    s.watch
+                        .as_ref()
+                        .filter(|w| w.id == video_id && !w.video_formats.is_empty())
+                })
+            });
+        let (probe, probing, resolved_dur, mut selected_height) = if let Some(w) = local_watch {
+            let info = crate::ytdlp::build_download_probe_from_watch(&video_id, w);
+            let h = info
+                .video_options
+                .iter()
+                .find(|o| o.height <= self.preferred_quality.max_height())
+                .or_else(|| info.video_options.first())
+                .map(|o| o.height)
+                .unwrap_or_else(|| self.preferred_quality.max_height());
+            (Some(info), false, w.duration_secs.max(duration_secs), h)
         } else {
-            self.active_downloads.push(ActiveDownload {
+            let _ = self.backend.tx.send(Request::ProbeDownloadFormats {
                 video_id: video_id.clone(),
-                title: title.clone(),
-                audio_only,
-                percent: 0.0,
-                speed: String::new(),
-                total_size: String::new(),
-                status: "Starting...".to_owned(),
+            });
+            (None, true, duration_secs, self.preferred_quality.max_height())
+        };
+        if selected_height == 0 {
+            selected_height = 1080;
+        }
+        self.download_modal = Some(DownloadModalState {
+            target: DownloadModalTarget::Single {
+                video_id,
+                title,
+                duration_secs: resolved_dur,
+                probe,
+                probing,
+                probe_error: None,
+            },
+            audio_only,
+            selected_height,
+            embed_subs: self.download_embed_subs,
+            embed_thumbnail: self.download_embed_thumbnail,
+        });
+    }
+
+    pub(super) fn open_batch_download_modal(
+        &mut self,
+        heading: String,
+        items: Vec<VideoItem>,
+        audio_only: bool,
+    ) {
+        let mut seen = HashSet::new();
+        let entries: Vec<BatchDownloadEntry> = items
+            .into_iter()
+            .filter(|it| it.playlist_browse_id.is_none() && seen.insert(it.id.clone()))
+            .map(|it| BatchDownloadEntry {
+                video_id: it.id,
+                title: it.title,
+                channel: it.channel,
+                duration_secs: crate::ytdlp::parse_duration_text_secs(&it.duration_text),
+                selected: true,
+            })
+            .collect();
+        self.download_modal = Some(DownloadModalState {
+            target: DownloadModalTarget::Batch {
+                heading,
+                items: entries,
+                url_input: String::new(),
+                resolving: false,
+                resolve_error: None,
+                search_filter: String::new(),
+            },
+            audio_only,
+            selected_height: self.preferred_quality.max_height(),
+            embed_subs: self.download_embed_subs,
+            embed_thumbnail: self.download_embed_thumbnail,
+        });
+    }
+
+    pub(super) fn open_batch_url_download_modal(&mut self) {
+        self.download_modal = Some(DownloadModalState {
+            target: DownloadModalTarget::Batch {
+                heading: String::new(),
+                items: Vec::new(),
+                url_input: String::new(),
+                resolving: false,
+                resolve_error: None,
+                search_filter: String::new(),
+            },
+            audio_only: false,
+            selected_height: self.preferred_quality.max_height(),
+            embed_subs: self.download_embed_subs,
+            embed_thumbnail: self.download_embed_thumbnail,
+        });
+    }
+
+    pub(super) fn enqueue_download(
+        &mut self,
+        video_id: String,
+        title: String,
+        options: crate::ytdlp::DownloadOptions,
+        est_size_bytes: Option<u64>,
+        batch_label: Option<String>,
+        show_toast: bool,
+    ) {
+        if let Some(existing) = self.active_downloads.iter_mut().find(|d| {
+            d.video_id == video_id
+                && d.audio_only == options.audio_only
+                && (options.audio_only || d.max_height == options.max_height)
+                && matches!(
+                    d.state,
+                    DownloadState::Queued | DownloadState::Downloading | DownloadState::Paused
+                )
+        }) {
+            if existing.state == DownloadState::Paused {
+                existing.state = DownloadState::Queued;
+                existing.status = i18n::t("pages.downloads.status_queued").to_owned();
+                self.pump_download_queue();
+            }
+            return;
+        }
+        let job_id = self.next_download_id;
+        self.next_download_id = self.next_download_id.wrapping_add(1).max(1);
+        let total_size = est_size_bytes
+            .map(|b| format!("~{}", crate::ytdlp::format_download_size(b)))
+            .unwrap_or_default();
+        self.active_downloads.push(ActiveDownload {
+            id: job_id,
+            video_id,
+            title: title.clone(),
+            audio_only: options.audio_only,
+            max_height: options.max_height,
+            embed_subs: options.embed_subs,
+            embed_thumbnail: options.embed_thumbnail,
+            state: DownloadState::Queued,
+            percent: 0.0,
+            downloaded_size: String::new(),
+            speed: String::new(),
+            total_size,
+            eta: String::new(),
+            status: i18n::t("pages.downloads.status_queued").to_owned(),
+            error: None,
+            output_path: None,
+            batch_label,
+        });
+        if show_toast {
+            let kind = if options.audio_only { "audio" } else { "video" };
+            self.toast(format!("Queued {kind}: {title}"));
+        }
+        self.pump_download_queue();
+    }
+
+    pub(super) fn pump_download_queue(&mut self) {
+        let mut running = self
+            .active_downloads
+            .iter()
+            .filter(|d| d.state == DownloadState::Downloading)
+            .count();
+        let limit = self.download_concurrency.clamp(1, 4);
+        let out_dir = self.custom_download_dir();
+        for dl in &mut self.active_downloads {
+            if running >= limit {
+                break;
+            }
+            if dl.state == DownloadState::Queued {
+                dl.state = DownloadState::Downloading;
+                dl.error = None;
+                dl.status = i18n::t("pages.downloads.status_starting").to_owned();
+                let _ = self.backend.tx.send(Request::DownloadVideo {
+                    job_id: dl.id,
+                    video_id: dl.video_id.clone(),
+                    title: dl.title.clone(),
+                    options: crate::ytdlp::DownloadOptions {
+                        audio_only: dl.audio_only,
+                        max_height: dl.max_height,
+                        embed_subs: dl.embed_subs,
+                        embed_thumbnail: dl.embed_thumbnail,
+                    },
+                    output_dir: out_dir.clone(),
+                });
+                running += 1;
+            }
+        }
+    }
+
+    pub(super) fn pause_download(&mut self, job_id: u64) {
+        let mut was_running = false;
+        if let Some(dl) = self.active_downloads.iter_mut().find(|d| d.id == job_id) {
+            match dl.state {
+                DownloadState::Downloading => {
+                    was_running = true;
+                    dl.state = DownloadState::Paused;
+                    dl.speed.clear();
+                    dl.eta.clear();
+                    dl.status = i18n::t("pages.downloads.status_paused").to_owned();
+                    let _ = self.backend.tx.send(Request::ControlDownload {
+                        job_id,
+                        action: DownloadControlAction::Pause,
+                    });
+                }
+                DownloadState::Queued => {
+                    dl.state = DownloadState::Paused;
+                    dl.status = i18n::t("pages.downloads.status_paused").to_owned();
+                }
+                _ => {}
+            }
+        }
+        if was_running {
+            self.pump_download_queue();
+        }
+    }
+
+    pub(super) fn resume_or_retry_download(&mut self, job_id: u64) {
+        if let Some(dl) = self.active_downloads.iter_mut().find(|d| d.id == job_id) {
+            if matches!(dl.state, DownloadState::Paused | DownloadState::Failed) {
+                if dl.state == DownloadState::Failed {
+                    dl.percent = 0.0;
+                    dl.downloaded_size.clear();
+                }
+                dl.state = DownloadState::Queued;
+                dl.error = None;
+                dl.speed.clear();
+                dl.eta.clear();
+                dl.status = i18n::t("pages.downloads.status_queued").to_owned();
+            }
+        }
+        self.pump_download_queue();
+    }
+
+    pub(super) fn cancel_download(&mut self, job_id: u64) {
+        let was_running = self
+            .active_downloads
+            .iter()
+            .any(|d| d.id == job_id && d.state == DownloadState::Downloading);
+        if was_running {
+            let _ = self.backend.tx.send(Request::ControlDownload {
+                job_id,
+                action: DownloadControlAction::Cancel,
             });
         }
-        let _ = self.backend.tx.send(Request::DownloadVideo {
-            video_id,
-            title,
-            audio_only,
-            max_height: self.preferred_quality.max_height(),
-            output_dir: self.custom_download_dir(),
-        });
+        self.active_downloads.retain(|d| d.id != job_id);
+        if was_running {
+            self.pump_download_queue();
+        }
+    }
+
+    pub(super) fn pause_all_downloads(&mut self) {
+        let ids: Vec<u64> = self
+            .active_downloads
+            .iter()
+            .filter(|d| matches!(d.state, DownloadState::Downloading | DownloadState::Queued))
+            .map(|d| d.id)
+            .collect();
+        for id in ids {
+            if let Some(dl) = self.active_downloads.iter_mut().find(|d| d.id == id) {
+                if dl.state == DownloadState::Downloading {
+                    let _ = self.backend.tx.send(Request::ControlDownload {
+                        job_id: id,
+                        action: DownloadControlAction::Pause,
+                    });
+                }
+                dl.state = DownloadState::Paused;
+                dl.speed.clear();
+                dl.eta.clear();
+                dl.status = i18n::t("pages.downloads.status_paused").to_owned();
+            }
+        }
+    }
+
+    pub(super) fn resume_all_downloads(&mut self) {
+        for dl in &mut self.active_downloads {
+            if dl.state == DownloadState::Paused {
+                dl.state = DownloadState::Queued;
+                dl.error = None;
+                dl.status = i18n::t("pages.downloads.status_queued").to_owned();
+            }
+        }
+        self.pump_download_queue();
+    }
+
+    pub(super) fn clear_finished_downloads(&mut self) {
+        self.active_downloads
+            .retain(|d| !matches!(d.state, DownloadState::Completed | DownloadState::Failed));
     }
 
     fn set_upcoming_reminder_flag(&mut self, video_id: &str, reminder_set: bool) {
@@ -3055,7 +3327,8 @@ impl YtApp {
                 self.open_playlist_picker(it);
             }
             GridAction::Download { item, audio_only } => {
-                self.start_download(item.id, item.title, audio_only);
+                let dur = crate::ytdlp::parse_duration_text_secs(&item.duration_text);
+                self.open_download_modal(item.id, item.title, audio_only, dur);
             }
             GridAction::CopyUrl(id) => {
                 ctx.copy_text(format!("https://www.youtube.com/watch?v={id}"));
@@ -4428,6 +4701,7 @@ impl eframe::App for YtApp {
         }
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::Modals);
         self.draw_playlist_picker_modal(&ctx);
+        self.draw_download_modal(&ctx);
         self.draw_playlist_crud_modals(&ctx);
         self.draw_channel_group_modals(&ctx);
         self.draw_sign_out_modal(&ctx);
