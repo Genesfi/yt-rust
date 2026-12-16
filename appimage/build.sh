@@ -19,6 +19,23 @@ install -Dm644 "$SRC/icons/yt-rust.png" "$APPDIR/yt-rust.png"
 install -Dm644 "$SRC/icons/yt-rust.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/yt-rust.png"
 install -Dm644 "$SRC/metainfo/yt-rust.appdata.xml" "$APPDIR/usr/share/metainfo/yt-rust.appdata.xml"
 
+# Ensure embedded AppStream metainfo always reflects the current Cargo.toml / tag version.
+REPO_ROOT=$(dirname "$SRC")
+APP_VER=""
+if [ -n "${GITHUB_REF_NAME:-}" ] && [[ "${GITHUB_REF_NAME}" == v* ]]; then
+    APP_VER="${GITHUB_REF_NAME#v}"
+elif [ -f "$REPO_ROOT/Cargo.toml" ]; then
+    APP_VER=$(awk '/^\[package\]/{p=1;next}/^\[/{p=0}p && /^version\s*=/{gsub(/.*=\s*"|".*/, ""); print; exit}' "$REPO_ROOT/Cargo.toml")
+fi
+if [ -n "$APP_VER" ] && ! grep -q "version=\"${APP_VER}\"" "$APPDIR/usr/share/metainfo/yt-rust.appdata.xml"; then
+    TODAY=$(date -u +%Y-%m-%d)
+    awk -v ver="$APP_VER" -v dt="$TODAY" '
+        /<releases>/ && !done { print; printf "    <release version=\"%s\" date=\"%s\"/>\n", ver, dt; done=1; next }
+        { print }
+    ' "$APPDIR/usr/share/metainfo/yt-rust.appdata.xml" > "$WORK/yt-rust.appdata.xml.tmp"
+    mv "$WORK/yt-rust.appdata.xml.tmp" "$APPDIR/usr/share/metainfo/yt-rust.appdata.xml"
+fi
+
 TOOL="${APPIMAGETOOL:-}"
 if [ -z "$TOOL" ]; then
     TOOL="$WORK/appimagetool"
