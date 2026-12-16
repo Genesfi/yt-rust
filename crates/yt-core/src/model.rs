@@ -601,7 +601,7 @@ pub struct CaptionTrack {
     pub is_auto: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptCue {
     pub start_secs: f64,
     pub end_secs: f64,
@@ -1280,16 +1280,18 @@ pub enum ThemeMode {
     #[default]
     System,
     Dark,
+    OledBlack,
     Light,
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 3] = [Self::System, Self::Dark, Self::Light];
+    pub const ALL: [Self; 4] = [Self::System, Self::Dark, Self::OledBlack, Self::Light];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::System => crate::i18n::t("models.theme_mode.system"),
             Self::Dark => crate::i18n::t("models.theme_mode.dark"),
+            Self::OledBlack => crate::i18n::t("models.theme_mode.oled_black"),
             Self::Light => crate::i18n::t("models.theme_mode.light"),
         }
     }
@@ -1298,16 +1300,234 @@ impl ThemeMode {
         match self {
             Self::System => "system",
             Self::Dark => "dark",
+            Self::OledBlack => "oled_black",
             Self::Light => "light",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        let trimmed = s.trim();
+        if trimmed == "oled" {
+            return Self::OledBlack;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|m| m.key() == trimmed)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AccentPreset {
+    #[default]
+    YouTubeBlue,
+    YouTubeRed,
+    Emerald,
+    Purple,
+    Amber,
+    Pink,
+    Cyan,
+    Custom,
+}
+
+impl AccentPreset {
+    pub const ALL: [Self; 8] = [
+        Self::YouTubeBlue,
+        Self::YouTubeRed,
+        Self::Emerald,
+        Self::Purple,
+        Self::Amber,
+        Self::Pink,
+        Self::Cyan,
+        Self::Custom,
+    ];
+
+    pub const DEFAULT_CUSTOM_RGB: [u8; 3] = [62, 166, 255];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::YouTubeBlue => crate::i18n::t("models.accent_preset.youtube_blue"),
+            Self::YouTubeRed => crate::i18n::t("models.accent_preset.youtube_red"),
+            Self::Emerald => crate::i18n::t("models.accent_preset.emerald"),
+            Self::Purple => crate::i18n::t("models.accent_preset.purple"),
+            Self::Amber => crate::i18n::t("models.accent_preset.amber"),
+            Self::Pink => crate::i18n::t("models.accent_preset.pink"),
+            Self::Cyan => crate::i18n::t("models.accent_preset.cyan"),
+            Self::Custom => crate::i18n::t("models.accent_preset.custom"),
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::YouTubeBlue => "youtube_blue",
+            Self::YouTubeRed => "youtube_red",
+            Self::Emerald => "emerald",
+            Self::Purple => "purple",
+            Self::Amber => "amber",
+            Self::Pink => "pink",
+            Self::Cyan => "cyan",
+            Self::Custom => "custom",
         }
     }
 
     pub fn from_key(s: &str) -> Self {
         Self::ALL
             .into_iter()
-            .find(|m| m.key() == s.trim())
+            .find(|p| p.key() == s.trim())
             .unwrap_or_default()
     }
+
+    /// Returns `(dark_rgb, light_rgb)` for this preset.
+    pub fn rgb_pair(self, custom_rgb: [u8; 3]) -> ([u8; 3], [u8; 3]) {
+        match self {
+            Self::YouTubeBlue => ([62, 166, 255], [6, 95, 212]),
+            Self::YouTubeRed => ([255, 78, 69], [204, 0, 0]),
+            Self::Emerald => ([52, 211, 153], [5, 150, 105]),
+            Self::Purple => ([168, 85, 247], [124, 58, 237]),
+            Self::Amber => ([251, 191, 36], [217, 119, 6]),
+            Self::Pink => ([251, 113, 133], [225, 29, 72]),
+            Self::Cyan => ([34, 211, 238], [8, 145, 178]),
+            Self::Custom => (
+                ensure_dark_bg_contrast(custom_rgb),
+                ensure_light_bg_contrast(custom_rgb),
+            ),
+        }
+    }
+
+    pub fn swatch_rgb(self, dark: bool, custom_rgb: [u8; 3]) -> [u8; 3] {
+        let (d, l) = self.rgb_pair(custom_rgb);
+        if dark { d } else { l }
+    }
+}
+
+pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+pub fn format_hex_rgb(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
+pub const DEFAULT_ACCENT_DARK: [u8; 3] = [62, 166, 255];
+pub const DEFAULT_ACCENT_LIGHT: [u8; 3] = [6, 95, 212];
+
+/// Ensures an accent RGB color stays clearly legible against dark/OLED backgrounds.
+pub fn ensure_dark_bg_contrast(rgb: [u8; 3]) -> [u8; 3] {
+    let r = rgb[0] as f64 / 255.0;
+    let g = rgb[1] as f64 / 255.0;
+    let b = rgb[2] as f64 / 255.0;
+    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if luma >= 0.22 {
+        return rgb;
+    }
+    let (h, s, l) = rgb_to_hsl(r, g, b);
+    let (nr, ng, nb) = hsl_to_rgb(h, s, l.max(0.52));
+    let out = [
+        (nr * 255.0).round().clamp(0.0, 255.0) as u8,
+        (ng * 255.0).round().clamp(0.0, 255.0) as u8,
+        (nb * 255.0).round().clamp(0.0, 255.0) as u8,
+    ];
+    let nluma = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+    if nluma < 0.18 {
+        DEFAULT_ACCENT_DARK
+    } else {
+        out
+    }
+}
+
+/// Ensures an accent RGB color stays clearly legible against light/white backgrounds.
+pub fn ensure_light_bg_contrast(rgb: [u8; 3]) -> [u8; 3] {
+    let r = rgb[0] as f64 / 255.0;
+    let g = rgb[1] as f64 / 255.0;
+    let b = rgb[2] as f64 / 255.0;
+    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    if luma <= 0.52 {
+        return rgb;
+    }
+    let (h, s, l) = rgb_to_hsl(r, g, b);
+    let (nr, ng, nb) = hsl_to_rgb(h, s.max(0.50), l.min(0.42));
+    let nluma = 0.299 * nr + 0.587 * ng + 0.114 * nb;
+    if nluma > 0.58 {
+        DEFAULT_ACCENT_LIGHT
+    } else {
+        [
+            (nr * 255.0).round().clamp(0.0, 255.0) as u8,
+            (ng * 255.0).round().clamp(0.0, 255.0) as u8,
+            (nb * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+}
+
+pub fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+
+    if d <= 1e-6 {
+        return (0.0, 0.0, l);
+    }
+
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+
+    let mut h = if (max - r).abs() < 1e-6 {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if (max - g).abs() < 1e-6 {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+
+    (h.rem_euclid(1.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+pub fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    if s <= 1e-6 {
+        return (l, l, l);
+    }
+
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
+    let p = 2.0 * l - q;
+
+    let r = hue_to_rgb(p, q, h + 1.0 / 3.0);
+    let g = hue_to_rgb(p, q, h);
+    let b = hue_to_rgb(p, q, h - 1.0 / 3.0);
+    (r, g, b)
+}
+
+fn hue_to_rgb(p: f64, q: f64, mut t: f64) -> f64 {
+    if t < 0.0 {
+        t += 1.0;
+    }
+    if t > 1.0 {
+        t -= 1.0;
+    }
+    if t < 1.0 / 6.0 {
+        return p + (q - p) * 6.0 * t;
+    }
+    if t < 0.5 {
+        return q;
+    }
+    if t < 2.0 / 3.0 {
+        return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    }
+    p
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1997,6 +2217,84 @@ impl ShortsFeedMode {
     }
 }
 
+/// App-local record of a played playlist or YouTube Mix so users can resume
+/// listening directly from History without revisiting the source channel.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlaylistHistoryEntry {
+    pub browse_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub owner_channel_id: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub video_count_text: String,
+    #[serde(default)]
+    pub last_video_id: Option<String>,
+    #[serde(default)]
+    pub last_video_title: Option<String>,
+    #[serde(default)]
+    pub last_played_unix: u64,
+    #[serde(default)]
+    pub is_mix: bool,
+}
+
+/// Canonical comparison key for playlist IDs (`VLPL...` and `PL...` refer to the same playlist).
+pub fn normalize_playlist_history_id(id: &str) -> &str {
+    let trimmed = id.trim();
+    trimmed.strip_prefix("VL").unwrap_or(trimmed)
+}
+
+/// Inserts or promotes a played playlist in `entries`, merging non-empty metadata
+/// with any existing record and capping history at 100 entries.
+pub fn upsert_playlist_history(
+    entries: &mut Vec<PlaylistHistoryEntry>,
+    mut incoming: PlaylistHistoryEntry,
+) {
+    let incoming_key = normalize_playlist_history_id(&incoming.browse_id).to_owned();
+    if incoming_key.is_empty() {
+        return;
+    }
+    if let Some(pos) = entries
+        .iter()
+        .position(|e| normalize_playlist_history_id(&e.browse_id) == incoming_key)
+    {
+        let prev = entries.remove(pos);
+        if incoming.title.trim().is_empty() {
+            incoming.title = prev.title;
+        }
+        if incoming.owner_name.trim().is_empty() {
+            incoming.owner_name = prev.owner_name;
+        }
+        if incoming.owner_channel_id.is_none() {
+            incoming.owner_channel_id = prev.owner_channel_id;
+        }
+        if incoming.thumbnail_url.is_none() {
+            incoming.thumbnail_url = prev.thumbnail_url;
+        }
+        if incoming.video_count_text.trim().is_empty() {
+            incoming.video_count_text = prev.video_count_text;
+        }
+        if incoming.last_video_id.is_none() {
+            incoming.last_video_id = prev.last_video_id;
+        }
+        if incoming.last_video_title.is_none() {
+            incoming.last_video_title = prev.last_video_title;
+        }
+        incoming.is_mix = incoming.is_mix || prev.is_mix;
+        if incoming.last_played_unix == 0 {
+            incoming.last_played_unix = prev.last_played_unix;
+        }
+    }
+    if incoming.title.trim().is_empty() {
+        incoming.title = incoming_key;
+    }
+    entries.insert(0, incoming);
+    entries.truncate(100);
+}
+
 /// Persisted snapshot of active watch tab(s) for crash-safe / restart resume.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LastWatched {
@@ -2301,7 +2599,10 @@ pub fn should_hide_video_item(
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyBinding, ShortcutConfig, ShortcutSlot, UpNextFilterMode};
+    use super::{
+        KeyBinding, PlaylistHistoryEntry, ShortcutConfig, ShortcutSlot, UpNextFilterMode,
+        normalize_playlist_history_id, upsert_playlist_history,
+    };
 
     #[test]
     fn classifies_up_next_filter_chips() {
@@ -2549,5 +2850,59 @@ mod tests {
         assert_eq!(norm[0].channels.len(), 1);
         assert_eq!(norm[1].name, "Gaming");
         assert_ne!(norm[1].id, "grp1");
+    }
+
+    #[test]
+    fn upserts_and_deduplicates_playlist_history_entries() {
+        assert_eq!(normalize_playlist_history_id("VLPL123"), "PL123");
+        assert_eq!(normalize_playlist_history_id("PL123"), "PL123");
+
+        let mut list = Vec::new();
+        upsert_playlist_history(
+            &mut list,
+            PlaylistHistoryEntry {
+                browse_id: "VLPL_ABC".into(),
+                title: "Chill Coding Mix".into(),
+                owner_name: "Lofi Girl".into(),
+                owner_channel_id: Some("UC_LOFI".into()),
+                thumbnail_url: Some("https://i.ytimg.com/vi/abc/hqdefault.jpg".into()),
+                video_count_text: "42 videos".into(),
+                last_video_id: Some("vid_01".into()),
+                last_video_title: Some("Track 1".into()),
+                last_played_unix: 100,
+                is_mix: false,
+            },
+        );
+        upsert_playlist_history(
+            &mut list,
+            PlaylistHistoryEntry {
+                browse_id: "VLPL_OTHER".into(),
+                title: "Podcast Series".into(),
+                last_played_unix: 200,
+                ..Default::default()
+            },
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].browse_id, "VLPL_OTHER");
+
+        // Re-playing PL_ABC without VL prefix and sparse metadata promotes it to top
+        // while preserving existing owner, thumbnail, and count metadata.
+        upsert_playlist_history(
+            &mut list,
+            PlaylistHistoryEntry {
+                browse_id: "PL_ABC".into(),
+                title: String::new(),
+                last_video_id: Some("vid_12".into()),
+                last_video_title: Some("Track 12".into()),
+                last_played_unix: 300,
+                ..Default::default()
+            },
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].title, "Chill Coding Mix");
+        assert_eq!(list[0].owner_name, "Lofi Girl");
+        assert_eq!(list[0].owner_channel_id.as_deref(), Some("UC_LOFI"));
+        assert_eq!(list[0].last_video_id.as_deref(), Some("vid_12"));
+        assert_eq!(list[0].last_video_title.as_deref(), Some("Track 12"));
     }
 }

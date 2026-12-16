@@ -106,7 +106,7 @@ impl YtAndroidClient {
         let dir = self.data_dir.clone();
         match cookie.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
             Some(c) => {
-                let s = Session::from_cookie(c);
+                let s = Session::from_cookie_with_index(c, 0);
                 let s_clone = s.clone();
                 let d_clone = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || s_clone.save(&d_clone)).await;
@@ -1073,7 +1073,8 @@ impl YtAndroidClient {
         let core_cues: Vec<yt_core::model::TranscriptCue> =
             cues.into_iter().map(Into::into).collect();
         let core_cfg: yt_core::ai_cut::AiCutConfig = config.into();
-        let (segments, model_used, from_cache) = yt_core::ai_cut::analyze_transcript_for_cuts(
+        let (segments, _keep_spans, model_used, from_cache) =
+            yt_core::ai_cut::analyze_transcript_for_cuts(
             &self.http,
             &self.data_dir,
             &core_cfg,

@@ -3,6 +3,7 @@ use egui::{Color32, Frame, Margin, RichText, Stroke, Vec2};
 use crate::ai_cut::{AiCutConfig, AiCutPreset, AiProvider};
 use crate::autocut::{AutoCutConfig, AutoCutMode, AutoCutPreset, AutoRunMode};
 use crate::backend::Request;
+use crate::stt::{STT_LANGUAGE_CHOICES, SttConfig, SttEngine, WhisperBackend, WhisperModelPreset};
 use crate::theme::{self, icon};
 use crate::ui::YtApp;
 
@@ -33,7 +34,12 @@ impl YtApp {
             group,
             "Silence Auto-Cut hybrid fade-cut pause threshold fade duration visual dip non-speech",
         );
-        if !m_provider && !m_preset && !m_silence {
+        let m_stt = settings_match(
+            words,
+            group,
+            "Speech-to-Text STT audio transcript whisper gemini ffmpeg subtitles captions",
+        );
+        if !m_provider && !m_preset && !m_silence && !m_stt {
             return false;
         }
 
@@ -694,6 +700,241 @@ impl YtApp {
                         },
                     );
                 }
+                if m_stt {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    ui.label(
+                        RichText::new(crate::i18n::t("settings.ai.stt_title"))
+                            .font(theme::medium(13.5))
+                            .color(theme::text()),
+                    );
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(crate::i18n::t("settings.ai.stt_desc"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        for eng in SttEngine::ALL {
+                            let active = self.stt_config.engine == eng;
+                            let btn = egui::Button::new(
+                                RichText::new(eng.label())
+                                    .font(theme::medium(12.0))
+                                    .color(if active {
+                                        Color32::from_rgb(18, 14, 28)
+                                    } else {
+                                        theme::text()
+                                    }),
+                            )
+                            .fill(if active { accent } else { theme::chip() })
+                            .corner_radius(8);
+                            if ui.add(btn).clicked() {
+                                self.stt_config.engine = eng;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    settings_row_compact(
+                        ui,
+                        crate::i18n::t("settings.ai.stt_language"),
+                        Some(crate::i18n::t("settings.ai.stt_language_desc")),
+                        |ui| {
+                            let cur_lbl = STT_LANGUAGE_CHOICES
+                                .iter()
+                                .find(|(code, _)| {
+                                    code.eq_ignore_ascii_case(&self.stt_config.language)
+                                })
+                                .map(|(_, l)| *l)
+                                .unwrap_or(self.stt_config.language.as_str());
+                            egui::ComboBox::from_id_salt("settings_stt_lang")
+                                .width(170.0)
+                                .selected_text(cur_lbl)
+                                .show_ui(ui, |ui| {
+                                    for (code, lbl) in STT_LANGUAGE_CHOICES {
+                                        if ui
+                                            .selectable_label(
+                                                self.stt_config.language == code,
+                                                lbl,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.stt_config.language = code.to_owned();
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    if self.stt_config.engine == SttEngine::OpenAiWhisper {
+                        ui.add_space(6.0);
+                        settings_row_compact(
+                            ui,
+                            crate::i18n::t("settings.ai.stt_openai_model"),
+                            Some(crate::i18n::t("settings.ai.stt_openai_model_desc")),
+                            |ui| {
+                                Frame::new()
+                                    .fill(if theme::is_translucent() {
+                                        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+                                    } else {
+                                        Color32::from_rgb(20, 20, 23)
+                                    })
+                                    .stroke(Stroke::new(1.0, theme::border()))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(8, 5))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.stt_config.openai_stt_model,
+                                            )
+                                            .desired_width(170.0)
+                                            .hint_text("whisper-1 / whisper-large-v3-turbo"),
+                                        );
+                                    });
+                            },
+                        );
+                    }
+                    if self.stt_config.engine == SttEngine::LocalWhisper {
+                        ui.add_space(6.0);
+                        settings_row_compact(
+                            ui,
+                            crate::i18n::t("settings.ai.stt_whisper_backend"),
+                            Some(crate::i18n::t("settings.ai.stt_whisper_backend_desc")),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for bk in WhisperBackend::ALL {
+                                        let active = self.stt_config.whisper_backend == bk;
+                                        let btn = egui::Button::new(
+                                            RichText::new(bk.label())
+                                                .font(theme::medium(11.5))
+                                                .color(if active {
+                                                    Color32::from_rgb(18, 14, 28)
+                                                } else {
+                                                    theme::text()
+                                                }),
+                                        )
+                                        .fill(if active { accent } else { theme::chip() })
+                                        .corner_radius(7);
+                                        if ui.add(btn).clicked() {
+                                            self.stt_config.whisper_backend = bk;
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                        ui.add_space(6.0);
+                        settings_row_compact(
+                            ui,
+                            crate::i18n::t("settings.ai.stt_whisper_model"),
+                            Some(crate::i18n::t("settings.ai.stt_whisper_model_desc")),
+                            |ui| {
+                                egui::ComboBox::from_id_salt("settings_stt_whisper_model")
+                                    .width(195.0)
+                                    .selected_text(self.stt_config.whisper_model.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in WhisperModelPreset::ALL {
+                                            if ui
+                                                .selectable_label(
+                                                    self.stt_config.whisper_model == m,
+                                                    m.label(),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.stt_config.whisper_model = m;
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                        ui.add_space(6.0);
+                        let ffmpeg_ok =
+                            crate::stt::find_ffmpeg(&self.backend.data_dir).is_some();
+                        let whisper_ok = crate::stt::find_whisper_cli(
+                            &self.backend.data_dir,
+                            self.stt_config.whisper_backend,
+                        )
+                        .is_some();
+                        let model_ok = crate::stt::is_whisper_model_installed(
+                            &self.backend.data_dir,
+                            self.stt_config.whisper_model,
+                        );
+                        let all_ready = ffmpeg_ok && whisper_ok && model_ok;
+                        let status_desc = self.stt_tools_status.clone().unwrap_or_else(|| {
+                            format!(
+                                "ffmpeg: {} · whisper-cli: {} · model: {}",
+                                if ffmpeg_ok { "OK" } else { "-" },
+                                if whisper_ok { "OK" } else { "-" },
+                                if model_ok { "OK" } else { "-" },
+                            )
+                        });
+                        settings_row_compact(
+                            ui,
+                            crate::i18n::t("settings.ai.stt_local_assets"),
+                            Some(&status_desc),
+                            |ui| {
+                                if self.stt_tools_downloading {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new(crate::i18n::t(
+                                                "settings.engine.updating",
+                                            ))
+                                            .font(theme::regular(11.5))
+                                            .color(theme::text_dim()),
+                                        );
+                                    });
+                                } else if all_ready {
+                                    ui.label(
+                                        RichText::new(crate::i18n::t("settings.engine.ready"))
+                                            .font(theme::semibold(11.5))
+                                            .color(teal),
+                                    );
+                                } else if settings_pill_btn(
+                                    ui,
+                                    crate::i18n::t("settings.ai.stt_download_local"),
+                                    Some(icon::DOWNLOAD),
+                                )
+                                .clicked()
+                                {
+                                    self.stt_tools_downloading = true;
+                                    self.stt_tools_error = None;
+                                    self.stt_tools_status = Some(
+                                        crate::i18n::t("settings.engine.updating").to_owned(),
+                                    );
+                                    let _ = self.backend.tx.send(Request::DownloadSttTools {
+                                        backend: self.stt_config.whisper_backend,
+                                        model: self.stt_config.whisper_model,
+                                    });
+                                }
+                            },
+                        );
+                        if let Some(err) = &self.stt_tools_error {
+                            ui.label(
+                                RichText::new(err)
+                                    .font(theme::regular(11.0))
+                                    .color(Color32::from_rgb(255, 128, 128)),
+                            );
+                        }
+                    }
+                    ui.add_space(6.0);
+                    settings_row_compact(
+                        ui,
+                        crate::i18n::t("settings.ai.stt_auto_cc"),
+                        Some(crate::i18n::t("settings.ai.stt_auto_cc_desc")),
+                        |ui| {
+                            settings_toggle(
+                                ui,
+                                &mut self.stt_config.auto_inject_cc,
+                                "stt_auto_inject_cc",
+                            );
+                        },
+                    );
+                }
             },
         );
 
@@ -706,6 +947,7 @@ impl YtApp {
                 ..AiCutConfig::default()
             };
             self.autocut_config = AutoCutConfig::default();
+            self.stt_config = SttConfig::default();
             silence_changed = true;
             self.toast(crate::i18n::t("settings.ai.reset_toast"));
         }

@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -13,9 +15,14 @@ const CHOOSE_URL: &str = "https://accounts.google.com/AccountChooser?service=you
 const HOME_URL: &str = "https://www.youtube.com/";
 
 pub enum Outcome {
-    Cookie(String),
+    Cookie { cookie: String, session_index: u32 },
     Cancelled,
     Failed(String),
+}
+
+enum LoginEvent {
+    PageLoaded,
+    SessionIndex(u32),
 }
 
 pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outcome) + Send + 'static) {
@@ -37,8 +44,22 @@ pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outco
                 Ok(out) => {
                     let text = String::from_utf8_lossy(&out.stdout);
                     let line = text.lines().last().unwrap_or_default();
-                    if let Some(c) = line.strip_prefix("cookie ") {
-                        Outcome::Cookie(c.to_owned())
+                    if let Some(rest) = line.strip_prefix("cookie_idx ") {
+                        match rest
+                            .split_once(' ')
+                            .and_then(|(idx_str, c)| Some((idx_str.parse::<u32>().ok()?, c)))
+                        {
+                            Some((session_index, c)) => Outcome::Cookie {
+                                cookie: c.to_owned(),
+                                session_index,
+                            },
+                            None => Outcome::Failed("Malformed cookie_idx output".to_owned()),
+                        }
+                    } else if let Some(c) = line.strip_prefix("cookie ") {
+                        Outcome::Cookie {
+                            cookie: c.to_owned(),
+                            session_index: 0,
+                        }
                     } else if let Some(e) = line.strip_prefix("failed ") {
                         Outcome::Failed(e.to_owned())
                     } else if line == "cancelled" {
@@ -55,7 +76,10 @@ pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outco
 pub fn child_main(profile_dir: PathBuf) {
     let choose_account = std::env::args().any(|a| a == CHOOSE_ARG);
     match run(profile_dir, choose_account) {
-        Ok(Outcome::Cookie(c)) => println!("cookie {c}"),
+        Ok(Outcome::Cookie {
+            cookie,
+            session_index,
+        }) => println!("cookie_idx {session_index} {cookie}"),
         Ok(Outcome::Cancelled) => println!("cancelled"),
         Ok(Outcome::Failed(e)) => println!("failed {e}"),
         Err(e) => println!("failed {e:#}"),
@@ -72,21 +96,37 @@ pub fn forget(profile_dir: &Path) {
     }
 }
 
+fn parse_authuser(raw_url: &str) -> Option<u32> {
+    url::Url::parse(raw_url).ok().and_then(|u| {
+        u.query_pairs()
+            .find(|(k, _)| k == "authuser")
+            .and_then(|(_, v)| v.parse::<u32>().ok())
+    })
+}
+
 fn run(profile_dir: PathBuf, choose_account: bool) -> anyhow::Result<Outcome> {
-    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    let mut event_loop = EventLoopBuilder::<LoginEvent>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title("Sign in to YouTube — yt-rust")
         .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
         .build(&event_loop)?;
 
     let proxy = event_loop.create_proxy();
+    let cb_proxy = proxy.clone();
+    let last_authuser = Arc::new(AtomicI32::new(-1));
+    let handler_authuser = Arc::clone(&last_authuser);
     let mut context = WebContext::new(Some(profile_dir));
     let start_url = if choose_account { CHOOSE_URL } else { START_URL };
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_url(start_url)
         .with_on_page_load_handler(move |ev, url| {
-            if matches!(ev, PageLoadEvent::Finished) && url.starts_with(HOME_URL) {
-                let _ = proxy.send_event(());
+            if url.starts_with(HOME_URL) {
+                if let Some(idx) = parse_authuser(&url) {
+                    handler_authuser.store(idx as i32, Ordering::Relaxed);
+                }
+                if matches!(ev, PageLoadEvent::Finished) {
+                    let _ = proxy.send_event(LoginEvent::PageLoaded);
+                }
             }
         });
 
@@ -100,26 +140,69 @@ fn run(profile_dir: PathBuf, choose_account: bool) -> anyhow::Result<Outcome> {
     let webview = builder.build(&window)?;
 
     let mut outcome = Outcome::Cancelled;
+    let mut pending_cookie: Option<String> = None;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(()) => match webview.cookies_for_url(HOME_URL) {
-                Ok(cookies) => {
-                    if cookies.iter().any(|c| c.name() == "SAPISID") {
-                        let joined = cookies
-                            .iter()
-                            .map(|c| format!("{}={}", c.name(), c.value()))
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                        outcome = Outcome::Cookie(joined);
+            Event::UserEvent(LoginEvent::PageLoaded) if pending_cookie.is_none() => {
+                match webview.cookies_for_url(HOME_URL) {
+                    Ok(cookies) => {
+                        if cookies.iter().any(|c| c.name() == "SAPISID") {
+                            let joined = cookies
+                                .iter()
+                                .map(|c| format!("{}={}", c.name(), c.value()))
+                                .collect::<Vec<_>>()
+                                .join("; ");
+                            let authuser = last_authuser.load(Ordering::Relaxed);
+                            if authuser >= 0 {
+                                outcome = Outcome::Cookie {
+                                    cookie: joined,
+                                    session_index: authuser as u32,
+                                };
+                                *flow = ControlFlow::Exit;
+                            } else {
+                                pending_cookie = Some(joined);
+                                let p = cb_proxy.clone();
+                                if webview
+                                    .evaluate_script_with_callback(
+                                        "(function(){try{var i=window.ytcfg&&ytcfg.get('SESSION_INDEX');return i!=null?String(i):'';}catch(e){return '';}})()",
+                                        move |res| {
+                                            let idx = res
+                                                .trim()
+                                                .trim_matches('"')
+                                                .parse::<u32>()
+                                                .unwrap_or(0);
+                                            let _ = p.send_event(LoginEvent::SessionIndex(idx));
+                                        },
+                                    )
+                                    .is_err()
+                                {
+                                    if let Some(cookie) = pending_cookie.take() {
+                                        outcome = Outcome::Cookie {
+                                            cookie,
+                                            session_index: 0,
+                                        };
+                                        *flow = ControlFlow::Exit;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        outcome = Outcome::Failed(format!("Could not read cookies: {e}"));
                         *flow = ControlFlow::Exit;
                     }
                 }
-                Err(e) => {
-                    outcome = Outcome::Failed(format!("Could not read cookies: {e}"));
+            }
+            Event::UserEvent(LoginEvent::SessionIndex(session_index)) => {
+                if let Some(cookie) = pending_cookie.take() {
+                    outcome = Outcome::Cookie {
+                        cookie,
+                        session_index,
+                    };
                     *flow = ControlFlow::Exit;
                 }
-            },
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -130,4 +213,18 @@ fn run(profile_dir: PathBuf, choose_account: bool) -> anyhow::Result<Outcome> {
     drop(webview);
     std::thread::sleep(std::time::Duration::from_millis(250));
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_authuser;
+
+    #[test]
+    fn parses_authuser_query_param() {
+        assert_eq!(parse_authuser("https://www.youtube.com/"), None);
+        assert_eq!(parse_authuser("https://www.youtube.com/?authuser=0"), Some(0));
+        assert_eq!(parse_authuser("https://www.youtube.com/?pli=1&authuser=1"), Some(1));
+        assert_eq!(parse_authuser("https://www.youtube.com/?authuser=2&feature=youtu.be"), Some(2));
+        assert_eq!(parse_authuser("https://www.youtube.com/?authuser=abc"), None);
+    }
 }

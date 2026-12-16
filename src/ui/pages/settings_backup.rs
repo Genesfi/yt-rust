@@ -516,6 +516,10 @@ impl YtApp {
             dearrow_feed_cards: self.dearrow_feed_cards,
             ryd_enabled: self.ryd_enabled,
             language: self.language.clone(),
+            theme_mode: self.theme_mode,
+            accent_preset: self.accent_preset,
+            custom_accent: crate::model::format_hex_rgb(self.custom_accent_rgb),
+            accent_from_thumbnail: self.accent_from_thumbnail,
             window_material: self.window_material,
             ambient_mode: self.ambient_mode,
             ambient_opacity: self.ambient_opacity,
@@ -729,6 +733,13 @@ impl YtApp {
             self.language = s.language.clone();
             crate::i18n::set_locale(&self.language);
         }
+        self.theme_mode = s.theme_mode;
+        self.accent_preset = s.accent_preset;
+        if let Some(rgb) = crate::model::parse_hex_rgb(&s.custom_accent) {
+            self.custom_accent_rgb = rgb;
+            self.custom_accent_hex = crate::model::format_hex_rgb(rgb);
+        }
+        self.accent_from_thumbnail = s.accent_from_thumbnail;
         self.window_material = s.window_material;
         self.ambient_mode = s.ambient_mode;
         self.ambient_opacity = s.ambient_opacity.clamp(0.0, 1.0);

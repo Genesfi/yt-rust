@@ -4,7 +4,7 @@ use crate::backend::{Request, Response};
 use crate::i18n;
 use crate::innertube;
 use crate::model::{
-    CommentItem, HoverPreviewQuality, UpNextFilterMode,
+    CommentItem, HoverPreviewQuality, UpNextFilterMode, VideoItem,
 };
 use crate::mpv::{MpvPlayer, PlaybackState};
 use crate::ui::state::{Page, RightTab};
@@ -204,6 +204,19 @@ impl YtApp {
                             }
                         }
                     }
+                    if !append {
+                        let resolved_thumb = cover_thumbnail_url
+                            .clone()
+                            .or_else(|| items.first().map(|it| it.thumbnail_url.clone()));
+                        self.enrich_playlist_history_meta(
+                            &browse_id,
+                            &title,
+                            &owner_name,
+                            owner_channel_id.as_deref(),
+                            resolved_thumb.as_deref(),
+                            &view_count_text,
+                        );
+                    }
                     if self.active_playlist_id.as_deref() == Some(browse_id.as_str()) {
                         self.playlist_loading = false;
                         self.playlist_is_editable = is_editable;
@@ -262,6 +275,72 @@ impl YtApp {
                         self.queue.extend(items);
                         self.persist_queue();
                     }
+                }
+                Response::PlaylistPlayReady {
+                    browse_id,
+                    title,
+                    owner_name,
+                    owner_channel_id,
+                    cover_thumbnail_url,
+                    video_count_text,
+                    mut items,
+                    continuation,
+                    resume_video_id,
+                    shuffle,
+                } => {
+                    self.ingest_resume_metadata(&mut items);
+                    self.ingest_and_request_avatars(&mut items);
+                    let videos: Vec<VideoItem> = items
+                        .into_iter()
+                        .filter(|it| it.playlist_browse_id.is_none())
+                        .collect();
+                    if videos.is_empty() {
+                        self.toast(i18n::t("pages.history.playlist_empty_toast"));
+                        continue;
+                    }
+                    let fallback_thumb = cover_thumbnail_url
+                        .clone()
+                        .or_else(|| videos.first().map(|v| v.thumbnail_url.clone()));
+                    let started = if let Some(pos) = resume_video_id
+                        .as_deref()
+                        .filter(|_| !shuffle)
+                        .and_then(|vid| videos.iter().position(|v| v.id == vid))
+                    {
+                        let first = videos[pos].clone();
+                        self.queue = videos[pos + 1..].to_vec();
+                        self.persist_queue();
+                        self.right_tab = RightTab::Queue;
+                        self.opening_from_playlist = true;
+                        self.open_video(first.clone());
+                        if let Some(cont) = continuation {
+                            let _ = self.backend.tx.send(Request::LoadFullPlaylistForQueue {
+                                browse_id: browse_id.clone(),
+                                continuation: cont,
+                                shuffle: false,
+                            });
+                        }
+                        self.toast(i18n::tf(
+                            "pages.history.resuming_playlist_toast",
+                            &[("title", &title)],
+                        ));
+                        Some(first)
+                    } else {
+                        let cont_pair = continuation.map(|c| (browse_id.clone(), c));
+                        self.play_all(&videos, shuffle, cont_pair)
+                    };
+                    self.active_playing_playlist_id = Some(browse_id.clone());
+                    self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+                        browse_id,
+                        title,
+                        owner_name,
+                        owner_channel_id,
+                        thumbnail_url: fallback_thumb,
+                        video_count_text,
+                        last_video_id: started.as_ref().map(|v| v.id.clone()),
+                        last_video_title: started.as_ref().map(|v| v.title.clone()),
+                        last_played_unix: crate::ui::unix_now_secs() as u64,
+                        is_mix: false,
+                    });
                 }
                 Response::PlaylistItemRemoved | Response::PlaylistReordered => {}
                 Response::ExploreLoaded {
@@ -433,6 +512,8 @@ impl YtApp {
                         });
                         if !append && self.watch.is_none() && !items.is_empty() {
                             let first = items.remove(0);
+                            self.opening_from_playlist = true;
+                            self.update_active_playlist_last_video(&first);
                             self.open_video(first);
                         }
                         self.queue.extend(items);
@@ -1381,14 +1462,14 @@ impl YtApp {
                     self.notifications_loading = false;
                     self.notifications_seen_params = seen_params.clone();
                     self.notifications_loaded_at = Some(Instant::now());
-                    if seen_params.is_none() {
-                        for n in &mut items {
-                            if let Some(vid) = &n.video_id {
-                                if self.seen_fallback_notif_ids.contains(vid) {
-                                    n.read = true;
-                                }
+                    for n in &mut items {
+                        if let Some(vid) = &n.video_id {
+                            if self.seen_fallback_notif_ids.contains(vid) {
+                                n.read = true;
                             }
                         }
+                    }
+                    if seen_params.is_none() {
                         if self.notifications_open {
                             for n in &items {
                                 if let Some(vid) = &n.video_id {
@@ -1402,12 +1483,19 @@ impl YtApp {
                         }
                     } else {
                         self.unread_notifications = unseen_count;
-                        if self.notifications_open && unseen_count > 0 {
-                            if let Some(p) = seen_params {
-                                let _ = self
-                                    .backend
-                                    .tx
-                                    .send(Request::MarkNotificationsSeen { params: p });
+                        if self.notifications_open {
+                            for n in &items {
+                                if let Some(vid) = &n.video_id {
+                                    self.seen_fallback_notif_ids.insert(vid.clone());
+                                }
+                            }
+                            if unseen_count > 0 {
+                                if let Some(p) = seen_params {
+                                    let _ = self
+                                        .backend
+                                        .tx
+                                        .send(Request::MarkNotificationsSeen { params: p });
+                                }
                             }
                         }
                     }
@@ -1867,8 +1955,22 @@ impl YtApp {
                     tiled_height,
                     tiled_rgba,
                     palette,
+                    accent_pair,
                 } => {
-                    if self.ambient_requested_key.as_deref() == Some(key.as_str()) {
+                    if let Some((dark_rgb, light_rgb)) = accent_pair {
+                        let is_playing = self.playing_video_id_for_accent() == Some(key.as_str());
+                        if is_playing || self.ambient_requested_key.as_deref() == Some(key.as_str())
+                        {
+                            self.playing_accent = Some((key.clone(), dark_rgb, light_rgb));
+                            self.sync_theme_and_accent(ctx);
+                        }
+                    }
+                    if width > 0
+                        && height > 0
+                        && tiled_width > 0
+                        && tiled_height > 0
+                        && self.ambient_requested_key.as_deref() == Some(key.as_str())
+                    {
                         let soft_img = egui::ColorImage::from_rgba_unmultiplied(
                             [width as usize, height as usize],
                             &rgba,
@@ -1948,6 +2050,7 @@ impl YtApp {
                 Response::AiCutReady {
                     video_id,
                     segments,
+                    keep_spans,
                     model,
                     from_cache,
                     error,
@@ -1961,6 +2064,7 @@ impl YtApp {
                         if error.is_none() {
                             let count = segments.len();
                             app.autocut.ai_segments = segments;
+                            app.autocut.ai_keep_spans = keep_spans;
                             app.autocut.ai_model_used = Some(model.clone());
                             app.autocut.ai_from_cache = from_cache;
                             app.autocut.ai_enabled = count > 0;
@@ -2015,6 +2119,105 @@ impl YtApp {
                             &[("count", &count.to_string())],
                         ));
                     }
+                }
+                Response::TranscriptSttProgress {
+                    job_id,
+                    video_id,
+                    progress,
+                    status,
+                    partial_cues,
+                    detected_lang,
+                } => {
+                    let cfg = self.autocut_config;
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if !app.stt.running || app.stt.active_job_id != job_id {
+                            return;
+                        }
+                        app.stt.progress = progress;
+                        app.stt.status = status;
+                        if detected_lang.is_some() {
+                            app.stt.detected_lang = detected_lang;
+                        }
+                        if !partial_cues.is_empty() && partial_cues.len() > app.transcript.len() {
+                            app.transcript = partial_cues;
+                            app.transcript_error = None;
+                            app.transcript_last_active_idx = None;
+                            let dur = app.playback.duration;
+                            app.autocut.rebuild(&app.transcript, cfg, dur);
+                        }
+                    });
+                }
+                Response::TranscriptSttDone {
+                    job_id,
+                    video_id,
+                    cues,
+                    detected_lang,
+                    engine,
+                    from_cache,
+                    srt_path,
+                    error,
+                } => {
+                    let cfg = self.autocut_config;
+                    let ai_cfg = self.ai_cut_config.clone();
+                    let auto_inject = self.stt_config.auto_inject_cc;
+                    let in_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
+                    let mut toast_msg: Option<String> = None;
+                    self.with_matching_slot(&video_id, |app, is_shorts| {
+                        if !app.stt.running || app.stt.active_job_id != job_id {
+                            return;
+                        }
+                        app.stt.running = false;
+                        app.stt.active_job_id = 0;
+                        app.stt.cancel = None;
+                        if let Some(err) = error {
+                            if err != "Cancelled" {
+                                app.stt.error = Some(err.clone());
+                                app.stt.status.clear();
+                                app.stt.is_partial = !app.transcript.is_empty();
+                                toast_msg = Some(i18n::tf(
+                                    "watch.transcript.stt_failed",
+                                    &[("err", &err)],
+                                ));
+                            }
+                            return;
+                        }
+                        app.stt.progress = 1.0;
+                        app.stt.status.clear();
+                        app.stt.error = None;
+                        app.stt.is_partial = false;
+                        app.stt.detected_lang = detected_lang.clone();
+                        app.stt.engine_used = Some(engine);
+                        app.stt.from_cache = from_cache;
+                        app.transcript = cues;
+                        app.transcript_error = None;
+                        app.transcript_last_active_idx = None;
+                        let dur = app.playback.duration;
+                        app.autocut.rebuild(&app.transcript, cfg, dur);
+                        app.maybe_auto_run_autocut_with(cfg, &ai_cfg, is_shorts, in_queue);
+                        if auto_inject {
+                            if let Some(srt) = srt_path {
+                                app.attach_stt_subtitle_track(&srt, detected_lang.as_deref());
+                            }
+                        }
+                        toast_msg = Some(i18n::tf(
+                            "watch.transcript.stt_done",
+                            &[("count", &app.transcript.len().to_string())],
+                        ));
+                    });
+                    if let Some(msg) = toast_msg {
+                        self.toast(msg);
+                    }
+                }
+                Response::SttToolsStatus {
+                    status,
+                    error,
+                    done,
+                } => {
+                    if done {
+                        self.stt_tools_downloading = false;
+                    }
+                    self.stt_tools_error = error;
+                    self.stt_tools_status = (!status.is_empty()).then_some(status);
                 }
                 Response::RelatedChipLoaded {
                     video_id,

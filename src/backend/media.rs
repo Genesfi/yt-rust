@@ -1,11 +1,25 @@
 #[allow(unused_imports)]
 pub use crate::innertube::{extract_related_topic_query, resolve_related_chip_fallback};
 
-pub(super) fn blur_ambient_art(
-    bytes: &[u8],
-) -> Option<((u32, u32, Vec<u8>), (u32, u32, Vec<u8>), [[u8; 3]; 4])> {
+pub(super) struct AmbientArtResult {
+    pub soft: Option<(u32, u32, Vec<u8>)>,
+    pub tiled: Option<(u32, u32, Vec<u8>)>,
+    pub palette: [[u8; 3]; 4],
+    pub accent_pair: Option<([u8; 3], [u8; 3])>,
+}
+
+pub(super) fn blur_ambient_art(bytes: &[u8], include_textures: bool) -> Option<AmbientArtResult> {
     const N: u32 = 64;
     let img = image::load_from_memory(bytes).ok()?.to_rgb8();
+    let accent_pair = crate::theme::extract_thumbnail_accent_pair(&img);
+    if !include_textures {
+        return Some(AmbientArtResult {
+            soft: None,
+            tiled: None,
+            palette: [[96, 128, 210], [180, 92, 130], [72, 160, 175], [140, 100, 195]],
+            accent_pair,
+        });
+    }
     let small = image::imageops::resize(&img, N, N, image::imageops::FilterType::Triangle);
 
     let mut sum = [0.0f32; 3];
@@ -142,7 +156,12 @@ pub(super) fn blur_ambient_art(
         sample_quad(n * 3 / 4, n * 3 / 4),
     ];
 
-    Some(((N, N, soft_rgba), (tw as u32, tw as u32, tiled_rgba), palette))
+    Some(AmbientArtResult {
+        soft: Some((N, N, soft_rgba)),
+        tiled: Some((tw as u32, tw as u32, tiled_rgba)),
+        palette,
+        accent_pair,
+    })
 }
 
 pub fn encode_base64(input: &[u8]) -> String {

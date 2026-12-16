@@ -379,8 +379,7 @@ impl YtApp {
         let is_live = w.is_live;
         let has_chat = w.live_chat_token.is_some() || !self.live_chat.is_empty();
         let has_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
-        let has_transcript = !w.id.starts_with("local:")
-            && (w.transcript_params.is_some() || !w.captions.is_empty());
+        let has_transcript = !is_live;
         let mut load_transcript = false;
         if has_chat || has_queue || has_transcript {
             let draw_panel_tab = |ui: &mut egui::Ui, label: &str, selected: bool| -> bool {
@@ -465,7 +464,7 @@ impl YtApp {
                     && draw_panel_tab(ui, i18n::t("watch.panels.transcript"), self.right_tab == RightTab::Transcript)
                 {
                     self.right_tab = RightTab::Transcript;
-                    if self.transcript.is_empty() && !self.transcript_loading {
+                    if self.transcript.is_empty() && !self.transcript_loading && !self.stt.running {
                         load_transcript = true;
                     }
                 }
@@ -826,7 +825,7 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(i18n::t("watch.actions.save"))
                                             .font(theme::semibold(12.0))
-                                            .color(Color32::from_rgb(15, 15, 15)),
+                                            .color(theme::on_accent()),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(7),
@@ -1979,7 +1978,16 @@ impl YtApp {
                         0.16,
                     );
                     if float_t > 0.02 {
-                        let pill_w = 126.0_f32.min((chat_scroll_out.inner_rect.width() - 16.0).max(80.0));
+                        let fg = theme::text().gamma_multiply(float_t);
+                        let label = i18n::t("watch.panels.jump_latest");
+                        let galley = ui.painter().layout_no_wrap(
+                            label.to_owned(),
+                            theme::semibold(12.0),
+                            fg,
+                        );
+                        let content_w = 13.0 + 6.0 + galley.size().x;
+                        let max_pill_w = (chat_scroll_out.inner_rect.width() - 16.0).max(80.0);
+                        let pill_w = (content_w + 28.0).ceil().min(max_pill_w);
                         let pill_h = 28.0;
                         let slide_y = (1.0 - float_t) * 8.0;
                         let pill_rect = Rect::from_min_size(
@@ -2024,19 +2032,24 @@ impl YtApp {
                             ),
                             egui::StrokeKind::Inside,
                         );
-                        let fg = theme::text().gamma_multiply(float_t);
+                        let clipped = ui
+                            .painter()
+                            .with_clip_rect(pill_rect.shrink2(Vec2::new(8.0, 0.0)));
+                        let start_x =
+                            (pill_rect.center().x - content_w * 0.5).max(pill_rect.left() + 10.0);
                         theme::draw_icon_centered(
-                            ui.painter(),
-                            pos2(pill_rect.left() + 18.0, pill_rect.center().y),
+                            &clipped,
+                            pos2(start_x + 6.5, pill_rect.center().y),
                             icon::CHEVRON_DOWN,
                             13.0,
                             fg,
                         );
-                        ui.painter().text(
-                            pos2(pill_rect.left() + 31.0, pill_rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            i18n::t("watch.panels.jump_latest"),
-                            theme::semibold(12.0),
+                        clipped.galley(
+                            pos2(
+                                start_x + 19.0,
+                                pill_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
                             fg,
                         );
                         if resp.on_hover_text(i18n::t("watch.panels.jump_latest_tip")).clicked() {
@@ -3687,7 +3700,7 @@ fn draw_comments_thread_ui(
                     egui::Button::new(
                         RichText::new("Reply")
                             .font(theme::semibold(12.0))
-                            .color(Color32::from_rgb(15, 15, 15)),
+                            .color(theme::on_accent()),
                     )
                     .fill(theme::yt_blue())
                     .corner_radius(14),

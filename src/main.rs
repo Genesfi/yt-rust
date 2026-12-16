@@ -9,6 +9,7 @@ mod login;
 mod mpv;
 mod os_media;
 mod potoken;
+mod stt;
 mod theme;
 mod ui;
 mod updater;

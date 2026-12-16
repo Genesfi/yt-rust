@@ -428,7 +428,7 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(crate::i18n::t("settings.about.restart_now"))
                                             .font(theme::semibold(12.5))
-                                            .color(Color32::BLACK),
+                                            .color(theme::on_accent()),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(16)
@@ -556,7 +556,7 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(crate::i18n::t("settings.about.update_now"))
                                             .font(theme::semibold(12.5))
-                                            .color(Color32::BLACK),
+                                            .color(theme::on_accent()),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(16)

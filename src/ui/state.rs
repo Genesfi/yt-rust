@@ -2,9 +2,10 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
+use crate::stt::SttRuntime;
 use crate::model::{
     ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
-    SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
+    PlaylistHistoryEntry, SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
 
@@ -48,6 +49,39 @@ pub(crate) enum HistoryFilter {
     All,
     Videos,
     Shorts,
+    Playlists,
+}
+
+#[derive(Clone)]
+pub(crate) enum PlaylistHistoryAction {
+    Open {
+        browse_id: String,
+        title: String,
+        is_mix: bool,
+        last_video_id: Option<String>,
+        thumbnail_url: Option<String>,
+    },
+    Play {
+        entry: PlaylistHistoryEntry,
+        resume: bool,
+        shuffle: bool,
+    },
+    AddToQueue {
+        browse_id: String,
+        title: String,
+    },
+    OpenChannel {
+        channel_id: String,
+        name: String,
+    },
+    CopyLink {
+        browse_id: String,
+        is_mix: bool,
+    },
+    Remove {
+        browse_id: String,
+    },
+    RequestClearAll,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -275,6 +309,7 @@ pub(crate) struct PlayerSlot {
     pub transcript_last_active_idx: Option<usize>,
     pub transcript_caption_idx: usize,
     pub autocut: AutoCutRuntime,
+    pub stt: SttRuntime,
     pub used_ytdlp: bool,
     pub stream_source: String,
     pub sponsor_segments: Vec<SponsorSegment>,
@@ -386,6 +421,7 @@ impl PlayerSlot {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             autocut: AutoCutRuntime::default(),
+            stt: SttRuntime::default(),
             used_ytdlp: false,
             stream_source: String::new(),
             sponsor_segments: Vec::new(),
@@ -503,6 +539,7 @@ impl PlayerSlot {
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
         self.autocut.reset_for_new_video();
+        self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.comments.clear();
         self.comments_next_token = None;

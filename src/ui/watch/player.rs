@@ -13,6 +13,7 @@ use crate::model::{SpectrumTheme, SponsorAction};
 use crate::mpv::{AMB_GRID_H, AMB_GRID_W, LiveAmbientSnapshot};
 use crate::theme::{self, icon};
 use crate::ui::cards::{clamp_two_lines, draw_avatar, draw_members_badge};
+use crate::ui::state::RightTab;
 use crate::ui::{HudIcon, PlayerMenu, SleepTimer, YtApp, format_duration};
 
 use super::popovers::popover_pill_button;
@@ -433,7 +434,7 @@ impl YtApp {
                             egui::Button::new(
                                 RichText::new(i18n::t("settings.engine.download_libmpv_auto"))
                                     .font(theme::semibold(13.0))
-                                    .color(Color32::from_rgb(15, 15, 15)),
+                                    .color(theme::on_accent()),
                             )
                             .fill(theme::yt_blue())
                             .corner_radius(18),
@@ -1070,7 +1071,7 @@ impl YtApp {
                 pos2(track.left() + track.width() * frac, track.bottom()),
             );
             cui.painter()
-                .rect_filled(fill, h * 0.5, theme::YT_RED.gamma_multiply(alpha));
+                .rect_filled(fill, h * 0.5, theme::yt_blue().gamma_multiply(alpha));
 
             // Transcript Auto-Cut & AI Cut markers (rendered subtly under SponsorBlock markers)
             if self.autocut.is_active() && !is_live && dur > 0.0 && !self.autocut.segments.is_empty()
@@ -1151,6 +1152,23 @@ impl YtApp {
                         }
                     }
                 }
+                if self.show_ai_seekbar_parts && !self.autocut.ai_keep_spans.is_empty() {
+                    let div_col = Color32::from_rgba_unmultiplied(
+                        206,
+                        184,
+                        255,
+                        (165.0 * alpha).round() as u8,
+                    );
+                    for k in &self.autocut.ai_keep_spans {
+                        if k.start > 1.0 && k.start < dur {
+                            let kx = track.left() + (k.start / dur) as f32 * track.width();
+                            cui.painter().line_segment(
+                                [pos2(kx, track.top()), pos2(kx, track.bottom())],
+                                Stroke::new(1.5, div_col),
+                            );
+                        }
+                    }
+                }
             }
 
             // A-B Loop span & markers along seekbar
@@ -1209,11 +1227,11 @@ impl YtApp {
                             format!("{delta}")
                         };
                         let knob_painter = ui.painter().with_clip_rect(video_rect);
-                        let text_alpha = (255.0 * pop_t * alpha).round() as u8;
+                        let text_col = theme::on_accent().gamma_multiply(pop_t * alpha);
                         let galley = knob_painter.layout_no_wrap(
                             label,
                             theme::bold(12.5),
-                            Color32::from_white_alpha(text_alpha),
+                            text_col,
                         );
                         let bounds = if galley.mesh_bounds.is_positive() {
                             galley.mesh_bounds
@@ -1239,13 +1257,13 @@ impl YtApp {
                         knob_painter.rect_filled(
                             pill,
                             pill_h * 0.5,
-                            theme::YT_RED.gamma_multiply(alpha),
+                            theme::yt_blue().gamma_multiply(alpha),
                         );
                         if pop_t > 0.25 {
                             knob_painter.galley(
                                 center - bounds.center().to_vec2(),
                                 galley,
-                                Color32::from_white_alpha(text_alpha),
+                                text_col,
                             );
                         }
                     }
@@ -1256,7 +1274,7 @@ impl YtApp {
                 cui.painter().circle_filled(
                     pos2(knob_x, track.center().y),
                     knob_r,
-                    theme::YT_RED.gamma_multiply(alpha),
+                    theme::yt_blue().gamma_multiply(alpha),
                 );
             }
 
@@ -1264,13 +1282,26 @@ impl YtApp {
                 if let Some(ptr) = ctx.input(|i| i.pointer.hover_pos()) {
                     let hf = ((ptr.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
                     let h_secs = hf * dur;
-                    let tip = if is_live {
+                    let mut tip_job = egui::text::LayoutJob::default();
+                    tip_job.wrap = egui::text::TextWrapping {
+                        max_width: (track.width() - 24.0).max(160.0),
+                        max_rows: 2,
+                        break_anywhere: false,
+                        overflow_character: Some('…'),
+                    };
+                    let base_fmt = egui::TextFormat {
+                        font_id: theme::medium(11.5),
+                        color: Color32::WHITE,
+                        ..Default::default()
+                    };
+                    if is_live {
                         let behind = (dur - h_secs).max(0.0);
-                        if behind <= 5.0 {
+                        let live_txt = if behind <= 5.0 {
                             "Live".to_owned()
                         } else {
                             format!("-{}", format_duration(behind))
-                        }
+                        };
+                        tip_job.append(&live_txt, 0.0, base_fmt);
                     } else {
                         let ch_title = self.watch.as_ref().and_then(|w| {
                             w.chapters
@@ -1295,18 +1326,61 @@ impl YtApp {
                         } else {
                             None
                         };
-                        match (ch_title, sb_tag) {
+                        let base_txt = match (ch_title, sb_tag) {
                             (Some(t), Some(sb)) => format!("{} · {t} [{sb}]", format_duration(h_secs)),
                             (Some(t), None) => format!("{} · {t}", format_duration(h_secs)),
                             (None, Some(sb)) => format!("{} · {sb}", format_duration(h_secs)),
                             (None, None) => format_duration(h_secs),
+                        };
+                        tip_job.append(&base_txt, 0.0, base_fmt);
+
+                        if self.show_ai_seekbar_parts {
+                            if let Some(part) = self.autocut.ai_seekbar_part_at(h_secs, dur) {
+                                tip_job.append(
+                                    " · ",
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: theme::medium(11.5),
+                                        color: Color32::from_white_alpha(175),
+                                        ..Default::default()
+                                    },
+                                );
+                                tip_job.append(
+                                    &format!("{} ", icon::SPARKLES),
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: theme::medium(11.5),
+                                        color: Color32::from_rgb(186, 156, 255),
+                                        ..Default::default()
+                                    },
+                                );
+                                let part_txt = if part.is_cut {
+                                    format!(
+                                        "{} · {}",
+                                        i18n::t("watch.transcript.aicut_title"),
+                                        part.label
+                                    )
+                                } else {
+                                    part.label
+                                };
+                                let part_col = if part.is_cut {
+                                    Color32::from_rgb(192, 164, 255)
+                                } else {
+                                    Color32::from_rgb(232, 222, 255)
+                                };
+                                tip_job.append(
+                                    &part_txt,
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: theme::medium(11.5),
+                                        color: part_col,
+                                        ..Default::default()
+                                    },
+                                );
+                            }
                         }
                     };
-                    let galley = cui.painter().layout_no_wrap(
-                        tip,
-                        theme::medium(11.5),
-                        Color32::WHITE,
-                    );
+                    let galley = cui.painter().layout_job(tip_job);
                     let pad = vec2(8.0, 4.0);
                     let box_sz = galley.size() + pad * 2.0;
                     let tip_x = ptr.x.clamp(
@@ -1698,12 +1772,13 @@ impl YtApp {
                 );
             }
 
-            if let Some(ch_title) = self.watch.as_ref().and_then(|w| {
+            let ch_title = self.watch.as_ref().and_then(|w| {
                 w.chapters
                     .iter()
                     .rfind(|c| c.start_secs <= pos)
                     .map(|c| c.title.clone())
-            }) {
+            });
+            if let Some(ch_title) = &ch_title {
                 let rem = ui.available_width();
                 if rem > 60.0 {
                     let ch_resp = ui
@@ -1729,6 +1804,103 @@ impl YtApp {
                     if ch_resp.clicked() {
                         any_interacted = true;
                         self.show_chapters = !self.show_chapters;
+                    }
+                }
+            }
+
+            if !is_shorts
+                && !is_live
+                && (!self.autocut.ai_segments.is_empty() || !self.autocut.ai_keep_spans.is_empty())
+            {
+                let rem = ui.available_width();
+                if rem > 28.0 {
+                    ui.add_space(4.0);
+                    let active = self.show_ai_seekbar_parts;
+                    let (btn_rect, btn_resp) =
+                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                    let hov_t = ui
+                        .ctx()
+                        .animate_bool_with_time(btn_resp.id, btn_resp.hovered(), 0.12);
+                    if btn_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if hov_t > 0.01 {
+                        ui.painter().circle_filled(
+                            btn_rect.center(),
+                            11.5,
+                            Color32::from_white_alpha((30.0 * hov_t * alpha).round() as u8),
+                        );
+                    }
+                    let ico_col = if active {
+                        Color32::from_rgb(186, 156, 255).gamma_multiply(alpha)
+                    } else {
+                        dim.gamma_multiply(0.75)
+                    };
+                    theme::draw_seekbar_tag_icon(
+                        ui.painter(),
+                        btn_rect.center(),
+                        13.5,
+                        ico_col,
+                        active,
+                    );
+                    let tip = if active {
+                        i18n::t("watch.player.ai_seekbar_parts_on_tip")
+                    } else {
+                        i18n::t("watch.player.ai_seekbar_parts_off_tip")
+                    };
+                    if btn_resp.on_hover_text(tip).clicked() {
+                        any_interacted = true;
+                        self.show_ai_seekbar_parts = !self.show_ai_seekbar_parts;
+                    }
+                }
+
+                if self.show_ai_seekbar_parts && ch_title.is_none() {
+                    if let Some(part) = self.autocut.ai_seekbar_part_at(pos, dur) {
+                        let rem = ui.available_width();
+                        if rem > 50.0 {
+                            let part_col = if part.is_cut {
+                                Color32::from_rgb(186, 156, 255).gamma_multiply(alpha * 0.9)
+                            } else {
+                                Color32::from_rgb(225, 212, 255).gamma_multiply(alpha)
+                            };
+                            let lbl_text = format!("{} {}", icon::SPARKLES, part.label);
+                            let p_resp = ui
+                                .allocate_ui_with_layout(
+                                    Vec2::new(rem, 22.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(lbl_text)
+                                                    .font(theme::medium(12.0))
+                                                    .color(part_col),
+                                            )
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                        )
+                                    },
+                                )
+                                .inner;
+                            let range_tip = if part.end.is_finite() && part.end > part.start {
+                                format!(
+                                    "{}-{} · {}",
+                                    format_duration(part.start),
+                                    format_duration(part.end),
+                                    part.label
+                                )
+                            } else {
+                                part.label.clone()
+                            };
+                            let p_resp = p_resp.on_hover_text(range_tip);
+                            if p_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if p_resp.clicked() {
+                                any_interacted = true;
+                                self.right_tab = RightTab::Transcript;
+                                self.autocut.ai_panel_open = true;
+                            }
+                        }
                     }
                 }
             }
@@ -1863,7 +2035,7 @@ impl YtApp {
                 icon::SETTINGS,
                 17.0,
                 if self.player_menu.is_settings_family() {
-                    theme::YT_RED.gamma_multiply(alpha)
+                    theme::yt_blue().gamma_multiply(alpha)
                 } else {
                     white
                 },
@@ -1889,14 +2061,14 @@ impl YtApp {
                 ui.painter().rect_filled(
                     hd_rect,
                     2.0,
-                    theme::YT_RED.gamma_multiply(alpha),
+                    theme::yt_blue().gamma_multiply(alpha),
                 );
                 ui.painter().text(
                     hd_rect.center(),
                     Align2::CENTER_CENTER,
                     badge_txt,
                     theme::bold(6.5),
-                    white,
+                    theme::on_accent().gamma_multiply(alpha),
                 );
             }
             if gear_resp.on_hover_text(i18n::t("nav.settings")).clicked() {
@@ -1938,7 +2110,7 @@ impl YtApp {
                             pos2(box_r.left() + 2.0, box_r.bottom() + 2.5),
                             pos2(box_r.right() - 2.0, box_r.bottom() + 2.5),
                         ],
-                        Stroke::new(2.0, theme::YT_RED.gamma_multiply(alpha)),
+                        Stroke::new(2.0, theme::yt_blue().gamma_multiply(alpha)),
                     );
                 }
                 if cc_resp.on_hover_text(i18n::t("watch.player.captions_tip")).clicked() {
@@ -3007,7 +3179,7 @@ pub(super) fn draw_stream_error_overlay(
                     egui::Button::new(
                         RichText::new(tv_label)
                             .font(theme::semibold(12.0))
-                            .color(Color32::from_rgb(15, 15, 15)),
+                            .color(theme::on_accent()),
                     )
                     .fill(theme::yt_blue())
                     .corner_radius((btn_h * 0.5) as u8)

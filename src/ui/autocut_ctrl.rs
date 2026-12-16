@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
 use crate::ai_cut::AiCutConfig;
-use crate::autocut::{AutoCutConfig, AutoCutKind, AutoCutPhase, AutoCutSource, smooth_fade_curve};
+use crate::autocut::{
+    AutoCutConfig, AutoCutKind, AutoCutPhase, AutoCutSource, resolve_fade_cut_target,
+    smooth_fade_curve,
+};
 use crate::backend::Request;
 use crate::i18n;
 use crate::ui::state::Page;
@@ -296,7 +299,9 @@ impl YtApp {
         match phase {
             AutoCutPhase::FadeOut {
                 seg_start,
+                seg_bounds,
                 target,
+                exact_seek,
                 source,
                 reason,
                 started_at,
@@ -314,10 +319,16 @@ impl YtApp {
                         mpv.set_volume(self.volume * gain);
                     }
                     if frac >= 1.0 {
-                        mpv.seek_abs_keyframe(target);
+                        if exact_seek {
+                            mpv.seek_abs(target);
+                        } else {
+                            mpv.seek_abs_keyframe(target);
+                        }
                         self.autocut.last_cut_target = target;
+                        self.autocut.bypass_segment = Some(seg_bounds);
                         self.autocut.phase = AutoCutPhase::Seeking {
                             seg_start,
+                            seg_bounds,
                             target,
                             source,
                             reason,
@@ -331,6 +342,7 @@ impl YtApp {
             }
             AutoCutPhase::Seeking {
                 seg_start,
+                seg_bounds,
                 target,
                 source,
                 reason,
@@ -372,6 +384,7 @@ impl YtApp {
                         };
                         self.autocut.status_badge = Some((badge, Instant::now()));
                     }
+                    self.autocut.bypass_segment = Some(seg_bounds);
                     self.autocut.last_observed_pos = pos;
                     self.autocut.phase = AutoCutPhase::FadeIn {
                         started_at: Instant::now(),
@@ -454,15 +467,14 @@ impl YtApp {
                 if let Some(seg) = found {
                     match seg.kind {
                         AutoCutKind::FadeCut => {
-                            let target = if dur > 1.0 {
-                                seg.end.min((dur - 0.35).max(0.0))
-                            } else {
-                                seg.end
-                            };
-                            if target > pos + 0.35 {
+                            if let Some((target, exact_seek)) =
+                                resolve_fade_cut_target(pos, seg.end, dur)
+                            {
                                 self.autocut.phase = AutoCutPhase::FadeOut {
                                     seg_start: pos,
+                                    seg_bounds: (seg.start, seg.end),
                                     target,
+                                    exact_seek,
                                     source: seg.source,
                                     reason: seg.reason,
                                     started_at: Instant::now(),

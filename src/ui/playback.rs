@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use egui::ViewportCommand;
@@ -403,6 +405,9 @@ impl YtApp {
         let w = self.watch.as_ref()?;
         let idx = caption_idx?;
         let track = w.captions.get(idx)?;
+        if !track.vtt_url.starts_with("http://") && !track.vtt_url.starts_with("https://") {
+            return Some(track.vtt_url.clone());
+        }
         Some(match tlang.filter(|s| !s.is_empty()) {
             Some(lang) => innertube::translated_vtt_url(&track.vtt_url, lang),
             None => track.vtt_url.clone(),
@@ -591,16 +596,10 @@ impl YtApp {
     }
 
     pub(super) fn request_transcript(&mut self, caption_idx: Option<usize>) {
-        let Some(w) = &self.watch else {
+        let Some(w) = self.watch.clone() else {
             return;
         };
-        if w.id.starts_with("local:") {
-            self.transcript.clear();
-            self.cancel_autocut_transition(true);
-            self.autocut.reset_for_new_video();
-            self.transcript_error = Some(i18n::t("playback.transcript_unavail_local").to_owned());
-            return;
-        }
+        let is_local = w.id.starts_with("local:");
         let chosen_idx = caption_idx
             .filter(|&i| i < w.captions.len())
             .unwrap_or_else(|| {
@@ -609,28 +608,157 @@ impl YtApp {
                     .unwrap_or(0)
             });
         self.transcript_caption_idx = chosen_idx;
-        let use_inner = caption_idx.is_none() && w.transcript_params.is_some();
+        let use_inner = !is_local && caption_idx.is_none() && w.transcript_params.is_some();
         let params = if use_inner {
             w.transcript_params.clone()
         } else {
             None
         };
-        let fallback_vtt = w.captions.get(chosen_idx).map(|c| c.vtt_url.clone());
-        if params.is_none() && fallback_vtt.is_none() {
+        let fallback_vtt = w
+            .captions
+            .get(chosen_idx)
+            .map(|c| c.vtt_url.clone())
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+        if is_local || (params.is_none() && fallback_vtt.is_none()) {
+            if let Some(cached) = crate::stt::load_cached_stt(&self.backend.data_dir, &w.id) {
+                let srt_path =
+                    crate::stt::write_stt_srt(&self.backend.data_dir, &w.id, &cached.cues);
+                self.transcript = cached.cues;
+                self.transcript_error = None;
+                self.transcript_last_active_idx = None;
+                self.stt.detected_lang = cached.detected_lang.clone();
+                self.stt.engine_used = Some(cached.engine);
+                self.stt.from_cache = true;
+                self.rebuild_autocut();
+                if self.stt_config.auto_inject_cc {
+                    if let Some(srt) = srt_path {
+                        self.attach_stt_subtitle_track(
+                            &srt,
+                            cached.detected_lang.as_deref(),
+                        );
+                    }
+                }
+                return;
+            }
             self.transcript.clear();
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
-            self.transcript_error = Some(i18n::t("playback.transcript_not_found").to_owned());
+            self.transcript_error = None;
             return;
         }
         self.transcript_loading = true;
         self.transcript_error = None;
         self.transcript_last_active_idx = None;
         let _ = self.backend.tx.send(Request::LoadTranscript {
-            video_id: w.id.clone(),
+            video_id: w.id,
             transcript_params: params,
             fallback_vtt_url: fallback_vtt,
         });
+    }
+
+    pub(super) fn start_stt_transcription(&mut self, force_refresh: bool) {
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        if w.is_live {
+            self.toast(i18n::t("watch.transcript.stt_vods_only"));
+            return;
+        }
+        if self.stt.running {
+            return;
+        }
+        let is_local = w.id.starts_with("local:");
+        let audio_source = if is_local {
+            self.active_stream_urls.0.clone()
+        } else if let Some(aud) = self.active_stream_urls.1.as_ref().filter(|s| !s.is_empty()) {
+            aud.clone()
+        } else {
+            self.active_stream_urls.0.clone()
+        };
+        let dur = if self.playback.duration > 1.0 {
+            self.playback.duration
+        } else {
+            w.duration_secs
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.next_stt_job_id = self.next_stt_job_id.wrapping_add(1).max(1);
+        let job_id = self.next_stt_job_id;
+        if self.stt.is_partial || force_refresh {
+            self.transcript.clear();
+            self.transcript_last_active_idx = None;
+            self.cancel_autocut_transition(true);
+            self.autocut.reset_for_new_video();
+        }
+        self.stt.cancel_and_reset();
+        self.stt.active_job_id = job_id;
+        self.stt.running = true;
+        self.stt.progress = 0.02;
+        self.stt.status = i18n::t("watch.transcript.stt_preparing").to_owned();
+        self.stt.error = None;
+        self.stt.is_partial = false;
+        self.stt.cancel = Some(cancel.clone());
+        self.transcript_error = None;
+        let req = crate::stt::SttRequest {
+            job_id,
+            video_id: w.id,
+            video_title: w.title,
+            video_duration: dur,
+            audio_source,
+            is_local_file: is_local,
+            cookie: None,
+            stt_config: self.stt_config.clone(),
+            ai_config: self.ai_cut_config.clone(),
+            force_refresh,
+        };
+        let _ = self
+            .backend
+            .tx
+            .send(Request::GenerateTranscriptFromAudio { req, cancel });
+    }
+
+    pub(super) fn cancel_stt_transcription(&mut self) {
+        if self.stt.running {
+            let has_partial = !self.transcript.is_empty();
+            self.stt.cancel_and_reset();
+            self.stt.is_partial = has_partial;
+            self.toast(i18n::t("watch.transcript.stt_cancelled"));
+        }
+    }
+
+    pub(super) fn attach_stt_subtitle_track(&mut self, srt_path: &std::path::Path, lang: Option<&str>) {
+        let path_str = srt_path.to_string_lossy().into_owned();
+        let lang_code = lang
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("ai")
+            .to_owned();
+        let label = format!("AI ({lang_code})");
+        let Some(w) = &mut self.watch else {
+            return;
+        };
+        let idx = if let Some(pos) = w
+            .captions
+            .iter()
+            .position(|c| c.vtt_url == path_str || c.name.starts_with("AI ("))
+        {
+            w.captions[pos].name = label;
+            w.captions[pos].language_code = lang_code;
+            w.captions[pos].vtt_url = path_str;
+            pos
+        } else {
+            w.captions.push(crate::model::CaptionTrack {
+                name: label,
+                language_code: lang_code,
+                vtt_url: path_str,
+                is_auto: true,
+            });
+            w.captions.len() - 1
+        };
+        if self.selected_caption_idx.is_none() || self.selected_caption_idx == Some(idx) {
+            self.selected_caption_idx = Some(idx);
+            self.selected_caption_tlang = None;
+            self.apply_active_subtitles();
+        }
     }
 
     pub(super) fn select_up_next_chip(
@@ -1144,7 +1272,31 @@ impl YtApp {
         self.save_queue_open = false;
         self.right_tab = RightTab::Queue;
         let seed_id = seed_video.as_ref().map(|v| v.id.clone());
+        let seed_title = seed_video.as_ref().map(|v| v.title.clone());
+        let seed_thumb = seed_video
+            .as_ref()
+            .filter(|v| !v.thumbnail_url.is_empty())
+            .map(|v| v.thumbnail_url.clone());
+        let seed_owner = seed_video
+            .as_ref()
+            .map(|v| v.channel.clone())
+            .unwrap_or_default();
+        let seed_owner_id = seed_video.as_ref().and_then(|v| v.channel_id.clone());
+        self.active_playing_playlist_id = Some(mix_id.clone());
+        self.record_playlist_history(crate::model::PlaylistHistoryEntry {
+            browse_id: mix_id.clone(),
+            title: title.clone(),
+            owner_name: seed_owner,
+            owner_channel_id: seed_owner_id,
+            thumbnail_url: seed_thumb,
+            video_count_text: String::new(),
+            last_video_id: seed_id.clone(),
+            last_video_title: seed_title,
+            last_played_unix: crate::ui::unix_now_secs() as u64,
+            is_mix: true,
+        });
         if let Some(seed) = seed_video {
+            self.opening_from_playlist = true;
             self.open_video(seed);
             self.right_tab = RightTab::Queue;
         } else {
@@ -1222,6 +1374,10 @@ impl YtApp {
         }
         let next = self.queue.remove(idx);
         self.persist_queue();
+        if self.active_playing_playlist_id.is_some() {
+            self.opening_from_playlist = true;
+            self.update_active_playlist_last_video(&next);
+        }
         Some(next)
     }
 
@@ -1241,6 +1397,10 @@ impl YtApp {
             self.queue.insert(0, item);
         }
         self.persist_queue();
+        if self.active_playing_playlist_id.is_some() {
+            self.opening_from_playlist = true;
+            self.update_active_playlist_last_video(&target);
+        }
         self.open_video(target);
     }
 

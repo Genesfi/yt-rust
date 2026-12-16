@@ -1981,6 +1981,86 @@ impl Backend {
                                     wake();
                                 });
                             }
+                            Request::PlayPlaylist {
+                                browse_id,
+                                title,
+                                resume_video_id,
+                                shuffle,
+                            } => {
+                                let cfg_clone = cfg.clone();
+                                let sess_clone = session.clone();
+                                tokio::spawn(async move {
+                                    match innertube::playlist_feed(
+                                        &http,
+                                        &browse_id,
+                                        None,
+                                        &cfg_clone,
+                                        sess_clone.as_ref(),
+                                    )
+                                    .await
+                                    {
+                                        Ok((meta, page)) => {
+                                            let mut items = page.items;
+                                            let mut cont = page.continuation;
+                                            if let Some(target_vid) =
+                                                resume_video_id.as_deref().filter(|_| !shuffle)
+                                            {
+                                                for _ in 0..3 {
+                                                    if items.iter().any(|it| it.id == target_vid) {
+                                                        break;
+                                                    }
+                                                    let Some(tok) = cont.take() else { break };
+                                                    match innertube::playlist_feed(
+                                                        &http,
+                                                        &browse_id,
+                                                        Some(&tok),
+                                                        &cfg_clone,
+                                                        sess_clone.as_ref(),
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok((_, next_page)) => {
+                                                            for it in next_page.items {
+                                                                if !items
+                                                                    .iter()
+                                                                    .any(|x| x.id == it.id)
+                                                                {
+                                                                    items.push(it);
+                                                                }
+                                                            }
+                                                            cont = next_page.continuation;
+                                                        }
+                                                        Err(_) => break,
+                                                    }
+                                                }
+                                            }
+                                            let resolved_title = if !meta.title.is_empty() {
+                                                meta.title
+                                            } else {
+                                                title
+                                            };
+                                            let _ = resp_tx.send(Response::PlaylistPlayReady {
+                                                browse_id,
+                                                title: resolved_title,
+                                                owner_name: meta.owner_name,
+                                                owner_channel_id: meta.owner_channel_id,
+                                                cover_thumbnail_url: meta.cover_thumbnail_url,
+                                                video_count_text: meta.view_count_text,
+                                                items,
+                                                continuation: cont,
+                                                resume_video_id,
+                                                shuffle,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::Error(format!(
+                                                "Play playlist failed: {e:#}"
+                                            )));
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
                             Request::SetSubscribe {
                                 channel_id,
                                 subscribe,
@@ -2094,151 +2174,106 @@ impl Backend {
                                 let tc_snap = thumb_cache.clone();
                                 let dir_save = dir_clone.clone();
                                 tokio::spawn(async move {
-                                    let menu_res = innertube::fetch_notifications_menu(
-                                        &http, &cfg_clone, &s,
-                                    )
-                                    .await;
-                                    match menu_res {
-                                        Ok((items, unseen_count, seen_params))
-                                            if items.len() >= 8 =>
-                                        {
-                                            let _ = resp_tx.send(Response::NotificationsLoaded {
-                                                items,
-                                                unseen_count,
-                                                seen_params,
-                                            });
-                                        }
-                                        native_sparse_or_err => {
-                                            let (native_items, native_unseen, native_seen_params) =
-                                                match native_sparse_or_err {
-                                                    Ok((it, un, sp)) => (it, un, sp),
-                                                    Err(_) => (Vec::new(), 0, None),
-                                                };
-                                            let sub_res = innertube::subscriptions_feed(
-                                                &http, None, &cfg_clone, &s,
-                                            )
-                                            .await;
-                                            match sub_res {
-                                                Ok(page) => {
-                                                    let guide = guide_snap.lock().unwrap().clone();
-                                                    let home = home_snap.lock().unwrap().clone();
-                                                    let av_map = tc_snap
-                                                        .lock()
-                                                        .unwrap()
-                                                        .channel_avatars
-                                                        .clone();
-                                                    let seed = std::time::SystemTime::now()
-                                                        .duration_since(std::time::UNIX_EPOCH)
-                                                        .map_or(1, |d| d.as_nanos() as u64);
-                                                    let (mut sub_notifs, sub_unseen) =
-                                                        innertube::build_subscription_notifications(
-                                                            &page.items,
-                                                            &guide,
-                                                            &home,
-                                                            &av_map,
-                                                            seed,
-                                                        );
-                                                    let missing_cids: Vec<String> = sub_notifs
-                                                        .iter()
-                                                        .filter(|n| n.channel_avatar_url.is_none())
-                                                        .filter_map(|n| n.channel_id.clone())
-                                                        .collect();
-                                                    if !missing_cids.is_empty() {
-                                                        let fetched =
-                                                            innertube::fetch_channel_avatars(
-                                                                &http,
-                                                                missing_cids,
-                                                                &cfg_clone,
-                                                                Some(&s),
-                                                            )
-                                                            .await;
-                                                        if !fetched.is_empty() {
-                                                            for n in &mut sub_notifs {
-                                                                if n.channel_avatar_url.is_none() {
-                                                                    if let Some(cid) =
-                                                                        &n.channel_id
-                                                                    {
-                                                                        if let Some(av) =
-                                                                            fetched.get(cid)
-                                                                        {
-                                                                            n.channel_avatar_url =
-                                                                                Some(av.clone());
-                                                                        }
-                                                                    }
+                                    // Always fetch native bell notifications and the subscriptions
+                                    // feed in parallel: YouTube's bell inbox can return >= 8 items
+                                    // exclusively from channel memberships (e.g. TnM) while omitting
+                                    // regular uploads from channels with Personalized bell settings.
+                                    let (menu_res, sub_res) = tokio::join!(
+                                        innertube::fetch_notifications_menu(
+                                            &http, &cfg_clone, &s,
+                                        ),
+                                        innertube::subscriptions_feed(
+                                            &http, None, &cfg_clone, &s,
+                                        ),
+                                    );
+                                    let (native_items, native_unseen, native_seen_params) =
+                                        match menu_res {
+                                            Ok((it, un, sp)) => (it, un, sp),
+                                            Err(_) => (Vec::new(), 0, None),
+                                        };
+                                    match sub_res {
+                                        Ok(page) => {
+                                            let guide = guide_snap.lock().unwrap().clone();
+                                            let home = home_snap.lock().unwrap().clone();
+                                            let av_map = tc_snap
+                                                .lock()
+                                                .unwrap()
+                                                .channel_avatars
+                                                .clone();
+                                            let seed = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .map_or(1, |d| d.as_nanos() as u64);
+                                            let (mut sub_notifs, sub_unseen) =
+                                                innertube::build_subscription_notifications(
+                                                    &page.items,
+                                                    &guide,
+                                                    &home,
+                                                    &av_map,
+                                                    seed,
+                                                );
+                                            let missing_cids: Vec<String> = sub_notifs
+                                                .iter()
+                                                .filter(|n| n.channel_avatar_url.is_none())
+                                                .filter_map(|n| n.channel_id.clone())
+                                                .collect();
+                                            if !missing_cids.is_empty() {
+                                                let fetched = innertube::fetch_channel_avatars(
+                                                    &http,
+                                                    missing_cids,
+                                                    &cfg_clone,
+                                                    Some(&s),
+                                                )
+                                                .await;
+                                                if !fetched.is_empty() {
+                                                    for n in &mut sub_notifs {
+                                                        if n.channel_avatar_url.is_none() {
+                                                            if let Some(cid) = &n.channel_id {
+                                                                if let Some(av) = fetched.get(cid) {
+                                                                    n.channel_avatar_url =
+                                                                        Some(av.clone());
                                                                 }
                                                             }
-                                                            let mut tc = tc_snap.lock().unwrap();
-                                                            for (cid, av) in fetched {
-                                                                tc.channel_avatars.insert(cid, av);
-                                                            }
-                                                            tc.save(&dir_save);
                                                         }
                                                     }
-                                                    let mut merged = native_items;
-                                                    let existing_vids: std::collections::HashSet<
-                                                        String,
-                                                    > = merged
-                                                        .iter()
-                                                        .filter_map(|n| n.video_id.clone())
-                                                        .collect();
-                                                    let had_native = !merged.is_empty();
-                                                    for sn in sub_notifs {
-                                                        if sn
-                                                            .video_id
-                                                            .as_ref()
-                                                            .is_some_and(|v| {
-                                                                existing_vids.contains(v)
-                                                            })
-                                                        {
-                                                            continue;
-                                                        }
-                                                        merged.push(sn);
+                                                    let mut tc = tc_snap.lock().unwrap();
+                                                    for (cid, av) in fetched {
+                                                        tc.channel_avatars.insert(cid, av);
                                                     }
-                                                    // Merge into a single unified chronological feed:
-                                                    // active Live streams first, then newest uploads/memberships
-                                                    // by publish age (so 8-day-old membership alerts don't bury
-                                                    // fresh uploads from minutes ago).
-                                                    for item in &mut merged {
-                                                        item.section = None;
-                                                    }
-                                                    merged.sort_by_key(|n| {
-                                                        let age = innertube::publish_age_minutes(
-                                                            &n.sent_time_text,
-                                                        )
-                                                        .unwrap_or(u64::MAX / 2);
-                                                        let active_live =
-                                                            n.is_live && age <= 12 * 60;
-                                                        (!active_live, age)
-                                                    });
-                                                    let _ = resp_tx.send(
-                                                        Response::NotificationsLoaded {
-                                                            items: merged,
-                                                            unseen_count: if had_native {
-                                                                native_unseen
-                                                            } else {
-                                                                sub_unseen
-                                                            },
-                                                            seen_params: native_seen_params,
-                                                        },
+                                                    tc.save(&dir_save);
+                                                }
+                                            }
+                                            let merged = innertube::merge_and_sort_notifications(
+                                                native_items,
+                                                sub_notifs,
+                                            );
+                                            let _ = resp_tx.send(Response::NotificationsLoaded {
+                                                items: merged,
+                                                unseen_count: if native_unseen > 0 {
+                                                    native_unseen
+                                                } else {
+                                                    sub_unseen
+                                                },
+                                                seen_params: native_seen_params,
+                                            });
+                                        }
+                                        Err(sub_err) => {
+                                            if !native_items.is_empty() {
+                                                let sorted =
+                                                    innertube::merge_and_sort_notifications(
+                                                        native_items,
+                                                        Vec::new(),
                                                     );
-                                                }
-                                                Err(sub_err) => {
-                                                    if !native_items.is_empty() {
-                                                        let _ = resp_tx.send(
-                                                            Response::NotificationsLoaded {
-                                                                items: native_items,
-                                                                unseen_count: native_unseen,
-                                                                seen_params: native_seen_params,
-                                                            },
-                                                        );
-                                                    } else {
-                                                        let _ = resp_tx.send(Response::Error(
-                                                            format!(
-                                                                "Notifications load failed: {sub_err:#}"
-                                                            ),
-                                                        ));
-                                                    }
-                                                }
+                                                let _ = resp_tx.send(
+                                                    Response::NotificationsLoaded {
+                                                        items: sorted,
+                                                        unseen_count: native_unseen,
+                                                        seen_params: native_seen_params,
+                                                    },
+                                                );
+                                            } else {
+                                                let _ = resp_tx.send(Response::Error(format!(
+                                                    "Notifications load failed: {sub_err:#}"
+                                                )));
                                             }
                                         }
                                     }
@@ -3282,8 +3317,14 @@ impl Backend {
                                 });
                                 if let Ok(outcome) = rx.await {
                                     match outcome {
-                                        login::Outcome::Cookie(cookie) => {
-                                            let mut s = Session::from_cookie(cookie);
+                                        login::Outcome::Cookie {
+                                            cookie,
+                                            session_index,
+                                        } => {
+                                            let mut s = Session::from_cookie_with_index(
+                                                cookie,
+                                                session_index,
+                                            );
                                             cfg = innertube::fetch_web_config(&http, Some(&s))
                                                 .await;
                                             detected_gl = cfg.gl.clone();
@@ -4049,7 +4090,11 @@ impl Backend {
                                     wc.lock().await.clear();
                                 });
                             }
-                            Request::LoadAmbientArt { key, url } => {
+                            Request::LoadAmbientArt {
+                                key,
+                                url,
+                                include_textures,
+                            } => {
                                 tokio::spawn(async move {
                                     let Ok(resp) = http
                                         .get(&url)
@@ -4063,17 +4108,16 @@ impl Backend {
                                         return;
                                     };
                                     let ok = tokio::task::spawn_blocking(move || {
-                                        blur_ambient_art(&bytes)
+                                        blur_ambient_art(&bytes, include_textures)
                                     })
                                     .await
                                     .ok()
                                     .flatten();
-                                    if let Some((
-                                        (width, height, rgba),
-                                        (tiled_width, tiled_height, tiled_rgba),
-                                        palette,
-                                    )) = ok
-                                    {
+                                    if let Some(res) = ok {
+                                        let (width, height, rgba) =
+                                            res.soft.unwrap_or((0, 0, Vec::new()));
+                                        let (tiled_width, tiled_height, tiled_rgba) =
+                                            res.tiled.unwrap_or((0, 0, Vec::new()));
                                         let _ = resp_tx.send(Response::AmbientArtReady {
                                             key,
                                             width,
@@ -4082,7 +4126,8 @@ impl Backend {
                                             tiled_width,
                                             tiled_height,
                                             tiled_rgba,
-                                            palette,
+                                            palette: res.palette,
+                                            accent_pair: res.accent_pair,
                                         });
                                         wake();
                                     }
@@ -4482,10 +4527,11 @@ impl Backend {
                                     )
                                     .await
                                     {
-                                        Ok((segments, model, from_cache)) => {
+                                        Ok((segments, keep_spans, model, from_cache)) => {
                                             let _ = resp_tx.send(Response::AiCutReady {
                                                 video_id,
                                                 segments,
+                                                keep_spans,
                                                 model,
                                                 from_cache,
                                                 error: None,
@@ -4495,6 +4541,7 @@ impl Backend {
                                             let _ = resp_tx.send(Response::AiCutReady {
                                                 video_id,
                                                 segments: Vec::new(),
+                                                keep_spans: Vec::new(),
                                                 model: config.active_model().to_owned(),
                                                 from_cache: false,
                                                 error: Some(format!("{e:#}")),
@@ -4521,6 +4568,156 @@ impl Backend {
                                                 provider,
                                                 models: Vec::new(),
                                                 error: Some(format!("{e:#}")),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::GenerateTranscriptFromAudio { mut req, cancel } => {
+                                req.cookie = session.as_ref().map(|s| s.cookie.clone());
+                                tokio::spawn(async move {
+                                    let job_id = req.job_id;
+                                    let video_id = req.video_id.clone();
+                                    let tx_prog = resp_tx.clone();
+                                    let wake_prog = wake.clone();
+                                    let vid_prog = video_id.clone();
+                                    match crate::stt::transcribe_audio_to_cues(
+                                        &http,
+                                        &data_dir,
+                                        req,
+                                        cancel,
+                                        move |progress, status, partial_cues, detected_lang| {
+                                            let _ = tx_prog.send(Response::TranscriptSttProgress {
+                                                job_id,
+                                                video_id: vid_prog.clone(),
+                                                progress,
+                                                status,
+                                                partial_cues,
+                                                detected_lang,
+                                            });
+                                            wake_prog();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        Ok((cues, detected_lang, engine, from_cache)) => {
+                                            let srt_path =
+                                                crate::stt::write_stt_srt(&data_dir, &video_id, &cues);
+                                            let _ = resp_tx.send(Response::TranscriptSttDone {
+                                                job_id,
+                                                video_id,
+                                                cues,
+                                                detected_lang,
+                                                engine,
+                                                from_cache,
+                                                srt_path,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let msg = format!("{e:#}");
+                                            if msg != "Cancelled" {
+                                                log::warn!("stt failed for {video_id}: {msg}");
+                                            }
+                                            let _ = resp_tx.send(Response::TranscriptSttDone {
+                                                job_id,
+                                                video_id,
+                                                cues: Vec::new(),
+                                                detected_lang: None,
+                                                engine: String::new(),
+                                                from_cache: false,
+                                                srt_path: None,
+                                                error: Some(msg),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::DownloadSttTools { backend, model } => {
+                                tokio::spawn(async move {
+                                    let tx1 = resp_tx.clone();
+                                    let wake1 = wake.clone();
+                                    if let Err(e) = crate::stt::ensure_ffmpeg(
+                                        &http,
+                                        &data_dir,
+                                        None,
+                                        &|status| {
+                                            let _ = tx1.send(Response::SttToolsStatus {
+                                                status,
+                                                error: None,
+                                                done: false,
+                                            });
+                                            wake1();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        let _ = resp_tx.send(Response::SttToolsStatus {
+                                            status: String::new(),
+                                            error: Some(format!("{e:#}")),
+                                            done: true,
+                                        });
+                                        wake();
+                                        return;
+                                    }
+                                    let tx2 = resp_tx.clone();
+                                    let wake2 = wake.clone();
+                                    if let Err(e) = crate::stt::ensure_whisper_cli(
+                                        &http,
+                                        &data_dir,
+                                        backend,
+                                        None,
+                                        &|status| {
+                                            let _ = tx2.send(Response::SttToolsStatus {
+                                                status,
+                                                error: None,
+                                                done: false,
+                                            });
+                                            wake2();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        let _ = resp_tx.send(Response::SttToolsStatus {
+                                            status: String::new(),
+                                            error: Some(format!("{e:#}")),
+                                            done: true,
+                                        });
+                                        wake();
+                                        return;
+                                    }
+                                    let tx3 = resp_tx.clone();
+                                    let wake3 = wake.clone();
+                                    match crate::stt::ensure_whisper_model(
+                                        &http,
+                                        &data_dir,
+                                        model,
+                                        None,
+                                        &|status| {
+                                            let _ = tx3.send(Response::SttToolsStatus {
+                                                status,
+                                                error: None,
+                                                done: false,
+                                            });
+                                            wake3();
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        Ok(_) => {
+                                            let _ = resp_tx.send(Response::SttToolsStatus {
+                                                status: "Ready".to_owned(),
+                                                error: None,
+                                                done: true,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::SttToolsStatus {
+                                                status: String::new(),
+                                                error: Some(format!("{e:#}")),
+                                                done: true,
                                             });
                                         }
                                     }

@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ai_cut::AiCutSegment;
+use crate::ai_cut::{AiCutSegment, AiKeepSpan};
 use crate::model::TranscriptCue;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -182,6 +182,13 @@ impl Default for AutoCutConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AiSeekbarPart {
+    pub label: String,
+    pub is_cut: bool,
+    pub start: f64,
+    pub end: f64,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoCutKind {
     FadeCut,
@@ -226,7 +233,9 @@ pub enum AutoCutPhase {
     Idle,
     FadeOut {
         seg_start: f64,
+        seg_bounds: (f64, f64),
         target: f64,
+        exact_seek: bool,
         source: AutoCutSource,
         reason: Option<String>,
         started_at: Instant,
@@ -234,6 +243,7 @@ pub enum AutoCutPhase {
     },
     Seeking {
         seg_start: f64,
+        seg_bounds: (f64, f64),
         target: f64,
         source: AutoCutSource,
         reason: Option<String>,
@@ -270,6 +280,7 @@ pub struct AutoCutRuntime {
     pub ai_from_cache: bool,
     pub ai_panel_open: bool,
     pub ai_segments: Vec<AiCutSegment>,
+    pub ai_keep_spans: Vec<AiKeepSpan>,
     pub ai_saved_secs: f64,
     /// Effective sorted, non-overlapping active segments (merged from enabled Silence + AI sources).
     pub segments: Vec<AutoCutSegment>,
@@ -311,6 +322,7 @@ impl Default for AutoCutRuntime {
             ai_from_cache: false,
             ai_panel_open: false,
             ai_segments: Vec::new(),
+            ai_keep_spans: Vec::new(),
             ai_saved_secs: 0.0,
             segments: Vec::new(),
             total_saved_secs: 0.0,
@@ -451,6 +463,69 @@ impl AutoCutRuntime {
             .filter(|s| pos >= s.start - 0.2 && pos <= s.end + 0.2)
     }
 
+    /// Resolves which AI transcript part (kept story topic or AI cut reason) covers `pos`.
+    pub fn ai_seekbar_part_at(&self, pos: f64, video_duration: f64) -> Option<AiSeekbarPart> {
+        if self.ai_segments.is_empty() && self.ai_keep_spans.is_empty() {
+            return None;
+        }
+        let cut_idx = self.ai_segments.partition_point(|s| s.end < pos);
+        if let Some(seg) = self.ai_segments.get(cut_idx) {
+            if seg.enabled && pos >= seg.start && pos <= seg.end {
+                let label = seg.reason.trim();
+                if !label.is_empty() {
+                    return Some(AiSeekbarPart {
+                        label: label.to_owned(),
+                        is_cut: true,
+                        start: seg.start,
+                        end: seg.end,
+                    });
+                }
+            }
+        }
+        if !self.ai_keep_spans.is_empty() {
+            let keep_idx = self.ai_keep_spans.partition_point(|k| k.end < pos);
+            for candidate in [
+                self.ai_keep_spans.get(keep_idx),
+                keep_idx.checked_sub(1).and_then(|i| self.ai_keep_spans.get(i)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if pos >= candidate.start - 0.65
+                    && pos <= candidate.end + 0.65
+                    && !candidate.topic.trim().is_empty()
+                {
+                    return Some(AiSeekbarPart {
+                        label: candidate.topic.trim().to_owned(),
+                        is_cut: false,
+                        start: candidate.start,
+                        end: candidate.end,
+                    });
+                }
+            }
+        }
+        // Fallback for older cached `ai_cuts/*.json` files that only stored cut segments
+        // with `"Intro & chat -> <topic>"` / `"Chat / break -> <topic>"` reasons.
+        if let Some(prev) = cut_idx.checked_sub(1).and_then(|i| self.ai_segments.get(i)) {
+            if let Some((_, topic)) = prev.reason.split_once("-> ") {
+                let topic = topic.trim();
+                if !topic.is_empty() {
+                    let end = self
+                        .ai_segments
+                        .get(cut_idx)
+                        .map_or(video_duration, |n| n.start);
+                    return Some(AiSeekbarPart {
+                        label: topic.to_owned(),
+                        is_cut: false,
+                        start: prev.end,
+                        end,
+                    });
+                }
+            }
+        }
+        None
+    }
+
     /// Returns a subtle label to display on the player surface while actively cutting/boosting,
     /// or briefly right after a cut completes.
     pub fn active_overlay_label(&self) -> Option<(String, AutoCutSource)> {
@@ -501,6 +576,30 @@ impl AutoCutRuntime {
             }
         }
     }
+}
+
+/// Computes `(target_secs, use_exact_seek)` for a FadeCut jump from `pos` to `seg_end`.
+/// Returns `None` if `pos` is already within 0.35s of the effective target.
+pub fn resolve_fade_cut_target(
+    pos: f64,
+    seg_end: f64,
+    video_duration: f64,
+) -> Option<(f64, bool)> {
+    let is_outro = video_duration > 2.0 && seg_end >= video_duration - 2.5;
+    let target = if is_outro {
+        (video_duration - 0.15).max(0.0)
+    } else if video_duration > 1.0 {
+        seg_end.min((video_duration - 0.35).max(0.0))
+    } else {
+        seg_end
+    };
+    if target <= pos + 0.35 {
+        return None;
+    }
+    let use_exact_seek = is_outro
+        || (target - pos) <= 6.0
+        || (video_duration > 2.0 && target >= video_duration - 8.0);
+    Some((target, use_exact_seek))
 }
 
 /// Zero-allocation check returning `true` when a caption cue contains only non-speech annotations
@@ -753,5 +852,89 @@ mod tests {
         assert!((smooth_fade_curve(1.0) - 1.0).abs() < 1e-6);
         assert!(smooth_fade_curve(0.25) < smooth_fade_curve(0.5));
         assert!(smooth_fade_curve(0.75) > smooth_fade_curve(0.5));
+    }
+
+    #[test]
+    fn resolves_ai_seekbar_parts_from_keep_spans_and_cached_cut_reasons() {
+        let mut rt = AutoCutRuntime::default();
+        rt.ai_segments = vec![
+            AiCutSegment {
+                start: 1.0,
+                end: 100.0,
+                reason: "Intro & chat -> Email: Ana".to_owned(),
+                enabled: true,
+            },
+            AiCutSegment {
+                start: 300.0,
+                end: 340.0,
+                reason: "Chat / break -> Email: Budi".to_owned(),
+                enabled: true,
+            },
+            AiCutSegment {
+                start: 500.0,
+                end: 590.0,
+                reason: "Outro & closing chat".to_owned(),
+                enabled: true,
+            },
+        ];
+
+        // Legacy cache fallback (no `ai_keep_spans` populated)
+        let intro = rt.ai_seekbar_part_at(50.0, 600.0).expect("intro cut");
+        assert!(intro.is_cut);
+        assert_eq!(intro.label, "Intro & chat -> Email: Ana");
+
+        let story1 = rt.ai_seekbar_part_at(200.0, 600.0).expect("kept story 1");
+        assert!(!story1.is_cut);
+        assert_eq!(story1.label, "Email: Ana");
+
+        let story2 = rt.ai_seekbar_part_at(420.0, 600.0).expect("kept story 2");
+        assert!(!story2.is_cut);
+        assert_eq!(story2.label, "Email: Budi");
+
+        let outro = rt.ai_seekbar_part_at(550.0, 600.0).expect("outro cut");
+        assert!(outro.is_cut);
+        assert_eq!(outro.label, "Outro & closing chat");
+        assert!(rt.ai_seekbar_part_at(595.0, 600.0).is_none());
+
+        // With explicit keep spans (covers story even when no intro cut existed)
+        rt.ai_keep_spans = vec![
+            AiKeepSpan {
+                start: 100.6,
+                end: 299.5,
+                topic: "Email: Ana (Exact)".to_owned(),
+            },
+            AiKeepSpan {
+                start: 340.6,
+                end: 499.5,
+                topic: "Email: Budi (Exact)".to_owned(),
+            },
+        ];
+        let exact1 = rt.ai_seekbar_part_at(200.0, 600.0).expect("exact story 1");
+        assert!(!exact1.is_cut);
+        assert_eq!(exact1.label, "Email: Ana (Exact)");
+    }
+
+    #[test]
+    fn resolves_outro_and_short_fade_cut_targets_without_keyframe_backtracking() {
+        // Outro segment near end of video must seek accurately close to EOF (0.15s before dur)
+        let (target, exact) =
+            resolve_fade_cut_target(7340.0, 7375.0, 7376.0).expect("outro should seek");
+        assert!((target - 7375.85).abs() < 1e-6);
+        assert!(exact);
+
+        // Already at the very end -> do not re-seek
+        assert!(resolve_fade_cut_target(7375.6, 7375.0, 7376.0).is_none());
+
+        // Short mid-video cut (<= 6s) uses exact seek to avoid backwards keyframe jumps
+        let (short_t, short_exact) =
+            resolve_fade_cut_target(1000.0, 1004.5, 7376.0).expect("short cut");
+        assert!((short_t - 1004.5).abs() < 1e-6);
+        assert!(short_exact);
+
+        // Long mid-video cut uses fast keyframe seek
+        let (long_t, long_exact) =
+            resolve_fade_cut_target(10.0, 1800.0, 7376.0).expect("long cut");
+        assert!((long_t - 1800.0).abs() < 1e-6);
+        assert!(!long_exact);
     }
 }

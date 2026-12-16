@@ -5,10 +5,13 @@ use egui::{
 
 use crate::backend::Request;
 use crate::i18n;
-use crate::model::{ChannelNotificationParams, NotificationLevel, PlaylistOption, VideoItem};
+use crate::model::{
+    ChannelNotificationParams, NotificationLevel, PlaylistHistoryEntry, PlaylistOption, VideoItem,
+};
 use crate::mpv::MpvRenderHandle;
 use crate::theme::{self, icon};
 
+use super::state::PlaylistHistoryAction;
 use super::{YtApp, format_duration};
 
 #[derive(Clone, Default)]
@@ -451,7 +454,7 @@ impl YtApp {
                                 egui::Button::new(
                                     RichText::new(i18n::t("common.create"))
                                         .font(theme::semibold(12.5))
-                                        .color(Color32::from_rgb(15, 15, 15)),
+                                        .color(theme::on_accent()),
                                 )
                                 .fill(theme::yt_blue())
                                 .corner_radius(8),
@@ -573,9 +576,12 @@ pub(super) fn draw_history_feed(
     ui: &mut egui::Ui,
     heading: &str,
     items: &[VideoItem],
+    playlist_history: &[PlaylistHistoryEntry],
+    playlist_clear_confirm: &mut bool,
     filter: &mut super::HistoryFilter,
     loading: bool,
     has_more: bool,
+    playlist_action: &mut Option<PlaylistHistoryAction>,
 ) -> Option<GridAction> {
     let mut action = None;
     let (shorts, videos): (Vec<&VideoItem>, Vec<&VideoItem>) =
@@ -590,13 +596,14 @@ pub(super) fn draw_history_feed(
     });
     ui.add_space(10.0);
 
-    // Separate filter chips (All | Videos | Shorts) just like YouTube Watch History
-    ui.horizontal(|ui| {
+    // Filter chips (All | Videos | Shorts | Playlists)
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let opts = [
             (super::HistoryFilter::All, i18n::tf("cards.history_all", &[("count", &items.len().to_string())])),
             (super::HistoryFilter::Videos, i18n::tf("cards.history_videos", &[("count", &videos.len().to_string())])),
             (super::HistoryFilter::Shorts, i18n::tf("cards.history_shorts", &[("count", &shorts.len().to_string())])),
+            (super::HistoryFilter::Playlists, i18n::tf("cards.history_playlists", &[("count", &playlist_history.len().to_string())])),
         ];
         for (opt, lbl) in opts {
             let active = *filter == opt;
@@ -630,7 +637,7 @@ pub(super) fn draw_history_feed(
     });
     ui.add_space(12.0);
 
-    if items.is_empty() && !loading {
+    if items.is_empty() && playlist_history.is_empty() && !loading {
         ui.label(
             RichText::new(i18n::t("cards.history_empty"))
                 .font(theme::regular(14.0))
@@ -650,6 +657,16 @@ pub(super) fn draw_history_feed(
             let avail = (ui.available_width() - 18.0).max(200.0);
             match *filter {
                 super::HistoryFilter::All => {
+                    if !playlist_history.is_empty() {
+                        draw_playlist_history_shelf(
+                            ui,
+                            avail,
+                            playlist_history,
+                            filter,
+                            playlist_action,
+                        );
+                        ui.add_space(16.0);
+                    }
                     if !shorts.is_empty() {
                         draw_shorts_shelf(ui, "history_shorts", &shorts, &mut action);
                         ui.add_space(16.0);
@@ -710,9 +727,18 @@ pub(super) fn draw_history_feed(
                         }
                     }
                 }
+                super::HistoryFilter::Playlists => {
+                    draw_playlist_history_tab(
+                        ui,
+                        avail,
+                        playlist_history,
+                        playlist_clear_confirm,
+                        playlist_action,
+                    );
+                }
             }
 
-            if has_more && !loading {
+            if *filter != super::HistoryFilter::Playlists && has_more && !loading {
                 ui.add_space(8.0);
                 if ui
                     .add(
@@ -728,7 +754,7 @@ pub(super) fn draw_history_feed(
         });
     auto.finish(ui.ctx(), &scroll_out);
 
-    if has_more && !loading && action.is_none() {
+    if *filter != super::HistoryFilter::Playlists && has_more && !loading && action.is_none() {
         let remaining = scroll_out.content_size.y
             - (scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height());
         if remaining < 450.0 {
@@ -737,6 +763,527 @@ pub(super) fn draw_history_feed(
     }
 
     action
+}
+
+fn format_playlist_history_age(last_played_unix: u64) -> String {
+    if last_played_unix == 0 {
+        return String::new();
+    }
+    let now = super::unix_now_secs() as u64;
+    let diff = now.saturating_sub(last_played_unix);
+    let raw = if diff < 60 {
+        format!("{} seconds ago", diff.max(1))
+    } else if diff < 3600 {
+        let m = diff / 60;
+        if m == 1 { "1 minute ago".to_owned() } else { format!("{m} minutes ago") }
+    } else if diff < 86400 {
+        let h = diff / 3600;
+        if h == 1 { "1 hour ago".to_owned() } else { format!("{h} hours ago") }
+    } else if diff < 86400 * 7 {
+        let d = diff / 86400;
+        if d == 1 { "1 day ago".to_owned() } else { format!("{d} days ago") }
+    } else if diff < 86400 * 30 {
+        let w = diff / (86400 * 7);
+        if w == 1 { "1 week ago".to_owned() } else { format!("{w} weeks ago") }
+    } else {
+        let mo = diff / (86400 * 30);
+        if mo == 1 { "1 month ago".to_owned() } else { format!("{mo} months ago") }
+    };
+    crate::region::localize_yt_meta(&raw)
+}
+
+fn draw_playlist_history_shelf(
+    ui: &mut egui::Ui,
+    avail: f32,
+    playlists: &[PlaylistHistoryEntry],
+    filter: &mut super::HistoryFilter,
+    playlist_action: &mut Option<PlaylistHistoryAction>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(i18n::t("pages.history.playlist_section_title"))
+                .font(theme::bold(17.5))
+                .color(theme::text()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(i18n::t("common.show_all"))
+                            .font(theme::medium(12.5))
+                            .color(theme::yt_blue()),
+                    )
+                    .fill(Color32::TRANSPARENT)
+                    .corner_radius(14),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                *filter = super::HistoryFilter::Playlists;
+            }
+        });
+    });
+    ui.add_space(8.0);
+    let card_w = (avail * 0.28).clamp(220.0, 260.0);
+    let thumb_h = (card_w * 9.0 / 16.0).round();
+    ScrollArea::horizontal()
+        .id_salt("history_playlists_shelf")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for pl in playlists.iter().take(12) {
+                    draw_playlist_history_card(ui, pl, card_w, thumb_h, playlist_action);
+                }
+            });
+        });
+}
+
+fn draw_playlist_history_tab(
+    ui: &mut egui::Ui,
+    avail: f32,
+    playlists: &[PlaylistHistoryEntry],
+    clear_confirm: &mut bool,
+    playlist_action: &mut Option<PlaylistHistoryAction>,
+) {
+    if playlists.is_empty() {
+        ui.label(
+            RichText::new(i18n::t("cards.history_no_playlists"))
+                .font(theme::regular(14.0))
+                .color(theme::text_dim()),
+        );
+        return;
+    }
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(i18n::t("pages.history.playlist_section_title"))
+                .font(theme::bold(17.5))
+                .color(theme::text()),
+        );
+        ui.add_space(8.0);
+        if !*clear_confirm
+            && ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(format!(
+                            "{}  {}",
+                            icon::TRASH_2,
+                            i18n::t("pages.history.playlist_clear_btn")
+                        ))
+                        .font(theme::medium(12.5))
+                        .color(theme::text()),
+                    )
+                    .fill(theme::chip())
+                    .corner_radius(16),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+        {
+            *clear_confirm = true;
+        }
+    });
+
+    if *clear_confirm {
+        ui.add_space(8.0);
+        Frame::new()
+            .fill(theme::surface())
+            .stroke(Stroke::new(1.0, theme::YT_RED.gamma_multiply(0.6)))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(i18n::t("pages.history.playlist_confirm_clear"))
+                            .font(theme::medium(13.0))
+                            .color(Color32::WHITE),
+                    );
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(i18n::t("pages.history.confirm_clear_btn"))
+                                    .font(theme::semibold(12.5))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::YT_RED)
+                            .corner_radius(16),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *playlist_action = Some(PlaylistHistoryAction::RequestClearAll);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(i18n::t("common.cancel"))
+                                    .font(theme::medium(12.5))
+                                    .color(theme::text()),
+                            )
+                            .fill(theme::chip())
+                            .corner_radius(16),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *clear_confirm = false;
+                    }
+                });
+            });
+    }
+
+    ui.add_space(12.0);
+    let cols = ((avail / 270.0).floor() as usize).clamp(1, 5);
+    let spacing = 16.0;
+    let card_w = ((avail - spacing * (cols as f32 - 1.0)) / cols as f32)
+        .max(160.0)
+        .min(avail);
+    let thumb_h = (card_w * 9.0 / 16.0).round();
+    for row in playlists.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing;
+            for pl in row {
+                draw_playlist_history_card(ui, pl, card_w, thumb_h, playlist_action);
+            }
+        });
+        ui.add_space(16.0);
+    }
+}
+
+fn draw_playlist_history_card(
+    ui: &mut egui::Ui,
+    pl: &PlaylistHistoryEntry,
+    card_w: f32,
+    thumb_h: f32,
+    playlist_action: &mut Option<PlaylistHistoryAction>,
+) {
+    let card_h = thumb_h + 76.0;
+    let (card_rect, card_resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+    let hovered = card_resp.hovered() || ui.rect_contains_pointer(card_rect);
+    let hover_t = ui.ctx().animate_bool_with_time(
+        egui::Id::unique(("pl_hist_hover", &pl.browse_id)),
+        hovered,
+        0.14,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if hover_t > 0.01 {
+        ui.painter().rect_filled(
+            card_rect.expand(5.0),
+            13.0,
+            Color32::from_rgba_unmultiplied(40, 34, 32, (210.0 * hover_t) as u8),
+        );
+    }
+
+    let mut sub_interacted = false;
+    let mut card_ui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect));
+    let cclip = card_ui.clip_rect().intersect(card_rect);
+    card_ui.set_clip_rect(cclip);
+    card_ui.vertical(|ui| {
+        ui.add_space(4.0);
+        let (trect, _) = ui.allocate_exact_size(Vec2::new(card_w, thumb_h - 4.0), Sense::hover());
+        let stack_bar = Rect::from_min_max(
+            pos2(trect.left() + 10.0, trect.top() - 4.0),
+            pos2(trect.right() - 10.0, trect.top()),
+        );
+        ui.painter()
+            .rect_filled(stack_bar, 3.0, Color32::from_rgb(56, 56, 62));
+        if let Some(u) = &pl.thumbnail_url {
+            theme::paint_image_rounded(ui, u, trect, 12);
+        } else {
+            ui.painter()
+                .rect_filled(trect, 12.0, Color32::from_rgb(32, 32, 38));
+            theme::draw_icon_centered(
+                ui.painter(),
+                trect.center(),
+                icon::LIST_MUSIC,
+                30.0,
+                theme::text_dim(),
+            );
+        }
+
+        // Bottom-right count / Mix badge
+        let badge_label = if pl.is_mix {
+            "Mix".to_owned()
+        } else if !pl.video_count_text.is_empty() {
+            crate::region::localize_yt_meta(&pl.video_count_text)
+        } else {
+            "Playlist".to_owned()
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(badge_label, theme::medium(11.0), Color32::WHITE);
+        let badge_w = (galley.size().x + 30.0).max(58.0);
+        let badge_sz = vec2(badge_w, 22.0);
+        let badge = Rect::from_min_size(trect.max - badge_sz - vec2(7.0, 7.0), badge_sz);
+        ui.painter()
+            .rect_filled(badge, 5.0, Color32::from_black_alpha(210));
+        theme::draw_icon_centered(
+            ui.painter(),
+            pos2(badge.left() + 13.0, badge.center().y),
+            icon::LIST_MUSIC,
+            11.0,
+            Color32::WHITE,
+        );
+        ui.painter().galley(
+            pos2(badge.left() + 23.0, badge.center().y - galley.size().y * 0.5),
+            galley,
+            Color32::WHITE,
+        );
+
+        // Bottom-left quick Resume / Play pill button
+        let play_lbl = if pl.last_video_id.is_some() {
+            i18n::t("cards.playlist_resume")
+        } else {
+            i18n::t("common.play")
+        };
+        let pgalley = ui
+            .painter()
+            .layout_no_wrap(play_lbl.to_owned(), theme::semibold(11.5), Color32::WHITE);
+        let p_w = (pgalley.size().x + 30.0).max(66.0);
+        let p_rect = Rect::from_min_size(
+            pos2(trect.left() + 7.0, trect.bottom() - 24.0 - 7.0),
+            vec2(p_w, 24.0),
+        );
+        let p_resp = ui.interact(
+            p_rect,
+            egui::Id::unique(("pl_hist_play", &pl.browse_id)),
+            Sense::click(),
+        );
+        if p_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let p_fill = if p_resp.hovered() {
+            theme::yt_blue()
+        } else {
+            Color32::from_rgba_unmultiplied(15, 15, 18, 220)
+        };
+        let p_fg = if p_resp.hovered() {
+            theme::on_accent()
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().rect_filled(p_rect, 12.0, p_fill);
+        theme::draw_icon_centered(
+            ui.painter(),
+            pos2(p_rect.left() + 14.0, p_rect.center().y),
+            icon::PLAY,
+            10.5,
+            p_fg,
+        );
+        ui.painter().text(
+            pos2(p_rect.left() + 22.0, p_rect.center().y),
+            Align2::LEFT_CENTER,
+            play_lbl,
+            theme::semibold(11.5),
+            p_fg,
+        );
+        if p_resp.clicked() {
+            sub_interacted = true;
+            *playlist_action = Some(PlaylistHistoryAction::Play {
+                entry: pl.clone(),
+                resume: true,
+                shuffle: false,
+            });
+        } else if p_resp.hovered() {
+            sub_interacted = true;
+        }
+
+        ui.add_space(7.0);
+        ui.horizontal_top(|ui| {
+            let text_w = (card_w - 30.0).max(100.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(text_w);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&pl.title)
+                            .font(theme::semibold(13.5))
+                            .color(theme::text()),
+                    )
+                    .truncate(),
+                );
+                let age = format_playlist_history_age(pl.last_played_unix);
+                let meta_line = match (!pl.owner_name.trim().is_empty(), !age.is_empty()) {
+                    (true, true) => format!("{}  ·  {age}", pl.owner_name.trim()),
+                    (true, false) => pl.owner_name.trim().to_owned(),
+                    (false, true) => age,
+                    (false, false) => String::new(),
+                };
+                if !meta_line.is_empty() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(meta_line)
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
+                        )
+                        .truncate(),
+                    );
+                }
+                if let Some(last_title) = pl.last_video_title.as_deref().filter(|s| !s.is_empty())
+                {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(i18n::tf(
+                                "cards.playlist_last_track",
+                                &[("title", last_title)],
+                            ))
+                            .font(theme::regular(11.5))
+                            .color(theme::text_dim()),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                let (mrect, mresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                if mresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().circle_filled(
+                        mrect.center(),
+                        11.0,
+                        Color32::from_white_alpha(24),
+                    );
+                }
+                theme::draw_icon_centered(
+                    ui.painter(),
+                    mrect.center(),
+                    icon::ELLIPSIS_VERTICAL,
+                    14.0,
+                    theme::text_dim(),
+                );
+                mresp.context_menu(|ui| {
+                    draw_playlist_history_menu(ui, pl, playlist_action);
+                });
+                if mresp.clicked() {
+                    egui::Popup::toggle_id(ui.ctx(), mresp.id);
+                    sub_interacted = true;
+                }
+                egui::Popup::menu(&mresp).show(|ui| {
+                    draw_playlist_history_menu(ui, pl, playlist_action);
+                });
+                if mresp.hovered() {
+                    sub_interacted = true;
+                }
+            });
+        });
+    });
+
+    card_resp.context_menu(|ui| {
+        draw_playlist_history_menu(ui, pl, playlist_action);
+    });
+
+    if card_resp.clicked() && !sub_interacted && playlist_action.is_none() {
+        *playlist_action = Some(PlaylistHistoryAction::Open {
+            browse_id: pl.browse_id.clone(),
+            title: pl.title.clone(),
+            is_mix: pl.is_mix,
+            last_video_id: pl.last_video_id.clone(),
+            thumbnail_url: pl.thumbnail_url.clone(),
+        });
+    }
+}
+
+fn draw_playlist_history_menu(
+    ui: &mut egui::Ui,
+    pl: &PlaylistHistoryEntry,
+    playlist_action: &mut Option<PlaylistHistoryAction>,
+) {
+    ui.set_width(228.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    if pl.last_video_id.is_some() {
+        if draw_menu_action_row(ui, icon::PLAY, i18n::t("cards.playlist_resume"), false) {
+            *playlist_action = Some(PlaylistHistoryAction::Play {
+                entry: pl.clone(),
+                resume: true,
+                shuffle: false,
+            });
+            ui.close();
+        }
+        if !pl.is_mix
+            && draw_menu_action_row(
+                ui,
+                icon::HISTORY,
+                i18n::t("cards.playlist_play_start"),
+                false,
+            )
+        {
+            *playlist_action = Some(PlaylistHistoryAction::Play {
+                entry: pl.clone(),
+                resume: false,
+                shuffle: false,
+            });
+            ui.close();
+        }
+    } else if draw_menu_action_row(ui, icon::PLAY, i18n::t("common.play"), false) {
+        *playlist_action = Some(PlaylistHistoryAction::Play {
+            entry: pl.clone(),
+            resume: false,
+            shuffle: false,
+        });
+        ui.close();
+    }
+    if !pl.is_mix {
+        if draw_menu_action_row(ui, icon::SPARKLES, i18n::t("common.shuffle"), false) {
+            *playlist_action = Some(PlaylistHistoryAction::Play {
+                entry: pl.clone(),
+                resume: false,
+                shuffle: true,
+            });
+            ui.close();
+        }
+        if draw_menu_action_row(ui, icon::LIST_MUSIC, i18n::t("cards.playlist_open"), false) {
+            *playlist_action = Some(PlaylistHistoryAction::Open {
+                browse_id: pl.browse_id.clone(),
+                title: pl.title.clone(),
+                is_mix: false,
+                last_video_id: pl.last_video_id.clone(),
+                thumbnail_url: pl.thumbnail_url.clone(),
+            });
+            ui.close();
+        }
+        if draw_menu_action_row(ui, icon::LIST_PLUS, i18n::t("cards.add_to_queue"), false) {
+            *playlist_action = Some(PlaylistHistoryAction::AddToQueue {
+                browse_id: pl.browse_id.clone(),
+                title: pl.title.clone(),
+            });
+            ui.close();
+        }
+    }
+    if let Some(cid) = pl.owner_channel_id.as_deref().filter(|s| !s.is_empty()) {
+        if draw_menu_action_row(ui, icon::USER, i18n::t("cards.go_to_channel"), false) {
+            *playlist_action = Some(PlaylistHistoryAction::OpenChannel {
+                channel_id: cid.to_owned(),
+                name: if pl.owner_name.is_empty() {
+                    "Channel".to_owned()
+                } else {
+                    pl.owner_name.clone()
+                },
+            });
+            ui.close();
+        }
+    }
+    if draw_menu_action_row(ui, icon::COPY, i18n::t("common.copy_link"), false) {
+        *playlist_action = Some(PlaylistHistoryAction::CopyLink {
+            browse_id: pl.browse_id.clone(),
+            is_mix: pl.is_mix,
+        });
+        ui.close();
+    }
+    draw_menu_divider(ui);
+    if draw_menu_action_row(
+        ui,
+        icon::TRASH_2,
+        i18n::t("cards.remove_from_playlist_history"),
+        true,
+    ) {
+        *playlist_action = Some(PlaylistHistoryAction::Remove {
+            browse_id: pl.browse_id.clone(),
+        });
+        ui.close();
+    }
 }
 
 fn draw_history_video_rows(
@@ -1856,7 +2403,7 @@ fn draw_video_card_row(
                         ui.painter().rect_filled(
                             Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
                             0.0,
-                            Color32::from_rgb(255, 0, 0),
+                            theme::yt_blue(),
                         );
 
                         if hot {
@@ -1866,7 +2413,7 @@ fn draw_video_card_row(
                             ui.painter().circle_filled(
                                 knob_center,
                                 6.0,
-                                Color32::from_rgb(255, 0, 0),
+                                theme::yt_blue(),
                             );
                             ui.painter().circle_stroke(
                                 knob_center,
@@ -2753,7 +3300,7 @@ fn draw_thumbnail_with_hover(
             .rect_filled(track, 0.0, Color32::from_white_alpha(75));
         let fill_w = (size.x * pct.clamp(0.0, 1.0)).max(3.0);
         let fill = Rect::from_min_size(track.min, Vec2::new(fill_w, bar_h));
-        ui.painter().rect_filled(fill, 0.0, Color32::from_rgb(255, 0, 0));
+        ui.painter().rect_filled(fill, 0.0, theme::yt_blue());
     }
 
     let badge_text = if let Some(p) = playing_frame {

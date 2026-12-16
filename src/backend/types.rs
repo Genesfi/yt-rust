@@ -226,6 +226,12 @@ pub enum Request {
         browse_id: String,
         title: String,
     },
+    PlayPlaylist {
+        browse_id: String,
+        title: String,
+        resume_video_id: Option<String>,
+        shuffle: bool,
+    },
     SetSubscribe {
         channel_id: String,
         subscribe: bool,
@@ -285,6 +291,7 @@ pub enum Request {
     LoadAmbientArt {
         key: String,
         url: String,
+        include_textures: bool,
     },
     CheckDropBoard,
     ProbeNetwork,
@@ -346,6 +353,14 @@ pub enum Request {
     FetchAiModels {
         config: crate::ai_cut::AiCutConfig,
     },
+    GenerateTranscriptFromAudio {
+        req: crate::stt::SttRequest,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+    DownloadSttTools {
+        backend: crate::stt::WhisperBackend,
+        model: crate::stt::WhisperModelPreset,
+    },
     SetLocation(String),
 }
 
@@ -406,6 +421,18 @@ pub enum Response {
     },
     FullPlaylistQueueLoaded {
         items: Vec<VideoItem>,
+        shuffle: bool,
+    },
+    PlaylistPlayReady {
+        browse_id: String,
+        title: String,
+        owner_name: String,
+        owner_channel_id: Option<String>,
+        cover_thumbnail_url: Option<String>,
+        video_count_text: String,
+        items: Vec<VideoItem>,
+        continuation: Option<String>,
+        resume_video_id: Option<String>,
         shuffle: bool,
     },
     PlaylistItemRemoved,
@@ -691,6 +718,7 @@ pub enum Response {
         tiled_height: u32,
         tiled_rgba: Vec<u8>,
         palette: [[u8; 3]; 4],
+        accent_pair: Option<([u8; 3], [u8; 3])>,
     },
     NetworkProbe {
         online: bool,
@@ -710,6 +738,7 @@ pub enum Response {
     AiCutReady {
         video_id: String,
         segments: Vec<crate::ai_cut::AiCutSegment>,
+        keep_spans: Vec<crate::ai_cut::AiKeepSpan>,
         model: String,
         from_cache: bool,
         error: Option<String>,
@@ -718,6 +747,29 @@ pub enum Response {
         provider: crate::ai_cut::AiProvider,
         models: Vec<String>,
         error: Option<String>,
+    },
+    TranscriptSttProgress {
+        job_id: u64,
+        video_id: String,
+        progress: f32,
+        status: String,
+        partial_cues: Vec<TranscriptCue>,
+        detected_lang: Option<String>,
+    },
+    TranscriptSttDone {
+        job_id: u64,
+        video_id: String,
+        cues: Vec<TranscriptCue>,
+        detected_lang: Option<String>,
+        engine: String,
+        from_cache: bool,
+        srt_path: Option<std::path::PathBuf>,
+        error: Option<String>,
+    },
+    SttToolsStatus {
+        status: String,
+        error: Option<String>,
+        done: bool,
     },
     RelatedChipLoaded {
         video_id: String,

@@ -15,11 +15,13 @@ use egui::{
 
 use crate::backend::Request;
 use crate::model::{
-    SearchFilter, ShortsFeedMode, SubscribedChannel, SubscriptionsSort, VideoItem,
+    PlaylistHistoryEntry, SearchFilter, ShortsFeedMode, SubscribedChannel, SubscriptionsSort,
+    VideoItem,
 };
 use crate::theme::{self, icon};
 
 use super::cards::{draw_history_feed, draw_thumbnail, draw_video_grid, icon_circle_button};
+use super::state::PlaylistHistoryAction;
 use super::{GUEST_TOPICS, Page, SubsFilter, YtApp, format_duration};
 use settings::settings_pill_btn;
 
@@ -474,7 +476,7 @@ impl YtApp {
                                     egui::Button::new(
                                         RichText::new(sign_in_label)
                                             .font(theme::semibold(12.5))
-                                            .color(Color32::from_rgb(15, 15, 15)),
+                                            .color(theme::on_accent()),
                                     )
                                     .fill(theme::yt_blue())
                                     .corner_radius(16)
@@ -1598,6 +1600,9 @@ impl YtApp {
         }
         ui.add_space(8.0);
 
+        let visible_playlists = filter_playlist_history(&self.playlist_history, &self.history_search_input);
+        let mut playlist_action: Option<PlaylistHistoryAction> = None;
+
         if synced {
             let visible = filter_videos_by_query(&self.remote_history, &self.history_search_input);
             let loading = self.remote_history_loading;
@@ -1608,9 +1613,12 @@ impl YtApp {
                 ui,
                 crate::i18n::t("pages.history.title_synced"),
                 &visible,
+                &visible_playlists,
+                &mut self.playlist_history_clear_confirm,
                 &mut self.history_filter,
                 loading,
                 cont.is_some(),
+                &mut playlist_action,
             ) {
                 self.handle_grid_action(ctx, act, |app| {
                     app.remote_history_loading = true;
@@ -1626,14 +1634,97 @@ impl YtApp {
                 ui,
                 crate::i18n::t("pages.history.title_local"),
                 &visible,
+                &visible_playlists,
+                &mut self.playlist_history_clear_confirm,
                 &mut self.history_filter,
                 false,
                 false,
+                &mut playlist_action,
             ) {
                 self.handle_grid_action(ctx, act, |_| {});
             }
         }
+
+        if let Some(pl_act) = playlist_action {
+            match pl_act {
+                PlaylistHistoryAction::Open {
+                    browse_id,
+                    title,
+                    is_mix,
+                    last_video_id,
+                    thumbnail_url,
+                } => {
+                    if is_mix {
+                        let seed = last_video_id.map(|vid| VideoItem {
+                            id: vid.clone(),
+                            title: title.clone(),
+                            thumbnail_url: thumbnail_url.unwrap_or_else(|| {
+                                format!("https://i.ytimg.com/vi/{vid}/mqdefault.jpg")
+                            }),
+                            ..Default::default()
+                        });
+                        self.start_mix(browse_id, seed, title);
+                    } else {
+                        self.open_playlist(browse_id, title);
+                    }
+                }
+                PlaylistHistoryAction::Play {
+                    entry,
+                    resume,
+                    shuffle,
+                } => {
+                    self.play_playlist_history_entry(entry, resume, shuffle);
+                }
+                PlaylistHistoryAction::AddToQueue { browse_id, title } => {
+                    self.toast(crate::i18n::tf(
+                        "pages.playlists.loading_into_queue",
+                        &[("title", &title)],
+                    ));
+                    let _ = self.backend.tx.send(Request::AddPlaylistToQueue { browse_id, title });
+                }
+                PlaylistHistoryAction::OpenChannel { channel_id, name } => {
+                    self.open_channel(channel_id, name);
+                }
+                PlaylistHistoryAction::CopyLink { browse_id, is_mix } => {
+                    let pid = browse_id.strip_prefix("VL").unwrap_or(&browse_id);
+                    let url = if is_mix {
+                        format!("https://www.youtube.com/watch?list={pid}")
+                    } else {
+                        format!("https://www.youtube.com/playlist?list={pid}")
+                    };
+                    ctx.copy_text(url);
+                    self.toast(crate::i18n::t("pages.playlists.copied_link"));
+                }
+                PlaylistHistoryAction::Remove { browse_id } => {
+                    self.remove_playlist_history(&browse_id);
+                }
+                PlaylistHistoryAction::RequestClearAll => {
+                    self.clear_playlist_history();
+                }
+            }
+        }
     }
+}
+
+pub(super) fn filter_playlist_history(
+    entries: &[PlaylistHistoryEntry],
+    query: &str,
+) -> Vec<PlaylistHistoryEntry> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return entries.to_vec();
+    }
+    entries
+        .iter()
+        .filter(|e| {
+            e.title.to_ascii_lowercase().contains(&q)
+                || e.owner_name.to_ascii_lowercase().contains(&q)
+                || e.last_video_title
+                    .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase().contains(&q))
+        })
+        .cloned()
+        .collect()
 }
 
 fn reload_pill_width(ui: &egui::Ui, loading: bool, label: &str) -> f32 {
@@ -1773,12 +1864,11 @@ mod settings_tests {
     use super::playlists::{filter_playlists_library, parse_compact_views, sort_playlist_indices};
     use super::settings::settings_match;
     use super::{
-        filter_and_sort_subscribed_channels, filter_videos_by_query,
-        
+        filter_and_sort_subscribed_channels, filter_playlist_history, filter_videos_by_query,
     };
     use crate::model::{
-        PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, SubscribedChannel,
-        SubscriptionsSort, VideoItem,
+        PlaylistHistoryEntry, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter,
+        SubscribedChannel, SubscriptionsSort, VideoItem,
     };
 
     #[test]
@@ -1944,5 +2034,29 @@ mod settings_tests {
         assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Name, true), vec![2, 1, 0]);
         assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Popular, false), vec![1, 2, 0]);
         assert_eq!(sort_playlist_indices(&items, PlaylistSortMode::Popular, true), vec![0, 2, 1]);
+    }
+
+    #[test]
+    fn filters_playlist_history_by_title_owner_and_last_track() {
+        let entries = vec![
+            PlaylistHistoryEntry {
+                browse_id: "VLPL1".into(),
+                title: "Horror Stories".into(),
+                owner_name: "Channel A".into(),
+                last_video_title: Some("Episode 12".into()),
+                ..Default::default()
+            },
+            PlaylistHistoryEntry {
+                browse_id: "VLPL2".into(),
+                title: "Rust Async".into(),
+                owner_name: "Jon Gjengset".into(),
+                last_video_title: Some("Tokio Internals".into()),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(filter_playlist_history(&entries, "").len(), 2);
+        assert_eq!(filter_playlist_history(&entries, "channel a").len(), 1);
+        assert_eq!(filter_playlist_history(&entries, "tokio")[0].browse_id, "VLPL2");
+        assert_eq!(filter_playlist_history(&entries, "horror")[0].browse_id, "VLPL1");
     }
 }

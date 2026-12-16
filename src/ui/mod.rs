@@ -22,18 +22,21 @@ use egui::{Align, Color32, Frame, Layout, Margin, ViewportCommand};
 use crate::ai_cut::AiCutConfig;
 use crate::audio_viz::AudioSpectrumHandle;
 use crate::autocut::{AutoCutConfig, AutoCutRuntime};
+use crate::stt::{SttConfig, SttRuntime};
 use crate::backend::{Backend, Request};
 use crate::innertube;
 use crate::model::{
-    AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo, ChannelNotificationParams, CommentItem,
-    CommunityPost, EqPreset, FeedChip, HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote,
-    LiveChatMessage, LiveChatPoll, LiveChatViewOption, NotificationMenuItem, PlaylistOption,
+    AccentPreset, AmbientMode, AppLogo, AspectMode, BlockedChannel, ChannelGroup, ChannelInfo,
+    ChannelNotificationParams, CommentItem, CommunityPost, EqPreset, FeedChip,
+    HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote, LiveChatMessage, LiveChatPoll,
+    LiveChatViewOption, NotificationMenuItem, PlaylistHistoryEntry, PlaylistOption,
     PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
-    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortsFeedMode,
-    ShortcutConfig, ShortcutSlot, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
+    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortcutConfig,
+    ShortcutSlot, ShortsFeedMode, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
     SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
-    SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData, WindowMaterial,
-    matches_blocked_channel, should_hide_video_item,
+    SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData,
+    WindowMaterial, format_hex_rgb, matches_blocked_channel, normalize_playlist_history_id,
+    parse_hex_rgb, should_hide_video_item, upsert_playlist_history,
 };
 use crate::mpv::{
     AMB_GRID_H, AMB_GRID_W, GlProcAddrFn, LibmpvDownloadProgress, LibmpvDownloadStage, MpvPlayer,
@@ -226,6 +229,10 @@ pub struct YtApp {
     pub(super) search_loading: bool,
 
     pub(super) history: Vec<VideoItem>,
+    pub(super) playlist_history: Vec<PlaylistHistoryEntry>,
+    pub(super) playlist_history_clear_confirm: bool,
+    pub(super) active_playing_playlist_id: Option<String>,
+    pub(super) opening_from_playlist: bool,
     pub(super) remote_history: Vec<VideoItem>,
     pub(super) remote_history_continuation: Option<String>,
     pub(super) remote_history_loading: bool,
@@ -274,6 +281,13 @@ pub struct YtApp {
     pub(super) autocut: AutoCutRuntime,
     pub(super) autocut_config: AutoCutConfig,
     pub(super) ai_cut_config: AiCutConfig,
+    pub(super) stt: SttRuntime,
+    pub(super) stt_config: SttConfig,
+    pub(super) next_stt_job_id: u64,
+    pub(super) stt_tools_downloading: bool,
+    pub(super) stt_tools_status: Option<String>,
+    pub(super) stt_tools_error: Option<String>,
+    pub(super) show_ai_seekbar_parts: bool,
     pub(super) ai_api_key_revealed: bool,
     pub(super) ai_models_loading: bool,
     pub(super) ai_fetched_models: Vec<String>,
@@ -472,6 +486,11 @@ pub struct YtApp {
     pub(super) detected_yt_location: String,
     pub(super) location_search_query: String,
     pub(super) theme_mode: ThemeMode,
+    pub(super) accent_preset: AccentPreset,
+    pub(super) custom_accent_rgb: [u8; 3],
+    pub(super) custom_accent_hex: String,
+    pub(super) accent_from_thumbnail: bool,
+    pub(super) playing_accent: Option<(String, [u8; 3], [u8; 3])>,
     pub(super) app_logo: AppLogo,
     pub(super) logo_icon_synced: bool,
     pub(super) show_topbar_brand_text: bool,
@@ -479,6 +498,7 @@ pub struct YtApp {
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
     pub(super) ambient_requested_key: Option<String>,
+    pub(super) ambient_requested_with_tex: bool,
     pub(super) ambient_tex_soft: Option<(String, egui::TextureHandle)>,
     pub(super) ambient_tex_tiled: Option<(String, egui::TextureHandle)>,
     pub(super) ambient_prev_soft: Option<egui::TextureHandle>,
@@ -610,6 +630,7 @@ impl YtApp {
         let mut title_filter_keywords: Vec<String> = Vec::new();
         let mut blocked_channels: Vec<BlockedChannel> = Vec::new();
         let mut channel_groups = load_channel_groups_file(backend.data_dir());
+        let playlist_history = load_playlist_history_file(backend.data_dir());
         let mut autoplay_next = true;
         let mut default_audio_only = false;
         let mut auto_resume_on_start = false;
@@ -626,6 +647,9 @@ impl YtApp {
         let mut language = String::from("auto");
         let mut youtube_location = String::from("auto");
         let mut theme_mode = ThemeMode::System;
+        let mut accent_preset = AccentPreset::default();
+        let mut custom_accent_rgb = AccentPreset::DEFAULT_CUSTOM_RGB;
+        let mut accent_from_thumbnail = false;
         let mut app_logo = AppLogo::default();
         let mut show_topbar_brand_text = true;
         let mut window_material = WindowMaterial::None;
@@ -655,6 +679,8 @@ impl YtApp {
         let mut sleep_fade_enabled = true;
         let mut autocut_config = AutoCutConfig::default();
         let mut ai_cut_config = AiCutConfig::default();
+        let mut stt_config = SttConfig::default();
+        let mut show_ai_seekbar_parts = true;
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -807,6 +833,14 @@ impl YtApp {
                     ai_cut_config = parsed;
                 }
             }
+            if let Some(stc) = storage.get_string("stt_config") {
+                if let Ok(parsed) = serde_json::from_str::<SttConfig>(&stc) {
+                    stt_config = parsed;
+                }
+            }
+            if let Some(sp) = storage.get_string("show_ai_seekbar_parts") {
+                show_ai_seekbar_parts = sp != "0";
+            }
             if let Some(pt) = storage.get_string("po_token_mode") {
                 po_token_mode = match pt.as_str() {
                     "on" => PoTokenMode::On,
@@ -824,6 +858,15 @@ impl YtApp {
             }
             if let Some(tm) = storage.get_string("theme_mode") {
                 theme_mode = ThemeMode::from_key(&tm);
+            }
+            if let Some(ap) = storage.get_string("accent_preset") {
+                accent_preset = AccentPreset::from_key(&ap);
+            }
+            if let Some(ca) = storage.get_string("custom_accent").and_then(|s| parse_hex_rgb(&s)) {
+                custom_accent_rgb = ca;
+            }
+            if let Some(at) = storage.get_string("accent_from_thumbnail") {
+                accent_from_thumbnail = at == "1";
             }
             if let Some(al) = storage.get_string("app_logo") {
                 app_logo = AppLogo::from_key(&al);
@@ -1035,6 +1078,8 @@ impl YtApp {
         crate::i18n::init(&language, backend.data_dir());
         crate::ai_cut::load_or_migrate_private_keys(&backend.data_dir, &mut ai_cut_config);
 
+        let (acc_d, acc_l) = accent_preset.rgb_pair(custom_accent_rgb);
+        theme::set_accent_pair(acc_d, acc_l);
         theme::sync_active_theme(&cc.egui_ctx, theme_mode);
 
         let mut app = Self {
@@ -1190,6 +1235,10 @@ impl YtApp {
             search_continuation: None,
             search_loading: false,
             history,
+            playlist_history,
+            playlist_history_clear_confirm: false,
+            active_playing_playlist_id: None,
+            opening_from_playlist: false,
             remote_history: Vec::new(),
             remote_history_continuation: None,
             remote_history_loading: false,
@@ -1237,6 +1286,13 @@ impl YtApp {
             autocut: AutoCutRuntime::default(),
             autocut_config,
             ai_cut_config,
+            stt: SttRuntime::default(),
+            stt_config,
+            next_stt_job_id: 0,
+            stt_tools_downloading: false,
+            stt_tools_status: None,
+            stt_tools_error: None,
+            show_ai_seekbar_parts,
             ai_api_key_revealed: false,
             ai_models_loading: false,
             ai_fetched_models: Vec::new(),
@@ -1438,6 +1494,11 @@ impl YtApp {
             detected_yt_location: String::from("US"),
             location_search_query: String::new(),
             theme_mode,
+            accent_preset,
+            custom_accent_rgb,
+            custom_accent_hex: format_hex_rgb(custom_accent_rgb),
+            accent_from_thumbnail,
+            playing_accent: None,
             app_logo,
             logo_icon_synced: false,
             show_topbar_brand_text,
@@ -1445,6 +1506,7 @@ impl YtApp {
             ambient_mode,
             ambient_opacity,
             ambient_requested_key: None,
+            ambient_requested_with_tex: false,
             ambient_tex_soft: None,
             ambient_tex_tiled: None,
             ambient_prev_soft: None,
@@ -1964,6 +2026,148 @@ impl YtApp {
         save_channel_groups_file(&self.backend.data_dir, &self.channel_groups);
     }
 
+    pub(super) fn persist_playlist_history(&self) {
+        save_playlist_history_file(&self.backend.data_dir, &self.playlist_history);
+    }
+
+    pub(super) fn record_playlist_history(&mut self, mut entry: PlaylistHistoryEntry) {
+        if self.history_paused || self.incognito_mode {
+            return;
+        }
+        if entry.last_played_unix == 0 {
+            entry.last_played_unix = unix_now_secs() as u64;
+        }
+        upsert_playlist_history(&mut self.playlist_history, entry);
+        self.persist_playlist_history();
+    }
+
+    pub(super) fn enrich_playlist_history_meta(
+        &mut self,
+        browse_id: &str,
+        title: &str,
+        owner_name: &str,
+        owner_channel_id: Option<&str>,
+        thumbnail_url: Option<&str>,
+        video_count_text: &str,
+    ) {
+        let key = normalize_playlist_history_id(browse_id);
+        let Some(existing) = self
+            .playlist_history
+            .iter_mut()
+            .find(|e| normalize_playlist_history_id(&e.browse_id) == key)
+        else {
+            return;
+        };
+        let mut changed = false;
+        if !title.trim().is_empty() && existing.title != title {
+            existing.title = title.to_owned();
+            changed = true;
+        }
+        if !owner_name.trim().is_empty() && existing.owner_name.trim().is_empty() {
+            existing.owner_name = owner_name.to_owned();
+            changed = true;
+        }
+        if owner_channel_id.is_some() && existing.owner_channel_id.is_none() {
+            existing.owner_channel_id = owner_channel_id.map(str::to_owned);
+            changed = true;
+        }
+        if thumbnail_url.is_some() && existing.thumbnail_url.is_none() {
+            existing.thumbnail_url = thumbnail_url.map(str::to_owned);
+            changed = true;
+        }
+        if !video_count_text.trim().is_empty() && existing.video_count_text.trim().is_empty() {
+            existing.video_count_text = video_count_text.to_owned();
+            changed = true;
+        }
+        if changed {
+            self.persist_playlist_history();
+        }
+    }
+
+    pub(super) fn update_active_playlist_last_video(&mut self, video: &VideoItem) {
+        if self.history_paused || self.incognito_mode {
+            return;
+        }
+        let Some(pid) = self.active_playing_playlist_id.clone() else {
+            return;
+        };
+        let key = normalize_playlist_history_id(&pid);
+        let Some(pos) = self
+            .playlist_history
+            .iter()
+            .position(|e| normalize_playlist_history_id(&e.browse_id) == key)
+        else {
+            return;
+        };
+        let mut entry = self.playlist_history.remove(pos);
+        entry.last_video_id = Some(video.id.clone());
+        if !video.title.trim().is_empty() {
+            entry.last_video_title = Some(video.title.clone());
+        }
+        if entry.thumbnail_url.is_none() && !video.thumbnail_url.is_empty() {
+            entry.thumbnail_url = Some(video.thumbnail_url.clone());
+        }
+        entry.last_played_unix = unix_now_secs() as u64;
+        self.playlist_history.insert(0, entry);
+        self.persist_playlist_history();
+    }
+
+    pub(super) fn remove_playlist_history(&mut self, browse_id: &str) {
+        let key = normalize_playlist_history_id(browse_id);
+        let before = self.playlist_history.len();
+        self.playlist_history
+            .retain(|e| normalize_playlist_history_id(&e.browse_id) != key);
+        if self.playlist_history.len() != before {
+            self.persist_playlist_history();
+            self.toast(crate::i18n::t("pages.history.playlist_removed_toast"));
+        }
+    }
+
+    pub(super) fn clear_playlist_history(&mut self) {
+        self.playlist_history.clear();
+        self.playlist_history_clear_confirm = false;
+        self.persist_playlist_history();
+        self.toast(crate::i18n::t("pages.history.playlist_cleared_toast"));
+    }
+
+    pub(super) fn play_playlist_history_entry(
+        &mut self,
+        entry: PlaylistHistoryEntry,
+        resume: bool,
+        shuffle: bool,
+    ) {
+        if entry.is_mix {
+            let seed = entry.last_video_id.clone().map(|vid| VideoItem {
+                id: vid.clone(),
+                title: entry.last_video_title.clone().unwrap_or_else(|| entry.title.clone()),
+                channel: entry.owner_name.clone(),
+                channel_id: entry.owner_channel_id.clone(),
+                thumbnail_url: entry
+                    .thumbnail_url
+                    .clone()
+                    .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{vid}/mqdefault.jpg")),
+                ..Default::default()
+            });
+            self.start_mix(entry.browse_id, seed, entry.title);
+            return;
+        }
+        let resume_video_id = if resume && !shuffle {
+            entry.last_video_id.clone()
+        } else {
+            None
+        };
+        self.toast(crate::i18n::tf(
+            "playback.loading_title",
+            &[("title", &entry.title)],
+        ));
+        let _ = self.backend.tx.send(Request::PlayPlaylist {
+            browse_id: entry.browse_id,
+            title: entry.title,
+            resume_video_id,
+            shuffle,
+        });
+    }
+
     pub(super) fn record_live_poll_vote(&mut self, video_id: &str, poll: &LiveChatPoll) {
         let Some(choice_idx) = poll.choices.iter().position(|c| c.selected) else {
             return;
@@ -2270,14 +2474,19 @@ impl YtApp {
         });
     }
 
-    pub(super) fn play_all(&mut self, items: &[VideoItem], shuffle: bool, playlist_cont: Option<(String, String)>) {
+    pub(super) fn play_all(
+        &mut self,
+        items: &[VideoItem],
+        shuffle: bool,
+        playlist_cont: Option<(String, String)>,
+    ) -> Option<VideoItem> {
         let mut list: Vec<VideoItem> = items
             .iter()
             .filter(|it| it.playlist_browse_id.is_none())
             .cloned()
             .collect();
         if list.is_empty() {
-            return;
+            return None;
         }
         if shuffle {
             let seed = std::time::SystemTime::now()
@@ -2290,7 +2499,8 @@ impl YtApp {
         self.queue = list;
         self.persist_queue();
         self.right_tab = RightTab::Queue;
-        self.open_video(first);
+        self.opening_from_playlist = true;
+        self.open_video(first.clone());
         if let Some((browse_id, continuation)) = playlist_cont {
             let _ = self.backend.tx.send(Request::LoadFullPlaylistForQueue {
                 browse_id,
@@ -2303,6 +2513,7 @@ impl YtApp {
         } else {
             format!("Playing {total_loaded} videos")
         });
+        Some(first)
     }
 
     pub(super) fn move_playlist_item(&mut self, from: usize, to: usize) {
@@ -2406,6 +2617,9 @@ impl YtApp {
     }
 
     pub(super) fn open_video(&mut self, mut item: VideoItem) {
+        if !std::mem::take(&mut self.opening_from_playlist) {
+            self.active_playing_playlist_id = None;
+        }
         if self.hover_preview_active_id.as_deref() == Some(item.id.as_str())
             && !item.is_live
             && !item.is_short()
@@ -3212,36 +3426,75 @@ impl YtApp {
         }
     }
 
-    fn sync_and_paint_ambient_backdrop(&mut self, ctx: &egui::Context, screen: egui::Rect) {
-        let wants_ambient = self.ambient_mode != AmbientMode::Off && !self.fullscreen;
-        if wants_ambient {
-            let target_id = self
+    pub(super) fn playing_video_id_for_accent(&self) -> Option<&str> {
+        if self.page == Page::Shorts {
+            self.shorts_slot
                 .watch
                 .as_ref()
                 .map(|w| w.id.as_str())
-                .filter(|id| !id.starts_with("local:"))
+                .filter(|id| !id.is_empty() && !id.starts_with("local:"))
+        } else {
+            self.watch
+                .as_ref()
+                .map(|w| w.id.as_str())
+                .filter(|id| !id.is_empty() && !id.starts_with("local:"))
                 .or_else(|| {
                     self.bg_player_tabs
                         .iter()
                         .filter_map(|b| b.watch.as_ref())
                         .map(|w| w.id.as_str())
-                        .find(|id| !id.starts_with("local:"))
+                        .find(|id| !id.is_empty() && !id.starts_with("local:"))
                 })
-                .or_else(|| {
-                    self.home_items
-                        .iter()
-                        .find(|it| !it.id.is_empty() && !it.id.starts_with("local:"))
-                        .map(|it| it.id.as_str())
-                })
-                .map(str::to_owned);
-            if let Some(vid) = target_id {
-                if self.ambient_requested_key.as_deref() != Some(vid.as_str()) {
-                    self.ambient_requested_key = Some(vid.clone());
-                    let _ = self.backend.tx.send(Request::LoadAmbientArt {
-                        key: vid.clone(),
-                        url: format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
-                    });
+        }
+    }
+
+    pub(super) fn effective_accent_pair(&self) -> ([u8; 3], [u8; 3]) {
+        if self.accent_from_thumbnail {
+            if let Some(vid) = self.playing_video_id_for_accent() {
+                if let Some((k, d, l)) = &self.playing_accent {
+                    if k == vid {
+                        return (*d, *l);
+                    }
                 }
+            }
+        }
+        self.accent_preset.rgb_pair(self.custom_accent_rgb)
+    }
+
+    pub(super) fn sync_theme_and_accent(&self, ctx: &egui::Context) {
+        let (acc_d, acc_l) = self.effective_accent_pair();
+        theme::set_accent_pair(acc_d, acc_l);
+        theme::sync_active_theme(ctx, self.theme_mode);
+    }
+
+    fn sync_and_paint_ambient_backdrop(&mut self, ctx: &egui::Context, screen: egui::Rect) {
+        let wants_ambient = self.ambient_mode != AmbientMode::Off && !self.fullscreen;
+        let wants_thumb_accent = self.accent_from_thumbnail;
+        let playing_id = self.playing_video_id_for_accent().map(str::to_owned);
+        let target_id = if wants_ambient {
+            playing_id.clone().or_else(|| {
+                self.home_items
+                    .iter()
+                    .find(|it| !it.id.is_empty() && !it.id.starts_with("local:"))
+                    .map(|it| it.id.as_str())
+                    .map(str::to_owned)
+            })
+        } else if wants_thumb_accent {
+            playing_id
+        } else {
+            None
+        };
+        if let Some(vid) = target_id {
+            let need_request = self.ambient_requested_key.as_deref() != Some(vid.as_str())
+                || (wants_ambient && !self.ambient_requested_with_tex);
+            if need_request {
+                self.ambient_requested_key = Some(vid.clone());
+                self.ambient_requested_with_tex = wants_ambient;
+                let _ = self.backend.tx.send(Request::LoadAmbientArt {
+                    key: vid.clone(),
+                    url: format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                    include_textures: wants_ambient,
+                });
             }
         }
 
@@ -3605,6 +3858,12 @@ impl eframe::App for YtApp {
         storage.set_string("language", self.language.clone());
         storage.set_string("youtube_location", self.youtube_location.clone());
         storage.set_string("theme_mode", self.theme_mode.key().into());
+        storage.set_string("accent_preset", self.accent_preset.key().into());
+        storage.set_string("custom_accent", format_hex_rgb(self.custom_accent_rgb));
+        storage.set_string(
+            "accent_from_thumbnail",
+            if self.accent_from_thumbnail { "1" } else { "0" }.into(),
+        );
         storage.set_string("app_logo", self.app_logo.key().into());
         storage.set_string(
             "show_topbar_brand_text",
@@ -3687,6 +3946,13 @@ impl eframe::App for YtApp {
         if let Ok(aic) = serde_json::to_string(&self.ai_cut_config.without_secrets()) {
             storage.set_string("ai_cut_config", aic);
         }
+        if let Ok(stc) = serde_json::to_string(&self.stt_config) {
+            storage.set_string("stt_config", stc);
+        }
+        storage.set_string(
+            "show_ai_seekbar_parts",
+            if self.show_ai_seekbar_parts { "1" } else { "0" }.into(),
+        );
         crate::ai_cut::save_private_keys(&self.backend.data_dir, &self.ai_cut_config);
         if let Some((px, py)) = self.win_pip_last_pos {
             storage.set_string("win_pip_pos", format!("{px},{py}"));
@@ -3779,7 +4045,7 @@ impl eframe::App for YtApp {
         let _frame_guard = crate::diag::UiFrameGuard::begin(&frame_ctx);
 
         let ctx = ui.ctx().clone();
-        theme::sync_active_theme(&ctx, self.theme_mode);
+        self.sync_theme_and_accent(&ctx);
         self.schedule_retired_mpv_gl_cleanup(&ctx);
         crate::diag::set_ui_phase(crate::diag::UiPhase::DrainBackend);
         self.drain_backend(&ctx);
@@ -4713,6 +4979,28 @@ fn save_channel_groups_file(data_dir: &std::path::Path, groups: &[ChannelGroup])
         return;
     }
     if let Ok(json) = serde_json::to_string(groups) {
+        enqueue_persist_write(dest, Some(json));
+    }
+}
+
+fn playlist_history_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("playlist_history.json")
+}
+
+fn load_playlist_history_file(data_dir: &std::path::Path) -> Vec<PlaylistHistoryEntry> {
+    let Ok(raw) = std::fs::read_to_string(playlist_history_path(data_dir)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<PlaylistHistoryEntry>>(&raw).unwrap_or_default()
+}
+
+fn save_playlist_history_file(data_dir: &std::path::Path, entries: &[PlaylistHistoryEntry]) {
+    let dest = playlist_history_path(data_dir);
+    if entries.is_empty() {
+        enqueue_persist_write(dest, None);
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(entries) {
         enqueue_persist_write(dest, Some(json));
     }
 }

@@ -1399,6 +1399,55 @@ use super::watch::*;
         assert!(merged.iter().all(|n| n.section.is_none()));
         assert_eq!(merged[0].video_id.as_deref(), Some("home_live01"));
         assert_eq!(merged[1].video_id.as_deref(), Some("sub_new_001"));
+        assert_eq!(merged[2].video_id.as_deref(), Some("tnm_vid_1"));
+    }
+
+    #[test]
+    fn continuation_finder_ignores_overflow_menus_and_parses_menu_endpoint() {
+        let payload = json!({
+            "actions": [{
+                "openPopupAction": {
+                    "popup": {
+                        "multiPageMenuRenderer": {
+                            "sections": [{
+                                "multiPageMenuNotificationSectionRenderer": {
+                                    "items": [
+                                        {
+                                            "notificationRenderer": {
+                                                "contextualMenu": {
+                                                    "menuRenderer": {
+                                                        "items": [{
+                                                            "menuServiceItemRenderer": {
+                                                                "serviceEndpoint": {
+                                                                    "continuationCommand": { "token": "IGNORE_MENU_TOK" }
+                                                                }
+                                                            }
+                                                        }]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "continuationItemRenderer": {
+                                                "continuationEndpoint": {
+                                                    "getNotificationMenuEndpoint": {
+                                                        "ctoken": "NEXT_NOTIF_CTOKEN"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        });
+        assert_eq!(
+            find_notification_continuations(&payload),
+            vec!["NEXT_NOTIF_CTOKEN".to_owned()]
+        );
     }
 
     #[test]

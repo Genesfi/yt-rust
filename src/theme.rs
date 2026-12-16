@@ -1,25 +1,63 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke};
 
 pub const YT_RED: Color32 = Color32::from_rgb(255, 0, 51);
+pub use crate::model::{DEFAULT_ACCENT_DARK, DEFAULT_ACCENT_LIGHT};
+use crate::model::{hsl_to_rgb, rgb_to_hsl};
 
 static DARK_MODE: AtomicBool = AtomicBool::new(true);
+static OLED_MODE: AtomicBool = AtomicBool::new(false);
 static BACKDROP_ACRYLIC: AtomicBool = AtomicBool::new(false);
 static BACKDROP_AMBIENT: AtomicBool = AtomicBool::new(false);
+static ACCENT_DARK_RGB: AtomicU32 = AtomicU32::new(pack_rgb(DEFAULT_ACCENT_DARK));
+static ACCENT_LIGHT_RGB: AtomicU32 = AtomicU32::new(pack_rgb(DEFAULT_ACCENT_LIGHT));
+static APPLIED_STYLE_SIG: AtomicU64 = AtomicU64::new(0);
+
+const fn pack_rgb(rgb: [u8; 3]) -> u32 {
+    ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32)
+}
+
+const fn unpack_rgb(packed: u32) -> [u8; 3] {
+    [
+        ((packed >> 16) & 0xFF) as u8,
+        ((packed >> 8) & 0xFF) as u8,
+        (packed & 0xFF) as u8,
+    ]
+}
 
 pub fn is_dark() -> bool {
     DARK_MODE.load(Ordering::Relaxed)
+}
+
+pub fn is_oled() -> bool {
+    OLED_MODE.load(Ordering::Relaxed) && is_dark()
 }
 
 pub fn set_dark_mode(dark: bool) {
     DARK_MODE.store(dark, Ordering::Relaxed);
 }
 
+pub fn set_accent_pair(dark_rgb: [u8; 3], light_rgb: [u8; 3]) {
+    ACCENT_DARK_RGB.store(pack_rgb(dark_rgb), Ordering::Relaxed);
+    ACCENT_LIGHT_RGB.store(pack_rgb(light_rgb), Ordering::Relaxed);
+}
+
+pub fn active_accent_rgb() -> [u8; 3] {
+    let packed = if is_dark() {
+        ACCENT_DARK_RGB.load(Ordering::Relaxed)
+    } else {
+        ACCENT_LIGHT_RGB.load(Ordering::Relaxed)
+    };
+    unpack_rgb(packed)
+}
+
 #[inline]
 pub fn bg() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::BLACK
+    } else if is_dark() {
         Color32::from_rgb(15, 15, 15)
     } else {
         Color32::from_rgb(255, 255, 255)
@@ -28,7 +66,9 @@ pub fn bg() -> Color32 {
 
 #[inline]
 pub fn surface() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(10, 10, 10)
+    } else if is_dark() {
         Color32::from_rgb(24, 24, 24)
     } else {
         Color32::from_rgb(248, 248, 248)
@@ -37,7 +77,9 @@ pub fn surface() -> Color32 {
 
 #[inline]
 pub fn chip() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(22, 22, 22)
+    } else if is_dark() {
         Color32::from_rgb(39, 39, 39)
     } else {
         Color32::from_rgb(242, 242, 242)
@@ -46,7 +88,9 @@ pub fn chip() -> Color32 {
 
 #[inline]
 pub fn chip_hover() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(36, 36, 36)
+    } else if is_dark() {
         Color32::from_rgb(56, 56, 56)
     } else {
         Color32::from_rgb(229, 229, 229)
@@ -55,7 +99,9 @@ pub fn chip_hover() -> Color32 {
 
 #[inline]
 pub fn border() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(36, 36, 36)
+    } else if is_dark() {
         Color32::from_rgb(48, 48, 48)
     } else {
         Color32::from_rgb(224, 224, 224)
@@ -64,7 +110,9 @@ pub fn border() -> Color32 {
 
 #[inline]
 pub fn text() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(245, 245, 245)
+    } else if is_dark() {
         Color32::from_rgb(241, 241, 241)
     } else {
         Color32::from_rgb(15, 15, 15)
@@ -73,7 +121,9 @@ pub fn text() -> Color32 {
 
 #[inline]
 pub fn text_dim() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(165, 165, 165)
+    } else if is_dark() {
         Color32::from_rgb(170, 170, 170)
     } else {
         Color32::from_rgb(96, 96, 96)
@@ -82,7 +132,9 @@ pub fn text_dim() -> Color32 {
 
 #[inline]
 pub fn text_faint() -> Color32 {
-    if is_dark() {
+    if is_oled() {
+        Color32::from_rgb(108, 108, 108)
+    } else if is_dark() {
         Color32::from_rgb(113, 113, 113)
     } else {
         Color32::from_rgb(144, 144, 144)
@@ -91,10 +143,18 @@ pub fn text_faint() -> Color32 {
 
 #[inline]
 pub fn yt_blue() -> Color32 {
-    if is_dark() {
-        Color32::from_rgb(62, 166, 255)
+    let [r, g, b] = active_accent_rgb();
+    Color32::from_rgb(r, g, b)
+}
+
+#[inline]
+pub fn on_accent() -> Color32 {
+    let c = yt_blue();
+    let luma = (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
+    if luma > 0.55 {
+        Color32::from_rgb(15, 15, 15)
     } else {
-        Color32::from_rgb(6, 95, 212)
+        Color32::WHITE
     }
 }
 
@@ -126,13 +186,17 @@ pub fn panel_bg() -> Color32 {
 
 pub fn chrome_bg() -> Color32 {
     if BACKDROP_ACRYLIC.load(Ordering::Relaxed) {
-        if is_dark() {
+        if is_oled() {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 145)
+        } else if is_dark() {
             Color32::from_rgba_unmultiplied(16, 16, 20, 115)
         } else {
             Color32::from_rgba_unmultiplied(250, 251, 253, 95)
         }
     } else if BACKDROP_AMBIENT.load(Ordering::Relaxed) {
-        if is_dark() {
+        if is_oled() {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 155)
+        } else if is_dark() {
             Color32::from_rgba_unmultiplied(15, 15, 19, 130)
         } else {
             Color32::from_rgba_unmultiplied(248, 249, 251, 115)
@@ -387,25 +451,45 @@ pub fn install(ctx: &egui::Context) {
 
     ctx.set_fonts(fonts);
 
-    ctx.set_style_of(egui::Theme::Dark, build_style(true));
-    ctx.set_style_of(egui::Theme::Light, build_style(false));
     sync_active_theme(ctx, crate::model::ThemeMode::System);
 }
 
 pub fn sync_active_theme(ctx: &egui::Context, mode: crate::model::ThemeMode) -> bool {
+    let oled = mode == crate::model::ThemeMode::OledBlack;
     let pref = match mode {
         crate::model::ThemeMode::System => egui::ThemePreference::System,
-        crate::model::ThemeMode::Dark => egui::ThemePreference::Dark,
+        crate::model::ThemeMode::Dark | crate::model::ThemeMode::OledBlack => {
+            egui::ThemePreference::Dark
+        }
         crate::model::ThemeMode::Light => egui::ThemePreference::Light,
     };
     ctx.set_theme(pref);
     let dark = ctx.theme() == egui::Theme::Dark;
     set_dark_mode(dark);
+    OLED_MODE.store(oled && dark, Ordering::Relaxed);
+
+    let acc_dark = ACCENT_DARK_RGB.load(Ordering::Relaxed);
+    let acc_light = ACCENT_LIGHT_RGB.load(Ordering::Relaxed);
+    let sig = ((oled as u64) << 63)
+        | ((dark as u64) << 62)
+        | ((acc_dark as u64) << 24)
+        | (acc_light as u64);
+    if APPLIED_STYLE_SIG.swap(sig, Ordering::Relaxed) != sig {
+        ctx.set_style_of(
+            egui::Theme::Dark,
+            build_style(true, oled, unpack_rgb(acc_dark)),
+        );
+        ctx.set_style_of(
+            egui::Theme::Light,
+            build_style(false, false, unpack_rgb(acc_light)),
+        );
+    }
     dark
 }
 
-fn build_style(dark: bool) -> egui::Style {
+fn build_style(dark: bool, oled: bool, accent_rgb: [u8; 3]) -> egui::Style {
     let mut style = egui::Style::default();
+    let accent_col = Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     let (
         panel_bg,
         window_fill,
@@ -421,7 +505,24 @@ fn build_style(dark: bool) -> egui::Style {
         active_bg,
         active_fg,
         blue_col,
-    ) = if dark {
+    ) = if dark && oled {
+        (
+            Color32::BLACK,
+            Color32::from_rgb(14, 14, 16),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            Color32::from_black_alpha(200),
+            Color32::from_rgb(6, 6, 6),
+            Color32::from_rgb(14, 14, 14),
+            Color32::from_rgb(245, 245, 245),
+            Color32::from_rgb(10, 10, 10),
+            Color32::from_rgb(36, 36, 36),
+            Color32::from_rgb(22, 22, 22),
+            Color32::from_rgb(36, 36, 36),
+            Color32::from_rgb(48, 48, 48),
+            Color32::WHITE,
+            accent_col,
+        )
+    } else if dark {
         (
             Color32::from_rgb(15, 15, 15),
             Color32::from_rgb(28, 28, 30),
@@ -436,7 +537,7 @@ fn build_style(dark: bool) -> egui::Style {
             Color32::from_rgb(56, 56, 56),
             Color32::from_rgb(72, 72, 72),
             Color32::WHITE,
-            Color32::from_rgb(62, 166, 255),
+            accent_col,
         )
     } else {
         (
@@ -453,7 +554,7 @@ fn build_style(dark: bool) -> egui::Style {
             Color32::from_rgb(229, 229, 229),
             Color32::from_rgb(212, 212, 212),
             Color32::from_rgb(15, 15, 15),
-            Color32::from_rgb(6, 95, 212),
+            accent_col,
         )
     };
 
@@ -850,6 +951,40 @@ pub fn draw_miniplayer_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, colo
     painter.rect_filled(inner, 1.0, color);
 }
 
+/// Compact seekbar part-label icon (outlined tooltip pill with text line over a seekbar track).
+pub fn draw_seekbar_tag_icon(
+    painter: &egui::Painter,
+    c: egui::Pos2,
+    s: f32,
+    color: Color32,
+    active: bool,
+) {
+    let pill = egui::Rect::from_center_size(
+        egui::pos2(c.x, c.y - s * 0.16),
+        egui::vec2(s * 0.86, s * 0.48),
+    );
+    if active {
+        painter.rect_filled(pill, 2.0, color.gamma_multiply(0.22));
+    }
+    painter.rect_stroke(pill, 2.0, Stroke::new(1.35, color), egui::StrokeKind::Middle);
+    painter.line_segment(
+        [
+            egui::pos2(pill.left() + s * 0.20, pill.center().y),
+            egui::pos2(pill.right() - s * 0.20, pill.center().y),
+        ],
+        Stroke::new(1.25, color),
+    );
+    let bar_y = c.y + s * 0.30;
+    painter.line_segment(
+        [
+            egui::pos2(c.x - s * 0.44, bar_y),
+            egui::pos2(c.x + s * 0.44, bar_y),
+        ],
+        Stroke::new(1.4, color),
+    );
+    painter.circle_filled(egui::pos2(c.x - s * 0.06, bar_y), (s * 0.12).max(1.7), color);
+}
+
 /// Camera screenshot icon with optional DropBoard live cyan/blue status dot.
 pub fn draw_camera_icon(
     painter: &egui::Painter,
@@ -1194,5 +1329,130 @@ pub fn generate_app_icon_for(logo: crate::model::AppLogo) -> egui::IconData {
         rgba,
         width: size,
         height: size,
+    }
+}
+
+/// Extracts a vivid `(dark_rgb, light_rgb)` accent pair from a decoded thumbnail image.
+///
+/// Follows the FocusGrow cover-art sampling algorithm:
+/// - Samples up to a 32x32 grid, ignoring near-black (`<= 20`) and near-white (`>= 250`) pixels.
+/// - Filters to saturated pixels (`sat > 0.22`) and requires a minimum colored-pixel ratio.
+/// - Returns a crisp neutral slate pair for monochrome/desaturated thumbnails.
+/// - Boosts saturation and clamps lightness independently for dark/OLED and light themes.
+pub fn extract_thumbnail_accent_pair(img: &image::RgbImage) -> Option<([u8; 3], [u8; 3])> {
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 {
+        return None;
+    }
+
+    let step_x = (w / 32).max(1);
+    let step_y = (h / 32).max(1);
+
+    let mut total_sampled: usize = 0;
+    let mut color_count: usize = 0;
+    let mut sum_r: f64 = 0.0;
+    let mut sum_g: f64 = 0.0;
+    let mut sum_b: f64 = 0.0;
+
+    let mut y = 0;
+    while y < h {
+        let mut x = 0;
+        while x < w {
+            let p = img.get_pixel(x, y);
+            let (r, g, b) = (p[0], p[1], p[2]);
+            total_sampled += 1;
+
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            if max_c > 20 && max_c < 250 {
+                let sat = (max_c - min_c) as f64 / max_c as f64;
+                if sat > 0.22 {
+                    sum_r += r as f64;
+                    sum_g += g as f64;
+                    sum_b += b as f64;
+                    color_count += 1;
+                }
+            }
+            x += step_x;
+        }
+        y += step_y;
+    }
+
+    let min_colored = (total_sampled / 10).max(12);
+    if color_count < min_colored {
+        return Some(([226, 232, 240], [71, 85, 105]));
+    }
+
+    let avg_r = (sum_r / color_count as f64) / 255.0;
+    let avg_g = (sum_g / color_count as f64) / 255.0;
+    let avg_b = (sum_b / color_count as f64) / 255.0;
+
+    let (hue, sat, light) = rgb_to_hsl(avg_r, avg_g, avg_b);
+
+    let (dr, dg, db) = hsl_to_rgb(hue, sat.max(0.65), light.clamp(0.55, 0.72));
+    let dark_luma = 0.299 * dr + 0.587 * dg + 0.114 * db;
+    let dark_rgb = if dark_luma < 0.12 {
+        [128, 216, 255]
+    } else {
+        [
+            (dr * 255.0).round().clamp(0.0, 255.0) as u8,
+            (dg * 255.0).round().clamp(0.0, 255.0) as u8,
+            (db * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    };
+
+    let (lr, lg, lb) = hsl_to_rgb(hue, sat.max(0.65), light.clamp(0.32, 0.46));
+    let light_luma = 0.299 * lr + 0.587 * lg + 0.114 * lb;
+    let light_rgb = if light_luma > 0.60 {
+        DEFAULT_ACCENT_LIGHT
+    } else {
+        [
+            (lr * 255.0).round().clamp(0.0, 255.0) as u8,
+            (lg * 255.0).round().clamp(0.0, 255.0) as u8,
+            (lb * 255.0).round().clamp(0.0, 255.0) as u8,
+        ]
+    };
+
+    Some((dark_rgb, light_rgb))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_rgb(w: u32, h: u32, r: u8, g: u8, b: u8) -> image::RgbImage {
+        image::RgbImage::from_pixel(w, h, image::Rgb([r, g, b]))
+    }
+
+    #[test]
+    fn monochrome_thumbnail_falls_back_to_neutral_slate() {
+        let (dark, light) = extract_thumbnail_accent_pair(&solid_rgb(16, 16, 140, 140, 140)).unwrap();
+        assert_eq!(dark, [226, 232, 240]);
+        assert_eq!(light, [71, 85, 105]);
+    }
+
+    #[test]
+    fn near_black_thumbnail_falls_back_to_neutral_slate() {
+        let (dark, _) = extract_thumbnail_accent_pair(&solid_rgb(16, 16, 12, 12, 12)).unwrap();
+        assert_eq!(dark, [226, 232, 240]);
+    }
+
+    #[test]
+    fn vivid_red_thumbnail_extracts_red_accent_pair() {
+        let (dark, light) = extract_thumbnail_accent_pair(&solid_rgb(32, 32, 220, 30, 40)).unwrap();
+        assert!(dark[0] > dark[2] && dark[0] > dark[1], "dark red: {dark:?}");
+        assert!(light[0] > light[2] && light[0] > light[1], "light red: {light:?}");
+        let dark_luma = 0.299 * dark[0] as f64 + 0.587 * dark[1] as f64 + 0.114 * dark[2] as f64;
+        let light_luma = 0.299 * light[0] as f64 + 0.587 * light[1] as f64 + 0.114 * light[2] as f64;
+        assert!(dark_luma > light_luma, "dark variant should be brighter than light variant");
+    }
+
+    #[test]
+    fn oled_and_accent_hex_roundtrip() {
+        assert_eq!(crate::model::ThemeMode::from_key("oled_black"), crate::model::ThemeMode::OledBlack);
+        assert_eq!(crate::model::ThemeMode::from_key("oled"), crate::model::ThemeMode::OledBlack);
+        assert_eq!(crate::model::parse_hex_rgb("#3EA6FF"), Some([62, 166, 255]));
+        assert_eq!(crate::model::format_hex_rgb([62, 166, 255]), "#3EA6FF");
     }
 }
