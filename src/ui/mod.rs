@@ -3735,8 +3735,15 @@ impl YtApp {
     }
 
     pub(super) fn sync_theme_and_accent(&self, ctx: &egui::Context) {
+        let thumb_override = self.accent_from_thumbnail
+            && self.playing_video_id_for_accent().is_some_and(|vid| {
+                self.playing_accent
+                    .as_ref()
+                    .is_some_and(|(k, ..)| k == vid)
+            });
         let (acc_d, acc_l) = self.effective_accent_pair();
         theme::set_accent_pair(acc_d, acc_l);
+        theme::set_seekbar_default_red(!thumb_override && self.accent_preset == AccentPreset::Default);
         theme::sync_active_theme(ctx, self.theme_mode);
     }
 

@@ -595,6 +595,7 @@
       "light": "Terang"
     },
     "accent_preset": {
+      "default": "Bawaan",
       "youtube_blue": "Biru YouTube",
       "youtube_red": "Merah YouTube",
       "emerald": "Zamrud",
@@ -926,6 +927,7 @@
       "accent_color": "Warna aksen",
       "accent_color_desc": "Pilih warna sorotan bawaan atau atur warna kustom untuk tombol, tab, dan sakelar.",
       "accent_color_toast": "Warna aksen: {accent}",
+      "accent_default_tip": "Tampilan bawaan YouTube: seekbar merah dengan link & sorotan UI biru",
       "custom_accent_hex": "Kode hex kustom",
       "accent_from_thumbnail": "Aksen dari thumbnail yang diputar",
       "accent_from_thumbnail_desc": "Sesuaikan warna aksen secara otomatis mengikuti thumbnail video yang sedang diputar.",

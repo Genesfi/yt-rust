@@ -835,7 +835,7 @@ pub(super) fn draw_shorts_bottom_shimmer(ui: &mut egui::Ui, ctx: &egui::Context,
         pos2((x0 + bar_w).min(rect.right()), rect.bottom()),
     );
     if bar.width() > 1.0 {
-        ui.painter().rect_filled(bar, 1.5, theme::yt_blue());
+        ui.painter().rect_filled(bar, 1.5, theme::yt_red_or_accent());
     }
 }
 

@@ -595,6 +595,7 @@
       "light": "Light"
     },
     "accent_preset": {
+      "default": "Default",
       "youtube_blue": "YouTube Blue",
       "youtube_red": "YouTube Red",
       "emerald": "Emerald",
@@ -926,6 +927,7 @@
       "accent_color": "Accent color",
       "accent_color_desc": "Choose a preset highlight color or pick a custom accent across buttons, tabs, and toggles.",
       "accent_color_toast": "Accent color: {accent}",
+      "accent_default_tip": "Default YouTube look: red seekbar with blue links & UI highlights",
       "custom_accent_hex": "Custom hex",
       "accent_from_thumbnail": "Accent from playing thumbnail",
       "accent_from_thumbnail_desc": "Automatically adapt the accent color to the currently playing video's thumbnail.",

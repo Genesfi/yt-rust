@@ -13,6 +13,7 @@ static BACKDROP_ACRYLIC: AtomicBool = AtomicBool::new(false);
 static BACKDROP_AMBIENT: AtomicBool = AtomicBool::new(false);
 static ACCENT_DARK_RGB: AtomicU32 = AtomicU32::new(pack_rgb(DEFAULT_ACCENT_DARK));
 static ACCENT_LIGHT_RGB: AtomicU32 = AtomicU32::new(pack_rgb(DEFAULT_ACCENT_LIGHT));
+static SEEKBAR_DEFAULT_RED: AtomicBool = AtomicBool::new(true);
 static APPLIED_STYLE_SIG: AtomicU64 = AtomicU64::new(0);
 
 const fn pack_rgb(rgb: [u8; 3]) -> u32 {
@@ -42,6 +43,28 @@ pub fn set_dark_mode(dark: bool) {
 pub fn set_accent_pair(dark_rgb: [u8; 3], light_rgb: [u8; 3]) {
     ACCENT_DARK_RGB.store(pack_rgb(dark_rgb), Ordering::Relaxed);
     ACCENT_LIGHT_RGB.store(pack_rgb(light_rgb), Ordering::Relaxed);
+}
+
+pub fn set_seekbar_default_red(use_red: bool) {
+    SEEKBAR_DEFAULT_RED.store(use_red, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn yt_red_or_accent() -> Color32 {
+    if SEEKBAR_DEFAULT_RED.load(Ordering::Relaxed) {
+        YT_RED
+    } else {
+        yt_blue()
+    }
+}
+
+#[inline]
+pub fn on_yt_red_or_accent() -> Color32 {
+    if SEEKBAR_DEFAULT_RED.load(Ordering::Relaxed) {
+        Color32::WHITE
+    } else {
+        on_accent()
+    }
 }
 
 pub fn active_accent_rgb() -> [u8; 3] {
