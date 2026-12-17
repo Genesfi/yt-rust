@@ -328,8 +328,11 @@ pub(crate) struct PlayerSlot {
     pub playing_hls_master: bool,
     pub pending_hls_target_height: Option<u32>,
     pub stream_recovery_attempts: u8,
+    pub live_rejoin_attempts: u8,
     pub stream_recovering: Option<String>,
     pub stream_recovering_since: Option<Instant>,
+    pub last_error: Option<String>,
+    pub net_auto_reloaded: bool,
     pub buffering_since: Option<Instant>,
     pub stall_since: Option<Instant>,
     pub stall_last_pos: f64,
@@ -442,8 +445,11 @@ impl PlayerSlot {
             playing_hls_master: false,
             pending_hls_target_height: None,
             stream_recovery_attempts: 0,
+            live_rejoin_attempts: 0,
             stream_recovering: None,
             stream_recovering_since: None,
+            last_error: None,
+            net_auto_reloaded: false,
             buffering_since: None,
             stall_since: None,
             stall_last_pos: 0.0,
@@ -565,8 +571,11 @@ impl PlayerSlot {
         self.playing_hls_master = false;
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;
+        self.live_rejoin_attempts = 0;
         self.stream_recovering = None;
         self.stream_recovering_since = None;
+        self.last_error = None;
+        self.net_auto_reloaded = false;
         self.buffering_since = None;
         self.stall_since = None;
         self.stall_last_pos = 0.0;

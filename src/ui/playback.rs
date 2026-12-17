@@ -1118,6 +1118,8 @@ impl YtApp {
     }
 
     pub(super) fn reload_active_stream(&mut self) {
+        let was_stream_error = self.is_stream_error_active();
+        let preserve_paused = !was_stream_error && self.playback.paused;
         self.last_error = None;
         self.stream_recovery_attempts = 0;
         self.buffering_since = None;
@@ -1125,6 +1127,7 @@ impl YtApp {
         self.stable_playback_since = None;
         self.abr_tried_formats.clear();
         self.abr_downgraded = false;
+        self.start_paused = preserve_paused;
 
         if let Some(w) = self.watch.clone() {
             if w.id.starts_with("local:") {
@@ -1167,10 +1170,17 @@ impl YtApp {
             self.stream_recovering = Some(w.id.clone());
             self.stream_recovering_since = Some(Instant::now());
             self.watch_started_at = None;
-            let bypass_anon = self.is_stream_error_active()
+            let bypass_anon = was_stream_error
                 && !self.used_ytdlp
                 && !self.stream_source.contains("WEB")
                 && !self.stream_source.contains("TVHTML5");
+            log::info!(
+                "Reloading active stream for {} at {:.1}s (preserve_paused={}, bypass_anon={})",
+                w.id,
+                resume_secs,
+                preserve_paused,
+                bypass_anon
+            );
             let _ = self.backend.tx.send(Request::RecoverStream {
                 video_id: w.id,
                 quality: self.preferred_quality,
@@ -1495,6 +1505,14 @@ impl YtApp {
         } else {
             self.playback.time_pos.max(0.0)
         };
+        log::warn!(
+            "Triggering stream recovery #{}/2 for {} at {:.1}s (reason={}, bypass_anon={})",
+            self.stream_recovery_attempts,
+            w.id,
+            resume_secs,
+            toast_msg,
+            bypass_anon
+        );
         let _ = self.backend.tx.send(Request::RecoverStream {
             video_id: w.id.clone(),
             quality: self.preferred_quality,
@@ -1517,7 +1535,14 @@ impl YtApp {
         self.stream_recovering_since = None;
         let prev_pos = self.playback.time_pos.max(0.0);
         let prev_dur = self.playback.duration.max(0.0);
-        self.cancel_stream_pair(&self.active_stream_urls);
+        log::warn!(
+            "Stream failed for {:?} at {:.1}s: {}",
+            self.active_watch_id,
+            prev_pos,
+            msg
+        );
+        let prev_urls = std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
+        self.cancel_stream_pair(&prev_urls);
         if let Some(mpv) = &self.mpv {
             mpv.stop();
         }
@@ -1663,7 +1688,7 @@ impl YtApp {
         if !self.watch_loading
             && is_remote_watch
             && self.stream_recovering.is_none()
-            && self.last_error.is_none()
+            && !self.is_stream_error_active()
             && ((!self.playback.paused && proxy_failed) || start_stalled || mid_eof_drop || live_eof_drop)
         {
             if live_eof_drop {
@@ -1701,14 +1726,14 @@ impl YtApp {
         if !self.watch_loading
             && is_remote_watch
             && self.stream_recovering.is_none()
-            && self.last_error.is_none()
+            && !self.is_stream_error_active()
             && self.seeking_pos.is_none()
             && !self.playback.paused
             && !self.playback.eof
             && !self.playback.idle
         {
             let stalled_now = self.playback.buffering
-                || (!self.audio_only_mode && self.playback.video_h == 0);
+                || (!video_disabled && self.playback.video_h == 0);
             if stalled_now {
                 if (self.playback.time_pos - self.stall_last_pos).abs() > 0.25 {
                     self.stall_last_pos = self.playback.time_pos;
@@ -1749,7 +1774,10 @@ impl YtApp {
                 self.stall_since = None;
                 self.stall_last_pos = self.playback.time_pos;
                 // After steady playback resumes, restore auto-recovery budget for long videos.
-                if self.playback.video_h > 0 && !self.playback.buffering && !self.playback.idle {
+                if (video_disabled || self.playback.video_h > 0)
+                    && !self.playback.buffering
+                    && !self.playback.idle
+                {
                     self.net_auto_reloaded = false;
                 }
                 if self.stream_recovery_attempts > 0
@@ -1773,7 +1801,7 @@ impl YtApp {
         }
 
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollAbrAndDecoder);
-        self.poll_adaptive_quality(is_remote_watch, is_live);
+        self.poll_adaptive_quality(is_remote_watch, is_live, is_bg_tab);
         // Background tabs aren't rendered to GL, so their `presented_frames` counter stays flat
         // while video decoding continues; never misclassify them as a frozen GPU decoder.
         if is_bg_tab {
@@ -1794,7 +1822,7 @@ impl YtApp {
             && self.playback.duration - self.playback.time_pos < 2.0;
         if self.watch_loading
             || self.stream_recovering.is_some()
-            || self.last_error.is_some()
+            || self.is_stream_error_active()
             || self.audio_only_mode
             || self.video_track_hidden
             || self.hidden_to_tray
@@ -1871,7 +1899,12 @@ impl YtApp {
         proxy_bps.max(self.playback.cache_speed_bps)
     }
 
-    pub(super) fn poll_adaptive_quality(&mut self, is_remote_watch: bool, is_live: bool) {
+    pub(super) fn poll_adaptive_quality(
+        &mut self,
+        is_remote_watch: bool,
+        is_live: bool,
+        is_bg_tab: bool,
+    ) {
         const PROLONGED_BUFFER_WAIT: Duration = Duration::from_millis(5500);
         const ABR_SWITCH_COOLDOWN: Duration = Duration::from_secs(6);
         const UPGRADE_STABLE_WAIT: Duration = Duration::from_secs(10);
@@ -1881,7 +1914,7 @@ impl YtApp {
             || !is_remote_watch
             || is_live
             || self.stream_recovering.is_some()
-            || self.last_error.is_some()
+            || self.is_stream_error_active()
             || self.seeking_pos.is_some()
             || self.playback.paused
             || self.playback.idle
@@ -1894,8 +1927,9 @@ impl YtApp {
             return;
         }
 
+        let video_disabled = self.audio_only_mode || is_bg_tab;
         let is_stalled_buffering = self.playback.buffering
-            || (self.watch.is_some() && self.playback.video_h == 0);
+            || (!video_disabled && self.watch.is_some() && self.playback.video_h == 0);
 
         if is_stalled_buffering {
             self.stable_playback_since = None;

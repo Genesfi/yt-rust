@@ -30,11 +30,14 @@ impl YtApp {
             &mut self.stream_recovery_attempts,
             &mut slot.stream_recovery_attempts,
         );
+        std::mem::swap(&mut self.live_rejoin_attempts, &mut slot.live_rejoin_attempts);
         std::mem::swap(&mut self.stream_recovering, &mut slot.stream_recovering);
         std::mem::swap(
             &mut self.stream_recovering_since,
             &mut slot.stream_recovering_since,
         );
+        std::mem::swap(&mut self.last_error, &mut slot.last_error);
+        std::mem::swap(&mut self.net_auto_reloaded, &mut slot.net_auto_reloaded);
         std::mem::swap(&mut self.buffering_since, &mut slot.buffering_since);
         std::mem::swap(&mut self.stall_since, &mut slot.stall_since);
         std::mem::swap(&mut self.stall_last_pos, &mut slot.stall_last_pos);
@@ -269,6 +272,9 @@ impl YtApp {
             bg.buffering_since = None;
             bg.stall_since = None;
             bg.stream_recovery_attempts = 0;
+            bg.live_rejoin_attempts = 0;
+            bg.last_error = None;
+            bg.net_auto_reloaded = false;
             log::info!(
                 "Hibernated idle paused background tab {} at {:.1}s to free libmpv RAM",
                 w.id,
@@ -294,6 +300,7 @@ impl YtApp {
         }
         self.hibernated_pos = None;
         self.paused_since = None;
+        self.start_paused = false;
         self.stream_recovery_attempts = 0;
         self.playback.time_pos = resume_secs;
         self.trigger_stream_recovery(i18n::t("playback.stream_refreshing"), false)

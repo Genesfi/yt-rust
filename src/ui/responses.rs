@@ -795,6 +795,10 @@ impl YtApp {
                                 mpv.set_live_stream_tuning(recovered_is_live);
                                 mpv.set_hls_bitrate(target_fmt_meta.map(|(_, bps)| bps));
                                 mpv.load_stream(&vid_url, aud_url.as_deref(), start_at);
+                                if app.start_paused {
+                                    mpv.set_paused(true);
+                                }
+                                app.start_paused = false;
                                 mpv.set_video_enabled(!app.audio_only_mode);
                                 mpv.set_speed(app.speed);
                                 mpv.set_loop_file(is_shorts);

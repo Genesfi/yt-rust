@@ -1387,14 +1387,17 @@ impl MpvPlayer {
     }
 
     pub fn stop(&self) {
-        self.awaiting_start_file.store(true, Ordering::Release);
+        self.awaiting_start_file.store(false, Ordering::Release);
         self.file_loaded.store(false, Ordering::Release);
         self.video_dims_ready.store(false, Ordering::Release);
         self.fresh_frame_ready.store(false, Ordering::Release);
         self.load_generation.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut obs) = self.observed.lock() {
             obs.reset_for_load(None);
+            obs.state.idle = true;
+            obs.state.paused = true;
         }
+        self.set_paused(true);
         self.command(&["stop"]);
     }
 
