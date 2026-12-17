@@ -1093,21 +1093,59 @@ impl YtAndroidClient {
     }
 
     pub async fn fetch_sponsor_segments(&self, video_id: String) -> Vec<AndroidSponsorSegment> {
-        yt_core::sponsorblock::fetch_segments(&self.http, &video_id)
+        self.fetch_sponsor_segments_checked(video_id)
             .await
-            .map(|segs| segs.into_iter().map(Into::into).collect())
             .unwrap_or_default()
     }
 
+    pub async fn fetch_sponsor_segments_checked(
+        &self,
+        video_id: String,
+    ) -> Result<Vec<AndroidSponsorSegment>, YtError> {
+        let v4 = yt_core::proxy::youtube_player_client(&self.http);
+        let res = match yt_core::sponsorblock::fetch_segments(v4, &video_id).await {
+            Ok(segs) => Ok(segs),
+            Err(e4) => {
+                if std::ptr::eq(v4, &self.http) {
+                    Err(e4)
+                } else {
+                    yt_core::sponsorblock::fetch_segments(&self.http, &video_id).await
+                }
+            }
+        };
+        res.map(|segs| segs.into_iter().map(Into::into).collect())
+            .map_err(|e| YtError::Api {
+                detail: format!("SponsorBlock fetch failed: {e:#}"),
+            })
+    }
+
     pub async fn fetch_dearrow(&self, video_id: String) -> Option<AndroidDeArrowBranding> {
-        yt_core::sponsorblock::fetch_dearrow(&self.http, &video_id)
-            .await
-            .ok()
-            .flatten()
-            .map(Into::into)
+        let v4 = yt_core::proxy::youtube_player_client(&self.http);
+        match yt_core::sponsorblock::fetch_dearrow(v4, &video_id).await {
+            Ok(b) => b.map(Into::into),
+            Err(_) if !std::ptr::eq(v4, &self.http) => {
+                yt_core::sponsorblock::fetch_dearrow(&self.http, &video_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(Into::into)
+            }
+            Err(_) => None,
+        }
     }
 
     pub async fn fetch_dislikes(&self, video_id: String) -> Option<String> {
+        let v4 = yt_core::proxy::youtube_player_client(&self.http);
+        let res = tokio::time::timeout(
+            Duration::from_secs(3),
+            yt_core::sponsorblock::fetch_dislikes_count(v4, &video_id),
+        )
+        .await
+        .ok()
+        .flatten();
+        if res.is_some() || std::ptr::eq(v4, &self.http) {
+            return res;
+        }
         tokio::time::timeout(
             Duration::from_secs(3),
             yt_core::sponsorblock::fetch_dislikes_count(&self.http, &video_id),
@@ -1147,19 +1185,16 @@ impl YtAndroidClient {
     }
 
     pub async fn ping_sponsorblock_ms(&self) -> Option<u64> {
-        let started = Instant::now();
-        let ok = tokio::time::timeout(
-            Duration::from_secs(4),
-            self.http
-                .get("https://sponsor.ajay.app/api/skipSegments?videoID=dQw4w9WgXcQ")
-                .send(),
-        )
-        .await
-        .ok()?
-        .ok()?
-        .status()
-        .is_success();
-        ok.then(|| started.elapsed().as_millis() as u64)
+        let v4 = yt_core::proxy::youtube_player_client(&self.http);
+        if let Ok(ms) = yt_core::sponsorblock::ping_sponsorblock(v4).await {
+            return Some(ms as u64);
+        }
+        if !std::ptr::eq(v4, &self.http) {
+            if let Ok(ms) = yt_core::sponsorblock::ping_sponsorblock(&self.http).await {
+                return Some(ms as u64);
+            }
+        }
+        None
     }
 
     pub async fn analyze_ai_cuts(

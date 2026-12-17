@@ -20,6 +20,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -46,6 +47,7 @@ import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidCommentSortOption
 import uniffi.yt_core_ffi.AndroidCutSegment
 import uniffi.yt_core_ffi.AndroidDeArrowBranding
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import uniffi.yt_core_ffi.AndroidLiveChatEmote
 import uniffi.yt_core_ffi.AndroidLiveChatMessage
@@ -53,6 +55,7 @@ import uniffi.yt_core_ffi.AndroidLiveChatPoll
 import uniffi.yt_core_ffi.AndroidLiveChatPollAction
 import uniffi.yt_core_ffi.AndroidLiveChatViewOption
 import uniffi.yt_core_ffi.AndroidNotificationLevel
+import uniffi.yt_core_ffi.AndroidSponsorCategory
 import uniffi.yt_core_ffi.AndroidSponsorSegment
 import uniffi.yt_core_ffi.AndroidTranscriptCue
 import uniffi.yt_core_ffi.AndroidUpNextChip
@@ -78,6 +81,14 @@ data class PlaybackProgressState(
     val isLiveSeekable: Boolean = false,
     val isAtLiveEdge: Boolean = true,
     val sleepTimerRemainingMs: Long? = null,
+)
+
+data class LastSponsorSkipInfo(
+    val segStart: Double,
+    val segEnd: Double,
+    val fromPosMs: Long,
+    val category: AndroidSponsorCategory,
+    val shownAtElapsedMs: Long,
 )
 
 data class PlayerUiState(
@@ -122,6 +133,9 @@ data class PlayerUiState(
     // Phase 9: SponsorBlock, DeArrow & Live Chat
     val sponsorSegments: List<AndroidSponsorSegment> = emptyList(),
     val activeSkipSegment: AndroidSponsorSegment? = null,
+    val lastSponsorSkip: LastSponsorSkipInfo? = null,
+    val seekStepSecs: Int = 10,
+    val hasPreviousVideo: Boolean = false,
     val deArrowBranding: AndroidDeArrowBranding? = null,
     val liveChatOpen: Boolean = false,
     val liveChatMessages: List<AndroidLiveChatMessage> = emptyList(),
@@ -175,13 +189,14 @@ class YtPlayerController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(25_000, 60_000, 1_000, 2_500)
-        .setBackBuffer(15_000, true)
+        .setBufferDurationsMs(30_000, 90_000, 1_000, 2_000)
+        .setBackBuffer(30_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
         .setLoadControl(loadControl)
+        .setSeekParameters(SeekParameters.CLOSEST_SYNC)
         .setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -197,6 +212,7 @@ class YtPlayerController(
         PlayerUiState(
             backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled(),
             autoplayEnabled = repository.isAutoplayEnabled(),
+            seekStepSecs = repository.getSeekStepSeconds(),
             autoCutRunMode = repository.getAutoCutRunMode(),
             autoRunAiCutEnabled = repository.isAutoRunAiCutEnabled(),
         ),
@@ -232,6 +248,12 @@ class YtPlayerController(
     private var streamFetchStartedMs: Long = 0L
     private var hasStartedPlaybackForVideo: Boolean = false
     private var bufferingStartedElapsedMs: Long = 0L
+    private var lastSeekAtElapsedMs: Long = 0L
+    private var seekGraceUntilElapsedMs: Long = 0L
+    private var pendingSeekTargetMs: Long? = null
+    private var seekCommitJob: Job? = null
+    private val sponsorUnskipped = mutableListOf<Pair<Double, Double>>()
+    private val backHistory = ArrayDeque<AndroidVideoItem>()
     private val recentRebuffersElapsed = ArrayDeque<Long>()
     private var recoveryAttemptedForVideoId: String? = null
     private var autoStepDownCountForVideo: Int = 0
@@ -257,15 +279,20 @@ class YtPlayerController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val isBuf = playbackState == Player.STATE_BUFFERING
                 val nowElapsed = SystemClock.elapsedRealtime()
+                val inSeekGrace = nowElapsed < seekGraceUntilElapsedMs || pendingSeekTargetMs != null
                 if (isBuf) {
-                    if (bufferingStartedElapsedMs == 0L) bufferingStartedElapsedMs = nowElapsed
-                    if (hasStartedPlaybackForVideo && _progressState.value.positionMs > 0L) {
-                        _state.value.activeVideo?.id?.let { vid ->
-                            AndroidDiagnostics.recordRebuffer(repository, vid, "STATE_BUFFERING")
-                        }
-                        recentRebuffersElapsed.addLast(nowElapsed)
-                        while (recentRebuffersElapsed.isNotEmpty() && nowElapsed - recentRebuffersElapsed.first() > 25_000L) {
-                            recentRebuffersElapsed.removeFirst()
+                    if (inSeekGrace) {
+                        bufferingStartedElapsedMs = 0L
+                    } else {
+                        if (bufferingStartedElapsedMs == 0L) bufferingStartedElapsedMs = nowElapsed
+                        if (hasStartedPlaybackForVideo && _progressState.value.positionMs > 0L) {
+                            _state.value.activeVideo?.id?.let { vid ->
+                                AndroidDiagnostics.recordRebuffer(repository, vid, "STATE_BUFFERING")
+                            }
+                            recentRebuffersElapsed.addLast(nowElapsed)
+                            while (recentRebuffersElapsed.isNotEmpty() && nowElapsed - recentRebuffersElapsed.first() > 25_000L) {
+                                recentRebuffersElapsed.removeFirst()
+                            }
                         }
                     }
                 } else {
@@ -275,6 +302,9 @@ class YtPlayerController(
                     }
                     if (playbackState == Player.STATE_READY) {
                         hasStartedPlaybackForVideo = true
+                        if (lastSeekAtElapsedMs > 0L && nowElapsed - lastSeekAtElapsedMs < 2_500L) {
+                            seekGraceUntilElapsedMs = maxOf(seekGraceUntilElapsedMs, nowElapsed + 800L)
+                        }
                         if (streamFetchStartedMs > 0L) {
                             val startupMs = nowElapsed - streamFetchStartedMs
                             streamFetchStartedMs = 0L
@@ -367,9 +397,10 @@ class YtPlayerController(
                         }
                     }
 
+                    val displayedPosMs = pendingSeekTargetMs ?: posMs
                     _progressState.update {
                         it.copy(
-                            positionMs = posMs,
+                            positionMs = displayedPosMs,
                             durationMs = durMs,
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                             isLiveSeekable = seekable,
@@ -385,9 +416,13 @@ class YtPlayerController(
                         }
                     }
 
-                    // Buffering stall watchdog & smart stream recovery (recover source before crushing quality to 144p)
+                    // Buffering stall watchdog & smart stream recovery (skip during seek grace)
                     val nowElapsed = SystemClock.elapsedRealtime()
-                    if (exoPlayer.playbackState == Player.STATE_BUFFERING && bufferingStartedElapsedMs > 0L) {
+                    val inSeekGrace = nowElapsed < seekGraceUntilElapsedMs || pendingSeekTargetMs != null
+                    if (inSeekGrace) {
+                        bufferingStartedElapsedMs = 0L
+                        recentRebuffersElapsed.clear()
+                    } else if (exoPlayer.playbackState == Player.STATE_BUFFERING && bufferingStartedElapsedMs > 0L) {
                         val stalledFor = nowElapsed - bufferingStartedElapsedMs
                         val stallThresholdMs = if (posMs == 0L) 10_000L else 9_000L
                         if (stalledFor >= stallThresholdMs && _state.value.watchData?.isLive != true) {
@@ -413,7 +448,7 @@ class YtPlayerController(
                                 tryStepDownQuality(minQualityClass = 360u)
                             }
                         }
-                    } else if (recentRebuffersElapsed.size >= 3 && _state.value.watchData?.isLive != true) {
+                    } else if (recentRebuffersElapsed.size >= 4 && _state.value.watchData?.isLive != true) {
                         recentRebuffersElapsed.clear()
                         if (autoStepDownCountForVideo < 1 && tryStepDownQuality(minQualityClass = 480u)) {
                             autoStepDownCountForVideo++
@@ -424,30 +459,39 @@ class YtPlayerController(
                         }
                     }
 
-                    // SponsorBlock monitoring
+                    // SponsorBlock monitoring & Undo pill expiry
+                    val currentLastSkip = _state.value.lastSponsorSkip
+                    if (currentLastSkip != null && nowElapsed - currentLastSkip.shownAtElapsedMs >= 6_500L) {
+                        _state.update { it.copy(lastSponsorSkip = null) }
+                    }
                     val sbEnabled = repository.isSponsorBlockEnabled()
-                    if (sbEnabled && playing) {
+                    if (sbEnabled && playing && _state.value.watchData?.isLive != true) {
                         val posSecs = posMs / 1000.0
+                        val durSecs = durMs / 1000.0
                         val activeSeg = _state.value.sponsorSegments.firstOrNull { seg ->
-                            !seg.isPoi && posSecs >= seg.start && posSecs < (seg.end - 0.5)
+                            !seg.isPoi &&
+                                segmentFitsDuration(seg, durSecs) &&
+                                posSecs >= seg.start &&
+                                posSecs < (seg.end - 0.35) &&
+                                !isSegmentUnskipped(seg) &&
+                                repository.effectiveSponsorAction(seg.category) in setOf("auto", "manual")
                         }
                         if (activeSeg != null) {
+                            val action = repository.effectiveSponsorAction(activeSeg.category)
                             val key = "${active.id}_${activeSeg.start}_${activeSeg.end}"
-                            if (repository.isSponsorAutoSkip() && lastAutoSkippedKey != key) {
+                            if (action == "auto" && lastAutoSkippedKey != key) {
                                 lastAutoSkippedKey = key
-                                seekTo((activeSeg.end * 1000.0).toLong())
-                                Toast.makeText(
-                                    appContext,
-                                    "Skipped ${activeSeg.category.name.lowercase()}",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                                _state.update { it.copy(activeSkipSegment = null) }
-                            } else if (_state.value.activeSkipSegment != activeSeg) {
+                                performSponsorSkip(activeSeg, posMs, durMs)
+                            } else if (action == "manual" && _state.value.activeSkipSegment != activeSeg) {
                                 _state.update { it.copy(activeSkipSegment = activeSeg) }
+                            } else if (action != "manual" && _state.value.activeSkipSegment != null) {
+                                _state.update { it.copy(activeSkipSegment = null) }
                             }
                         } else if (_state.value.activeSkipSegment != null) {
                             _state.update { it.copy(activeSkipSegment = null) }
                         }
+                    } else if (_state.value.activeSkipSegment != null) {
+                        _state.update { it.copy(activeSkipSegment = null) }
                     }
 
                     // Auto-Cut & AI Cut playback engine (Hybrid SpeedUp + FadeCut)
@@ -541,10 +585,23 @@ class YtPlayerController(
     private fun sanitizePlayableList(videos: List<AndroidVideoItem>): List<AndroidVideoItem> =
         videos.filter(::isPlayableItem).distinctBy { it.id }.take(200)
 
+    private fun pushBackHistory(video: AndroidVideoItem?) {
+        if (video == null || video.id.isBlank() || video.isShort) return
+        if (backHistory.lastOrNull()?.id == video.id) return
+        backHistory.addLast(video)
+        while (backHistory.size > 50) {
+            backHistory.removeFirst()
+        }
+    }
+
     fun playVideo(video: AndroidVideoItem, expand: Boolean = true, startMs: Long = 0L) {
         if (!isPlayableItem(video)) return
         queueLoadJob?.cancel()
         val current = _state.value
+        val curActive = current.activeVideo
+        if (curActive != null && curActive.id != video.id) {
+            pushBackHistory(curActive)
+        }
         val existingIdx = current.queue.indexOfFirst { it.id == video.id }
         if (existingIdx >= 0) {
             openVideoInternal(current.queue[existingIdx], current.queue, existingIdx, expand, startMs)
@@ -873,7 +930,7 @@ class YtPlayerController(
             maybeRefillQueue(_state.value)
         } else if (current.autoplayEnabled) {
             val picked = pickNextAutoplayCandidate(current) ?: return
-            openVideoInternal(picked, listOf(picked), 0, current.isExpanded)
+            appendAndOpenNext(current, picked)
         }
     }
 
@@ -885,8 +942,20 @@ class YtPlayerController(
             maybeRefillQueue(_state.value)
         } else {
             val picked = pickNextAutoplayCandidate(current) ?: return
-            openVideoInternal(picked, listOf(picked), 0, current.isExpanded)
+            appendAndOpenNext(current, picked)
         }
+    }
+
+    private fun appendAndOpenNext(current: PlayerUiState, picked: AndroidVideoItem) {
+        pushBackHistory(current.activeVideo)
+        val baseQueue = current.queue.ifEmpty { listOfNotNull(current.activeVideo) }
+        val upToCurrent = if (current.queueIndex in baseQueue.indices) {
+            baseQueue.subList(0, current.queueIndex + 1)
+        } else {
+            baseQueue
+        }
+        val updatedQueue = (upToCurrent.filter { it.id != picked.id } + picked).takeLast(200)
+        openVideoInternal(picked, updatedQueue, updatedQueue.lastIndex, current.isExpanded)
     }
 
     fun toggleAutoplay() {
@@ -987,13 +1056,29 @@ class YtPlayerController(
 
     fun playPreviousInQueue() {
         val current = _state.value
-        if (exoPlayer.currentPosition > 4000L) {
-            exoPlayer.seekTo(0L)
+        val curPosMs = pendingSeekTargetMs ?: exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (curPosMs > 4_000L) {
+            seekTo(0L)
             return
         }
         val prevIdx = current.queueIndex - 1
         if (prevIdx in current.queue.indices) {
-            openVideoInternal(current.queue[prevIdx], current.queue, prevIdx, current.isExpanded)
+            val target = current.queue[prevIdx]
+            if (backHistory.lastOrNull()?.id == target.id) {
+                backHistory.removeLast()
+            }
+            openVideoInternal(target, current.queue, prevIdx, current.isExpanded)
+            return
+        }
+        val prevFromHistory = if (backHistory.isNotEmpty()) backHistory.removeLast() else null
+        if (prevFromHistory != null) {
+            val curActive = current.activeVideo
+            val newQueue = if (curActive != null && curActive.id != prevFromHistory.id) {
+                listOf(prevFromHistory, curActive)
+            } else {
+                listOf(prevFromHistory)
+            }
+            openVideoInternal(prevFromHistory, newQueue, 0, current.isExpanded)
         }
     }
 
@@ -1004,7 +1089,7 @@ class YtPlayerController(
 
     fun hasPreviousInQueue(): Boolean {
         val st = _state.value
-        return (st.queueIndex - 1 in st.queue.indices) || exoPlayer.currentPosition > 4000L
+        return (st.queueIndex - 1 in st.queue.indices) || backHistory.isNotEmpty() || exoPlayer.currentPosition > 4000L
     }
 
     fun onAppForegroundState(inForeground: Boolean, isPipMode: Boolean) {
@@ -1139,7 +1224,13 @@ class YtPlayerController(
         autoStepDownCountForVideo = 0
         playingTrimmedHlsProxy = false
         bufferingStartedElapsedMs = 0L
+        lastSeekAtElapsedMs = 0L
+        seekGraceUntilElapsedMs = 0L
+        pendingSeekTargetMs = null
+        seekCommitJob?.cancel()
+        seekCommitJob = null
         recentRebuffersElapsed.clear()
+        sponsorUnskipped.clear()
         streamFetchStartedMs = SystemClock.elapsedRealtime()
         if (recoveryAttemptedForVideoId != video.id) {
             recoveryAttemptedForVideoId = null
@@ -1202,6 +1293,8 @@ class YtPlayerController(
                 loadingReplyIds = emptySet(),
                 sponsorSegments = emptyList(),
                 activeSkipSegment = null,
+                lastSponsorSkip = null,
+                hasPreviousVideo = (queueIndex - 1 in queue.indices) || backHistory.isNotEmpty(),
                 deArrowBranding = null,
                 liveChatOpen = false,
                 liveChatMessages = emptyList(),
@@ -1641,6 +1734,9 @@ class YtPlayerController(
             )
             exoPlayer.prepare()
             if (seekToMs > 0L) {
+                val nowElapsed = SystemClock.elapsedRealtime()
+                lastSeekAtElapsedMs = nowElapsed
+                seekGraceUntilElapsedMs = nowElapsed + 4_500L
                 exoPlayer.seekTo(seekToMs)
             }
             exoPlayer.playWhenReady = true
@@ -1744,8 +1840,29 @@ class YtPlayerController(
         }
     }
 
+    fun setSeekStepSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(5, 30)
+        repository.setSeekStepSeconds(clamped)
+        _state.update { it.copy(seekStepSecs = clamped) }
+    }
+
+    fun isSponsorCategoryVisibleOnSeekbar(category: AndroidSponsorCategory): Boolean {
+        return repository.isSponsorBlockEnabled() &&
+            repository.effectiveSponsorAction(category) != "off"
+    }
+
     fun seekTo(positionMs: Long) {
-        val targetMs = positionMs.coerceAtLeast(0L)
+        seekCommitJob?.cancel()
+        seekCommitJob = null
+        pendingSeekTargetMs = null
+        val durMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+        val targetMs = if (durMs > 0L) positionMs.coerceIn(0L, durMs) else positionMs.coerceAtLeast(0L)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        lastSeekAtElapsedMs = nowElapsed
+        seekGraceUntilElapsedMs = nowElapsed + 4_500L
+        bufferingStartedElapsedMs = 0L
+        recentRebuffersElapsed.clear()
         val targetSecs = targetMs / 1000.0
         val insideCut = _state.value.activeCutSegments.firstOrNull {
             it.enabled && targetSecs >= it.startSecs && targetSecs <= it.endSecs
@@ -1758,14 +1875,43 @@ class YtPlayerController(
     }
 
     fun seekToLiveEdge() {
+        seekCommitJob?.cancel()
+        seekCommitJob = null
+        pendingSeekTargetMs = null
+        val nowElapsed = SystemClock.elapsedRealtime()
+        lastSeekAtElapsedMs = nowElapsed
+        seekGraceUntilElapsedMs = nowElapsed + 4_500L
+        bufferingStartedElapsedMs = 0L
+        recentRebuffersElapsed.clear()
         exoPlayer.seekToDefaultPosition()
         val livePos = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: exoPlayer.currentPosition
         _progressState.update { it.copy(positionMs = livePos.coerceAtLeast(0L), isAtLiveEdge = true) }
     }
 
     fun seekBy(deltaMs: Long) {
-        val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
-        seekTo(target)
+        val durMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+        val base = pendingSeekTargetMs ?: exoPlayer.currentPosition.coerceAtLeast(0L)
+        val target = if (durMs > 0L) (base + deltaMs).coerceIn(0L, durMs) else (base + deltaMs).coerceAtLeast(0L)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val isRapidRepeat = seekCommitJob?.isActive == true || (nowElapsed - lastSeekAtElapsedMs) < 350L
+        lastSeekAtElapsedMs = nowElapsed
+        seekGraceUntilElapsedMs = nowElapsed + 4_500L
+        bufferingStartedElapsedMs = 0L
+        recentRebuffersElapsed.clear()
+        if (!isRapidRepeat) {
+            seekTo(target)
+        } else {
+            pendingSeekTargetMs = target
+            _progressState.update { it.copy(positionMs = target) }
+            seekCommitJob?.cancel()
+            seekCommitJob = scope.launch {
+                delay(170L)
+                val commitTarget = pendingSeekTargetMs ?: return@launch
+                pendingSeekTargetMs = null
+                seekTo(commitTarget)
+            }
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -1833,6 +1979,11 @@ class YtPlayerController(
         sponsorJob?.cancel()
         silenceCutJob?.cancel()
         aiCutJob?.cancel()
+        seekCommitJob?.cancel()
+        seekCommitJob = null
+        pendingSeekTargetMs = null
+        backHistory.clear()
+        sponsorUnskipped.clear()
         sleepTimerDeadlineElapsedMs = 0L
         activeProxyUrls = emptyList()
         scope.launch { repository.cancelIdleProxySessions(emptyList()) }
@@ -1847,6 +1998,7 @@ class YtPlayerController(
         _state.value = PlayerUiState(
             backgroundPlaybackEnabled = repository.isBackgroundPlaybackEnabled(),
             autoplayEnabled = repository.isAutoplayEnabled(),
+            seekStepSecs = repository.getSeekStepSeconds(),
         )
     }
 
@@ -2073,11 +2225,72 @@ class YtPlayerController(
         }
     }
 
+    private fun segmentFitsDuration(seg: AndroidSponsorSegment, durSecs: Double): Boolean {
+        if (seg.videoDuration <= 0.0 || durSecs <= 0.0) return true
+        val diff = abs(seg.videoDuration - durSecs)
+        return diff <= 12.0 || (diff / durSecs) <= 0.05
+    }
+
+    private fun isSegmentUnskipped(seg: AndroidSponsorSegment): Boolean {
+        return sponsorUnskipped.any { (s, e) ->
+            abs(s - seg.start) < 0.5 && abs(e - seg.end) < 0.5
+        }
+    }
+
+    private fun performSponsorSkip(seg: AndroidSponsorSegment, fromPosMs: Long, durMs: Long) {
+        val rawTargetMs = (seg.end * 1000.0).toLong()
+        val targetMs = if (durMs > 1_000L) {
+            rawTargetMs.coerceAtMost((durMs - 150L).coerceAtLeast(0L))
+        } else {
+            rawTargetMs
+        }
+        seekTo(targetMs)
+        if (repository.isSponsorShowUndo()) {
+            _state.update {
+                it.copy(
+                    activeSkipSegment = null,
+                    lastSponsorSkip = LastSponsorSkipInfo(
+                        segStart = seg.start,
+                        segEnd = seg.end,
+                        fromPosMs = fromPosMs,
+                        category = seg.category,
+                        shownAtElapsedMs = SystemClock.elapsedRealtime(),
+                    ),
+                )
+            }
+        } else {
+            _state.update { it.copy(activeSkipSegment = null) }
+            Toast.makeText(
+                appContext,
+                "Skipped ${seg.category.name.lowercase().replace('_', ' ')}",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     fun skipCurrentSponsorSegment() {
         val seg = _state.value.activeSkipSegment ?: return
         lastAutoSkippedKey = "${_state.value.activeVideo?.id}_${seg.start}_${seg.end}"
-        seekTo((seg.end * 1000.0).toLong())
-        _state.update { it.copy(activeSkipSegment = null) }
+        performSponsorSkip(
+            seg = seg,
+            fromPosMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            durMs = _progressState.value.durationMs,
+        )
+    }
+
+    fun undoLastSponsorSkip() {
+        val skip = _state.value.lastSponsorSkip ?: return
+        _state.update { it.copy(lastSponsorSkip = null) }
+        if (!sponsorUnskipped.any { (s, e) -> abs(s - skip.segStart) < 0.5 && abs(e - skip.segEnd) < 0.5 }) {
+            sponsorUnskipped.add(skip.segStart to skip.segEnd)
+        }
+        lastAutoSkippedKey = null
+        seekTo(skip.fromPosMs.coerceAtLeast(0L))
+        Toast.makeText(
+            appContext,
+            "Restored ${skip.category.name.lowercase().replace('_', ' ')}",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 
     private fun launchSponsorAndDeArrow(videoId: String) {

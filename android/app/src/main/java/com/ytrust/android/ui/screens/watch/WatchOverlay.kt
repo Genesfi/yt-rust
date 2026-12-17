@@ -11,6 +11,11 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -132,6 +137,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -142,7 +148,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -167,6 +177,7 @@ import com.ytrust.android.ui.components.FullBleedVideoCard
 import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.theme.YtTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -347,6 +358,8 @@ fun WatchPlayerOverlay(
     var showControls by remember { mutableStateOf(true) }
     var isScrubbing by remember { mutableStateOf(false) }
     var seekRippleSide by remember { mutableStateOf<Int?>(null) }
+    var seekAccumSecs by remember { mutableIntStateOf(0) }
+    var seekSessionVersion by remember { mutableIntStateOf(0) }
     var zoomHudLabel by remember { mutableStateOf<String?>(null) }
     var fsAdjustHud by remember { mutableStateOf<Pair<Boolean, Int>?>(null) } // isBrightness to percent
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -365,10 +378,11 @@ fun WatchPlayerOverlay(
         }
     }
 
-    LaunchedEffect(seekRippleSide) {
+    LaunchedEffect(seekSessionVersion) {
         if (seekRippleSide != null) {
-            delay(650)
+            delay(800)
             seekRippleSide = null
+            seekAccumSecs = 0
         }
     }
 
@@ -470,34 +484,98 @@ fun WatchPlayerOverlay(
                         )
                     }
                 }
-                // Tap, Double-Tap (-10s / +10s), and Hold-to-2x Speed
-                .pointerInput(Unit) {
+                // Tap, Double-Tap / Multi-Tap Seek (without showing playback controls), and Hold-to-2x Speed
+                .pointerInput(state.seekStepSecs) {
                     coroutineScope {
-                        detectTapGestures(
-                            onPress = {
-                                val holdJob = launch {
-                                    delay(420)
+                        var pendingSingleTapJob: Job? = null
+                        var lastTapSide: Int? = null
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val touchSlop = viewConfiguration.touchSlop
+                            var moved = false
+                            var isMultiTouch = false
+                            var didHold2x = false
+                            var releasedPos = down.position
+                            val holdJob = launch {
+                                delay(420L)
+                                if (!moved && !isMultiTouch) {
+                                    didHold2x = true
+                                    pendingSingleTapJob?.cancel()
+                                    pendingSingleTapJob = null
                                     controller.setHold2x(true)
                                 }
-                                try {
-                                    tryAwaitRelease()
-                                } finally {
-                                    holdJob.cancel()
+                            }
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.size > 1) {
+                                        isMultiTouch = true
+                                        holdJob.cancel()
+                                        break
+                                    }
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (change.isConsumed) {
+                                        moved = true
+                                        holdJob.cancel()
+                                        break
+                                    }
+                                    if ((change.position - down.position).getDistance() > touchSlop) {
+                                        moved = true
+                                        holdJob.cancel()
+                                        break
+                                    }
+                                    if (!change.pressed) {
+                                        releasedPos = change.position
+                                        change.consume()
+                                        break
+                                    }
+                                }
+                            } finally {
+                                holdJob.cancel()
+                                if (didHold2x) {
                                     controller.setHold2x(false)
                                 }
-                            },
-                            onTap = { showControls = !showControls },
-                            onDoubleTap = { offset ->
-                                val isLeft = offset.x < size.width / 2f
-                                if (isLeft) {
-                                    controller.seekBy(-10_000L)
-                                    seekRippleSide = -1
+                            }
+
+                            if (didHold2x || moved || isMultiTouch) {
+                                return@awaitEachGesture
+                            }
+
+                            val tapSide = if (releasedPos.x < size.width / 2f) -1 else 1
+                            val stepSecs = state.seekStepSecs
+                            if (seekRippleSide != null) {
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = null
+                                showControls = false
+                                if (seekRippleSide == tapSide) {
+                                    seekAccumSecs += stepSecs
                                 } else {
-                                    controller.seekBy(10_000L)
-                                    seekRippleSide = 1
+                                    seekRippleSide = tapSide
+                                    seekAccumSecs = stepSecs
                                 }
-                            },
-                        )
+                                seekSessionVersion++
+                                controller.seekBy(tapSide * stepSecs * 1000L)
+                            } else if (pendingSingleTapJob?.isActive == true && lastTapSide == tapSide) {
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = null
+                                lastTapSide = null
+                                showControls = false
+                                seekRippleSide = tapSide
+                                seekAccumSecs = stepSecs
+                                seekSessionVersion++
+                                controller.seekBy(tapSide * stepSecs * 1000L)
+                            } else {
+                                pendingSingleTapJob?.cancel()
+                                lastTapSide = tapSide
+                                val doubleTapWindowMs = viewConfiguration.doubleTapTimeoutMillis.coerceIn(200L, 280L)
+                                pendingSingleTapJob = launch {
+                                    delay(doubleTapWindowMs)
+                                    pendingSingleTapJob = null
+                                    lastTapSide = null
+                                    showControls = !showControls
+                                }
+                            }
+                        }
                     }
                 },
         ) {
@@ -614,34 +692,15 @@ fun WatchPlayerOverlay(
                 }
             }
 
-            if (seekRippleSide != null) {
-                val align = if (seekRippleSide == -1) Alignment.CenterStart else Alignment.CenterEnd
-                Box(
+            seekRippleSide?.let { side ->
+                val align = if (side == -1) Alignment.CenterStart else Alignment.CenterEnd
+                BoxlessSeekOverlay(
+                    isForward = side == 1,
+                    seconds = seekAccumSecs,
                     modifier = Modifier
                         .align(align)
-                        .padding(horizontal = 36.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x88000000))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (seekRippleSide == -1) Icons.Filled.FastRewind else Icons.Filled.FastForward,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = if (seekRippleSide == -1) "-10s" else "+10s",
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
+                        .fillMaxWidth(0.42f),
+                )
             }
 
             if (state.isLoadingWatch || state.isBuffering) {
@@ -782,7 +841,7 @@ fun WatchPlayerOverlay(
                             Icon(
                                 imageVector = Icons.Filled.SkipPrevious,
                                 contentDescription = "Previous",
-                                tint = Color.White,
+                                tint = if (state.hasPreviousVideo || controller.hasPreviousInQueue()) Color.White else Color.White.copy(alpha = 0.45f),
                                 modifier = Modifier.size(26.dp),
                             )
                         }
@@ -852,21 +911,29 @@ fun WatchPlayerOverlay(
             }
 
             val activeSkip = state.activeSkipSegment
+            val lastSkip = state.lastSponsorSkip
             if (activeSkip != null) {
+                val catColor = sponsorCategoryColor(activeSkip.category)
+                val catName = sponsorCategoryLabel(activeSkip.category)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 12.dp, bottom = if (showControls) 58.dp else 14.dp)
                         .clip(CircleShape)
-                        .background(Color(0xD9000000))
+                        .background(Color(0xDD141418))
                         .clickable { controller.skipCurrentSponsorSegment() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        val catName = activeSkip.category.name.lowercase().replaceFirstChar { it.uppercase() }
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(catColor),
+                        )
                         Text(
                             text = "Skip $catName",
                             color = Color.White,
@@ -880,6 +947,48 @@ fun WatchPlayerOverlay(
                             modifier = Modifier.size(16.dp),
                         )
                     }
+                }
+            } else if (lastSkip != null) {
+                val catColor = sponsorCategoryColor(lastSkip.category)
+                val catName = sponsorCategoryLabel(lastSkip.category)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = if (showControls) 58.dp else 14.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xDD141418))
+                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(catColor),
+                    )
+                    Text(
+                        text = "Skipped $catName",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(Color.White.copy(alpha = 0.25f)),
+                    )
+                    Text(
+                        text = "Undo",
+                        color = colors.linkBlue,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { controller.undoLastSponsorSkip() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
@@ -1145,6 +1254,10 @@ fun WatchPlayerOverlay(
                 controller.setPlaybackSpeed(it)
                 showSettingsSheet = false
             },
+            onSelectSeekStep = { secs ->
+                controller.setSeekStepSeconds(secs)
+                showSettingsSheet = false
+            },
             onSelectCaption = { idx, tlang ->
                 controller.selectCaption(idx, tlang)
                 showSettingsSheet = false
@@ -1332,6 +1445,7 @@ private fun WatchPlayerBottomControls(
                 heatmap = if (state.watchData?.isLive == true) emptyList() else state.watchData?.heatmap.orEmpty(),
                 chapters = state.watchData?.chapters.orEmpty(),
                 sponsorSegments = state.sponsorSegments,
+                isSponsorCategoryVisible = controller::isSponsorCategoryVisibleOnSeekbar,
                 cutSegments = state.activeCutSegments,
                 isDragging = isScrubbing,
                 activeColor = colors.ytRed,
@@ -2371,6 +2485,7 @@ private fun PlayerSettingsBottomSheet(
     onOpenAiCut: () -> Unit,
     onSelectQuality: (String) -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onSelectSeekStep: (Int) -> Unit,
     onSelectCaption: (Int?, String?) -> Unit,
     onSelectAudioTrack: (Int) -> Unit,
     onToggleAudioOnly: () -> Unit,
@@ -2437,6 +2552,11 @@ private fun PlayerSettingsBottomSheet(
                         title = "Playback speed",
                         value = if (state.playbackSpeed == 1.0f) "Normal" else "${state.playbackSpeed}x",
                         onClick = { subPage = "speed" },
+                    )
+                    SettingsSheetItem(
+                        title = "Double-tap to seek",
+                        value = "${state.seekStepSecs}s",
+                        onClick = { subPage = "seek_step" },
                     )
                     if (audioTracks.size > 1) {
                         val activeAudio = audioTracks.getOrNull(state.selectedAudioTrackIndex)?.label ?: "Default"
@@ -2674,6 +2794,17 @@ private fun PlayerSettingsBottomSheet(
                                 fontSize = 15.sp,
                             )
                         }
+                    }
+                }
+
+                "seek_step" -> {
+                    SettingsSubPageHeader(title = "Double-tap to seek", onBack = { subPage = "root" })
+                    listOf(5, 10, 15, 20, 30).forEach { secs ->
+                        SettingsRadioRow(
+                            label = "$secs seconds",
+                            selected = secs == state.seekStepSecs,
+                            onClick = { onSelectSeekStep(secs) },
+                        )
                     }
                 }
             }
@@ -3582,6 +3713,7 @@ private fun YouTubeSlimSeekbar(
     heatmap: List<AndroidHeatmapPoint>,
     chapters: List<AndroidChapter>,
     sponsorSegments: List<AndroidSponsorSegment>,
+    isSponsorCategoryVisible: (AndroidSponsorCategory) -> Boolean,
     cutSegments: List<AndroidCutSegment>,
     onScrubStart: (Float) -> Unit,
     onScrubMove: (Float) -> Unit,
@@ -3691,27 +3823,34 @@ private fun YouTubeSlimSeekbar(
                 )
             }
 
-            // SponsorBlock colored segment overlays along the seekbar track
+            // SponsorBlock colored segment overlays & POI highlight diamonds along the seekbar track
             if (sponsorSegments.isNotEmpty() && durationSecs > 0.0) {
                 sponsorSegments.forEach { seg ->
-                    val startFrac = (seg.start / durationSecs).toFloat().coerceIn(0f, 1f)
-                    val endFrac = (seg.end / durationSecs).toFloat().coerceIn(startFrac, 1f)
-                    val segX = startFrac * size.width
-                    val segW = ((endFrac - startFrac) * size.width).coerceAtLeast(3.dp.toPx())
-                    val segColor = when (seg.category) {
-                        AndroidSponsorCategory.SPONSOR -> Color(0xFF00D400)
-                        AndroidSponsorCategory.SELF_PROMO -> Color(0xFFFFFF00)
-                        AndroidSponsorCategory.INTERACTION -> Color(0xFFCC00FF)
-                        AndroidSponsorCategory.INTRO,
-                        AndroidSponsorCategory.OUTRO -> Color(0xFF00E5FF)
-                        AndroidSponsorCategory.HIGHLIGHT -> Color(0xFFFF1744)
-                        else -> Color(0xFF00BFA5)
+                    if (!isSponsorCategoryVisible(seg.category)) return@forEach
+                    val segColor = sponsorCategoryColor(seg.category)
+                    if (seg.isPoi) {
+                        val px = (seg.start / durationSecs).toFloat().coerceIn(0f, 1f) * size.width
+                        val py = trackY + trackHeight / 2f
+                        val r = (trackHeight * 1.45f).coerceIn(4.dp.toPx(), 6.dp.toPx())
+                        val diamond = Path().apply {
+                            moveTo(px, py - r)
+                            lineTo(px + r, py)
+                            lineTo(px, py + r)
+                            lineTo(px - r, py)
+                            close()
+                        }
+                        drawPath(path = diamond, color = segColor)
+                    } else {
+                        val startFrac = (seg.start / durationSecs).toFloat().coerceIn(0f, 1f)
+                        val endFrac = (seg.end / durationSecs).toFloat().coerceIn(startFrac, 1f)
+                        val segX = startFrac * size.width
+                        val segW = ((endFrac - startFrac) * size.width).coerceAtLeast(3.dp.toPx())
+                        drawRect(
+                            color = segColor.copy(alpha = 0.88f),
+                            topLeft = Offset(segX, trackY),
+                            size = Size(segW.coerceAtMost((size.width - segX).coerceAtLeast(0f)), trackHeight),
+                        )
                     }
-                    drawRect(
-                        color = segColor.copy(alpha = 0.85f),
-                        topLeft = Offset(segX, trackY),
-                        size = Size(segW.coerceAtMost((size.width - segX).coerceAtLeast(0f)), trackHeight),
-                    )
                 }
             }
 
@@ -4029,4 +4168,107 @@ private fun formatMillis(ms: Long): String {
     val m = (totalSecs % 3600L) / 60L
     val s = totalSecs % 60L
     return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+@Composable
+private fun BoxlessSeekOverlay(
+    isForward: Boolean,
+    seconds: Int,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "seek_chevrons")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 520),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "chevron_wave",
+    )
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            // Animated << or >> chevrons with soft drop shadow and NO background box
+            Canvas(modifier = Modifier.size(width = 44.dp, height = 20.dp)) {
+                val strokeW = 2.6.dp.toPx()
+                val chevW = 8.dp.toPx()
+                val chevH = 12.dp.toPx()
+                val centerY = size.height / 2f
+                val gap = 11.dp.toPx()
+                val baseX = size.width / 2f
+                val offsets = if (isForward) listOf(-gap * 0.55f, gap * 0.55f) else listOf(gap * 0.55f, -gap * 0.55f)
+                offsets.forEachIndexed { idx, dx ->
+                    val phase = ((pulse - idx * 0.32f) + 1f) % 1f
+                    val alpha = (0.45f + 0.55f * kotlin.math.sin(phase * Math.PI).toFloat()).coerceIn(0.4f, 1f)
+                    val cx = baseX + dx
+                    val dir = if (isForward) 1f else -1f
+                    val shadowOffset = 1.4.dp.toPx()
+                    val shadowPath = Path().apply {
+                        moveTo(cx - dir * (chevW * 0.5f), centerY - chevH / 2f + shadowOffset)
+                        lineTo(cx + dir * (chevW * 0.5f), centerY + shadowOffset)
+                        lineTo(cx - dir * (chevW * 0.5f), centerY + chevH / 2f + shadowOffset)
+                    }
+                    drawPath(
+                        path = shadowPath,
+                        color = Color(0x99000000),
+                        style = Stroke(width = strokeW + 0.8f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    val path = Path().apply {
+                        moveTo(cx - dir * (chevW * 0.5f), centerY - chevH / 2f)
+                        lineTo(cx + dir * (chevW * 0.5f), centerY)
+                        lineTo(cx - dir * (chevW * 0.5f), centerY + chevH / 2f)
+                    }
+                    drawPath(
+                        path = path,
+                        color = Color.White.copy(alpha = alpha),
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+            Text(
+                text = "${seconds}s",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(
+                    shadow = Shadow(
+                        color = Color(0xCC000000),
+                        offset = Offset(0f, 2f),
+                        blurRadius = 6f,
+                    ),
+                ),
+            )
+        }
+    }
+}
+
+private fun sponsorCategoryColor(cat: AndroidSponsorCategory): Color = when (cat) {
+    AndroidSponsorCategory.SPONSOR -> Color(0xFF00D400)
+    AndroidSponsorCategory.SELF_PROMO -> Color(0xFFFFFF00)
+    AndroidSponsorCategory.INTERACTION -> Color(0xFFCC00FF)
+    AndroidSponsorCategory.INTRO,
+    AndroidSponsorCategory.OUTRO -> Color(0xFF00E5FF)
+    AndroidSponsorCategory.PREVIEW -> Color(0xFF008FD6)
+    AndroidSponsorCategory.MUSIC_OFFTOPIC -> Color(0xFFFF9900)
+    AndroidSponsorCategory.FILLER -> Color(0xFF7300FF)
+    AndroidSponsorCategory.HIGHLIGHT -> Color(0xFFFF1744)
+}
+
+private fun sponsorCategoryLabel(cat: AndroidSponsorCategory): String = when (cat) {
+    AndroidSponsorCategory.SPONSOR -> "Sponsor"
+    AndroidSponsorCategory.SELF_PROMO -> "Self-Promo"
+    AndroidSponsorCategory.INTERACTION -> "Interaction"
+    AndroidSponsorCategory.INTRO -> "Intro"
+    AndroidSponsorCategory.OUTRO -> "Outro"
+    AndroidSponsorCategory.PREVIEW -> "Preview"
+    AndroidSponsorCategory.MUSIC_OFFTOPIC -> "Off-topic Music"
+    AndroidSponsorCategory.FILLER -> "Filler"
+    AndroidSponsorCategory.HIGHLIGHT -> "Highlight"
 }

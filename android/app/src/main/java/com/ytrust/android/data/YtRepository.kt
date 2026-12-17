@@ -44,6 +44,7 @@ import uniffi.yt_core_ffi.AndroidSearchFilter
 import uniffi.yt_core_ffi.AndroidSearchPage
 import uniffi.yt_core_ffi.AndroidShortsFeedMode
 import uniffi.yt_core_ffi.AndroidShortsPage
+import uniffi.yt_core_ffi.AndroidSponsorCategory
 import uniffi.yt_core_ffi.AndroidSponsorSegment
 import uniffi.yt_core_ffi.AndroidSubscribedChannel
 import uniffi.yt_core_ffi.AndroidTranscriptCue
@@ -54,7 +55,14 @@ import uniffi.yt_core_ffi.AndroidWatchData
 import uniffi.yt_core_ffi.AndroidWatchtimeHandle
 import uniffi.yt_core_ffi.YtAndroidClient
 import uniffi.yt_core_ffi.buildSilenceCuts
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.abs
 
 class YtRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -213,6 +221,56 @@ class YtRepository(context: Context) {
 
     fun setSponsorAutoSkip(autoSkip: Boolean) {
         prefs.edit().putBoolean("sponsorblock_autoskip", autoSkip).apply()
+    }
+
+    fun isSponsorShowUndo(): Boolean =
+        prefs.getBoolean("sponsorblock_show_undo", true)
+
+    fun setSponsorShowUndo(show: Boolean) {
+        prefs.edit().putBoolean("sponsorblock_show_undo", show).apply()
+    }
+
+    fun getSponsorCategoryAction(cat: AndroidSponsorCategory): String {
+        val defaultAction = when (cat) {
+            AndroidSponsorCategory.SPONSOR,
+            AndroidSponsorCategory.SELF_PROMO,
+            AndroidSponsorCategory.INTERACTION,
+            AndroidSponsorCategory.INTRO,
+            AndroidSponsorCategory.OUTRO, -> "auto"
+            AndroidSponsorCategory.PREVIEW,
+            AndroidSponsorCategory.MUSIC_OFFTOPIC, -> "manual"
+            AndroidSponsorCategory.FILLER,
+            AndroidSponsorCategory.HIGHLIGHT, -> "seekbar"
+        }
+        val stored = prefs.getString("sb_cat_${cat.name.lowercase()}", null)
+        val valid = stored in setOf("auto", "manual", "seekbar", "off")
+        val raw = if (valid && stored != null) stored else defaultAction
+        return if (cat == AndroidSponsorCategory.HIGHLIGHT && (raw == "auto" || raw == "manual")) {
+            "seekbar"
+        } else {
+            raw
+        }
+    }
+
+    fun setSponsorCategoryAction(cat: AndroidSponsorCategory, action: String) {
+        val norm = when {
+            cat == AndroidSponsorCategory.HIGHLIGHT && (action == "auto" || action == "manual") -> "seekbar"
+            action in setOf("auto", "manual", "seekbar", "off") -> action
+            else -> "auto"
+        }
+        prefs.edit().putString("sb_cat_${cat.name.lowercase()}", norm).apply()
+    }
+
+    fun effectiveSponsorAction(cat: AndroidSponsorCategory): String {
+        val raw = getSponsorCategoryAction(cat)
+        return if (raw == "auto" && !isSponsorAutoSkip()) "manual" else raw
+    }
+
+    fun getSeekStepSeconds(): Int =
+        prefs.getInt("seek_step_secs", 10).coerceIn(5, 30)
+
+    fun setSeekStepSeconds(seconds: Int) {
+        prefs.edit().putInt("seek_step_secs", seconds.coerceIn(5, 30)).apply()
     }
 
     fun isDeArrowEnabled(): Boolean =
@@ -885,13 +943,193 @@ class YtRepository(context: Context) {
 
     suspend fun fetchSponsorSegments(videoId: String): List<AndroidSponsorSegment> =
         withContext(Dispatchers.IO) {
-            client.fetchSponsorSegments(videoId)
+            val rustResult = runCatching { client.fetchSponsorSegmentsChecked(videoId) }
+            rustResult.getOrNull()?.let { return@withContext it }
+            val rustErr = rustResult.exceptionOrNull()?.message
+            if (!rustErr.isNullOrBlank()) {
+                appendAppLog("WARN", "SponsorBlock", "Rust fetch failed for $videoId ($rustErr); trying OkHttp")
+            }
+            fetchSponsorSegmentsViaOkHttp(videoId)
         }
+
+    private fun fetchSponsorSegmentsViaOkHttp(videoId: String): List<AndroidSponsorSegment> {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(videoId.toByteArray(Charsets.UTF_8))
+        val prefix = "%02x%02x".format(digest[0], digest[1])
+        val categoriesJson = """["sponsor","selfpromo","interaction","intro","outro","preview","filler","music_offtopic","poi_highlight"]"""
+        val actionsJson = """["skip","poi"]"""
+        val url = "https://sponsor.ajay.app/api/skipSegments/$prefix"
+            .toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("categories", categoriesJson)
+            .addQueryParameter("actionTypes", actionsJson)
+            .build()
+
+        for (httpClient in listOf(AppNetwork.sharedOkHttp, AppNetwork.mediaOkHttp)) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) return emptyList()
+                    if (!resp.isSuccessful) continue
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return emptyList()
+                    return parseSponsorSegmentsJson(videoId, body)
+                }
+            } catch (_: Exception) {
+                // Try next HTTP stack (system DNS vs IPv4-preferred)
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseSponsorSegmentsJson(videoId: String, body: String): List<AndroidSponsorSegment> {
+        val arr = JSONArray(body)
+        val out = mutableListOf<AndroidSponsorSegment>()
+        for (i in 0 until arr.length()) {
+            val videoObj = arr.optJSONObject(i) ?: continue
+            if (videoObj.optString("videoID") != videoId) continue
+            val segs = videoObj.optJSONArray("segments") ?: continue
+            for (j in 0 until segs.length()) {
+                val s = segs.optJSONObject(j) ?: continue
+                val span = s.optJSONArray("segment") ?: continue
+                if (span.length() < 2) continue
+                val start = span.optDouble(0, Double.NaN)
+                val end = span.optDouble(1, Double.NaN)
+                val action = s.optString("actionType")
+                val category = when (s.optString("category")) {
+                    "sponsor" -> AndroidSponsorCategory.SPONSOR
+                    "selfpromo" -> AndroidSponsorCategory.SELF_PROMO
+                    "interaction" -> AndroidSponsorCategory.INTERACTION
+                    "intro" -> AndroidSponsorCategory.INTRO
+                    "outro" -> AndroidSponsorCategory.OUTRO
+                    "preview" -> AndroidSponsorCategory.PREVIEW
+                    "filler" -> AndroidSponsorCategory.FILLER
+                    "music_offtopic" -> AndroidSponsorCategory.MUSIC_OFFTOPIC
+                    "poi_highlight" -> AndroidSponsorCategory.HIGHLIGHT
+                    else -> null
+                } ?: continue
+                val dur = s.optDouble("videoDuration", 0.0).let { if (it.isFinite()) it else 0.0 }
+                val isPoi = action == "poi" || category == AndroidSponsorCategory.HIGHLIGHT
+                if (isPoi) {
+                    if (!start.isFinite() || start < 0.0) continue
+                    out.add(
+                        AndroidSponsorSegment(
+                            start = start,
+                            end = maxOf(end.takeIf { it.isFinite() } ?: start, start),
+                            videoDuration = dur,
+                            category = AndroidSponsorCategory.HIGHLIGHT,
+                            isPoi = true,
+                        ),
+                    )
+                } else {
+                    if (action != "skip" || !start.isFinite() || !end.isFinite() || end <= start + 0.5) continue
+                    out.add(
+                        AndroidSponsorSegment(
+                            start = start.coerceAtLeast(0.0),
+                            end = end,
+                            videoDuration = dur,
+                            category = category,
+                            isPoi = false,
+                        ),
+                    )
+                }
+            }
+        }
+        out.sortWith(compareBy<AndroidSponsorSegment> { it.start }.thenBy { it.end })
+        val deduped = mutableListOf<AndroidSponsorSegment>()
+        for (seg in out) {
+            val prev = deduped.lastOrNull()
+            if (prev != null &&
+                prev.category == seg.category &&
+                prev.isPoi == seg.isPoi &&
+                abs(prev.start - seg.start) < 0.25 &&
+                abs(prev.end - seg.end) < 0.25
+            ) {
+                continue
+            }
+            deduped.add(seg)
+        }
+        return deduped
+    }
 
     suspend fun fetchDeArrow(videoId: String): AndroidDeArrowBranding? =
         withContext(Dispatchers.IO) {
-            client.fetchDearrow(videoId)
+            client.fetchDearrow(videoId)?.let { return@withContext it }
+            fetchDeArrowViaOkHttp(videoId)
         }
+
+    private fun fetchDeArrowViaOkHttp(videoId: String): AndroidDeArrowBranding? {
+        val url = "https://sponsor.ajay.app/api/branding"
+            .toHttpUrl()
+            .newBuilder()
+            .addQueryParameter("videoID", videoId)
+            .build()
+        for (httpClient in listOf(AppNetwork.sharedOkHttp, AppNetwork.mediaOkHttp)) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) continue
+                    val body = resp.body?.string() ?: return null
+                    val obj = JSONObject(body)
+                    val titles = obj.optJSONArray("titles")
+                    var bestTitle: String? = null
+                    var bestTitleScore = Long.MIN_VALUE
+                    var bestTitleOrig = false
+                    if (titles != null) {
+                        for (i in 0 until titles.length()) {
+                            val t = titles.optJSONObject(i) ?: continue
+                            val locked = t.optBoolean("locked", false)
+                            val votes = t.optLong("votes", 0L)
+                            if (!locked && votes < 0L) continue
+                            val score = (if (locked) 1_000_000_000L else 0L) + votes
+                            if (score > bestTitleScore) {
+                                bestTitleScore = score
+                                bestTitleOrig = t.optBoolean("original", false)
+                                bestTitle = t.optString("title", "").trim().takeIf { it.isNotEmpty() }
+                            }
+                        }
+                    }
+                    val resolvedTitle = if (bestTitleOrig) null else bestTitle?.replace(Regex("(^|\\s)>(?=\\w)"), "$1")
+
+                    val thumbs = obj.optJSONArray("thumbnails")
+                    var bestTs: Double? = null
+                    var bestThumbScore = Long.MIN_VALUE
+                    var bestThumbOrig = false
+                    if (thumbs != null) {
+                        for (i in 0 until thumbs.length()) {
+                            val t = thumbs.optJSONObject(i) ?: continue
+                            val locked = t.optBoolean("locked", false)
+                            val votes = t.optLong("votes", 0L)
+                            if (!locked && votes < 0L) continue
+                            val score = (if (locked) 1_000_000_000L else 0L) + votes
+                            if (score > bestThumbScore) {
+                                bestThumbScore = score
+                                bestThumbOrig = t.optBoolean("original", false)
+                                val ts = t.optDouble("timestamp", Double.NaN)
+                                bestTs = if (ts.isFinite() && ts >= 0.0) ts else null
+                            }
+                        }
+                    }
+                    val resolvedThumb = if (!bestThumbOrig && bestTs != null) {
+                        "https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=$videoId&time=%.2f".format(Locale.US, bestTs)
+                    } else {
+                        null
+                    }
+                    if (resolvedTitle == null && resolvedThumb == null) return null
+                    return AndroidDeArrowBranding(title = resolvedTitle, thumbnailUrl = resolvedThumb)
+                }
+            } catch (_: Exception) {
+                // try next client
+            }
+        }
+        return null
+    }
 
     suspend fun computeSilenceCuts(
         cues: List<AndroidTranscriptCue>,
@@ -931,7 +1169,25 @@ class YtRepository(context: Context) {
     }
 
     suspend fun pingSponsorBlockMs(): Long? = withContext(Dispatchers.IO) {
-        client.pingSponsorblockMs()?.toLong()
+        client.pingSponsorblockMs()?.toLong()?.let { return@withContext it }
+        pingSponsorBlockViaOkHttp(AppNetwork.sharedOkHttp)
+            ?: pingSponsorBlockViaOkHttp(AppNetwork.mediaOkHttp)
+    }
+
+    private fun pingSponsorBlockViaOkHttp(httpClient: OkHttpClient): Long? {
+        return try {
+            val started = System.nanoTime()
+            val req = Request.Builder()
+                .url("https://sponsor.ajay.app/api/status")
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun analyzeAiCuts(

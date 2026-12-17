@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
@@ -86,6 +87,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,6 +137,7 @@ import uniffi.yt_core_ffi.AndroidAutoCutConfig
 import uniffi.yt_core_ffi.AndroidAutoCutMode
 import uniffi.yt_core_ffi.AndroidAutoCutPreset
 import uniffi.yt_core_ffi.AndroidPlaylistSummary
+import uniffi.yt_core_ffi.AndroidSponsorCategory
 import uniffi.yt_core_ffi.AndroidTvDeviceCode
 import uniffi.yt_core_ffi.AndroidTvPollStatus
 import uniffi.yt_core_ffi.AndroidVideoItem
@@ -1147,6 +1150,15 @@ private fun YouSettingsModalSheet(
     var autoRunAiEnabled by remember { mutableStateOf(repository.isAutoRunAiCutEnabled()) }
     var autoCutCfg by remember { mutableStateOf(repository.getAutoCutConfig()) }
     var preferredMaxQuality by remember { mutableIntStateOf(repository.getPreferredMaxQuality()) }
+    var seekStepSecs by remember { mutableIntStateOf(repository.getSeekStepSeconds()) }
+    var sbShowUndo by remember { mutableStateOf(repository.isSponsorShowUndo()) }
+    val sbCategoryActions = remember {
+        mutableStateMapOf<AndroidSponsorCategory, String>().apply {
+            AndroidSponsorCategory.entries.forEach { cat ->
+                this[cat] = repository.getSponsorCategoryAction(cat)
+            }
+        }
+    }
     var currentLocale by remember { mutableStateOf(repository.getLocale()) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
     var aiCfg by remember {
@@ -1337,6 +1349,18 @@ private fun YouSettingsModalSheet(
                                 val next = steps[(idx + 1) % steps.size]
                                 preferredMaxQuality = next
                                 repository.setPreferredMaxQuality(next)
+                            },
+                        )
+                        SettingsRow(
+                            icon = Icons.Outlined.FastForward,
+                            title = "Double-tap to seek",
+                            subtitle = "$seekStepSecs seconds",
+                            onClick = {
+                                val steps = listOf(5, 10, 15, 20, 30)
+                                val idx = steps.indexOf(seekStepSecs)
+                                val next = steps[(idx + 1) % steps.size]
+                                seekStepSecs = next
+                                playerController.setSeekStepSeconds(next)
                             },
                         )
                         SettingsRow(
@@ -1736,6 +1760,101 @@ private fun YouSettingsModalSheet(
                             ) {
                                 Text("Auto-skip segments", color = colors.textPrimary, fontSize = 14.sp)
                                 Switch(checked = sbAutoSkip, onCheckedChange = onSbAutoSkipChange)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = !sbShowUndo
+                                        sbShowUndo = next
+                                        repository.setSponsorShowUndo(next)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Show Undo Skip pill", color = colors.textPrimary, fontSize = 14.sp)
+                                    Text("Allow reverting an auto-skipped segment", color = colors.textSecondary, fontSize = 12.sp)
+                                }
+                                Switch(
+                                    checked = sbShowUndo,
+                                    onCheckedChange = {
+                                        sbShowUndo = it
+                                        repository.setSponsorShowUndo(it)
+                                    },
+                                )
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                            Text(
+                                text = "Category rules",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                            val catEntries = listOf(
+                                AndroidSponsorCategory.SPONSOR to ("Sponsor" to Color(0xFF00D400)),
+                                AndroidSponsorCategory.SELF_PROMO to ("Self-Promo" to Color(0xFFFFFF00)),
+                                AndroidSponsorCategory.INTERACTION to ("Interaction" to Color(0xFFCC00FF)),
+                                AndroidSponsorCategory.INTRO to ("Intro" to Color(0xFF00E5FF)),
+                                AndroidSponsorCategory.OUTRO to ("Outro" to Color(0xFF00E5FF)),
+                                AndroidSponsorCategory.PREVIEW to ("Preview / Recap" to Color(0xFF008FD6)),
+                                AndroidSponsorCategory.MUSIC_OFFTOPIC to ("Non-Music" to Color(0xFFFF9900)),
+                                AndroidSponsorCategory.FILLER to ("Filler / Tangents" to Color(0xFF7300FF)),
+                                AndroidSponsorCategory.HIGHLIGHT to ("Highlight (POI)" to Color(0xFFFF1744)),
+                            )
+                            catEntries.forEach { (cat, meta) ->
+                                val (catLabel, dotColor) = meta
+                                val curAct = sbCategoryActions[cat] ?: repository.getSponsorCategoryAction(cat)
+                                val allowed = if (cat == AndroidSponsorCategory.HIGHLIGHT) {
+                                    listOf("seekbar" to "Bar", "off" to "Off")
+                                } else {
+                                    listOf("auto" to "Auto", "manual" to "Manual", "seekbar" to "Bar", "off" to "Off")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(dotColor),
+                                        )
+                                        Text(catLabel, color = colors.textPrimary, fontSize = 13.sp)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        allowed.forEach { (code, lbl) ->
+                                            val active = curAct == code
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (active) colors.chipSelectedBg else colors.chipUnselectedBg)
+                                                    .clickable {
+                                                        repository.setSponsorCategoryAction(cat, code)
+                                                        sbCategoryActions[cat] = repository.getSponsorCategoryAction(cat)
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            ) {
+                                                Text(
+                                                    text = lbl,
+                                                    color = if (active) colors.chipSelectedText else colors.chipUnselectedText,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
