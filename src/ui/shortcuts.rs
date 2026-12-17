@@ -433,7 +433,9 @@ impl YtApp {
             }
         }
 
-        let spec_active = self.page == Page::Watch
+        let window_hidden = self.hidden_to_tray || self.was_minimized;
+        let spec_active = !window_hidden
+            && self.page == Page::Watch
             && self.audio_only_mode
             && self.audio_spectrum_enabled
             && self.watch.is_some()

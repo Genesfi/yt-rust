@@ -303,7 +303,7 @@ struct StreamSession {
     size: u64,
     num_blocks: usize,
     prefetch_ahead: usize,
-    blocks: Mutex<HashMap<usize, Vec<u8>>>,
+    blocks: Mutex<HashMap<usize, Arc<[u8]>>>,
     in_flight: Mutex<HashMap<usize, bool>>,
     cursors: Mutex<HashMap<u64, usize>>,
     latest_conn: AtomicU64,
@@ -360,7 +360,7 @@ impl StreamSession {
             .lock()
             .unwrap()
             .values()
-            .map(Vec::len)
+            .map(|b| b.len())
             .sum()
     }
 
@@ -464,7 +464,7 @@ impl StreamSession {
         None
     }
 
-    fn finish_block(&self, idx: usize, data: Vec<u8>) {
+    fn finish_block(&self, idx: usize, data: Arc<[u8]>) {
         {
             let min_keep = {
                 let cursors = self.cursors.lock().unwrap();
@@ -732,12 +732,12 @@ impl StreamProxy {
     }
 
     fn session_id_from_url(&self, url: &str) -> Option<u64> {
-        let prefix = format!("http://127.0.0.1:{}/s/", self.port);
-        url.strip_prefix(&prefix)?
-            .split('?')
-            .next()?
-            .parse::<u64>()
-            .ok()
+        let rest = url.strip_prefix("http://127.0.0.1:")?;
+        let (port_str, after_port) = rest.split_once("/s/")?;
+        if port_str.parse::<u16>().ok()? != self.port {
+            return None;
+        }
+        after_port.split('?').next()?.parse::<u64>().ok()
     }
 
     pub fn has_url(&self, url: &str) -> bool {
@@ -1586,7 +1586,7 @@ async fn worker_loop(
                         if complete {
                             bandwidth.record(bytes.len(), chunk_start.elapsed());
                             saw_403 = false;
-                            ok_data = Some(bytes.to_vec());
+                            ok_data = Some(Arc::<[u8]>::from(bytes.as_ref()));
                             break;
                         }
                     }
@@ -2114,7 +2114,7 @@ mod tests {
             s.active_readers.store(1, Ordering::Release);
             let mut blocks = s.blocks.lock().unwrap();
             for idx in 0..24 {
-                blocks.insert(idx, vec![0u8; BLOCK_SIZE as usize]);
+                blocks.insert(idx, Arc::<[u8]>::from(vec![0u8; BLOCK_SIZE as usize]));
             }
         }
         // Now register a Short's video + audio pair back-to-back (exact select_and_wrap_watch pattern).

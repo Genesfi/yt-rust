@@ -7,11 +7,11 @@ use egui::{
 
 use crate::backend::Request;
 use crate::i18n;
-use crate::model::{LiveChatKind, LiveChatRun, VideoItem, WatchData};
+use crate::model::{LiveChatKind, LiveChatRun, WatchData};
 use crate::theme::{self, icon};
 use crate::ui::cards::{
-    GridAction, clamp_two_lines, draw_avatar, draw_thumbnail,
-    draw_video_context_menu, icon_circle_button, join_meta,
+    GridAction, draw_avatar, draw_thumbnail,
+    draw_video_context_menu, icon_circle_button, join_meta, two_line_label,
 };
 use crate::ui::emoji::{EmojiPick, draw_emoji_picker_panel};
 use crate::ui::{RightTab, YtApp, format_duration};
@@ -161,7 +161,6 @@ impl YtApp {
         let Some(params) = self.comment_create_params.clone() else {
             return;
         };
-        let picker_emotes = self.merged_comment_emotes();
         let picker_id = egui::Id::unique(("watch_comment_emoji", &w.id));
         let (mut picker_open, mut picker_tab, mut picker_search) = ui
             .ctx()
@@ -171,6 +170,11 @@ impl YtApp {
         if picker_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             picker_open = false;
         }
+        let picker_emotes = if picker_open || !self.comment_draft.is_empty() {
+            self.merged_comment_emotes()
+        } else {
+            Vec::new()
+        };
 
         if picker_above && picker_open {
             if let Some(pick) = draw_emoji_picker_panel(
@@ -314,7 +318,11 @@ impl YtApp {
         };
         let max_seek = (!w.is_live && dur_limit > 0.0).then_some(dur_limit);
         let backend_tx = self.backend.tx.clone();
-        let comment_emotes = self.merged_comment_emotes();
+        let comment_emotes = if self.comment_reply_target_id.is_some() {
+            self.merged_comment_emotes()
+        } else {
+            Vec::new()
+        };
         let text_action = draw_comments_thread_ui(
             ui,
             &w.id,
@@ -918,14 +926,15 @@ impl YtApp {
                 None
             };
 
-            let q_history = self.queue_history.clone();
-            let q_items = self.queue.clone();
             let mut play_hist_idx = None;
             let mut play_idx = None;
             let mut remove_idx = None;
             let mut move_top_idx = None;
+            let mut drag_start: Option<(usize, egui::Pos2)> = None;
             let mut queue_reordered = false;
-            let mut row_rects: Vec<(usize, Rect)> = Vec::with_capacity(q_items.len());
+            let mut row_rects: Vec<(usize, Rect)> = Vec::with_capacity(16);
+            let cur_drag_idx = self.queue_drag_idx;
+            let cur_drag_active = self.queue_drag_active;
             let (prim_pressed, prim_down, ptr_pos) = ui.ctx().input(|i| {
                 (
                     i.pointer.primary_pressed(),
@@ -935,11 +944,16 @@ impl YtApp {
             });
             let q_da = crate::ui::cards::read_dearrow_overlay(ctx);
             ScrollArea::vertical().id_salt("queue_scroll").show(ui, |ui| {
-                for (hi, hitem) in q_history.iter().enumerate() {
+                let q_history_len = self.queue_history.len();
+                for (hi, hitem) in self.queue_history.iter().enumerate() {
                     let (hrect, hresp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
                         Sense::click(),
                     );
+                    if !ui.is_rect_visible(hrect) {
+                        ui.add_space(4.0);
+                        continue;
+                    }
                     if hresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         ui.painter().rect_filled(hrect, 8.0, theme::surface());
@@ -977,16 +991,12 @@ impl YtApp {
                     );
                     let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
                     text_ui.set_clip_rect(text_ui.clip_rect().intersect(text_rect));
-                    let clamped =
-                        clamp_two_lines(&text_ui, htitle, theme::medium(12.5), text_rect.width());
-                    text_ui.add(
-                        egui::Label::new(
-                            RichText::new(clamped)
-                                .font(theme::medium(12.5))
-                                .color(theme::text_dim()),
-                        )
-                        .wrap(),
-                    );
+                    text_ui.add(two_line_label(
+                        htitle,
+                        theme::medium(12.5),
+                        theme::text_dim(),
+                        text_rect.width(),
+                    ));
                     text_ui.add(
                         egui::Label::new(
                             RichText::new(&hitem.channel)
@@ -1007,79 +1017,81 @@ impl YtApp {
                         Vec2::new(ui.available_width(), 82.0),
                         Sense::hover(),
                     );
-                    ui.painter().rect_filled(
-                        act_rect,
-                        8.0,
-                        if theme::is_dark() {
-                            Color32::from_rgba_unmultiplied(64, 52, 42, 160)
-                        } else {
-                            theme::yt_blue().gamma_multiply(0.14)
-                        },
-                    );
-                    let (now_title_da, _) = q_da.title(&now_id, &now_title);
-                    let now_thumb_da = q_da.thumbnail(&now_id, &now_thumb_url);
-                    let inner = act_rect.shrink(6.0);
-                    let num_w = 18.0;
-                    let remove_w = 28.0;
-                    let thumb_sz = Vec2::new(124.0, 70.0);
-                    theme::draw_icon_centered(
-                        ui.painter(),
-                        pos2(inner.left() + num_w * 0.5, inner.center().y),
-                        if self.playback.paused {
-                            icon::PAUSE
-                        } else {
-                            icon::PLAY
-                        },
-                        11.0,
-                        theme::text(),
-                    );
-                    let thumb_x = inner.left() + num_w + 4.0;
-                    let thumb_rect =
-                        Rect::from_min_size(pos2(thumb_x, inner.top()), thumb_sz);
-                    let mut thumb_ui = ui.new_child(egui::UiBuilder::new().max_rect(thumb_rect));
-                    draw_thumbnail(
-                        &mut thumb_ui,
-                        now_thumb_da,
-                        &now_dur_text,
-                        thumb_sz,
-                        6.0,
-                        now_watched,
-                    );
-                    let text_left = thumb_x + thumb_sz.x + 8.0;
-                    let text_right = (inner.right() - remove_w - 4.0).max(text_left + 40.0);
-                    let text_rect = Rect::from_min_max(
-                        pos2(text_left, inner.top()),
-                        pos2(text_right, inner.bottom()),
-                    );
-                    let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
-                    text_ui.set_clip_rect(text_ui.clip_rect().intersect(text_rect));
-                    let clamped =
-                        clamp_two_lines(&text_ui, now_title_da, theme::semibold(12.5), text_rect.width());
-                    text_ui.add(
-                        egui::Label::new(
-                            RichText::new(clamped)
-                                .font(theme::semibold(12.5))
-                                .color(theme::text()),
-                        )
-                        .wrap(),
-                    );
-                    text_ui.add(
-                        egui::Label::new(
-                            RichText::new(&now_channel)
-                                .font(theme::regular(11.5))
-                                .color(theme::text_dim()),
-                        )
-                        .truncate(),
-                    );
+                    if ui.is_rect_visible(act_rect) {
+                        ui.painter().rect_filled(
+                            act_rect,
+                            8.0,
+                            if theme::is_dark() {
+                                Color32::from_rgba_unmultiplied(64, 52, 42, 160)
+                            } else {
+                                theme::yt_blue().gamma_multiply(0.14)
+                            },
+                        );
+                        let (now_title_da, _) = q_da.title(&now_id, &now_title);
+                        let now_thumb_da = q_da.thumbnail(&now_id, &now_thumb_url);
+                        let inner = act_rect.shrink(6.0);
+                        let num_w = 18.0;
+                        let remove_w = 28.0;
+                        let thumb_sz = Vec2::new(124.0, 70.0);
+                        theme::draw_icon_centered(
+                            ui.painter(),
+                            pos2(inner.left() + num_w * 0.5, inner.center().y),
+                            if self.playback.paused {
+                                icon::PAUSE
+                            } else {
+                                icon::PLAY
+                            },
+                            11.0,
+                            theme::text(),
+                        );
+                        let thumb_x = inner.left() + num_w + 4.0;
+                        let thumb_rect =
+                            Rect::from_min_size(pos2(thumb_x, inner.top()), thumb_sz);
+                        let mut thumb_ui = ui.new_child(egui::UiBuilder::new().max_rect(thumb_rect));
+                        draw_thumbnail(
+                            &mut thumb_ui,
+                            now_thumb_da,
+                            &now_dur_text,
+                            thumb_sz,
+                            6.0,
+                            now_watched,
+                        );
+                        let text_left = thumb_x + thumb_sz.x + 8.0;
+                        let text_right = (inner.right() - remove_w - 4.0).max(text_left + 40.0);
+                        let text_rect = Rect::from_min_max(
+                            pos2(text_left, inner.top()),
+                            pos2(text_right, inner.bottom()),
+                        );
+                        let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect));
+                        text_ui.set_clip_rect(text_ui.clip_rect().intersect(text_rect));
+                        text_ui.add(two_line_label(
+                            now_title_da,
+                            theme::semibold(12.5),
+                            theme::text(),
+                            text_rect.width(),
+                        ));
+                        text_ui.add(
+                            egui::Label::new(
+                                RichText::new(&now_channel)
+                                    .font(theme::regular(11.5))
+                                    .color(theme::text_dim()),
+                            )
+                            .truncate(),
+                        );
+                    }
                     ui.add_space(4.0);
                 }
 
-                for (qi, item) in q_items.iter().enumerate() {
+                for (qi, item) in self.queue.iter().enumerate() {
                     let (row_rect, row_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
                         Sense::click_and_drag(),
                     );
-                    if ui.is_rect_visible(row_rect) && q_da.should_request(item) {
+                    if !ui.is_rect_visible(row_rect) {
+                        ui.add_space(4.0);
+                        continue;
+                    }
+                    if q_da.should_request(item) {
                         crate::ui::cards::record_dearrow_miss(ctx, &item.id);
                     }
                     let (q_title, _) = q_da.title(&item.id, &item.title);
@@ -1096,11 +1108,11 @@ impl YtApp {
                     if prim_pressed
                         && ptr_pos.is_some_and(|p| row_rect.contains(p) && !x_rect.contains(p))
                     {
-                        self.queue_drag_idx = Some(qi);
-                        self.queue_drag_origin = ptr_pos.map(|p| (p, Instant::now()));
-                        self.queue_drag_active = false;
+                        if let Some(p) = ptr_pos {
+                            drag_start = Some((qi, p));
+                        }
                     }
-                    let is_dragging = self.queue_drag_idx == Some(qi) && self.queue_drag_active;
+                    let is_dragging = cur_drag_idx == Some(qi) && cur_drag_active;
                     let hover_t = ui
                         .ctx()
                         .animate_bool_with_time(row_resp.id, row_resp.hovered(), 0.12);
@@ -1135,7 +1147,7 @@ impl YtApp {
                     ui.painter().text(
                         idx_pos,
                         Align2::CENTER_CENTER,
-                        format!("{}", q_history.len() + qi + 2),
+                        format!("{}", q_history_len + qi + 2),
                         theme::semibold(11.5),
                         if qi == 0 {
                             theme::yt_blue()
@@ -1208,20 +1220,12 @@ impl YtApp {
                     let tclip = text_ui.clip_rect().intersect(text_rect);
                     text_ui.set_clip_rect(tclip);
                     text_ui.spacing_mut().item_spacing.y = 4.0;
-                    let clamped = clamp_two_lines(
-                        &text_ui,
+                    text_ui.add(two_line_label(
                         q_title,
                         theme::medium(12.5),
+                        theme::text(),
                         (text_rect.width() - 4.0).max(40.0),
-                    );
-                    text_ui.add(
-                        egui::Label::new(
-                            RichText::new(clamped)
-                                .font(theme::medium(12.5))
-                                .color(theme::text()),
-                        )
-                        .wrap(),
-                    );
+                    ));
                     text_ui.add(
                         egui::Label::new(
                             RichText::new(&item.channel)
@@ -1262,12 +1266,17 @@ impl YtApp {
                             ui.close();
                         }
                     });
-                    if row_resp.clicked() && !x_hovered && !self.queue_drag_active {
+                    if row_resp.clicked() && !x_hovered && !cur_drag_active {
                         play_idx = Some(qi);
                     }
                     ui.add_space(4.0);
                 }
             });
+            if let Some((qi, p)) = drag_start {
+                self.queue_drag_idx = Some(qi);
+                self.queue_drag_origin = Some((p, Instant::now()));
+                self.queue_drag_active = false;
+            }
 
             // Live left-click hold & drag reordering across Queue items
             if prim_down {
@@ -2543,22 +2552,28 @@ impl YtApp {
         let related_vid = w.id.clone();
         let related_cont = w.related_continuation.clone();
         let related_loading = self.up_next_loading;
-        let related: Vec<VideoItem> = w
+        let related_indices: Vec<usize> = w
             .related
             .iter()
-            .filter(|it| !it.is_short() && !self.is_video_hidden(it, true))
-            .cloned()
+            .enumerate()
+            .filter(|(_, it)| !it.is_short() && !self.is_video_hidden(it, true))
+            .map(|(i, _)| i)
             .collect();
         let mut right_action: Option<GridAction> = None;
         let mut load_more_related = false;
         let row_inset = if own_scroll { 10.0 } else { 0.0 };
         let da = crate::ui::cards::read_dearrow_overlay(ctx);
         let mut draw_related_rows = |ui: &mut egui::Ui| {
-            for item in &related {
+            for &rel_idx in &related_indices {
+                let item = &w.related[rel_idx];
                 let row_w = (ui.available_width() - row_inset).max(200.0);
                 let (row_rect, row_resp) =
                     ui.allocate_exact_size(Vec2::new(row_w, 94.0), Sense::click());
-                if ui.is_rect_visible(row_rect) && da.should_request(item) {
+                if !ui.is_rect_visible(row_rect) {
+                    ui.add_space(4.0);
+                    continue;
+                }
+                if da.should_request(item) {
                     crate::ui::cards::record_dearrow_miss(ctx, &item.id);
                 }
                 let (rel_title, is_da_title) = da.title(&item.id, &item.title);
@@ -2609,16 +2624,12 @@ impl YtApp {
                         let text_w = (inner.width() - 166.0).max(60.0);
                         ui.set_max_width(text_w);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        let clamped_title =
-                            clamp_two_lines(ui, rel_title, theme::medium(12.8), text_w - 4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(clamped_title)
-                                    .font(theme::medium(12.8))
-                                    .color(theme::text()),
-                            )
-                            .wrap(),
-                        );
+                        ui.add(two_line_label(
+                            rel_title,
+                            theme::medium(12.8),
+                            theme::text(),
+                            text_w - 4.0,
+                        ));
                         ui.add(
                             egui::Label::new(
                                 RichText::new(&item.channel)
@@ -3751,7 +3762,35 @@ fn draw_comments_thread_ui(
             .data_mut(|d| d.insert_temp(picker_id, (picker_open, picker_tab, picker_search)));
     };
 
-    for c in comments.iter() {
+    // Cache measured top-level comment heights so below-the-fold comments skip
+    // rich-text parsing, font shaping, and avatar drawing while watching the video.
+    let c_avail_w = ui.available_width().max(120.0);
+    let c_width_bucket = (c_avail_w / 8.0).round() as u32;
+    let c_replies_sig: usize = comments
+        .iter()
+        .map(|c| c.replies.len() + usize::from(c.replies_loading))
+        .sum();
+    let c_cache_key = (c_width_bucket, comments.len(), c_replies_sig);
+    let c_heights_id = egui::Id::unique(("comments_row_heights", owner_id));
+    let mut cached_heights: Vec<f32> = ui
+        .ctx()
+        .data(|d| d.get_temp::<((u32, usize, usize), Vec<f32>)>(c_heights_id))
+        .and_then(|(k, v)| (k == c_cache_key && v.len() == comments.len()).then_some(v))
+        .unwrap_or_else(|| vec![0.0; comments.len()]);
+    let c_vis_clip = ui.clip_rect().expand(240.0);
+    let mut heights_changed = false;
+
+    for (ci, c) in comments.iter().enumerate() {
+        let row_top = ui.cursor().top();
+        let is_replying_here = reply_target_id.as_deref() == Some(c.id.as_str());
+        let cached_h = cached_heights[ci];
+        if cached_h > 1.0 && !is_replying_here {
+            let row_bot = row_top + cached_h;
+            if row_bot < c_vis_clip.top() || row_top > c_vis_clip.bottom() {
+                ui.allocate_space(vec2(c_avail_w, cached_h));
+                continue;
+            }
+        }
         ui.horizontal_top(|ui| {
             draw_avatar(ui, c.avatar_url.as_deref(), &c.author, 32.0);
             ui.add_space(10.0);
@@ -4033,6 +4072,15 @@ fn draw_comments_thread_ui(
             });
         });
         ui.add_space(10.0);
+        let measured_h = (ui.cursor().top() - row_top).max(1.0);
+        if (measured_h - cached_heights[ci]).abs() > 1.5 {
+            cached_heights[ci] = measured_h;
+            heights_changed = true;
+        }
+    }
+    if heights_changed {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(c_heights_id, (c_cache_key, cached_heights)));
     }
 
     if let Some((cid, act, next_liked)) = toggle_like_comment {

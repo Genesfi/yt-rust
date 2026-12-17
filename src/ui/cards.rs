@@ -152,7 +152,7 @@ pub(super) fn dearrow_misses_id() -> egui::Id {
 }
 
 pub(super) fn read_dearrow_overlay(ctx: &egui::Context) -> DeArrowCardOverlay {
-    ctx.data_mut(|d| d.get_temp::<DeArrowCardOverlay>(dearrow_overlay_id()))
+    ctx.data(|d| d.get_temp::<DeArrowCardOverlay>(dearrow_overlay_id()))
         .unwrap_or_default()
 }
 
@@ -3372,6 +3372,24 @@ pub(super) fn draw_members_badge(ui: &mut egui::Ui) {
                 );
             });
         });
+}
+
+/// Single-pass 2-line ellipsized label using egui's native `LayoutJob` row clamping
+/// (avoids iterative char-by-char re-layout + double shaping in `clamp_two_lines`).
+pub(super) fn two_line_label(
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_w: f32,
+) -> egui::Label {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap.max_width = max_w.max(24.0);
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('…');
+    egui::Label::new(job)
 }
 
 pub(super) fn clamp_two_lines(

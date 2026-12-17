@@ -206,6 +206,16 @@ mod imp {
             } else {
                 0
             };
+            if let Some(cur) = self.track.as_ref() {
+                if cur.video_id == video_id
+                    && cur.title == title
+                    && cur.channel == channel
+                    && cur.cover_url.as_deref() == cover_url
+                    && cur.duration_secs == rounded_dur
+                {
+                    return;
+                }
+            }
             let next = SentTrack {
                 video_id: video_id.to_owned(),
                 title: title.to_owned(),
@@ -213,9 +223,6 @@ mod imp {
                 cover_url: cover_url.map(str::to_owned),
                 duration_secs: rounded_dur,
             };
-            if self.track.as_ref() == Some(&next) {
-                return;
-            }
             let duration = (rounded_dur > 0).then(|| Duration::from_secs(rounded_dur));
             let _ = self.cmd_tx.send(OsMediaCmd::SetMetadata {
                 title: next.title.clone(),

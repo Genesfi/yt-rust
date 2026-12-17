@@ -338,7 +338,10 @@ impl YtApp {
                 warm_remaining,
             ) {
                 warm_remaining -= 1;
-            } else {
+            } else if !is_mini_pip && !bg.playback.paused {
+                // Keep paused tabs' last video frame attached (0% CPU/GPU while paused) so
+                // switching back never shows a black screen before unpausing; 5-minute
+                // hibernation still reclaims their full libmpv RAM automatically.
                 m.set_video_enabled(false);
             }
         }

@@ -418,10 +418,12 @@ impl YtApp {
                 StreamOverlayAction::None => {}
             }
             return open_channel;
-        } else if (self.watch_loading || crate::mpv::find_libmpv(&self.backend.data_dir).is_some())
+        } else if (self.watch_loading || self.libmpv_installed)
             && self.mpv_error.is_none()
         {
-            ctx.request_repaint();
+            if self.watch_loading || (is_shorts && !self.shorts_queue.is_empty()) {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
             if is_shorts {
                 if let Some(thumb) = self
                     .shorts_queue
@@ -638,7 +640,7 @@ impl YtApp {
             || is_initial_wait)
             && !is_sliding_short
         {
-            ctx.request_repaint();
+            ctx.request_repaint_after(Duration::from_millis(33));
             if shorts_grace {
                 draw_shorts_bottom_shimmer(ui, ctx, rect);
             } else {
@@ -2900,7 +2902,7 @@ pub(super) fn draw_buffering_overlay_with_reload(
     let compact = rect.width() < 280.0 || rect.height() < 160.0;
     let c = rect.center();
     let t = ctx.input(|i| i.time) as f32;
-    ctx.request_repaint();
+    ctx.request_repaint_after(Duration::from_millis(33));
 
     let r = if compact { 12.0 } else { 22.0 };
     let stroke_w = if compact { 2.6 } else { 3.6 };
@@ -3568,42 +3570,78 @@ pub(super) fn paint_video_ambilight_glow(
 
     const SEGS: usize = 48;
     const RINGS: [f32; 5] = [0.0, 0.24, 0.52, 0.78, 1.0];
-    let mut mesh = egui::Mesh::default();
 
-    for (ri, &t) in RINGS.iter().enumerate() {
-        let w = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
-        let ring_a = if ri + 1 == RINGS.len() {
-            0
-        } else {
-            (peak_alpha * w * w).round().clamp(0.0, 165.0) as u8
-        };
-        let rx = (hw - 4.0) + (spread_x + 4.0) * t;
-        let ry = (hh - 4.0) + (spread_y + 4.0) * t;
-        for s in 0..SEGS {
+    #[derive(Clone, PartialEq, Eq)]
+    struct AmbMeshKey {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        generation: u64,
+        opacity_q: i32,
+    }
+    let key = AmbMeshKey {
+        x: (rect.min.x * 2.0).round() as i32,
+        y: (rect.min.y * 2.0).round() as i32,
+        w: (rect.width() * 2.0).round() as i32,
+        h: (rect.height() * 2.0).round() as i32,
+        generation: snap.generation,
+        opacity_q: (opacity_setting * 1000.0).round() as i32,
+    };
+    let cache_id = egui::Id::unique("video_ambilight_mesh_cache");
+    let mesh: std::sync::Arc<egui::Mesh> = if let Some(cached) = ctx.data(|d| {
+        d.get_temp::<(AmbMeshKey, std::sync::Arc<egui::Mesh>)>(cache_id)
+            .and_then(|(k, m)| (k == key).then_some(m))
+    }) {
+        cached
+    } else {
+        // Precompute perimeter direction vectors and sampled colors once for all 5 rings
+        // (avoids 5x redundant sin/cos, powf, and bilinear grid sampling).
+        let mut ring_dirs = [(0.0_f32, 0.0_f32, Color32::TRANSPARENT); SEGS];
+        for (s, slot) in ring_dirs.iter_mut().enumerate() {
             let ang = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
             let (sa, ca) = ang.sin_cos();
             // Superellipse n=4 blends cleanly around rounded player corners
             let norm = (ca.abs().powi(4) + sa.abs().powi(4)).powf(-0.25);
-            let pos = pos2(center.x + ca * norm * rx, center.y + sa * norm * ry);
             let edge = sample_perimeter_ambilight(&snap.grid, ang);
-            let col = Color32::from_rgba_unmultiplied(edge.r(), edge.g(), edge.b(), ring_a);
-            mesh.colored_vertex(pos, col);
+            *slot = (ca * norm, sa * norm, edge);
         }
-    }
 
-    for ri in 0..(RINGS.len() - 1) {
-        let r0 = (ri * SEGS) as u32;
-        let r1 = ((ri + 1) * SEGS) as u32;
-        for s in 0..SEGS {
-            let next = (s + 1) % SEGS;
-            let a = r0 + s as u32;
-            let b = r0 + next as u32;
-            let c = r1 + s as u32;
-            let d = r1 + next as u32;
-            mesh.add_triangle(a, c, d);
-            mesh.add_triangle(a, d, b);
+        let mut built = egui::Mesh::default();
+        built.vertices.reserve(RINGS.len() * SEGS);
+        built.indices.reserve((RINGS.len() - 1) * SEGS * 6);
+        for (ri, &t) in RINGS.iter().enumerate() {
+            let w = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+            let ring_a = if ri + 1 == RINGS.len() {
+                0
+            } else {
+                (peak_alpha * w * w).round().clamp(0.0, 165.0) as u8
+            };
+            let rx = (hw - 4.0) + (spread_x + 4.0) * t;
+            let ry = (hh - 4.0) + (spread_y + 4.0) * t;
+            for &(dx, dy, edge) in &ring_dirs {
+                let pos = pos2(center.x + dx * rx, center.y + dy * ry);
+                let col = Color32::from_rgba_unmultiplied(edge.r(), edge.g(), edge.b(), ring_a);
+                built.colored_vertex(pos, col);
+            }
         }
-    }
+        for ri in 0..(RINGS.len() - 1) {
+            let r0 = (ri * SEGS) as u32;
+            let r1 = ((ri + 1) * SEGS) as u32;
+            for s in 0..SEGS {
+                let next = (s + 1) % SEGS;
+                let a = r0 + s as u32;
+                let b = r0 + next as u32;
+                let c = r1 + s as u32;
+                let d = r1 + next as u32;
+                built.add_triangle(a, c, d);
+                built.add_triangle(a, d, b);
+            }
+        }
+        let arc = std::sync::Arc::new(built);
+        ctx.data_mut(|d| d.insert_temp(cache_id, (key, arc.clone())));
+        arc
+    };
 
     let scroll_clip = painter.clip_rect();
     let glow_clip = Rect::from_min_max(
@@ -3613,7 +3651,7 @@ pub(super) fn paint_video_ambilight_glow(
     .intersect(ctx.content_rect());
     painter
         .with_clip_rect(glow_clip)
-        .add(egui::Shape::mesh(mesh));
+        .add(egui::Shape::Mesh(mesh));
 }
 
 fn lerp_color32(a: Color32, b: Color32, t: f32) -> Color32 {

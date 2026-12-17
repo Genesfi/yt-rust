@@ -722,6 +722,10 @@ impl YtApp {
                                                     Vec2::new(row_w, 46.0),
                                                     Sense::click(),
                                                 );
+                                                if !ui.is_rect_visible(hrect) {
+                                                    ui.add_space(3.0);
+                                                    continue;
+                                                }
                                                 let h_hov = hresp.hovered()
                                                     || ui.rect_contains_pointer(hrect);
                                                 if h_hov {
@@ -868,6 +872,10 @@ impl YtApp {
                                                     Vec2::new(row_w, 46.0),
                                                     Sense::click(),
                                                 );
+                                                if !ui.is_rect_visible(qrect) {
+                                                    ui.add_space(2.0);
+                                                    continue;
+                                                }
                                                 let hovered = qresp.hovered()
                                                     || ui.rect_contains_pointer(qrect);
                                                 if hovered {
@@ -1184,7 +1192,7 @@ impl YtApp {
             }
         } else if self.watch_loading || pip_recovering || self.playback.buffering || pip_initial_wait
         {
-            ctx.request_repaint();
+            ctx.request_repaint_after(Duration::from_millis(33));
             let lbl = if self.watch_loading || pip_recovering {
                 i18n::t("watch.player.reloading_stream")
             } else {

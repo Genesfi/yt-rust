@@ -864,9 +864,9 @@ impl MpvPlayer {
             } else {
                 set_opt("vo", "libmpv");
                 set_opt("secondary-sub-pos", "10");
-                // Use auto-copy hardware decode for H.264/HEVC and bounded multi-thread CPU decode for VP9/AV1.
+                // Use auto-copy hardware decode for H.264/HEVC/VP9/AV1 (GPU stall watchdog automatically falls back to SW if a driver wedges).
                 set_opt("hwdec", "auto-copy");
-                set_opt("hwdec-codecs", "h264,hevc");
+                set_opt("hwdec-codecs", "h264,hevc,vp9,av1");
                 // Disable FFmpeg direct-rendering and OpenGL PBO upload which can crash libmpv/drivers on codec or format changes.
                 set_opt("vd-lavc-dr", "no");
                 set_opt("opengl-pbo", "no");
@@ -2868,7 +2868,9 @@ pub fn build_mpv_af_chain_with_loudness(
                 parts.push(format!("volume=-{:.2}dB", db.min(24.0)));
             }
         } else {
-            parts.push("loudnorm=I=-16:TP=-1.5:LRA=11".into());
+            // Native 48 kHz fltp dynamic normalization (~10x lower CPU than 192 kHz dbl `loudnorm`
+            // on live streams and videos without `loudnessDb`).
+            parts.push("dynaudnorm=f=150:g=15:p=0.9:m=6".into());
         }
     }
     if parts.is_empty() {
@@ -2953,11 +2955,11 @@ mod tests {
         assert_eq!(build_mpv_af_chain(false, EqPreset::Flat), "");
         assert_eq!(
             build_mpv_af_chain(true, EqPreset::Flat),
-            "lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]"
+            "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=6]"
         );
         let voice = build_mpv_af_chain(true, EqPreset::VoiceClarity);
         assert!(voice.starts_with("lavfi=[highpass=f=95,"));
-        assert!(voice.ends_with(",loudnorm=I=-16:TP=-1.5:LRA=11]"));
+        assert!(voice.ends_with(",dynaudnorm=f=150:g=15:p=0.9:m=6]"));
         assert!(build_mpv_af_chain(false, EqPreset::BassBoost).contains("equalizer=f=60"));
         assert!(build_mpv_af_chain(false, EqPreset::Music).contains("equalizer=f=10000"));
         assert_eq!(

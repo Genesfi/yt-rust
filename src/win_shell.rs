@@ -957,30 +957,33 @@ mod imp {
     }
 
     pub fn windows_backdrop_supported() -> bool {
-        const HKEY_LOCAL_MACHINE: isize = -2147483646; // 0x80000002
-        const RRF_RT_REG_SZ: u32 = 0x0000_0002;
-        let sub = wide_z(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
-        let val = wide_z("CurrentBuildNumber");
-        let mut buf = [0u16; 16];
-        let mut size = std::mem::size_of_val(&buf) as u32;
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                sub.as_ptr(),
-                val.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr() as *mut c_void,
-                &mut size,
-            )
-        };
-        if rc != 0 {
-            return false;
-        }
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..len])
-            .parse::<u32>()
-            .is_ok_and(|b| b >= 22621)
+        static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(|| {
+            const HKEY_LOCAL_MACHINE: isize = -2147483646; // 0x80000002
+            const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+            let sub = wide_z(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            let val = wide_z("CurrentBuildNumber");
+            let mut buf = [0u16; 16];
+            let mut size = std::mem::size_of_val(&buf) as u32;
+            let rc = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    sub.as_ptr(),
+                    val.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut size,
+                )
+            };
+            if rc != 0 {
+                return false;
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..len])
+                .parse::<u32>()
+                .is_ok_and(|b| b >= 22621)
+        })
     }
 
     fn wide_z(s: &str) -> Vec<u16> {
@@ -1542,11 +1545,15 @@ mod imp {
                 self.last_paused = Some(paused);
             }
 
-            let target_tip = match now_playing_title {
-                Some(t) if !t.is_empty() => format!("{t} — yt-rust"),
-                _ => "YouTube — yt-rust".to_owned(),
+            let tip_unchanged = match now_playing_title {
+                Some(t) if !t.is_empty() => self.last_tip.strip_suffix(" — yt-rust") == Some(t),
+                _ => self.last_tip == "YouTube — yt-rust",
             };
-            if target_tip != self.last_tip {
+            if !tip_unchanged {
+                let target_tip = match now_playing_title {
+                    Some(t) if !t.is_empty() => format!("{t} — yt-rust"),
+                    _ => "YouTube — yt-rust".to_owned(),
+                };
                 self.last_tip = target_tip.clone();
                 if let Ok(mut g) = self.shared.tip.lock() {
                     *g = target_tip;

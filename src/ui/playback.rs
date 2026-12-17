@@ -2243,48 +2243,55 @@ impl YtApp {
 
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollBgTabs);
         let sync_resume_due = self.last_resume_sync_at.elapsed() >= Duration::from_millis(1500);
-        let bg_count = self.bg_player_tabs.len();
-        let mut any_bg_playing = false;
-        let mut any_bg_ao_dead = false;
-        for idx in 0..bg_count {
-            let mut bg = self.bg_player_tabs.remove(idx);
-            if bg.watch.is_some() && bg.mpv.is_some() {
-                self.swap_active_with(&mut bg);
-                self.poll_active_stream_health(true);
-                if self.playback.paused {
-                    self.paused_since.get_or_insert_with(Instant::now);
-                } else {
-                    self.paused_since = None;
-                    any_bg_playing = true;
-                    if cfg!(windows)
-                        && !self.watch_loading
-                        && !self.playback.idle
-                        && self.playback.current_ao == "null"
-                    {
-                        any_bg_ao_dead = true;
+        let bg_poll_due = sync_resume_due
+            || self
+                .last_bg_poll_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(200));
+        if bg_poll_due {
+            self.last_bg_poll_at = Some(Instant::now());
+            let bg_count = self.bg_player_tabs.len();
+            let mut any_bg_playing = false;
+            let mut any_bg_ao_dead = false;
+            for idx in 0..bg_count {
+                let mut bg = self.bg_player_tabs.remove(idx);
+                if bg.watch.is_some() && bg.mpv.is_some() {
+                    self.swap_active_with(&mut bg);
+                    self.poll_active_stream_health(true);
+                    if self.playback.paused {
+                        self.paused_since.get_or_insert_with(Instant::now);
+                    } else {
+                        self.paused_since = None;
+                        any_bg_playing = true;
+                        if cfg!(windows)
+                            && !self.watch_loading
+                            && !self.playback.idle
+                            && self.playback.current_ao == "null"
+                        {
+                            any_bg_ao_dead = true;
+                        }
                     }
+                    if sync_resume_due {
+                        self.update_resume_from_active();
+                    }
+                    self.swap_active_with(&mut bg);
                 }
-                if sync_resume_due {
-                    self.update_resume_from_active();
-                }
-                self.swap_active_with(&mut bg);
+                self.bg_player_tabs.insert(idx, bg);
             }
-            self.bg_player_tabs.insert(idx, bg);
+            if any_bg_ao_dead
+                && self.audio_reload_pending_at.is_none()
+                && self
+                    .last_ao_recovery_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+            {
+                self.last_ao_recovery_at = Some(Instant::now());
+                self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(250));
+            }
+            if any_bg_playing {
+                ctx.request_repaint_after(Duration::from_millis(400));
+            }
+            self.hibernate_idle_bg_tabs();
+            self.sync_background_tab_video_decoders();
         }
-        if any_bg_ao_dead
-            && self.audio_reload_pending_at.is_none()
-            && self
-                .last_ao_recovery_at
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
-        {
-            self.last_ao_recovery_at = Some(Instant::now());
-            self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(250));
-        }
-        if any_bg_playing {
-            ctx.request_repaint_after(Duration::from_millis(400));
-        }
-        self.hibernate_idle_bg_tabs();
-        self.sync_background_tab_video_decoders();
 
         if self.watch.is_none() || self.mpv.is_none() {
             if sync_resume_due {
