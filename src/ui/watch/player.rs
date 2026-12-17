@@ -324,6 +324,83 @@ impl YtApp {
                     });
                 }
             }
+        } else if !is_shorts
+            && !self.watch_loading
+            && self.stream_recovering.is_none()
+            && self.hibernated_pos.is_some()
+            && self.watch.is_some()
+        {
+            let saved_pos = self.hibernated_pos.unwrap_or(0.0);
+            let active_vid = self
+                .active_watch_id
+                .as_deref()
+                .or_else(|| self.watch.as_ref().map(|w| w.id.as_str()));
+            if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:")) {
+                let thumb_url = format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg");
+                theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+            }
+            ui.painter()
+                .rect_filled(rect, radius, Color32::from_black_alpha(140));
+            let center = rect.center();
+            let hovered = resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let btn_r = if hovered { 34.0 } else { 31.0 };
+            ui.painter().circle_filled(
+                center,
+                btn_r,
+                if hovered {
+                    theme::YT_RED
+                } else {
+                    Color32::from_rgba_unmultiplied(15, 15, 18, 215)
+                },
+            );
+            ui.painter().circle_stroke(
+                center,
+                btn_r,
+                Stroke::new(1.2, Color32::from_white_alpha(60)),
+            );
+            theme::draw_icon_centered(
+                ui.painter(),
+                pos2(center.x + 2.0, center.y),
+                icon::PLAY,
+                24.0,
+                Color32::WHITE,
+            );
+            let badge_txt = if saved_pos > 1.0 {
+                format!("Tab sleeping (0 MB RAM) · Resume at {}", format_duration(saved_pos))
+            } else {
+                "Tab sleeping (0 MB RAM) · Click to resume".to_owned()
+            };
+            let galley = ui
+                .painter()
+                .layout_no_wrap(badge_txt, theme::semibold(12.0), Color32::WHITE);
+            let pill_size = vec2(galley.size().x + 22.0, galley.size().y + 12.0);
+            let pill_rect = Rect::from_center_size(
+                pos2(center.x, center.y + btn_r + 24.0),
+                pill_size,
+            );
+            ui.painter()
+                .rect_filled(pill_rect, 14.0, Color32::from_rgba_unmultiplied(15, 15, 18, 205));
+            ui.painter().rect_stroke(
+                pill_rect,
+                14.0,
+                Stroke::new(1.0, Color32::from_white_alpha(32)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().galley(
+                pos2(
+                    pill_rect.center().x - galley.size().x * 0.5,
+                    pill_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                Color32::WHITE,
+            );
+            if resp.clicked() {
+                self.wake_hibernated_active_tab();
+            }
+            return open_channel;
         } else if !self.watch_loading
             && self.stream_recovering.is_none()
             && self.is_stream_error_active()

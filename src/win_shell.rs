@@ -13,6 +13,7 @@ pub enum ShellEvent {
     ToggleAlwaysOnTop,
     AudioOutputChanged,
     DisplayChanged,
+    SystemResumed,
     Quit,
 }
 
@@ -184,6 +185,10 @@ mod imp {
     const WM_CLOSE: u32 = 0x0010;
     const WM_GETICON: u32 = 0x007F;
     const WM_DISPLAYCHANGE: u32 = 0x007E;
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+    const DEVICE_STATE_ACTIVE: u32 = 0x0000_0001;
     const WM_COMMAND: u32 = 0x0111;
     const MONITORINFOF_PRIMARY: u32 = 0x0000_0001;
     const WM_LBUTTONUP: u32 = 0x0202;
@@ -691,7 +696,7 @@ mod imp {
         (obj.wake)();
     }
 
-    fn trigger_instant_audio_reload(device_id: String, reason: &'static str) {
+    fn trigger_instant_audio_reload(device_id: String, reason: &'static str, only_if_null: bool) {
         // Deduplicate paired eConsole + eMultimedia callbacks for the exact same device_id
         // fired milliseconds apart, while letting a switch to a DIFFERENT device fire immediately.
         let slot = LAST_DEFAULT_AUDIO.get_or_init(|| {
@@ -713,16 +718,27 @@ mod imp {
         let _ = std::thread::Builder::new()
             .name("yt-rust-ao-switch".into())
             .spawn(move || {
-                crate::mpv::reload_auto_audio_outputs_now(reason);
+                if only_if_null {
+                    crate::mpv::reload_null_audio_outputs_now(reason);
+                } else {
+                    crate::mpv::reload_auto_audio_outputs_now(reason);
+                }
             });
     }
 
     unsafe extern "system" fn audio_on_state_changed(
         this: *mut c_void,
-        _pwstr_device_id: *const u16,
-        _dw_new_state: u32,
+        pwstr_device_id: *const u16,
+        dw_new_state: u32,
     ) -> Hresult {
-        let _ = std::thread::spawn(crate::mpv::refresh_all_audio_device_lists);
+        if dw_new_state == DEVICE_STATE_ACTIVE {
+            let dev_id = unsafe { utf16_ptr_to_string(pwstr_device_id) };
+            // Only reload players that fell back to `null` AO so healthy Bluetooth/WASAPI
+            // sessions aren't hit with an unnecessary 1–5s reconnect + audio sync delay.
+            trigger_instant_audio_reload(dev_id, "device_state_active", true);
+        } else {
+            let _ = std::thread::spawn(crate::mpv::refresh_all_audio_device_lists);
+        }
         emit_audio_output_changed(this);
         S_OK
     }
@@ -753,7 +769,7 @@ mod imp {
     ) -> Hresult {
         if flow == E_RENDER && (role == E_CONSOLE || role == E_MULTIMEDIA) {
             let dev_id = unsafe { utf16_ptr_to_string(pwstr_default_device_id) };
-            trigger_instant_audio_reload(dev_id, "default_device_changed");
+            trigger_instant_audio_reload(dev_id, "default_device_changed", false);
             emit_audio_output_changed(this);
         }
         S_OK
@@ -1094,6 +1110,17 @@ mod imp {
                 (st.wake)();
             } else if msg == WM_DISPLAYCHANGE {
                 let _ = st.tx.send(ShellEvent::DisplayChanged);
+                (st.wake)();
+            } else if msg == WM_POWERBROADCAST
+                && (wp == PBT_APMRESUMESUSPEND || wp == PBT_APMRESUMEAUTOMATIC)
+            {
+                let _ = std::thread::Builder::new()
+                    .name("yt-rust-resume-ao".into())
+                    .spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(650));
+                        crate::mpv::reload_all_audio_outputs_now("system_resume");
+                    });
+                let _ = st.tx.send(ShellEvent::SystemResumed);
                 (st.wake)();
             } else if msg == WM_COMMAND {
                 let code = ((wp >> 16) & 0xFFFF) as u16;

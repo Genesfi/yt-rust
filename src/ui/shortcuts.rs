@@ -407,10 +407,14 @@ impl YtApp {
                 ShellEvent::Next => self.play_next_video(),
                 ShellEvent::ToggleAlwaysOnTop => self.set_always_on_top(ctx, !self.always_on_top),
                 ShellEvent::AudioOutputChanged => {
-                    // Instant mpv `ao-reload` is already dispatched directly from win_shell's
-                    // IMMNotificationClient without waiting on UI frames; only notify the
-                    // WASAPI loopback spectrum visualizer here.
+                    // Default-device & endpoint-active reloads are dispatched directly from
+                    // win_shell's IMMNotificationClient; notify spectrum visualizer here.
                     self.audio_spectrum.notify_device_changed();
+                }
+                ShellEvent::SystemResumed => {
+                    self.audio_spectrum.notify_device_changed();
+                    self.audio_reload_pending_at =
+                        Some(Instant::now() + Duration::from_millis(750));
                 }
                 ShellEvent::DisplayChanged => {
                     if self.win_pip_mode {
@@ -439,9 +443,7 @@ impl YtApp {
         if let Some(due) = self.audio_reload_pending_at {
             if Instant::now() >= due {
                 self.audio_reload_pending_at = None;
-                if self.audio_device == "auto" {
-                    self.reload_audio_devices_all();
-                }
+                self.reload_audio_devices_all();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(60));
             }

@@ -1435,6 +1435,12 @@ impl YtApp {
     }
 
     pub(super) fn toggle_play_pause(&mut self) {
+        if self.mpv.is_none() && self.hibernated_pos.is_some() {
+            if self.wake_hibernated_active_tab() {
+                self.trigger_hud(HudIcon::Play, i18n::t("playback.playing"));
+            }
+            return;
+        }
         if let Some(m) = &self.mpv {
             m.toggle_pause();
             self.trigger_hud(
@@ -1658,7 +1664,7 @@ impl YtApp {
             && is_remote_watch
             && self.stream_recovering.is_none()
             && self.last_error.is_none()
-            && (proxy_failed || start_stalled || mid_eof_drop || live_eof_drop)
+            && ((!self.playback.paused && proxy_failed) || start_stalled || mid_eof_drop || live_eof_drop)
         {
             if live_eof_drop {
                 self.live_rejoin_attempts += 1;
@@ -2205,24 +2211,45 @@ impl YtApp {
         let sync_resume_due = self.last_resume_sync_at.elapsed() >= Duration::from_millis(1500);
         let bg_count = self.bg_player_tabs.len();
         let mut any_bg_playing = false;
+        let mut any_bg_ao_dead = false;
         for idx in 0..bg_count {
             let mut bg = self.bg_player_tabs.remove(idx);
             if bg.watch.is_some() && bg.mpv.is_some() {
                 self.swap_active_with(&mut bg);
                 self.poll_active_stream_health(true);
+                if self.playback.paused {
+                    self.paused_since.get_or_insert_with(Instant::now);
+                } else {
+                    self.paused_since = None;
+                    any_bg_playing = true;
+                    if cfg!(windows)
+                        && !self.watch_loading
+                        && !self.playback.idle
+                        && self.playback.current_ao == "null"
+                    {
+                        any_bg_ao_dead = true;
+                    }
+                }
                 if sync_resume_due {
                     self.update_resume_from_active();
-                }
-                if !self.playback.paused {
-                    any_bg_playing = true;
                 }
                 self.swap_active_with(&mut bg);
             }
             self.bg_player_tabs.insert(idx, bg);
         }
+        if any_bg_ao_dead
+            && self.audio_reload_pending_at.is_none()
+            && self
+                .last_ao_recovery_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+        {
+            self.last_ao_recovery_at = Some(Instant::now());
+            self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(250));
+        }
         if any_bg_playing {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
+        self.hibernate_idle_bg_tabs();
         self.sync_background_tab_video_decoders();
 
         if self.watch.is_none() || self.mpv.is_none() {
@@ -2237,6 +2264,11 @@ impl YtApp {
         }
         let was_eof = self.playback.eof;
         self.poll_active_stream_health(false);
+        if self.playback.paused {
+            self.paused_since.get_or_insert_with(Instant::now);
+        } else {
+            self.paused_since = None;
+        }
         let eof_reached_now = self.playback.eof && !was_eof;
         if !self.watch_loading {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollFlushDisk);
@@ -2411,7 +2443,11 @@ impl YtApp {
             && !self.playback.idle
             && self.playback.current_ao == "null"
             && self.audio_reload_pending_at.is_none()
+            && self
+                .last_ao_recovery_at
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
         {
+            self.last_ao_recovery_at = Some(Instant::now());
             self.audio_reload_pending_at = Some(Instant::now() + Duration::from_millis(250));
         }
         let sleep_eof_triggered = if !is_live

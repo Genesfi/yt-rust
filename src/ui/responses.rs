@@ -802,6 +802,8 @@ impl YtApp {
                                 app.apply_active_subtitles();
                             }
                             app.active_stream_urls = (vid_url, aud_url);
+                            app.hibernated_pos = None;
+                            app.paused_since = None;
                             app.watch_started_at = Some(Instant::now());
                             app.buffering_since = None;
                             app.stall_since = None;

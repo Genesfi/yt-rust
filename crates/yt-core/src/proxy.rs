@@ -17,7 +17,7 @@ const SMALL_STREAM_BYTES: u64 = 15 * 1024 * 1024;
 const INITIAL_OPEN_HEAD_LIMIT: usize = 4;
 const KEEP_BEHIND: usize = 3;
 const MAX_ACTIVE_RETAIN_SPAN: usize = 20;
-const MAX_SESSIONS: usize = 24;
+const MAX_SESSIONS: usize = 48;
 const MAX_TOTAL_CACHE_BYTES: usize = 10 * 1024 * 1024;
 const IDLE_CLEAR_SECS: u64 = 4;
 const FRESH_URL_WAIT: Duration = Duration::from_secs(6);
@@ -616,18 +616,40 @@ impl StreamProxy {
             let mut st = self.state.lock().unwrap();
             let id = st.next_id;
             st.next_id += 1;
-            // Retain active watch tabs + active short + prefetched upcoming shorts.
-            // Never evict an actively read session while idle/prefetch sessions exist.
+            // Retain active/paused watch tabs + active short + prefetched upcoming shorts.
+            // Always evict unopened speculative prefetch sessions (`!ever_read`) first so
+            // hover/Shorts prefetches never kill an open idle watch tab's audio/video session.
             while st.sessions.len() >= MAX_SESSIONS {
                 let evict_id = st
                     .sessions
                     .iter()
                     .filter(|(_, s)| {
                         s.active_readers.load(Ordering::Acquire) == 0
+                            && !s.ever_read.load(Ordering::Acquire)
                             && s.head_limit.load(Ordering::Acquire) < usize::MAX
                     })
                     .map(|(&k, _)| k)
                     .min()
+                    .or_else(|| {
+                        st.sessions
+                            .iter()
+                            .filter(|(_, s)| {
+                                s.active_readers.load(Ordering::Acquire) == 0
+                                    && !s.ever_read.load(Ordering::Acquire)
+                            })
+                            .map(|(&k, _)| k)
+                            .min()
+                    })
+                    .or_else(|| {
+                        st.sessions
+                            .iter()
+                            .filter(|(_, s)| {
+                                s.active_readers.load(Ordering::Acquire) == 0
+                                    && s.head_limit.load(Ordering::Acquire) < usize::MAX
+                            })
+                            .map(|(&k, _)| k)
+                            .min()
+                    })
                     .or_else(|| {
                         st.sessions
                             .iter()

@@ -190,6 +190,8 @@ impl YtApp {
             &mut self.live_seek_edge_pending,
             &mut slot.live_seek_edge_pending,
         );
+        std::mem::swap(&mut self.paused_since, &mut slot.paused_since);
+        std::mem::swap(&mut self.hibernated_pos, &mut slot.hibernated_pos);
         std::mem::swap(&mut self.related_base, &mut slot.related_base);
         std::mem::swap(
             &mut self.related_base_continuation,
@@ -211,6 +213,91 @@ impl YtApp {
 
     pub(super) const MAX_PLAYER_TABS: usize = 8;
     pub(super) const MAX_WARM_BG_VIDEO_TABS: usize = 1;
+    /// Paused background tabs older than this retire their `libmpv` instance (0 MB decode RAM)
+    /// and cleanly reload with fresh stream URLs + fresh WASAPI handle when resumed.
+    pub(super) const BG_TAB_HIBERNATE_AFTER: Duration = Duration::from_secs(5 * 60);
+
+    /// Retires `libmpv` on background tabs that have stayed paused long enough, freeing
+    /// decoder/OpenGL RAM while keeping title, thumbnail, comments, queue, and exact timestamp.
+    pub(super) fn hibernate_idle_bg_tabs(&mut self) {
+        let active_empty = self.watch.is_none();
+        let mut to_retire: Vec<MpvPlayer> = Vec::new();
+        for (idx, bg) in self.bg_player_tabs.iter_mut().enumerate() {
+            if active_empty && idx == 0 {
+                // Keep the mini-PiP background tab live when Home is open without an active watch.
+                continue;
+            }
+            if bg.mpv.is_none() || bg.watch_loading || bg.stream_recovering.is_some() {
+                continue;
+            }
+            let Some(w) = &bg.watch else {
+                continue;
+            };
+            if w.id.starts_with("local:") {
+                continue;
+            }
+            if !bg.playback.paused {
+                bg.paused_since = None;
+                continue;
+            }
+            let since = *bg.paused_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < Self::BG_TAB_HIBERNATE_AFTER {
+                continue;
+            }
+            let saved_pos = if w.is_live {
+                0.0
+            } else {
+                bg.playback.time_pos.max(0.0)
+            };
+            let prev_urls =
+                std::mem::replace(&mut bg.active_stream_urls, (String::new(), None));
+            if !prev_urls.0.is_empty() {
+                self.backend.cancel_proxy_url(&prev_urls.0);
+            }
+            if let Some(a) = prev_urls.1.as_deref().filter(|u| !u.is_empty()) {
+                self.backend.cancel_proxy_url(a);
+            }
+            if let Some(old_mpv) = bg.mpv.take() {
+                to_retire.push(old_mpv);
+            }
+            bg.hibernated_pos = Some(saved_pos);
+            bg.playback.paused = true;
+            bg.playback.buffering = false;
+            bg.playback.idle = true;
+            bg.playback.time_pos = saved_pos;
+            bg.watch_started_at = None;
+            bg.buffering_since = None;
+            bg.stall_since = None;
+            bg.stream_recovery_attempts = 0;
+            log::info!(
+                "Hibernated idle paused background tab {} at {:.1}s to free libmpv RAM",
+                w.id,
+                saved_pos
+            );
+        }
+        if !to_retire.is_empty() {
+            for old_mpv in to_retire {
+                self.retire_mpv(Some(old_mpv));
+            }
+            std::thread::spawn(crate::mpv::trim_process_memory);
+        }
+    }
+
+    /// Wakes an active hibernated tab by requesting fresh stream URLs + recreating `libmpv`
+    /// right at its saved timestamp (avoiding both stale WASAPI sessions and expired URLs).
+    pub(super) fn wake_hibernated_active_tab(&mut self) -> bool {
+        let Some(resume_secs) = self.hibernated_pos else {
+            return false;
+        };
+        if self.watch.is_none() || self.stream_recovering.is_some() {
+            return false;
+        }
+        self.hibernated_pos = None;
+        self.paused_since = None;
+        self.stream_recovery_attempts = 0;
+        self.playback.time_pos = resume_secs;
+        self.trigger_stream_recovery(i18n::t("playback.stream_refreshing"), false)
+    }
 
     /// Keeps video tracks attached on up to `MAX_WARM_BG_VIDEO_TABS` unpaused, unmuted
     /// background tabs so switching tabs never triggers `vid=no -> vid=auto` keyframe seeks
@@ -1300,6 +1387,8 @@ impl YtApp {
                 }
             }
             self.start_paused = false;
+        self.hibernated_pos = None;
+        self.paused_since = None;
         }
         self.active_stream_urls = if is_waiting_room {
             (String::new(), None)
@@ -1608,6 +1697,8 @@ impl YtApp {
         self.used_ytdlp = false;
         self.resolving_ytdlp = false;
         self.start_paused = false;
+        self.hibernated_pos = None;
+        self.paused_since = None;
         self.watch_started_at = None;
         let prev_urls = std::mem::replace(&mut self.active_stream_urls, (String::new(), None));
         self.cancel_stream_pair(&prev_urls);

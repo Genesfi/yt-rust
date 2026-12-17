@@ -413,6 +413,8 @@ pub(crate) struct PlayerSlot {
     pub start_paused: bool,
     pub live_needs_resync: bool,
     pub live_seek_edge_pending: bool,
+    pub paused_since: Option<Instant>,
+    pub hibernated_pos: Option<f64>,
     pub related_base: Vec<VideoItem>,
     pub related_base_continuation: Option<String>,
     pub up_next_active_chip: usize,
@@ -525,6 +527,8 @@ impl PlayerSlot {
             start_paused: false,
             live_needs_resync: false,
             live_seek_edge_pending: false,
+            paused_since: None,
+            hibernated_pos: None,
             related_base: Vec::new(),
             related_base_continuation: None,
             up_next_active_chip: 0,
@@ -554,6 +558,8 @@ impl PlayerSlot {
         self.start_paused = false;
         self.live_needs_resync = false;
         self.live_seek_edge_pending = false;
+        self.paused_since = None;
+        self.hibernated_pos = None;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
         self.playing_hls_master = false;

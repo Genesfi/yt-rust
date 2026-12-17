@@ -432,6 +432,7 @@ struct AudioReloadHook {
     vt: Arc<MpvVtable>,
     live_handle: Mutex<Option<usize>>,
     auto_follow: AtomicBool,
+    observed: Arc<Mutex<ObservedState>>,
     bg_ops: Arc<Mutex<std::collections::VecDeque<MpvBgOp>>>,
 }
 
@@ -456,10 +457,28 @@ fn live_audio_reload_hooks() -> Vec<Arc<AudioReloadHook>> {
     list.iter().filter_map(Weak::upgrade).collect()
 }
 
-/// Immediately reloads WASAPI/audio output on every active `libmpv` instance configured to
-/// `"auto"`, bypassing the egui UI frame loop so switching Windows output works in <50ms
-/// even when the window is unfocused, minimized, or hidden in the system tray.
+/// Reloads audio output ONLY on `libmpv` instances that have actually fallen back to
+/// `"null"` AO, so healthy WASAPI/Bluetooth streams are never interrupted by a spurious
+/// `ao-reload` (which adds 1–5s of reconnect + `delaying audio start` silence).
+pub fn reload_null_audio_outputs_now(reason: &str) {
+    reload_audio_outputs_inner(reason, false, true);
+}
+
+/// Immediately reloads WASAPI/audio output on active `libmpv` instances, bypassing the egui
+/// UI frame loop so switching Windows output or waking from sleep recovers in <50ms even when
+/// the window is unfocused, minimized, or hidden in the system tray.
 pub fn reload_auto_audio_outputs_now(reason: &str) {
+    reload_audio_outputs_inner(reason, true, false);
+}
+
+/// Reloads audio output on ALL active `libmpv` instances (both `"auto"` and user-pinned
+/// output devices) without overwriting pinned device selection. Used on system resume
+/// and explicit `ao=null` recovery.
+pub fn reload_all_audio_outputs_now(reason: &str) {
+    reload_audio_outputs_inner(reason, false, false);
+}
+
+fn reload_audio_outputs_inner(reason: &str, auto_only: bool, only_if_null_ao: bool) {
     let hooks = live_audio_reload_hooks();
     let mut reloaded = 0usize;
     let Ok(ao_reload) = CString::new("ao-reload") else {
@@ -474,21 +493,32 @@ pub fn reload_auto_audio_outputs_now(reason: &str) {
     let cmd_ptrs: [*const c_char; 2] = [ao_reload.as_ptr(), std::ptr::null()];
 
     for hook in hooks {
-        if !hook.auto_follow.load(Ordering::Acquire) {
+        let is_auto = hook.auto_follow.load(Ordering::Acquire);
+        if auto_only && !is_auto {
+            continue;
+        }
+        if only_if_null_ao
+            && !hook
+                .observed
+                .lock()
+                .is_ok_and(|g| g.state.current_ao == "null")
+        {
             continue;
         }
         if let Ok(guard) = hook.live_handle.lock() {
             if let Some(addr) = *guard {
                 let handle = addr as *mut MpvHandle;
-                let mut val_ptr: *const c_char = val_auto.as_ptr();
                 unsafe {
-                    (hook.vt.mpv_set_property_async)(
-                        handle,
-                        0,
-                        prop_audio_dev.as_ptr(),
-                        MPV_FORMAT_STRING,
-                        (&mut val_ptr as *mut *const c_char) as *mut c_void,
-                    );
+                    if is_auto {
+                        let mut val_ptr: *const c_char = val_auto.as_ptr();
+                        (hook.vt.mpv_set_property_async)(
+                            handle,
+                            0,
+                            prop_audio_dev.as_ptr(),
+                            MPV_FORMAT_STRING,
+                            (&mut val_ptr as *mut *const c_char) as *mut c_void,
+                        );
+                    }
                     (hook.vt.mpv_command_async)(handle, 0, cmd_ptrs.as_ptr());
                 }
                 if let Ok(mut q) = hook.bg_ops.lock() {
@@ -940,6 +970,7 @@ impl MpvPlayer {
                 vt: vt.clone(),
                 live_handle: Mutex::new(Some(handle as usize)),
                 auto_follow: AtomicBool::new(true),
+                observed: observed.clone(),
                 bg_ops: bg_ops.clone(),
             });
             if !is_preview {
@@ -1226,13 +1257,11 @@ impl MpvPlayer {
             } else {
                 "auto".to_owned()
             };
+            // Setting `vid` triggers mpv's internal exact `refresh seek` (`hr-seek=yes`) without
+            // jumping video backwards to a previous keyframe. Never follow with
+            // `seek 0 relative+keyframes`: keyframe seeks place video 2–10s behind external
+            // `audio-files`, causing mpv's `delaying audio start` to mute audio for seconds!
             self.set_property_str("vid", &vid_val);
-            // Force immediate keyframe resync when re-attaching video track (e.g. returning from
-            // a background tab, tray, or Shorts) so HLS/DASH streams render right away instead
-            // of staying black until the next keyframe or a manual seekbar click.
-            if self.file_loaded.load(Ordering::Acquire) {
-                self.command(&["seek", "0", "relative+keyframes"]);
-            }
         } else {
             self.set_property_str("vid", "no");
         }
@@ -2074,6 +2103,7 @@ fn spawn_mpv_event_thread(
                             "hwdec-current" => g.state.hwdec.clear(),
                             "video-codec" => g.state.video_codec.clear(),
                             "audio-codec-name" => g.state.audio_codec.clear(),
+                            "current-ao" => g.state.current_ao.clear(),
                             "demuxer-cache-duration" => g.raw_cache_duration = 0.0,
                             "demuxer-cache-time" => g.raw_cache_time = 0.0,
                             _ => {}
@@ -2104,7 +2134,7 @@ fn spawn_mpv_event_thread(
                                 .name("yt-rust-ao-recover".into())
                                 .spawn(|| {
                                     std::thread::sleep(Duration::from_millis(300));
-                                    reload_auto_audio_outputs_now("null_ao_recovery");
+                                    reload_null_audio_outputs_now("null_ao_recovery");
                                 });
                         }
                     }
