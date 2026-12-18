@@ -871,10 +871,13 @@ impl MpvPlayer {
                 set_opt("vd-lavc-dr", "no");
                 set_opt("opengl-pbo", "no");
                 // Lightweight GPU scaling & 8-bit intermediate FBOs cut GPU shader load and VRAM substantially.
+                // Linear-light downscaling into an 8-bit FBO quantizes dark tones to a coarse linear grid,
+                // causing visible color banding/posterization when tiled; scale in gamma space instead.
                 set_opt("scale", "bilinear");
                 set_opt("cscale", "bilinear");
                 set_opt("dscale", "bilinear");
                 set_opt("dither-depth", "no");
+                set_opt("linear-downscaling", "no");
                 set_opt("fbo-format", "rgba8");
                 set_opt("screenshot-format", "png");
                 if is_preview {
