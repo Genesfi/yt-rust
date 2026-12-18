@@ -982,17 +982,39 @@ fn draw_playlist_history_card(
     let cclip = card_ui.clip_rect().intersect(card_rect);
     card_ui.set_clip_rect(cclip);
     card_ui.vertical(|ui| {
-        ui.add_space(4.0);
-        let (trect, _) = ui.allocate_exact_size(Vec2::new(card_w, thumb_h - 4.0), Sense::hover());
+        ui.add_space(5.0);
+        let (trect, _) = ui.allocate_exact_size(Vec2::new(card_w, thumb_h - 5.0), Sense::hover());
         let stack_bar = Rect::from_min_max(
-            pos2(trect.left() + 10.0, trect.top() - 4.0),
-            pos2(trect.right() - 10.0, trect.top()),
+            pos2(trect.left() + 12.0, trect.top() - 4.5),
+            pos2(trect.right() - 12.0, trect.top() - 1.5),
         );
-        ui.painter()
-            .rect_filled(stack_bar, 3.0, Color32::from_rgb(56, 56, 62));
-        if let Some(u) = &pl.thumbnail_url {
-            theme::paint_image_rounded(ui, u, trect, 12);
-        } else {
+        ui.painter().rect_filled(
+            stack_bar,
+            egui::CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
+            if theme::is_dark() {
+                Color32::from_rgb(66, 66, 74)
+            } else {
+                Color32::from_rgb(198, 198, 206)
+            },
+        );
+        let fallback_thumb = pl
+            .last_video_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && !id.starts_with("local:"))
+            .map(|id| format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+        let painted = theme::paint_image_cover_rounded_fallback(
+            ui,
+            pl.thumbnail_url.as_deref(),
+            fallback_thumb.as_deref(),
+            trect,
+            12,
+        );
+        if !painted {
             ui.painter()
                 .rect_filled(trect, 12.0, Color32::from_rgb(32, 32, 38));
             theme::draw_icon_centered(

@@ -300,18 +300,48 @@ pub fn draw_icon_centered(
 /// Paints a network image without egui's oversized default spinner, showing a subtle
 /// YouTube-style skeleton shimmer while pending.
 pub fn paint_image_rounded(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8) {
-    paint_image_with_fit(ui, url, rect, radius, false);
+    let _ = paint_image_with_fit(ui, url, rect, radius, false, true);
 }
 
 /// Center-crops (`cover` fit) and paints a rounded network image so portrait cards
 /// fill cleanly even when YouTube supplies 4:3 or 16:9 side-barred thumbnails.
 pub fn paint_image_cover_rounded(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8) {
-    paint_image_with_fit(ui, url, rect, radius, true);
+    let _ = paint_image_with_fit(ui, url, rect, radius, true, true);
 }
 
-fn paint_image_with_fit(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8, cover: bool) {
+/// Center-crops (`cover` fit) and paints `primary_url`, seamlessly falling back to
+/// `fallback_url` if `primary_url` is missing or failed to load (e.g. expired signed
+/// playlist/podcast `sqp=` thumbnail URLs). Returns `false` if neither URL could render.
+pub fn paint_image_cover_rounded_fallback(
+    ui: &egui::Ui,
+    primary_url: Option<&str>,
+    fallback_url: Option<&str>,
+    rect: egui::Rect,
+    radius: u8,
+) -> bool {
+    if let Some(u) = primary_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if paint_image_with_fit(ui, u, rect, radius, true, false) {
+            return true;
+        }
+    }
+    if let Some(u) = fallback_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if paint_image_with_fit(ui, u, rect, radius, true, false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn paint_image_with_fit(
+    ui: &egui::Ui,
+    url: &str,
+    rect: egui::Rect,
+    radius: u8,
+    cover: bool,
+    paint_on_err: bool,
+) -> bool {
     if !ui.is_rect_visible(rect) {
-        return;
+        return true;
     }
     let probe = egui::Image::new(url)
         .show_loading_spinner(false)
@@ -324,6 +354,9 @@ fn paint_image_with_fit(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8, 
         Err(_) => (None, false),
     };
     if tex_size.is_none() {
+        if !is_pending && !paint_on_err {
+            return false;
+        }
         let shade_col = if is_pending {
             let t = ui.input(|i| i.time) as f32;
             let pulse = 0.5 + 0.5 * (t * 3.2).sin();
@@ -344,7 +377,7 @@ fn paint_image_with_fit(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8, 
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
-        return;
+        return true;
     }
     let mut img = probe;
     if cover {
@@ -369,6 +402,7 @@ fn paint_image_with_fit(ui: &egui::Ui, url: &str, rect: egui::Rect, radius: u8, 
         }
     }
     img.paint_at(ui, rect);
+    true
 }
 
 /// Lucide vector icon codepoints (matching assets/fonts/lucide.ttf).

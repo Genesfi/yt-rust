@@ -37,7 +37,7 @@ pub fn notify_page_navigated() {
 enum Entry {
     Pending,
     Ready(Arc<[u8]>, Option<String>),
-    Failed(String, Instant),
+    Failed(String, Instant, bool),
 }
 
 fn is_http(uri: &str) -> bool {
@@ -73,7 +73,7 @@ fn store(cache: &Mutex<HashMap<String, Entry>>, uri: &str, entry: Entry) {
     *slot = entry;
     if cache.len() > 512 {
         cache.retain(|k, e| match e {
-            Entry::Failed(_, at) if k != uri && at.elapsed() >= RETRY_AFTER => false,
+            Entry::Failed(_, at, false) if k != uri && at.elapsed() >= RETRY_AFTER => false,
             _ => true,
         });
     }
@@ -145,7 +145,10 @@ impl BytesLoader for HttpImages {
                 });
             }
             Some(Entry::Pending) => return Ok(BytesPoll::Pending { size: None }),
-            Some(Entry::Failed(e, at)) if at.elapsed() < RETRY_AFTER => {
+            Some(Entry::Failed(e, _, true)) => {
+                return Err(LoadError::Loading(e.clone()));
+            }
+            Some(Entry::Failed(e, at, false)) if at.elapsed() < RETRY_AFTER => {
                 return Err(LoadError::Loading(e.clone()));
             }
             Some(Entry::Failed(..)) | None => {}
@@ -189,7 +192,12 @@ impl BytesLoader for HttpImages {
                     }
                     Entry::Ready(Arc::from(&bytes[..]), mime)
                 }
-                Err(e) => Entry::Failed(e.to_string(), Instant::now()),
+                Err(e) => {
+                    let permanent = e
+                        .status()
+                        .is_some_and(|s| s.as_u16() == 404 || s.as_u16() == 410);
+                    Entry::Failed(e.to_string(), Instant::now(), permanent)
+                }
             };
             store(&cache, &uri, entry);
             backend.wake();
@@ -198,7 +206,10 @@ impl BytesLoader for HttpImages {
     }
 
     fn forget(&self, uri: &str) {
-        self.cache.lock().unwrap().remove(uri);
+        let mut cache = self.cache.lock().unwrap();
+        if matches!(cache.get(uri), Some(Entry::Ready(..))) {
+            cache.remove(uri);
+        }
     }
 
     fn forget_all(&self) {
@@ -280,9 +291,6 @@ impl TextureLoader for Textures {
         match ctx.try_load_image(uri, size_hint) {
             Err(e) => {
                 let loaders = ctx.loaders();
-                for l in loaders.bytes.lock().iter() {
-                    l.forget(uri);
-                }
                 for l in loaders.image.lock().iter() {
                     l.forget(uri);
                 }
