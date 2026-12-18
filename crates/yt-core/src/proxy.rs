@@ -119,15 +119,32 @@ pub fn client_for_url<'a>(fallback: &'a reqwest::Client, url: &str) -> &'a reqwe
     }
 }
 
-static IPV4_UNAVAILABLE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static IPV4_COOLDOWN_UNTIL: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+const IPV4_COOLDOWN: Duration = Duration::from_secs(60);
 
 pub fn ipv4_disabled() -> bool {
-    IPV4_UNAVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
+    let Ok(mut g) = IPV4_COOLDOWN_UNTIL.lock() else {
+        return false;
+    };
+    if let Some(until) = *g {
+        if Instant::now() < until {
+            return true;
+        }
+        *g = None;
+    }
+    false
 }
 
 pub fn mark_ipv4_connect_failed() {
-    IPV4_UNAVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut g) = IPV4_COOLDOWN_UNTIL.lock() {
+        *g = Some(Instant::now() + IPV4_COOLDOWN);
+    }
+}
+
+pub fn clear_ipv4_cooldown() {
+    if let Ok(mut g) = IPV4_COOLDOWN_UNTIL.lock() {
+        *g = None;
+    }
 }
 
 /// Returns an IPv4-bound `reqwest::Client` for YouTube InnerTube player requests so dual-stack
@@ -143,9 +160,10 @@ pub fn youtube_player_client<'a>(fallback: &'a reqwest::Client) -> &'a reqwest::
             reqwest::Client::builder()
                 .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-                .connect_timeout(Duration::from_secs(8))
-                .pool_idle_timeout(Duration::from_secs(30))
-                .tcp_keepalive(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(6))
+                .pool_idle_timeout(Duration::from_secs(12))
+                .pool_max_idle_per_host(2)
+                .tcp_keepalive(Duration::from_secs(20))
                 .build()
                 .ok()
         })

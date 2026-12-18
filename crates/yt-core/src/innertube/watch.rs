@@ -1413,7 +1413,7 @@ pub(super) async fn player_ios(
         .header("X-YouTube-Client-Name", "5")
         .header("X-YouTube-Client-Version", "20.10.4")
         .header("Origin", ORIGIN)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(14))
         .json(&body);
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         req = req.header("X-Goog-Visitor-Id", vd);
@@ -1488,7 +1488,7 @@ pub async fn player_tv(
         .header("X-YouTube-Client-Name", "7")
         .header("X-YouTube-Client-Version", TV_CLIENT_VERSION)
         .header("Origin", ORIGIN)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(14))
         .json(&body);
     if let Some(tok) = tv_bearer.filter(|t| !t.is_empty()) {
         req = req.header("Authorization", format!("Bearer {tok}"));
@@ -1731,7 +1731,7 @@ pub(super) async fn player_visionos(
         .header("X-YouTube-Client-Name", "101")
         .header("X-YouTube-Client-Version", "1.02")
         .header("Origin", ORIGIN)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(14))
         .json(&body);
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         req = req.header("X-Goog-Visitor-Id", vd);
@@ -1780,7 +1780,7 @@ pub(super) async fn player_android_vr(
         )
         .header("X-YouTube-Client-Name", "28")
         .header("X-YouTube-Client-Version", VERSION)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(14))
         .json(&body);
     if let Some(vd) = visitor_data.filter(|v| !v.is_empty()) {
         req = req.header("X-Goog-Visitor-Id", vd);

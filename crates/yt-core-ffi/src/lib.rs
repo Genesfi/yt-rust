@@ -61,11 +61,11 @@ impl YtAndroidClient {
 
         let http = reqwest::Client::builder()
             .user_agent(innertube::WEB_UA)
-            .connect_timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(25))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(6)
-            .tcp_keepalive(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(12))
+            .pool_max_idle_per_host(2)
+            .tcp_keepalive(Duration::from_secs(20))
             .build()
             .map_err(|e| YtError::Api {
                 detail: format!("HTTP client init failed: {e}"),
@@ -315,19 +315,33 @@ impl YtAndroidClient {
         // Prefer IPv4 for YouTube InnerTube player requests (matches desktop) so dual-stack ISPs
         // with throttled/bot-flagged IPv6 ranges get clean IPv4-signed streams.
         let yt_http = yt_core::proxy::youtube_player_client(&self.http);
+        let used_v4 = !std::ptr::eq(yt_http, &self.http);
         let mut watch_res =
             innertube::watch_with_pot(yt_http, &video_id, &cfg, sess_ref, pot.as_ref()).await;
         if let Err(ref e) = watch_res {
-            let is_connect = e.chain().any(|c| {
-                c.downcast_ref::<reqwest::Error>()
-                    .is_some_and(|re| re.is_connect())
-            });
-            if is_connect && !yt_core::proxy::ipv4_disabled() {
-                log::warn!("IPv4 connect failed for YouTube player; falling back to dual-stack HTTP");
-                yt_core::proxy::mark_ipv4_connect_failed();
-                watch_res =
-                    innertube::watch_with_pot(&self.http, &video_id, &cfg, sess_ref, pot.as_ref())
-                        .await;
+            if is_transient_net_error(e) {
+                if used_v4 {
+                    log::warn!("IPv4 YouTube player request failed; retrying with dual-stack HTTP");
+                    let fallback_res =
+                        innertube::watch_with_pot(&self.http, &video_id, &cfg, sess_ref, pot.as_ref())
+                            .await;
+                    if fallback_res.is_ok() {
+                        // Only cool down IPv4 when dual-stack actually succeeds (avoid permanent disable when offline).
+                        yt_core::proxy::mark_ipv4_connect_failed();
+                    }
+                    watch_res = fallback_res;
+                } else if let Some(fresh) = build_fresh_player_http(true)
+                    .or_else(|| build_fresh_player_http(false))
+                {
+                    log::warn!("YouTube player request timed out/failed on pooled HTTP; retrying on fresh socket");
+                    let fresh_res =
+                        innertube::watch_with_pot(&fresh, &video_id, &cfg, sess_ref, pot.as_ref())
+                            .await;
+                    if fresh_res.is_ok() {
+                        yt_core::proxy::clear_ipv4_cooldown();
+                    }
+                    watch_res = fresh_res;
+                }
             }
         }
         let (data, client) = watch_res?;
@@ -1339,6 +1353,29 @@ fn save_cached_web_config(dir: &std::path::Path, cfg: &WebConfig, has_session: b
     }
 }
 
+fn is_transient_net_error(err: &anyhow::Error) -> bool {
+    if err.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>()
+            .is_some_and(|re| re.is_connect() || re.is_timeout())
+    }) {
+        return true;
+    }
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    msg.contains("timed out") || msg.contains("timeout") || msg.contains("connection reset")
+}
+
+fn build_fresh_player_http(ipv4_only: bool) -> Option<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
+        .user_agent(innertube::WEB_UA)
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(14))
+        .pool_max_idle_per_host(0);
+    if ipv4_only {
+        b = b.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
+    }
+    b.build().ok()
+}
+
 fn require_session(session: &Option<Session>) -> Result<&Session, YtError> {
     session.as_ref().ok_or_else(|| YtError::Api {
         detail: "Sign in required".to_owned(),
@@ -1354,12 +1391,24 @@ impl YtAndroidClient {
     ) -> Result<AndroidTvWatchPrep, YtError> {
         let (cfg, session) = self.ensure_config().await;
         let yt_http = yt_core::proxy::youtube_player_client(&self.http);
-        let (player_id, sts, base_js) = fetch_tv_player_js_with_cached(
+        let (player_id, sts, base_js) = match fetch_tv_player_js_with_cached(
             yt_http,
             &self.data_dir,
             cached_player_id.as_deref(),
         )
-        .await?;
+        .await
+        {
+            Ok(v) => v,
+            Err(e) if is_transient_net_error(&e) && !std::ptr::eq(yt_http, &self.http) => {
+                fetch_tv_player_js_with_cached(
+                    &self.http,
+                    &self.data_dir,
+                    cached_player_id.as_deref(),
+                )
+                .await?
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         let (player_json, next_json, label, ua, stream_pot) =
             if let Some((player_pot, stream_pot)) = web_pot {

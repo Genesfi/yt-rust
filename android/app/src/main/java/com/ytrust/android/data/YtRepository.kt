@@ -540,17 +540,27 @@ class YtRepository(context: Context) {
         var primaryErr: Exception? = null
         var sdFallback: AndroidWatchData? = null
         if (!forceFallback) {
-            try {
-                val primary = client.fetchWatch(videoId)
-                val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
-                val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
-                    getPreferredMaxQuality() > 360
-                if (!isSdCapped) {
-                    return@withContext primary
+            for (attempt in 0..1) {
+                try {
+                    val primary = client.fetchWatch(videoId)
+                    val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
+                    val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
+                        getPreferredMaxQuality() > 360
+                    if (!isSdCapped) {
+                        return@withContext primary
+                    }
+                    sdFallback = primary
+                    break
+                } catch (e: Exception) {
+                    primaryErr = e
+                    val m = e.message.orEmpty().lowercase()
+                    val isTransient = m.contains("timed out") || m.contains("timeout") || m.contains("connection reset")
+                    if (attempt == 0 && isTransient) {
+                        kotlinx.coroutines.delay(250L)
+                        continue
+                    }
+                    break
                 }
-                sdFallback = primary
-            } catch (e: Exception) {
-                primaryErr = e
             }
         }
 
