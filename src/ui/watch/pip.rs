@@ -286,9 +286,6 @@ impl YtApp {
                                     if previewing_bg_tab.is_some() {
                                         mini_action = MiniPlayerAction::Close;
                                     } else {
-                                        if self.bg_player_tabs.is_empty() {
-                                            self.backend.cursor.stop();
-                                        }
                                         self.close_player_tab_at(self.active_player_tab);
                                     }
                                 }
@@ -1649,9 +1646,6 @@ impl YtApp {
         } else if close_video {
             self.exit_win_pip(ctx);
             let was_single = self.bg_player_tabs.is_empty();
-            if was_single {
-                self.backend.cursor.stop();
-            }
             self.close_player_tab_at(self.active_player_tab);
             if was_single {
                 self.page = self.win_pip_saved_page;

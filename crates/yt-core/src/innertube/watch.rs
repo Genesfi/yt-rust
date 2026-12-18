@@ -170,6 +170,23 @@ pub async fn report_play(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchtimeState {
+    Playing,
+    Paused,
+    Ended,
+}
+
+impl WatchtimeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Paused => "paused",
+            Self::Ended => "ended",
+        }
+    }
+}
+
 /// Report playback progress (`from`..`to` seconds) to YouTube so resume position & history stay synced.
 pub async fn report_watchtime(
     http: &reqwest::Client,
@@ -180,13 +197,34 @@ pub async fn report_watchtime(
     elapsed: f64,
     is_final: bool,
 ) -> anyhow::Result<()> {
+    let state = if is_final {
+        WatchtimeState::Paused
+    } else {
+        WatchtimeState::Playing
+    };
+    report_watchtime_with_state(http, w, session, from, to, elapsed, state, is_final).await
+}
+
+/// Report playback progress with an explicit player state (`playing`, `paused`, or `ended`).
+#[allow(clippy::too_many_arguments)]
+pub async fn report_watchtime_with_state(
+    http: &reqwest::Client,
+    w: &WatchtimeHandle,
+    session: &Session,
+    from: f64,
+    to: f64,
+    elapsed: f64,
+    state: WatchtimeState,
+    is_final: bool,
+) -> anyhow::Result<()> {
     let Some(base_url) = &w.url else {
         return Ok(());
     };
+    let to = to.max(0.0);
+    let from = from.max(0.0).min(to);
     let st = format!("{from:.3}");
     let et = format!("{to:.3}");
-    let rt = format!("{elapsed:.3}");
-    let state = if is_final { "paused" } else { "playing" };
+    let rt = format!("{:.3}", elapsed.max(0.0));
 
     let mut url = url::Url::parse(base_url)?;
     {
@@ -198,7 +236,7 @@ pub async fn report_watchtime(
             .append_pair("st", &st)
             .append_pair("et", &et)
             .append_pair("rt", &rt)
-            .append_pair("state", state);
+            .append_pair("state", state.as_str());
         if is_final {
             qp.append_pair("final", "1");
         }

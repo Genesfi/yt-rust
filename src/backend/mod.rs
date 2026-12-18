@@ -2663,15 +2663,17 @@ impl Backend {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 let proxy_clone = proxy.clone();
-                                let play_gen = cursor_bg.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                                let history_track = if sync_history && sess_clone.is_some() {
+                                    Some(cursor_bg.start_track(&video_id, true))
+                                } else {
+                                    None
+                                };
                                 let my_watch_gen = bump_video_gen(&stream_recover_gen, &video_id);
                                 if let Ok(mut g) = watch_req_inflight.lock() {
                                     g.insert(video_id.clone(), (quality, my_watch_gen));
                                 }
                                 let watch_gens = stream_recover_gen.clone();
                                 let inflight_map = watch_req_inflight.clone();
-                                cursor_bg.update(0.0, false);
-                                cursor_bg.notify.notify_waiters();
                                 let cur_clone = cursor_bg.clone();
                                 tokio::spawn(async move {
                                     struct WatchInflightGuard {
@@ -2930,30 +2932,37 @@ impl Backend {
                                         log::info!(
                                             "Dropping superseded Watch result for {video_id}"
                                         );
+                                        if let Some((_, play_gen)) = history_track {
+                                            cur_clone.finish_track(&video_id, play_gen);
+                                        }
                                         return;
                                     }
                                     match res {
                                         Ok(res) => {
                                             let _ = resp_tx.send(res);
                                             wake();
-                                            if sync_history {
-                                                if let Some(sess) = sess_clone {
-                                                    tokio::spawn(async move {
-                                                        report_history_loop(
-                                                            http,
-                                                            data_dir,
-                                                            video_id,
-                                                            cfg_clone,
-                                                            sess,
-                                                            cur_clone,
-                                                            play_gen,
-                                                        )
-                                                        .await;
-                                                    });
-                                                }
+                                            if let (Some(sess), Some((track, play_gen))) =
+                                                (sess_clone, history_track)
+                                            {
+                                                tokio::spawn(async move {
+                                                    report_history_loop(
+                                                        http,
+                                                        data_dir,
+                                                        video_id,
+                                                        cfg_clone,
+                                                        sess,
+                                                        cur_clone,
+                                                        track,
+                                                        play_gen,
+                                                    )
+                                                    .await;
+                                                });
                                             }
                                         }
                                         Err(e) => {
+                                            if let Some((_, play_gen)) = history_track {
+                                                cur_clone.finish_track(&video_id, play_gen);
+                                            }
                                             let _ = resp_tx.send(Response::Error(format!(
                                                 "Playback failed: {e:#}"
                                             )));
@@ -2961,6 +2970,29 @@ impl Backend {
                                         }
                                     }
                                 });
+                            }
+                            Request::StartHistorySync { video_id } => {
+                                if let Some(sess) = session.clone() {
+                                    if !cursor_bg.is_tracking(&video_id) {
+                                        let (track, play_gen) =
+                                            cursor_bg.start_track(&video_id, false);
+                                        let cfg_clone = cfg.clone();
+                                        let cur_clone = cursor_bg.clone();
+                                        tokio::spawn(async move {
+                                            report_history_loop(
+                                                http,
+                                                data_dir,
+                                                video_id,
+                                                cfg_clone,
+                                                sess,
+                                                cur_clone,
+                                                track,
+                                                play_gen,
+                                            )
+                                            .await;
+                                        });
+                                    }
+                                }
                             }
                             Request::PrefetchShort {
                                 video_id,

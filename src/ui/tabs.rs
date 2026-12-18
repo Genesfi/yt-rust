@@ -631,8 +631,32 @@ impl YtApp {
         ctx.layer_painter(egui::LayerId::background()).add(cb);
     }
 
+    pub(super) fn stop_history_if_unreferenced(&mut self, video_id: Option<&str>) {
+        let Some(vid) = video_id.filter(|v| !v.is_empty() && !v.starts_with("local:")) else {
+            return;
+        };
+        let active_ref = self.active_watch_id.as_deref() == Some(vid)
+            || (!self.watch_loading && self.watch.as_ref().is_some_and(|w| w.id == vid));
+        let bg_ref = self.bg_player_tabs.iter().any(|b| {
+            b.watch.as_ref().is_some_and(|w| w.id == vid)
+                || b.active_watch_id.as_deref() == Some(vid)
+        });
+        let short_ref = self.shorts_slot.watch.as_ref().is_some_and(|w| w.id == vid)
+            || self.shorts_slot.active_watch_id.as_deref() == Some(vid);
+        if !active_ref && !bg_ref && !short_ref {
+            self.backend.cursor.stop_video(vid);
+            self.history_sync_requested.remove(vid);
+        }
+    }
+
     pub(super) fn close_player_tab_at(&mut self, tab_idx: usize) {
+        let mut closed_id: Option<String> = None;
         if self.bg_player_tabs.is_empty() {
+            closed_id = self
+                .watch
+                .as_ref()
+                .map(|w| w.id.clone())
+                .or_else(|| self.active_watch_id.clone());
             self.cancel_stream_pair(&self.active_stream_urls);
             self.active_stream_urls = (String::new(), None);
             let old_mpv = self.mpv.take();
@@ -674,6 +698,11 @@ impl YtApp {
                 self.page = self.prev_page;
             }
         } else if tab_idx == self.active_player_tab {
+            closed_id = self
+                .watch
+                .as_ref()
+                .map(|w| w.id.clone())
+                .or_else(|| self.active_watch_id.clone());
             if self.autocut.is_transitioning() {
                 self.cancel_autocut_transition(true);
             }
@@ -698,6 +727,11 @@ impl YtApp {
             self.sync_background_tab_video_decoders();
         } else if let Some(bg_idx) = self.bg_slot_index_for_tab(tab_idx) {
             let mut bg = self.bg_player_tabs.remove(bg_idx);
+            closed_id = bg
+                .watch
+                .as_ref()
+                .map(|w| w.id.clone())
+                .or_else(|| bg.active_watch_id.clone());
             self.cancel_stream_pair(&bg.active_stream_urls);
             bg.stt.cancel_and_reset();
             self.retire_mpv(bg.mpv.take());
@@ -708,6 +742,7 @@ impl YtApp {
             self.sync_background_tab_video_decoders();
         }
         self.cancel_orphaned_proxy_sessions();
+        self.stop_history_if_unreferenced(closed_id.as_deref());
         if self.watch.is_some() || !self.bg_player_tabs.is_empty() {
             self.flush_last_watched_now();
         } else {
@@ -995,10 +1030,19 @@ impl YtApp {
         if self.shorts_idx > 0 && self.shorts_idx % 2 == 0 {
             std::thread::spawn(crate::mpv::trim_process_memory);
         }
+        let prev_short_id = self
+            .shorts_slot
+            .watch
+            .as_ref()
+            .map(|w| w.id.clone())
+            .or_else(|| self.shorts_slot.active_watch_id.clone());
         self.shorts_slot.playback = PlaybackState::default();
         self.shorts_slot.watch = None;
         self.shorts_opened_at = Some(Instant::now());
         self.shorts_slot.clear_for_new_video(&item.id);
+        if prev_short_id.as_deref() != Some(item.id.as_str()) {
+            self.stop_history_if_unreferenced(prev_short_id.as_deref());
+        }
         self.shorts_slot.pending_resume = None;
         self.last_error = None;
         self.net_online = None;
@@ -1691,6 +1735,11 @@ impl YtApp {
     }
 
     pub(super) fn open_video_id(&mut self, video_id: &str) {
+        let prev_id = self
+            .watch
+            .as_ref()
+            .map(|w| w.id.clone())
+            .or_else(|| self.active_watch_id.clone());
         if self.page != Page::Watch {
             self.prev_page = self.page;
         }
@@ -1703,6 +1752,9 @@ impl YtApp {
         }
         self.autoplay_played_ids.insert(video_id.to_owned());
         self.watch_loading = true;
+        if prev_id.as_deref() != Some(video_id) {
+            self.stop_history_if_unreferenced(prev_id.as_deref());
+        }
         self.watch_loading_since = Some(Instant::now());
         self.used_ytdlp = false;
         self.resolving_ytdlp = false;

@@ -565,6 +565,7 @@ pub struct YtApp {
     pub(super) last_watched: Option<LastWatched>,
     pub(super) last_watch_saved_at: Instant,
     pub(super) last_resume_sync_at: Instant,
+    pub(super) history_sync_requested: HashMap<String, Instant>,
 
     pub(super) last_pointer_move: Instant,
     pub(super) last_pointer_pos: Option<egui::Pos2>,
@@ -1583,6 +1584,7 @@ impl YtApp {
             last_watched,
             last_watch_saved_at: Instant::now(),
             last_resume_sync_at: Instant::now() - Duration::from_secs(5),
+            history_sync_requested: HashMap::new(),
             last_pointer_move: Instant::now(),
             last_pointer_pos: None,
             player_menu: PlayerMenu::None,

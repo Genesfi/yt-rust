@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::auth::SavedAccountSummary;
 use crate::model::{
@@ -109,6 +110,9 @@ pub enum Request {
         video_id: String,
         quality: PreferredQuality,
         sync_history: bool,
+    },
+    StartHistorySync {
+        video_id: String,
     },
     PrefetchShort {
         video_id: String,
@@ -809,7 +813,7 @@ pub enum Response {
     Error(String),
 }
 
-pub struct PlaybackCursor {
+pub(super) struct VideoPlaybackTrack {
     pub(super) pos_ms: AtomicU64,
     pub(super) paused: AtomicBool,
     pub(super) generation: AtomicU64,
@@ -818,8 +822,8 @@ pub struct PlaybackCursor {
     pub(super) notify: tokio::sync::Notify,
 }
 
-impl PlaybackCursor {
-    pub(super) fn new() -> Self {
+impl VideoPlaybackTrack {
+    fn new() -> Self {
         Self {
             pos_ms: AtomicU64::new(0),
             paused: AtomicBool::new(false),
@@ -828,27 +832,6 @@ impl PlaybackCursor {
             completed_pos_ms: AtomicU64::new(0),
             notify: tokio::sync::Notify::new(),
         }
-    }
-
-    pub fn update(&self, pos_secs: f64, paused: bool) {
-        self.pos_ms
-            .store((pos_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
-        self.paused.store(paused, Ordering::Relaxed);
-    }
-
-    /// Marks the active video as finished at `duration_secs` and wakes the watchtime loop
-    /// so YouTube receives `final=1` with the full duration immediately at EOF.
-    pub fn mark_completed(&self, duration_secs: f64) {
-        let play_gen = self.generation.load(Ordering::Acquire);
-        self.completed_pos_ms
-            .store((duration_secs.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
-        self.completed_gen.store(play_gen, Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    pub fn stop(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.notify.notify_waiters();
     }
 
     pub(super) fn pos_secs(&self) -> f64 {
@@ -860,6 +843,132 @@ impl PlaybackCursor {
             Some(self.completed_pos_ms.load(Ordering::Relaxed) as f64 / 1000.0)
         } else {
             None
+        }
+    }
+}
+
+/// Per-video playback cursor tracking so background tabs, Shorts, or `sync_history=false`
+/// loads never prematurely kill another video's YouTube watchtime sync loop.
+pub struct PlaybackCursor {
+    videos: Mutex<HashMap<String, Arc<VideoPlaybackTrack>>>,
+}
+
+impl PlaybackCursor {
+    pub(super) fn new() -> Self {
+        Self {
+            videos: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Starts or replaces the watchtime tracking generation for `video_id` only.
+    pub(super) fn start_track(
+        &self,
+        video_id: &str,
+        reset_pos: bool,
+    ) -> (Arc<VideoPlaybackTrack>, u64) {
+        let track = {
+            let mut map = self.videos.lock().unwrap();
+            map.entry(video_id.to_owned())
+                .or_insert_with(|| Arc::new(VideoPlaybackTrack::new()))
+                .clone()
+        };
+        let play_gen = track.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        if reset_pos {
+            track.pos_ms.store(0, Ordering::Relaxed);
+            track.paused.store(false, Ordering::Relaxed);
+        }
+        track.notify.notify_waiters();
+        (track, play_gen)
+    }
+
+    /// Removes a finished track from the map only if no newer generation replaced it.
+    pub(super) fn finish_track(&self, video_id: &str, play_gen: u64) {
+        if let Ok(mut map) = self.videos.lock() {
+            let remove = map
+                .get(video_id)
+                .is_some_and(|t| t.generation.load(Ordering::Acquire) == play_gen);
+            if remove {
+                map.remove(video_id);
+            }
+        }
+    }
+
+    /// Returns `true` if `video_id` currently has an active (non-completed) history sync loop.
+    pub fn is_tracking(&self, video_id: &str) -> bool {
+        self.videos
+            .lock()
+            .ok()
+            .and_then(|map| map.get(video_id).cloned())
+            .is_some_and(|t| {
+                let g = t.generation.load(Ordering::Acquire);
+                g > 0 && t.completed_gen.load(Ordering::Acquire) != g
+            })
+    }
+
+    /// Updates playback position and pause state for a specific `video_id`.
+    pub fn update_video(&self, video_id: &str, pos_secs: f64, paused: bool) {
+        let track = self
+            .videos
+            .lock()
+            .ok()
+            .and_then(|map| map.get(video_id).cloned());
+        let Some(track) = track else {
+            return;
+        };
+        let next_ms = (pos_secs.max(0.0) * 1000.0) as u64;
+        let prev_ms = track.pos_ms.swap(next_ms, Ordering::Relaxed);
+        let prev_paused = track.paused.swap(paused, Ordering::Relaxed);
+        // Wake the watchtime loop immediately on pause toggles or seeks/AI Cut jumps (> 5s)
+        // so pre-jump progress is flushed before an outro cut or quick pause can race it.
+        if prev_paused != paused || next_ms.abs_diff(prev_ms) > 5_000 {
+            track.notify.notify_waiters();
+        }
+    }
+
+    /// Marks `video_id` as finished at `duration_secs` and wakes its watchtime loop so YouTube
+    /// receives `state=ended&final=1` with the full duration immediately at EOF.
+    pub fn mark_completed(&self, video_id: &str, duration_secs: f64) {
+        let track = self
+            .videos
+            .lock()
+            .ok()
+            .and_then(|map| map.get(video_id).cloned());
+        let Some(track) = track else {
+            return;
+        };
+        let play_gen = track.generation.load(Ordering::Acquire);
+        let done_ms = (duration_secs.max(0.0) * 1000.0) as u64;
+        track.pos_ms.fetch_max(done_ms, Ordering::Relaxed);
+        track.completed_pos_ms.store(done_ms, Ordering::Relaxed);
+        track.completed_gen.store(play_gen, Ordering::Release);
+        track.notify.notify_waiters();
+    }
+
+    /// Stops tracking a specific `video_id` (e.g. when its tab is closed or switched to another
+    /// video) and wakes its loop to flush its final progress without disturbing other tabs.
+    pub fn stop_video(&self, video_id: &str) {
+        let track = self
+            .videos
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(video_id));
+        if let Some(track) = track {
+            track.generation.fetch_add(1, Ordering::AcqRel);
+            track.notify.notify_waiters();
+        }
+    }
+
+    /// Stops all active history sync loops (used on app exit).
+    pub fn stop(&self) {
+        let tracks: Vec<Arc<VideoPlaybackTrack>> = self
+            .videos
+            .lock()
+            .ok()
+            .map(|mut map| map.drain().map(|(_, t)| t).collect())
+            .unwrap_or_default();
+        for track in tracks {
+            track.generation.fetch_add(1, Ordering::AcqRel);
+            track.notify.notify_waiters();
         }
     }
 }

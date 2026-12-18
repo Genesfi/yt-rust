@@ -2143,6 +2143,49 @@ impl YtApp {
         update_list(&mut self.saved);
     }
 
+    fn sync_active_slot_history_cursor(&mut self, was_eof: bool) {
+        if self.watch_loading {
+            return;
+        }
+        let Some((vid, is_live, w_dur)) = self
+            .watch
+            .as_ref()
+            .map(|w| (w.id.clone(), w.is_live, w.duration_secs))
+        else {
+            return;
+        };
+        if is_live || vid.starts_with("local:") {
+            return;
+        }
+        let eof_reached_now = self.playback.eof && !was_eof;
+        if eof_reached_now {
+            let final_pos = self.playback.duration.max(self.playback.time_pos).max(w_dur);
+            self.backend.cursor.mark_completed(&vid, final_pos);
+        } else {
+            self.backend
+                .cursor
+                .update_video(&vid, self.playback.time_pos, self.playback.paused);
+            if !self.playback.paused
+                && !self.playback.eof
+                && self.signed_in
+                && self.sync_history
+                && !self.history_paused
+                && !self.incognito_mode
+                && !self.backend.cursor.is_tracking(&vid)
+                && self
+                    .history_sync_requested
+                    .get(&vid)
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            {
+                self.history_sync_requested.insert(vid.clone(), Instant::now());
+                let _ = self
+                    .backend
+                    .tx
+                    .send(Request::StartHistorySync { video_id: vid });
+            }
+        }
+    }
+
     pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSleepTimer);
         match self.sleep_timer {
@@ -2231,7 +2274,9 @@ impl YtApp {
             let mut slot = Box::new(PlayerSlot::new(1.0));
             std::mem::swap(&mut self.shorts_slot, &mut slot);
             self.swap_active_with(&mut slot);
+            let short_was_eof = self.playback.eof;
             self.poll_active_stream_health(false);
+            self.sync_active_slot_history_cursor(short_was_eof);
             let playing_short =
                 self.page == Page::Shorts && !self.shorts_grid_view && !self.playback.paused;
             self.swap_active_with(&mut slot);
@@ -2256,7 +2301,9 @@ impl YtApp {
                 let mut bg = self.bg_player_tabs.remove(idx);
                 if bg.watch.is_some() && bg.mpv.is_some() {
                     self.swap_active_with(&mut bg);
+                    let bg_was_eof = self.playback.eof;
                     self.poll_active_stream_health(true);
+                    self.sync_active_slot_history_cursor(bg_was_eof);
                     if self.playback.paused {
                         self.paused_since.get_or_insert_with(Instant::now);
                     } else {
@@ -2313,14 +2360,7 @@ impl YtApp {
         let eof_reached_now = self.playback.eof && !was_eof;
         if !self.watch_loading {
             crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollFlushDisk);
-            if eof_reached_now {
-                let final_pos = self.playback.duration.max(self.playback.time_pos);
-                self.backend.cursor.mark_completed(final_pos);
-            } else {
-                self.backend
-                    .cursor
-                    .update(self.playback.time_pos, self.playback.paused);
-            }
+            self.sync_active_slot_history_cursor(was_eof);
             if sync_resume_due || eof_reached_now {
                 self.update_resume_from_active();
                 self.last_resume_sync_at = Instant::now();

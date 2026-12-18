@@ -154,3 +154,58 @@ use super::watch::*;
         let wrapped = anyhow::Error::new(req_err).context("player call failed");
         assert!(is_transient_network_err(&wrapped));
     }
+
+    #[test]
+    fn sanitizes_watchtime_segments_across_jumps_speedups_and_eof() {
+        // Normal periodic flush passes through unchanged
+        assert_eq!(
+            sanitize_watchtime_segment(100.0, 140.0, 40.0, false, false, 100.0),
+            Some((100.0, 140.0))
+        );
+
+        // AI Cut outro skip directly to EOF must not claim 221s watched in 5s
+        assert_eq!(
+            sanitize_watchtime_segment(2860.0, 3081.0, 5.0, true, true, 2860.0),
+            Some((3079.5, 3081.0))
+        );
+
+        // Zero-length or tiny tail at EOF expands slightly to avoid st == et rejection
+        assert_eq!(
+            sanitize_watchtime_segment(3080.85, 3081.0, 0.2, true, true, 3080.85),
+            Some((3079.5, 3081.0))
+        );
+
+        // Auto-Cut 3x SpeedUp clamping keeps `et` accurate while capping span <= 80s
+        let (st, et) =
+            sanitize_watchtime_segment(100.0, 220.0, 40.0, false, false, 100.0).expect("span");
+        assert!((et - 220.0).abs() < 1e-6);
+        assert!((et - st) <= 80.0 + 1e-6);
+        assert!((st - 140.0).abs() < 1e-6);
+
+        // Final flush after seek/pause when `from == to` still reports new position
+        assert_eq!(
+            sanitize_watchtime_segment(500.0, 500.0, 0.0, false, true, 100.0),
+            Some((499.5, 500.0))
+        );
+    }
+
+    #[test]
+    fn playback_cursor_isolates_per_video_tracks_and_preserves_completion() {
+        let cursor = PlaybackCursor::new();
+        let (track_a, gen_a) = cursor.start_track("vidA", true);
+        assert!(cursor.is_tracking("vidA"));
+
+        // Starting another video (2nd tab / Short) must not disturb vidA
+        let (_track_b, _gen_b) = cursor.start_track("vidB", true);
+        assert!(cursor.is_tracking("vidA"));
+        assert!(cursor.is_tracking("vidB"));
+        assert_eq!(track_a.generation.load(Ordering::Acquire), gen_a);
+
+        // Updating and completing vidA followed immediately by stop_video (same-frame autoplay)
+        cursor.update_video("vidA", 3075.0, false);
+        cursor.mark_completed("vidA", 3081.0);
+        cursor.stop_video("vidA");
+        assert_eq!(track_a.completed_pos_for(gen_a), Some(3081.0));
+        assert!(!cursor.is_tracking("vidA"));
+        assert!(cursor.is_tracking("vidB"));
+    }
