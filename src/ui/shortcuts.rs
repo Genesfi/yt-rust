@@ -10,7 +10,33 @@ use crate::ui::{YtApp, clamped_live_seek_target, format_duration};
 use crate::win_shell::ShellEvent;
 
 impl YtApp {
+    fn flush_pending_key_seek(&mut self, ctx: &egui::Context) {
+        let Some((vid, target, flush_at)) = self.pending_key_seek.clone() else {
+            return;
+        };
+        let active_id = self.watch.as_ref().map(|w| w.id.as_str());
+        if self.page != Page::Watch || self.watch_loading || active_id != Some(vid.as_str()) {
+            self.pending_key_seek = None;
+            return;
+        }
+        let now = Instant::now();
+        if now >= flush_at {
+            self.pending_key_seek = None;
+            if let Some(m) = &self.mpv {
+                m.seek_abs(target);
+            }
+            self.last_key_seek = Some((vid, target, now));
+        } else {
+            ctx.request_repaint_after(
+                flush_at
+                    .saturating_duration_since(now)
+                    .max(Duration::from_millis(16)),
+            );
+        }
+    }
+
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        self.flush_pending_key_seek(ctx);
         let (mouse_back, mouse_forward, alt_back, alt_forward) = ctx.input(|i| {
             (
                 i.pointer.button_pressed(egui::PointerButton::Extra1),
@@ -73,6 +99,8 @@ impl YtApp {
         }
         let mut hud_msg: Option<(HudIcon, &'static str)> = None;
         let mut seek_badge_delta: i32 = 0;
+        let mut watch_seek_delta: f64 = 0.0;
+        let mut watch_seek_badge: i32 = 0;
         let mut wake_controls = false;
         let mut take_screenshot = false;
         let mut step_short_delta: isize = 0;
@@ -248,35 +276,25 @@ impl YtApp {
                 step_speed_delta = 1;
                 wake_controls = true;
             }
-            let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
-            let live_dur = self.playback.duration;
-            let live_pos = self.playback.time_pos;
-            let mut do_seek_rel = |delta: f64, badge: i32| {
-                if let Some(m) = &self.mpv {
-                    if is_live && delta > 0.0 && live_dur > 6.0 {
-                        if let Some(target) = clamped_live_seek_target(live_pos, live_dur, delta) {
-                            m.seek_abs(target);
-                            seek_badge_delta += badge;
-                        }
-                        wake_controls = true;
-                    } else {
-                        m.seek_rel(delta);
-                        seek_badge_delta += badge;
-                        wake_controls = true;
-                    }
-                }
-            };
             if self.shortcuts.seek_back.matches(i) {
-                do_seek_rel(-5.0, -5);
+                watch_seek_delta -= 5.0;
+                watch_seek_badge -= 5;
+                wake_controls = true;
             }
             if self.shortcuts.seek_forward.matches(i) {
-                do_seek_rel(5.0, 5);
+                watch_seek_delta += 5.0;
+                watch_seek_badge += 5;
+                wake_controls = true;
             }
             if self.shortcuts.seek_back_big.matches(i) {
-                do_seek_rel(-10.0, -10);
+                watch_seek_delta -= 10.0;
+                watch_seek_badge -= 10;
+                wake_controls = true;
             }
             if self.shortcuts.seek_forward_big.matches(i) {
-                do_seek_rel(10.0, 10);
+                watch_seek_delta += 10.0;
+                watch_seek_badge += 10;
+                wake_controls = true;
             }
             if self.shortcuts.mute.matches(i) {
                 self.muted = !self.muted;
@@ -372,6 +390,55 @@ impl YtApp {
         }
         if self.hold_boost_space_since.is_some() && self.hold_boost_restore_speed.is_none() {
             ctx.request_repaint_after(Duration::from_millis(60));
+        }
+        if watch_seek_delta != 0.0 {
+            let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+            let watch_id = self.watch.as_ref().map(|w| w.id.clone());
+            let dur = self.playback.duration;
+            let pos = self.playback.time_pos;
+            if let Some(m) = &self.mpv {
+                if is_live && watch_seek_delta > 0.0 && dur > 6.0 {
+                    self.pending_key_seek = None;
+                    if let Some(target) = clamped_live_seek_target(pos, dur, watch_seek_delta) {
+                        m.seek_abs(target);
+                        seek_badge_delta += watch_seek_badge;
+                    }
+                } else if let Some(vid) = watch_id.filter(|_| dur > 0.0) {
+                    let now = Instant::now();
+                    let max_pos = if is_live { dur } else { (dur - 0.25).max(0.0) };
+                    let rapid = self.pending_key_seek.is_some()
+                        || m.recently_seeked(Duration::from_millis(280));
+                    let base = self
+                        .pending_key_seek
+                        .as_ref()
+                        .filter(|(id, _, _)| id == &vid)
+                        .map(|(_, t, _)| *t)
+                        .or_else(|| {
+                            self.last_key_seek
+                                .as_ref()
+                                .filter(|(id, _, at)| {
+                                    id == &vid && at.elapsed() < Duration::from_millis(600)
+                                })
+                                .map(|(_, t, _)| *t)
+                        })
+                        .unwrap_or(pos);
+                    let target = (base + watch_seek_delta).clamp(0.0, max_pos);
+                    if rapid {
+                        // Coalesce rapid arrow-key repeats into a single exact `seek_abs`
+                        // so we avoid both D3D11VA hr-seek flushes and `+keyframes` audio silence.
+                        self.pending_key_seek =
+                            Some((vid, target, now + Duration::from_millis(130)));
+                        ctx.request_repaint_after(Duration::from_millis(130));
+                    } else {
+                        m.seek_abs(target);
+                        self.last_key_seek = Some((vid, target, now));
+                    }
+                    seek_badge_delta += watch_seek_badge;
+                } else {
+                    m.seek_rel(watch_seek_delta);
+                    seek_badge_delta += watch_seek_badge;
+                }
+            }
         }
         if seek_badge_delta != 0 {
             self.trigger_seekbar_delta(seek_badge_delta);

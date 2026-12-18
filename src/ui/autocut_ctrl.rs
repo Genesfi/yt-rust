@@ -229,6 +229,7 @@ impl YtApp {
             || self.playback.eof
             || self.sleep_fade_active
             || self.seeking_pos.is_some()
+            || self.pending_key_seek.is_some()
         {
             if self.autocut.is_transitioning() {
                 self.cancel_autocut_transition(true);
@@ -356,8 +357,9 @@ impl YtApp {
                 let landed = moved_from_start
                     && (pos - target).abs() <= 4.0
                     && !self.playback.buffering
+                    && !self.playback.seeking
                     && elapsed >= Duration::from_millis(60);
-                let timed_out = elapsed >= Duration::from_millis(1600);
+                let timed_out = elapsed >= Duration::from_millis(2200);
                 if landed || timed_out {
                     if landed {
                         let cut_secs = (target - seg_start).max(0.0);

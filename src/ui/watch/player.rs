@@ -1058,7 +1058,10 @@ impl YtApp {
         } else {
             self.watch.as_ref().map_or(0.0, |w| w.duration_secs)
         };
-        let mut pos = self.seeking_pos.unwrap_or(self.playback.time_pos);
+        let mut pos = self
+            .seeking_pos
+            .or_else(|| self.pending_key_seek.as_ref().map(|(_, t, _)| *t))
+            .unwrap_or(self.playback.time_pos);
         let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
         let live_behind = (dur - pos).max(0.0);
         // YouTube HLS live playback with `live_start_index=-3` naturally trails the manifest

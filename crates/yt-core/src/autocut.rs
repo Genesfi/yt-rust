@@ -596,9 +596,10 @@ pub fn resolve_fade_cut_target(
     if target <= pos + 0.35 {
         return None;
     }
-    let use_exact_seek = is_outro
-        || (target - pos) <= 6.0
-        || (video_duration > 2.0 && target >= video_duration - 8.0);
+    // Always use exact (`hr-seek`) seeks for Auto-Cut / AI Cut jumps: keyframe seeks
+    // (`absolute+keyframes`) snap video 2–10s behind external DASH `audio-files`, causing
+    // mpv's `delaying audio start` to silence audio for seconds after long cuts.
+    let use_exact_seek = true;
     Some((target, use_exact_seek))
 }
 
@@ -931,10 +932,10 @@ mod tests {
         assert!((short_t - 1004.5).abs() < 1e-6);
         assert!(short_exact);
 
-        // Long mid-video cut uses fast keyframe seek
+        // Long mid-video cut also uses exact seek so split DASH audio never desyncs/mutes
         let (long_t, long_exact) =
             resolve_fade_cut_target(10.0, 1800.0, 7376.0).expect("long cut");
         assert!((long_t - 1800.0).abs() < 1e-6);
-        assert!(!long_exact);
+        assert!(long_exact);
     }
 }

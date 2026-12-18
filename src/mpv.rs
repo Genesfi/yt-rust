@@ -1439,23 +1439,15 @@ impl MpvPlayer {
     }
 
     pub fn seek_rel(&self, delta: f64) {
-        let rapid = if let Ok(mut g) = self.last_seek_at.lock() {
-            let now = Instant::now();
-            let is_rapid = g.is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(350));
-            *g = Some(now);
-            is_rapid
-        } else {
-            false
-        };
+        if let Ok(mut g) = self.last_seek_at.lock() {
+            *g = Some(Instant::now());
+        }
         let s = format!("{delta:+.3}");
-        // On rapid arrow-key repeats, hop keyframes instead of piling up exact hr-seek
-        // flushes that can stall Windows D3D11VA hardware decoders.
-        let mode = if rapid {
-            "relative+keyframes"
-        } else {
-            "relative"
-        };
-        self.command(&["seek", &s, mode]);
+        // Always use exact (`hr-seek=yes`) relative seeks instead of `relative+keyframes`:
+        // keyframe seeks snap video 2–10s behind external DASH `audio-files`, triggering
+        // mpv's `delaying audio start` and muting audio for seconds on rapid arrow-key rewinds.
+        // Rapid arrow-key repeats are coalesced in `handle_shortcuts` so we avoid hr-seek pileups.
+        self.command(&["seek", &s, "relative"]);
     }
 
     pub fn recently_seeked(&self, window: Duration) -> bool {
