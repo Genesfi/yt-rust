@@ -434,6 +434,22 @@ class YtRepository(context: Context) {
         prefs.edit().remove("search_history").apply()
     }
 
+    fun getWatchedShortIds(): Set<String> {
+        val raw = prefs.getString("watched_short_ids", "") ?: ""
+        return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun markShortWatched(videoId: String) {
+        val trimmed = videoId.trim()
+        if (trimmed.isEmpty()) return
+        val existing = (prefs.getString("watched_short_ids", "") ?: "")
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val updated = (listOf(trimmed) + existing.filterNot { it == trimmed }).take(300)
+        prefs.edit().putString("watched_short_ids", updated.joinToString("\n")).apply()
+    }
+
     suspend fun isSignedIn(): Boolean = withContext(Dispatchers.IO) {
         ensureInitialized()
         client.isSignedIn()
@@ -452,6 +468,7 @@ class YtRepository(context: Context) {
         ensureInitialized()
         feedCache.clearAll()
         _recentWatchedVideos.value = emptyList()
+        prefs.edit().remove("watched_short_ids").apply()
         secureStore.clear()
         client.setSessionCookie(null)
         withContext(Dispatchers.Main) {

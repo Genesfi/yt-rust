@@ -84,6 +84,27 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
+    private val recentlyShownVideoIds = LinkedHashSet<String>()
+    private val recentlyShownShortIds = LinkedHashSet<String>()
+
+    private fun recordShownIds(target: LinkedHashSet<String>, ids: Iterable<String>) {
+        for (id in ids) {
+            if (id.isNotBlank()) {
+                target.remove(id)
+                target.add(id)
+            }
+        }
+        while (target.size > 120) {
+            val iter = target.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            } else {
+                break
+            }
+        }
+    }
+
     init {
         loadHome(isRefresh = false)
     }
@@ -171,13 +192,71 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                 }
             }
             try {
+                val previousVideoIds = if (isRefresh) {
+                    (_uiState.value.videos.map { it.id } + recentlyShownVideoIds).toSet()
+                } else {
+                    emptySet()
+                }
+                val previousShortIds = if (isRefresh) {
+                    (_uiState.value.shorts.map { it.id } + recentlyShownShortIds).toSet()
+                } else {
+                    emptySet()
+                }
+                val previousCont = if (isRefresh) _uiState.value.continuation else null
+
                 val page = repository.fetchHome(
                     params = if (chipContinuation != null) null else params,
                     continuation = chipContinuation,
                 )
                 val (rawShorts, rawVideos) = page.items.partition { it.isShort }
-                val shorts = rawShorts.distinctBy { it.id }
-                val videos = rawVideos.distinctBy { it.id }
+                val allShorts = rawShorts.distinctBy { it.id }.toMutableList()
+                val allVideos = rawVideos.distinctBy { it.id }.toMutableList()
+                val seenVIds = allVideos.mapTo(HashSet()) { it.id }
+                val seenSIds = allShorts.mapTo(HashSet()) { it.id }
+                var finalContinuation = page.continuation
+
+                if (isRefresh) {
+                    var nextCont = page.continuation ?: previousCont
+                    var hops = 0
+                    while (allVideos.count { it.id !in previousVideoIds } < 6 && !nextCont.isNullOrBlank() && hops < 2) {
+                        hops++
+                        val more = runCatching {
+                            repository.fetchHome(params = null, continuation = nextCont)
+                        }.getOrNull() ?: break
+                        val (moreS, moreV) = more.items.partition { it.isShort }
+                        moreV.forEach { v -> if (seenVIds.add(v.id)) allVideos.add(v) }
+                        moreS.forEach { s -> if (seenSIds.add(s.id)) allShorts.add(s) }
+                        finalContinuation = more.continuation
+                        nextCont = more.continuation
+                    }
+                }
+
+                val videos = if (isRefresh) {
+                    val (unseenV, seenV) = allVideos.partition { it.id !in previousVideoIds }
+                    if (unseenV.isNotEmpty()) {
+                        unseenV + seenV.take((12 - unseenV.size).coerceAtLeast(0))
+                    } else {
+                        recentlyShownVideoIds.clear()
+                        allVideos.shuffled()
+                    }
+                } else {
+                    allVideos
+                }
+                val shorts = if (isRefresh) {
+                    val (unseenS, seenS) = allShorts.partition { it.id !in previousShortIds }
+                    if (unseenS.isNotEmpty()) {
+                        unseenS + seenS.take((8 - unseenS.size).coerceAtLeast(0))
+                    } else {
+                        recentlyShownShortIds.clear()
+                        allShorts.shuffled()
+                    }
+                } else {
+                    allShorts
+                }
+
+                recordShownIds(recentlyShownVideoIds, videos.take(40).map { it.id })
+                recordShownIds(recentlyShownShortIds, shorts.take(24).map { it.id })
+
                 val newChips = if (page.chips.isNotEmpty()) {
                     page.chips
                 } else if (keepChips) {
@@ -191,7 +270,7 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                         shorts = shorts,
                         chips = newChips,
                         selectedChipIndex = selectedIdx.coerceIn(0, (newChips.size - 1).coerceAtLeast(0)),
-                        continuation = page.continuation,
+                        continuation = finalContinuation,
                         isFallbackTrending = page.isFallbackTrending,
                         isLoading = false,
                         isRefreshing = false,

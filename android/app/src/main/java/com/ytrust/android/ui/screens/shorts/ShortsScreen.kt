@@ -191,9 +191,20 @@ class ShortsViewModel(
     val state: StateFlow<ShortsUiState> = _state.asStateFlow()
 
     private var feedSequenceNonce = 0
+    private val reportedPlayIds = HashSet<String>()
 
     init {
         loadFeed(AndroidShortsFeedMode.RECOMMENDED)
+    }
+
+    fun markShortWatched(videoId: String) {
+        if (videoId.isBlank()) return
+        repository.markShortWatched(videoId)
+        if (reportedPlayIds.add(videoId)) {
+            viewModelScope.launch {
+                runCatching { repository.reportPlay(videoId) }
+            }
+        }
     }
 
     fun switchMode(mode: AndroidShortsFeedMode) {
@@ -219,9 +230,13 @@ class ShortsViewModel(
         prefetchAround(0)
         viewModelScope.launch {
             try {
+                val watchedIds = repository.getWatchedShortIds()
                 val page = repository.fetchShortsSequence(seedVideoId = item.id, continuation = null)
                 if (nonce != feedSequenceNonce) return@launch
-                val merged = (listOf(item) + page.items.filter { it.id != item.id })
+                val candidates = page.items.filter { it.id != item.id && !it.isMembersOnly }
+                val unseen = candidates.filterNot { it.id in watchedIds }
+                val tail = if (unseen.isNotEmpty()) unseen else candidates
+                val merged = (listOf(item) + tail).distinctBy { it.id }
                 _state.update {
                     it.copy(
                         items = merged,
@@ -242,9 +257,10 @@ class ShortsViewModel(
         }
     }
 
-    fun loadFeed(mode: AndroidShortsFeedMode = _state.value.mode) {
+    fun loadFeed(mode: AndroidShortsFeedMode = _state.value.mode, isRefresh: Boolean = false) {
         feedSequenceNonce++
         val nonce = feedSequenceNonce
+        val previousItemIds = if (isRefresh) _state.value.items.map { it.id } else emptyList()
         _state.update {
             it.copy(
                 mode = mode,
@@ -260,17 +276,49 @@ class ShortsViewModel(
         }
         viewModelScope.launch {
             try {
+                val excludedIds = repository.getWatchedShortIds().toMutableSet().apply {
+                    if (isRefresh) addAll(previousItemIds)
+                }
                 val page = repository.fetchShortsFeed(mode)
                 if (nonce != feedSequenceNonce) return@launch
+
+                val seenAll = HashSet<String>()
+                val allFetched = mutableListOf<AndroidVideoItem>()
+                val unseen = mutableListOf<AndroidVideoItem>()
+                fun ingest(items: List<AndroidVideoItem>) {
+                    for (it in items) {
+                        if (it.isMembersOnly) continue
+                        if (seenAll.add(it.id)) {
+                            allFetched.add(it)
+                            if (it.id !in excludedIds) {
+                                unseen.add(it)
+                            }
+                        }
+                    }
+                }
+                ingest(page.items)
+                var cont = page.continuation
+                var hops = 0
+                while (unseen.size < 5 && !cont.isNullOrBlank() && hops < 4) {
+                    hops++
+                    val more = runCatching {
+                        repository.fetchShortsSequence(seedVideoId = null, continuation = cont)
+                    }.getOrNull() ?: break
+                    if (nonce != feedSequenceNonce) return@launch
+                    ingest(more.items)
+                    cont = more.continuation
+                }
+
+                val finalItems = if (unseen.isNotEmpty()) unseen else allFetched.shuffled()
                 _state.update {
                     it.copy(
-                        items = page.items,
-                        continuation = page.continuation,
+                        items = finalItems,
+                        continuation = cont,
                         isLoadingFeed = false,
-                        feedError = if (page.items.isEmpty()) "No Shorts available right now" else null,
+                        feedError = if (finalItems.isEmpty()) "No Shorts available right now" else null,
                     )
                 }
-                if (page.items.isNotEmpty()) {
+                if (finalItems.isNotEmpty()) {
                     prefetchAround(0)
                 }
             } catch (e: Exception) {
@@ -289,20 +337,32 @@ class ShortsViewModel(
         val st = _state.value
         if (st.isLoadingFeed || st.isLoadingMore) return
         if (st.items.isEmpty() || currentIndex < (st.items.size - 3).coerceAtLeast(0)) return
-        val cont = st.continuation ?: return
+        val initialCont = st.continuation ?: return
         val nonce = feedSequenceNonce
 
         _state.update { it.copy(isLoadingMore = true) }
         viewModelScope.launch {
             try {
-                val page = repository.fetchShortsSequence(seedVideoId = null, continuation = cont)
-                if (nonce != feedSequenceNonce) return@launch
                 val existingIds = _state.value.items.mapTo(HashSet()) { it.id }
-                val fresh = page.items.filter { existingIds.add(it.id) }
+                val watchedIds = repository.getWatchedShortIds()
+                val fresh = mutableListOf<AndroidVideoItem>()
+                var cont: String? = initialCont
+                var hops = 0
+                while (fresh.isEmpty() && !cont.isNullOrBlank() && hops < 3) {
+                    hops++
+                    val page = repository.fetchShortsSequence(seedVideoId = null, continuation = cont)
+                    if (nonce != feedSequenceNonce) return@launch
+                    for (item in page.items) {
+                        if (!item.isMembersOnly && item.id !in watchedIds && existingIds.add(item.id)) {
+                            fresh.add(item)
+                        }
+                    }
+                    cont = page.continuation
+                }
                 _state.update {
                     it.copy(
                         items = it.items + fresh,
-                        continuation = page.continuation,
+                        continuation = cont,
                         isLoadingMore = false,
                     )
                 }
@@ -818,6 +878,13 @@ fun ShortsScreen(
     val activeItem = state.items.getOrNull(pagerState.currentPage)
     val activeWatch = activeItem?.let { state.watchCache[it.id] }
 
+    LaunchedEffect(activeItem?.id, isTabActive, isPlaying) {
+        val itemId = activeItem?.id ?: return@LaunchedEffect
+        if (!isTabActive || !isPlaying) return@LaunchedEffect
+        delay(1_500L)
+        viewModel.markShortWatched(itemId)
+    }
+
     LaunchedEffect(pagerState.currentPage, state.items.size) {
         if (state.items.isNotEmpty()) {
             viewModel.prefetchAround(pagerState.currentPage)
@@ -1027,6 +1094,7 @@ fun ShortsScreen(
                             },
                             update = { pv ->
                                 if (pv.player !== exoPlayer) pv.player = exoPlayer
+                                pv.keepScreenOn = isTabActive && (isPlaying || isShortBuffering)
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1116,6 +1184,7 @@ fun ShortsScreen(
                             isCurrent = isCurrent,
                             firstFrameRendered = firstFrameRendered && attachedVideoId == item.id,
                             exoPlayer = exoPlayer,
+                            keepScreenOn = isTabActive && (isPlaying || isShortBuffering),
                             isLiked = state.likedOverrides[item.id] ?: watch?.isLiked ?: false,
                             isDisliked = state.dislikedOverrides[item.id] ?: watch?.isDisliked ?: false,
                             isSubscribed = item.channelId?.let { cid ->
@@ -1280,7 +1349,7 @@ fun ShortsScreen(
                                 text = { Text("Refresh Shorts") },
                                 onClick = {
                                     showOverflowMenu = false
-                                    viewModel.loadFeed(state.mode)
+                                    viewModel.loadFeed(state.mode, isRefresh = true)
                                 },
                             )
                             activeItem?.let { cur ->
@@ -1388,6 +1457,7 @@ private fun ShortPageItem(
     isCurrent: Boolean,
     firstFrameRendered: Boolean,
     exoPlayer: ExoPlayer,
+    keepScreenOn: Boolean,
     isLiked: Boolean,
     isDisliked: Boolean,
     isSubscribed: Boolean,
@@ -1474,6 +1544,7 @@ private fun ShortPageItem(
                         AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     }
                     if (pv.resizeMode != targetMode) pv.resizeMode = targetMode
+                    pv.keepScreenOn = keepScreenOn
                 },
                 modifier = Modifier.fillMaxSize(),
             )

@@ -133,6 +133,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -349,6 +350,7 @@ fun WatchPlayerOverlay(
                 isZoomFill = state.isZoomFill,
                 audioOnlyMode = state.audioOnlyMode,
                 thumbnailUrl = activeVideo.thumbnailUrl,
+                keepScreenOn = (state.isPlaying || state.isBuffering) && !state.audioOnlyMode,
             )
         }
         return
@@ -607,6 +609,7 @@ fun WatchPlayerOverlay(
                     if (view.resizeMode != targetResize) {
                         view.resizeMode = targetResize
                     }
+                    view.keepScreenOn = (state.isPlaying || state.isBuffering) && !state.audioOnlyMode
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1346,6 +1349,11 @@ private fun WatchPlayerBottomControls(
     val colors = YtTheme.colors
     val progressState by controller.progressState.collectAsState()
     var dragFraction by remember { mutableFloatStateOf(0f) }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isScrubbing) onScrubbingChange(false)
+        }
+    }
     val displayPosMs = if (isScrubbing && progressState.durationMs > 0L) {
         (dragFraction * progressState.durationMs).toLong()
     } else {
@@ -1487,6 +1495,7 @@ private fun WatchVideoSurface(
     isZoomFill: Boolean,
     audioOnlyMode: Boolean,
     thumbnailUrl: String,
+    keepScreenOn: Boolean = false,
 ) {
     AndroidView(
         factory = { ctx ->
@@ -1516,6 +1525,7 @@ private fun WatchVideoSurface(
             if (view.resizeMode != targetResize) {
                 view.resizeMode = targetResize
             }
+            view.keepScreenOn = keepScreenOn
         },
         modifier = Modifier.fillMaxSize(),
     )
@@ -3739,7 +3749,7 @@ private fun YouTubeSlimSeekbar(
 
     Box(
         modifier = modifier
-            .height(if (hasHeatmap) 34.dp else 22.dp)
+            .height(if (hasHeatmap) 40.dp else 26.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
@@ -3766,11 +3776,12 @@ private fun YouTubeSlimSeekbar(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (hasHeatmap) 26.dp else 12.dp),
+                .height(if (hasHeatmap) 34.dp else 18.dp),
         ) {
             val trackHeight = (if (isDragging) 4.dp else 2.5.dp).toPx()
-            val dotRadius = (if (isDragging) 7.5.dp else 5.5.dp).toPx()
-            val trackY = (size.height - trackHeight - 1.dp.toPx()).coerceAtLeast(0f)
+            val dotRadius = (if (isDragging) 7.dp else 5.5.dp).toPx()
+            val bottomPad = 7.5.dp.toPx()
+            val trackY = (size.height - bottomPad - trackHeight / 2f).coerceAtLeast(0f)
             val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
             // Most Replayed heatmap curve sitting directly above the seekbar track
@@ -3830,16 +3841,15 @@ private fun YouTubeSlimSeekbar(
                     val segColor = sponsorCategoryColor(seg.category)
                     if (seg.isPoi) {
                         val px = (seg.start / durationSecs).toFloat().coerceIn(0f, 1f) * size.width
-                        val py = trackY + trackHeight / 2f
-                        val r = (trackHeight * 1.45f).coerceIn(4.dp.toPx(), 6.dp.toPx())
-                        val diamond = Path().apply {
-                            moveTo(px, py - r)
-                            lineTo(px + r, py)
-                            lineTo(px, py + r)
-                            lineTo(px - r, py)
-                            close()
-                        }
-                        drawPath(path = diamond, color = segColor)
+                        val tickW = 2.5.dp.toPx()
+                        val tickH = trackHeight + 4.dp.toPx()
+                        val tickTop = trackY + (trackHeight - tickH) / 2f
+                        drawRoundRect(
+                            color = segColor,
+                            topLeft = Offset((px - tickW * 0.5f).coerceIn(0f, (size.width - tickW).coerceAtLeast(0f)), tickTop),
+                            size = Size(tickW, tickH),
+                            cornerRadius = CornerRadius(tickW / 2f, tickW / 2f),
+                        )
                     } else {
                         val startFrac = (seg.start / durationSecs).toFloat().coerceIn(0f, 1f)
                         val endFrac = (seg.end / durationSecs).toFloat().coerceIn(startFrac, 1f)
@@ -4258,7 +4268,7 @@ private fun sponsorCategoryColor(cat: AndroidSponsorCategory): Color = when (cat
     AndroidSponsorCategory.PREVIEW -> Color(0xFF008FD6)
     AndroidSponsorCategory.MUSIC_OFFTOPIC -> Color(0xFFFF9900)
     AndroidSponsorCategory.FILLER -> Color(0xFF7300FF)
-    AndroidSponsorCategory.HIGHLIGHT -> Color(0xFFFF1744)
+    AndroidSponsorCategory.HIGHLIGHT -> Color(0xFF40C4FF)
 }
 
 private fun sponsorCategoryLabel(cat: AndroidSponsorCategory): String = when (cat) {
