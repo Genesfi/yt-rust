@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -277,6 +278,40 @@ class YtPlayerController(
     private var prefetchedNextAtElapsedMs: Long = 0L
     private var prefetchNextJob: Job? = null
     private var prefetchAttemptedForActiveId: String? = null
+    private var playingBackgroundAudioOnlySource: Boolean = false
+    private var queuedNextEntry: QueuedNextEntry? = null
+    private var networkCallbackRegistered: Boolean = false
+
+    private data class BuiltMediaSource(
+        val source: MediaSource,
+        val proxyUrls: List<String>,
+        val usedTrimmedHlsProxy: Boolean,
+        val isBackgroundAudioOnly: Boolean,
+    )
+
+    private data class QueuedNextEntry(
+        val video: AndroidVideoItem,
+        val watchData: AndroidWatchData,
+        val quality: QualityOption,
+        val proxyUrls: List<String>,
+        val usedTrimmedHlsProxy: Boolean,
+        val isBackgroundAudioOnly: Boolean,
+    )
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            scope.launch {
+                val st = _state.value
+                if (st.activeVideo != null &&
+                    st.watchError != null &&
+                    isTransientNetworkError(st.watchError) &&
+                    !st.isLoadingWatch
+                ) {
+                    retryWatch(preservePosition = true)
+                }
+            }
+        }
+    }
 
     private var watchtimeHandle: AndroidWatchtimeHandle? = null
     private var watchtimeStartedAtMs: Long = 0L
@@ -284,7 +319,26 @@ class YtPlayerController(
     private var lastReportWallMs: Long = 0L
 
     init {
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = cm != null
+        }
+
         exoPlayer.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+                val transitionId = mediaItem?.mediaId ?: return
+                val entry = queuedNextEntry ?: return
+                if (entry.video.id != transitionId) return
+                queuedNextEntry = null
+                if (exoPlayer.currentMediaItemIndex > 0) {
+                    exoPlayer.removeMediaItems(0, exoPlayer.currentMediaItemIndex)
+                }
+                flushWatchtime(isFinal = true)
+                promoteGaplessTransition(entry)
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
                 syncProgressNow()
@@ -682,7 +736,9 @@ class YtPlayerController(
             low.contains("failed to lookup") ||
             low.contains("broken pipe") ||
             low.contains("unexpected eof") ||
-            low.contains("no address associated")
+            low.contains("no address associated") ||
+            low.contains("err_name_not_resolved") ||
+            low.contains("failed to resolve stream")
     }
 
     private fun hasValidatedNetwork(): Boolean {
@@ -727,34 +783,244 @@ class YtPlayerController(
         return null
     }
 
+    private fun clearQueuedNextMediaItem() {
+        prefetchNextJob?.cancel()
+        prefetchNextJob = null
+        prefetchAttemptedForActiveId = null
+        queuedNextEntry = null
+        val curIdx = exoPlayer.currentMediaItemIndex
+        if (curIdx >= 0 && exoPlayer.mediaItemCount > curIdx + 1) {
+            exoPlayer.removeMediaItems(curIdx + 1, exoPlayer.mediaItemCount)
+        }
+    }
+
+    private fun promoteGaplessTransition(entry: QueuedNextEntry) {
+        val current = _state.value
+        val video = entry.video
+        val data = entry.watchData
+        val defaultQuality = entry.quality
+        val qualities = buildQualityOptions(data)
+        val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
+        val baseRel = rankUpNextItems(data.related, data.id)
+        val eligibleBaseRel = baseRel.filter(::isAutoplayEligible)
+        if (eligibleBaseRel.isNotEmpty()) {
+            lastGoodRelatedPool = eligibleBaseRel
+        }
+        relatedBase = baseRel
+        relatedBaseContinuation = data.relatedContinuation
+
+        val nextQueueIdx = ((current.queueIndex + 1)..current.queue.lastIndex).firstOrNull {
+            current.queue[it].id == video.id
+        }
+        val (updatedQueue, updatedQueueIdx) = if (nextQueueIdx != null) {
+            current.queue to nextQueueIdx
+        } else {
+            pushBackHistory(current.activeVideo)
+            val baseQueue = current.queue.ifEmpty { listOfNotNull(current.activeVideo) }
+            val upToCurrent = if (current.queueIndex in baseQueue.indices) {
+                baseQueue.subList(0, current.queueIndex + 1)
+            } else {
+                baseQueue
+            }
+            val merged = (upToCurrent.filter { it.id != video.id } + video).takeLast(200)
+            merged to merged.lastIndex
+        }
+
+        consecutiveAutoplaySkips = 0
+        hasStartedPlaybackForVideo = true
+        autoStepDownCountForVideo = 0
+        bufferingStartedElapsedMs = 0L
+        recentRebuffersElapsed.clear()
+        sponsorUnskipped.clear()
+        lastAutoSkippedKey = null
+        lastCutTargetSecs = -1.0
+        bypassCutRange = null
+        isBoostedByAutoCut = false
+        attachedSubUrl = null
+        recoveryAttemptedForVideoId = null
+        autoplayPlayedIds.add(video.id)
+        if (autoplayPlayedIds.size > 120) {
+            val iter = autoplayPlayedIds.iterator()
+            repeat(40) { if (iter.hasNext()) { iter.next(); iter.remove() } }
+        }
+        playingTrimmedHlsProxy = entry.usedTrimmedHlsProxy
+        playingBackgroundAudioOnlySource = entry.isBackgroundAudioOnly && !current.audioOnlyMode
+        activeProxyUrls = entry.proxyUrls
+        scope.launch { repository.cancelIdleProxySessions(activeProxyUrls) }
+        prefetchAttemptedForActiveId = null
+        prefetchedNextWatch = null
+        watchtimeHandle = null
+        watchJob?.cancel()
+        prepareJob?.cancel()
+        dislikesJob?.cancel()
+        relatedJob?.cancel()
+        liveChatJob?.cancel()
+        sponsorJob?.cancel()
+        silenceCutJob?.cancel()
+        aiCutJob?.cancel()
+
+        _progressState.value = PlaybackProgressState(
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            durationMs = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+                ?: (data.durationSecs * 1000.0).toLong().coerceAtLeast(0L),
+            sleepTimerRemainingMs = _progressState.value.sleepTimerRemainingMs,
+        )
+        _state.update {
+            it.copy(
+                activeVideo = video,
+                watchData = data,
+                isLoadingWatch = false,
+                watchError = null,
+                isBuffering = false,
+                isHolding2x = false,
+                qualities = qualities,
+                selectedQualityId = defaultQuality.id,
+                selectedAudioTrackIndex = defaultAudioIdx,
+                captionsEnabled = false,
+                selectedCaptionIndex = 0,
+                selectedCaptionTlang = null,
+                transcriptCues = emptyList(),
+                isLoadingTranscript = false,
+                transcriptError = null,
+                queue = updatedQueue,
+                queueIndex = updatedQueueIdx,
+                isLikedLocal = data.isLiked,
+                isDislikedLocal = data.isDisliked,
+                isSubscribedLocal = data.isSubscribed,
+                notificationLevel = data.notifications.level,
+                comments = emptyList(),
+                commentsNextToken = data.commentsToken,
+                commentsCreateParams = null,
+                commentSortOptions = emptyList(),
+                selectedCommentSortIdx = 0,
+                isLoadingComments = false,
+                expandedReplies = emptyMap(),
+                loadingReplyIds = emptySet(),
+                sponsorSegments = emptyList(),
+                activeSkipSegment = null,
+                lastSponsorSkip = null,
+                hasPreviousVideo = (updatedQueueIdx - 1 in updatedQueue.indices) || backHistory.isNotEmpty(),
+                deArrowBranding = null,
+                liveChatOpen = false,
+                liveChatMessages = emptyList(),
+                liveChatNextToken = null,
+                liveChatSendParams = null,
+                liveChatRestrictedMessage = null,
+                liveChatEmotes = emptyList(),
+                liveChatViewOptions = emptyList(),
+                liveChatIsReplay = false,
+                liveChatPoll = null,
+                liveChatPinnedMessage = null,
+                isLoadingLiveChat = false,
+                liveChatError = null,
+                autoCutEnabled = false,
+                aiCutEnabled = false,
+                isAnalyzingAiCut = false,
+                aiCutError = null,
+                aiCutModelUsed = null,
+                aiCutFromCache = false,
+                silenceCutSegments = emptyList(),
+                aiCutSegments = emptyList(),
+                activeCutSegments = emptyList(),
+                cutStatusBadge = null,
+                cutsSkippedCount = 0,
+                cutsSavedSecs = 0.0,
+                upNextChips = data.upNextChips,
+                upNextActiveChipIdx = 0,
+                relatedItems = baseRel.ifEmpty { lastGoodRelatedPool },
+                relatedContinuation = data.relatedContinuation,
+                isLoadingRelated = false,
+                isLoadingMoreRelated = false,
+            )
+        }
+
+        val enrichedItem = video.copy(
+            title = data.title.ifBlank { video.title },
+            channel = data.channel.ifBlank { video.channel },
+            channelId = data.channelId ?: video.channelId,
+            channelAvatarUrl = data.channelAvatarUrl ?: video.channelAvatarUrl,
+            thumbnailUrl = video.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/${data.id}/hqdefault.jpg" },
+            isLive = data.isLive,
+            isShort = false,
+        )
+        repository.recordLocalWatchHistory(enrichedItem)
+        startWatchtimeTracking(video.id)
+        data.commentsToken?.let { loadComments(it, reset = true) }
+        launchSponsorAndDeArrow(video.id)
+        maybeAutoRunCuts(data)
+        if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
+            val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
+            if (chipIdx >= 0) {
+                selectUpNextChip(chipIdx)
+            }
+        }
+        maybeRefillQueue(_state.value)
+        releaseBackgroundTransitionWakeLock()
+    }
+
     private fun maybePrefetchNextVideo(posMs: Long, durMs: Long) {
         val st = _state.value
         val activeId = st.activeVideo?.id ?: return
         if (st.watchData?.isLive == true || st.sleepTimerEndOfVideo) return
-        if (durMs <= 25_000L) return
+        if (durMs <= 8_000L) return
         val remainingMs = durMs - posMs
-        if (remainingMs !in 1_000L..32_000L) return
-        if (prefetchAttemptedForActiveId == activeId || prefetchNextJob?.isActive == true) return
+        val windowMs = minOf(35_000L, durMs / 2)
+        if (remainingMs !in 1_000L..windowMs) return
+        if (queuedNextEntry != null || prefetchAttemptedForActiveId == activeId || prefetchNextJob?.isActive == true) return
 
         val candidate = peekNextVideoForPrefetch(st) ?: return
-        val existing = prefetchedNextWatch
-        if (existing != null &&
-            existing.first == candidate.id &&
-            (SystemClock.elapsedRealtime() - prefetchedNextAtElapsedMs) < 10 * 60_000L
-        ) {
-            prefetchAttemptedForActiveId = activeId
-            return
-        }
-
         prefetchAttemptedForActiveId = activeId
         prefetchNextJob = scope.launch {
             try {
-                val data = repository.fetchWatch(
-                    candidate.id,
-                    allowWebViewPoToken = appInForeground || inPipMode,
-                )
-                prefetchedNextWatch = candidate.id to data
-                prefetchedNextAtElapsedMs = SystemClock.elapsedRealtime()
+                val existing = prefetchedNextWatch
+                val data = if (existing != null &&
+                    existing.first == candidate.id &&
+                    (SystemClock.elapsedRealtime() - prefetchedNextAtElapsedMs) < 10 * 60_000L
+                ) {
+                    existing.second
+                } else {
+                    val fetched = repository.fetchWatch(
+                        candidate.id,
+                        allowWebViewPoToken = appInForeground || inPipMode,
+                    )
+                    prefetchedNextWatch = candidate.id to fetched
+                    prefetchedNextAtElapsedMs = SystemClock.elapsedRealtime()
+                    fetched
+                }
+
+                if (_state.value.activeVideo?.id != activeId) return@launch
+                val defaultQuality = pickDefaultQuality(buildQualityOptions(data)) ?: return@launch
+                val bgAudioOnly = !appInForeground &&
+                    !inPipMode &&
+                    _state.value.backgroundPlaybackEnabled &&
+                    !data.isLive &&
+                    (!data.audioUrl.isNullOrBlank() || data.audioTracks.isNotEmpty())
+                val wantAudioOnly = _state.value.audioOnlyMode || bgAudioOnly
+                val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
+                val built = buildMediaSourceForWatch(
+                    data = data,
+                    option = defaultQuality,
+                    thumbnailUrl = candidate.thumbnailUrl,
+                    audioTrackIdx = defaultAudioIdx,
+                    audioOnly = wantAudioOnly,
+                    subUrl = null,
+                ) ?: return@launch
+
+                if (_state.value.activeVideo?.id != activeId) return@launch
+                if (queuedNextEntry == null &&
+                    exoPlayer.playbackState == Player.STATE_READY &&
+                    exoPlayer.mediaItemCount == exoPlayer.currentMediaItemIndex + 1
+                ) {
+                    exoPlayer.addMediaSource(built.source)
+                    queuedNextEntry = QueuedNextEntry(
+                        video = candidate,
+                        watchData = data,
+                        quality = defaultQuality,
+                        proxyUrls = built.proxyUrls,
+                        usedTrimmedHlsProxy = built.usedTrimmedHlsProxy,
+                        isBackgroundAudioOnly = bgAudioOnly,
+                    )
+                }
             } catch (e: Exception) {
                 if (isUnplayableOrMembersError(e.message)) {
                     recordUnplayableVideo(candidate.id)
@@ -836,6 +1102,7 @@ class YtPlayerController(
     fun playVideo(video: AndroidVideoItem, expand: Boolean = true, startMs: Long = 0L) {
         if (!isPlayableItem(video)) return
         consecutiveAutoplaySkips = 0
+        clearQueuedNextMediaItem()
         queueLoadJob?.cancel()
         val current = _state.value
         val curActive = current.activeVideo
@@ -869,6 +1136,7 @@ class YtPlayerController(
         val clean = sanitizePlayableList(videos)
         if (clean.isEmpty()) return
         consecutiveAutoplaySkips = 0
+        clearQueuedNextMediaItem()
         queueLoadJob?.cancel()
         val targetId = videos.getOrNull(startIndex)?.id
         val idx = clean.indexOfFirst { it.id == targetId }.takeIf { it >= 0 }
@@ -889,6 +1157,7 @@ class YtPlayerController(
     }
 
     fun addPlayNext(video: AndroidVideoItem) {
+        clearQueuedNextMediaItem()
         enqueueVideos(listOf(video), playNext = true)
     }
 
@@ -1019,6 +1288,7 @@ class YtPlayerController(
 
     fun startMix(mixPlaylistId: String, seedVideo: AndroidVideoItem? = null) {
         consecutiveAutoplaySkips = 0
+        clearQueuedNextMediaItem()
         queueLoadJob?.cancel()
         val seedVid = seedVideo?.id?.takeIf { it.length == 11 }
         _state.update {
@@ -1097,6 +1367,7 @@ class YtPlayerController(
     fun removeFromQueue(index: Int) {
         val current = _state.value
         if (index !in current.queue.indices) return
+        clearQueuedNextMediaItem()
         val updated = current.queue.toMutableList()
         updated.removeAt(index)
         if (updated.isEmpty()) {
@@ -1113,6 +1384,7 @@ class YtPlayerController(
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        clearQueuedNextMediaItem()
         _state.update { current ->
             if (fromIndex !in current.queue.indices || toIndex !in current.queue.indices || fromIndex == toIndex) {
                 return@update current
@@ -1131,6 +1403,7 @@ class YtPlayerController(
     }
 
     fun clearQueueKeepCurrent() {
+        clearQueuedNextMediaItem()
         queueLoadJob?.cancel()
         _state.update { current ->
             val active = current.activeVideo
@@ -1254,6 +1527,7 @@ class YtPlayerController(
     fun playNextInQueue() {
         val current = _state.value
         consecutiveAutoplaySkips = 0
+        clearQueuedNextMediaItem()
         val nextIdx = ((current.queueIndex + 1)..current.queue.lastIndex).firstOrNull { idx ->
             isAutoplayEligible(current.queue[idx])
         }
@@ -1283,6 +1557,7 @@ class YtPlayerController(
     }
 
     fun setAutoplayEnabled(enabled: Boolean) {
+        clearQueuedNextMediaItem()
         repository.setAutoplayEnabled(enabled)
         _state.update { it.copy(autoplayEnabled = enabled) }
     }
@@ -1291,6 +1566,7 @@ class YtPlayerController(
         val st = _state.value
         val chip = st.upNextChips.getOrNull(idx) ?: return
         val watch = st.watchData ?: return
+        clearQueuedNextMediaItem()
         relatedJob?.cancel()
         preferredUpNextMode = chip.mode
         repository.setUpNextFilterMode(chip.mode)
@@ -1381,6 +1657,7 @@ class YtPlayerController(
             seekTo(0L)
             return
         }
+        clearQueuedNextMediaItem()
         val prevIdx = current.queueIndex - 1
         if (prevIdx in current.queue.indices) {
             val target = current.queue[prevIdx]
@@ -1418,13 +1695,22 @@ class YtPlayerController(
         updateVideoTrackDisable()
         syncProgressNow()
         val st = _state.value
-        if (inForeground &&
-            st.watchError != null &&
-            isTransientNetworkError(st.watchError) &&
-            !st.isLoadingWatch &&
-            hasValidatedNetwork()
-        ) {
-            retryWatch()
+        if (inForeground && !isPipMode) {
+            val wd = st.watchData
+            if (playingBackgroundAudioOnlySource && !st.audioOnlyMode && wd != null && !wd.isLive) {
+                val opt = st.qualities.firstOrNull { it.id == st.selectedQualityId }
+                    ?: pickDefaultQuality(st.qualities)
+                if (opt != null) {
+                    val resumeMs = maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), _progressState.value.positionMs)
+                    prepareStream(wd, opt, seekToMs = resumeMs)
+                }
+            } else if (st.watchError != null &&
+                isTransientNetworkError(st.watchError) &&
+                !st.isLoadingWatch &&
+                hasValidatedNetwork()
+            ) {
+                retryWatch(preservePosition = true)
+            }
         }
     }
 
@@ -1522,12 +1808,35 @@ class YtPlayerController(
         prepareJob?.cancel()
         watchJob = scope.launch {
             try {
+                acquireBackgroundTransitionWakeLock()
                 _state.update { it.copy(isBuffering = true, watchError = null) }
-                val data = repository.fetchWatch(
-                    videoId,
-                    forceFallback = forceFallback,
-                    allowWebViewPoToken = appInForeground || inPipMode,
-                )
+                val backoffMs = listOf(2_000L, 5_000L, 10_000L, 15_000L)
+                var fetched: AndroidWatchData? = null
+                var lastErr: Exception? = null
+                for (attempt in 0..backoffMs.size) {
+                    try {
+                        fetched = repository.fetchWatch(
+                            videoId,
+                            forceFallback = forceFallback,
+                            allowWebViewPoToken = appInForeground || inPipMode,
+                        )
+                        break
+                    } catch (e: Exception) {
+                        lastErr = e
+                        if (attempt < backoffMs.size && isTransientNetworkError(e.message)) {
+                            val waitMs = backoffMs[attempt]
+                            var waited = 0L
+                            while (waited < waitMs && !hasValidatedNetwork()) {
+                                delay(500L)
+                                waited += 500L
+                            }
+                            if (waited < waitMs) delay(waitMs - waited)
+                            continue
+                        }
+                        throw e
+                    }
+                }
+                val data = fetched ?: throw (lastErr ?: IllegalStateException("Failed to recover stream"))
                 if (_state.value.activeVideo?.id != videoId) return@launch
                 val qualities = buildQualityOptions(data)
                 // Restore preferred quality on fresh fallback client instead of locking onto a degraded tier.
@@ -1579,9 +1888,7 @@ class YtPlayerController(
         watchtimeHandle = null
         watchJob?.cancel()
         prepareJob?.cancel()
-        prefetchNextJob?.cancel()
-        prefetchNextJob = null
-        prefetchAttemptedForActiveId = null
+        clearQueuedNextMediaItem()
         dislikesJob?.cancel()
         relatedJob?.cancel()
         liveChatJob?.cancel()
@@ -2039,133 +2346,167 @@ class YtPlayerController(
         }
     }
 
-    private fun prepareStream(data: AndroidWatchData, option: QualityOption, seekToMs: Long) {
-        prepareJob?.cancel()
-        prepareJob = scope.launch {
-            val ua = data.userAgent.ifBlank {
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    private suspend fun buildMediaSourceForWatch(
+        data: AndroidWatchData,
+        option: QualityOption,
+        thumbnailUrl: String,
+        audioTrackIdx: Int,
+        audioOnly: Boolean,
+        subUrl: String?,
+    ): BuiltMediaSource? {
+        val ua = data.userAgent.ifBlank {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        }
+        val loadErrorPolicy = AppNetwork.buildLoadErrorHandlingPolicy()
+        val activeAudioTrack = data.audioTracks.getOrNull(audioTrackIdx)
+        val activeAudioUrl = activeAudioTrack?.url ?: data.audioUrl
+        val activeAudioLen = activeAudioTrack?.contentLength?.toLong() ?: 0L
+        val hlsUrl = data.hlsUrl
+        val artworkUri = thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: Uri.parse("https://i.ytimg.com/vi/${data.id}/hqdefault.jpg")
+        val mediaMetadata = MediaMetadata.Builder()
+            .setTitle(data.title)
+            .setArtist(data.channel)
+            .setArtworkUri(artworkUri)
+            .build()
+
+        val subConfigs = if (!subUrl.isNullOrBlank()) {
+            listOf(
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                    .setMimeType(detectSubtitleMimeType(subUrl))
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build(),
+            )
+        } else {
+            emptyList()
+        }
+
+        fun buildMediaItem(url: String, withSubtitles: Boolean = true): MediaItem {
+            val builder = MediaItem.Builder()
+                .setUri(Uri.parse(url))
+                .setMediaId(data.id)
+                .setMediaMetadata(mediaMetadata)
+            if (withSubtitles && subConfigs.isNotEmpty()) {
+                builder.setSubtitleConfigurations(subConfigs)
             }
-            val loadErrorPolicy = AppNetwork.buildLoadErrorHandlingPolicy()
+            return builder.build()
+        }
 
-            val st = _state.value
-            if (st.activeVideo?.id != data.id) return@launch
-            val activeAudioTrack = data.audioTracks.getOrNull(st.selectedAudioTrackIndex)
-            val activeAudioUrl = activeAudioTrack?.url ?: data.audioUrl
-            val activeAudioLen = activeAudioTrack?.contentLength?.toLong() ?: 0L
-            val hlsUrl = data.hlsUrl
-            val artworkUri = st.activeVideo?.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-                ?: Uri.parse("https://i.ytimg.com/vi/${data.id}/hqdefault.jpg")
-            val mediaMetadata = MediaMetadata.Builder()
-                .setTitle(data.title)
-                .setArtist(data.channel)
-                .setArtworkUri(artworkUri)
-                .build()
+        fun isHlsUrl(url: String): Boolean =
+            url.contains(".m3u8", ignoreCase = true) || url.contains("/manifest/hls", ignoreCase = true)
 
-            val subUrl = if (data.isLive) null else resolveSubtitleUrl(data)
-            attachedSubUrl = subUrl
-            val subConfigs = if (!subUrl.isNullOrBlank()) {
-                listOf(
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
-                        .setMimeType(detectSubtitleMimeType(subUrl))
-                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                        .build(),
-                )
+        fun createSource(url: String, withSubtitles: Boolean = true, allowChunkless: Boolean = true): MediaSource {
+            val isLocalProxy = url.startsWith("http://127.0.0.1:")
+            val hls = isHlsUrl(url)
+            // StreamProxy already buffers in bounded RAM and HLS segments rotate signed URLs;
+            // bypass SimpleCache for both to avoid disk lock contention and 120MB LRU churn.
+            val dsFactory = AppNetwork.buildCachedDataSourceFactory(
+                context = appContext,
+                userAgent = ua,
+                useCache = !isLocalProxy && !hls && !data.isLive && data.durationSecs <= 600.0,
+            )
+            return if (hls) {
+                HlsMediaSource.Factory(dsFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                    .setAllowChunklessPreparation(allowChunkless)
+                    .createMediaSource(buildMediaItem(url, withSubtitles))
             } else {
-                emptyList()
+                ProgressiveMediaSource.Factory(dsFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                    .createMediaSource(buildMediaItem(url, withSubtitles))
             }
+        }
 
-            fun buildMediaItem(url: String, withSubtitles: Boolean = true): MediaItem {
-                val builder = MediaItem.Builder()
-                    .setUri(Uri.parse(url))
-                    .setMediaId(data.id)
-                    .setMediaMetadata(mediaMetadata)
-                if (withSubtitles && subConfigs.isNotEmpty()) {
-                    builder.setSubtitleConfigurations(subConfigs)
-                }
-                return builder.build()
+        val newProxyUrls = mutableListOf<String>()
+        var usedTrimmedHlsProxy = false
+        var usedAudioOnly = false
+
+        val finalSource: MediaSource = if (audioOnly && !activeAudioUrl.isNullOrBlank()) {
+            usedAudioOnly = true
+            val proxiedAudio = if (!isHlsUrl(activeAudioUrl)) {
+                repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
+            } else {
+                activeAudioUrl
             }
-
-            fun isHlsUrl(url: String): Boolean =
-                url.contains(".m3u8", ignoreCase = true) || url.contains("/manifest/hls", ignoreCase = true)
-
-            fun createSource(url: String, withSubtitles: Boolean = true, allowChunkless: Boolean = true): MediaSource {
-                val isLocalProxy = url.startsWith("http://127.0.0.1:")
-                val hls = isHlsUrl(url)
-                // StreamProxy already buffers in bounded RAM and HLS segments rotate signed URLs;
-                // bypass SimpleCache for both to avoid disk lock contention and 120MB LRU churn.
-                val dsFactory = AppNetwork.buildCachedDataSourceFactory(
-                    context = appContext,
-                    userAgent = ua,
-                    useCache = !isLocalProxy && !hls && !data.isLive && data.durationSecs <= 600.0,
-                )
-                return if (hls) {
-                    HlsMediaSource.Factory(dsFactory)
-                        .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                        .setAllowChunklessPreparation(allowChunkless)
-                        .createMediaSource(buildMediaItem(url, withSubtitles))
+            createSource(proxiedAudio)
+        } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
+            createSource(hlsUrl)
+        } else {
+            val fmt = option.format ?: return null
+            if (!hlsUrl.isNullOrBlank() && isHlsUrl(fmt.url) && audioTrackIdx == 0) {
+                // Use a single trimmed HLS master manifest via StreamProxy for BOTH Live and VOD
+                // so video and audio stay natively synced in one HlsMediaSource instead of desyncing
+                // inside MergingMediaSource(HlsMediaSource, HlsMediaSource).
+                val targetH = fmt.qualityClass.toInt().coerceAtLeast(144)
+                val proxiedHls = repository.proxyHlsUrl(hlsUrl, targetH, data.isLive)
+                usedTrimmedHlsProxy = proxiedHls.startsWith("http://127.0.0.1:")
+                if (usedTrimmedHlsProxy) newProxyUrls.add(proxiedHls)
+                createSource(proxiedHls)
+            } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
+                val proxiedV = if (!isHlsUrl(fmt.url)) {
+                    repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
                 } else {
-                    ProgressiveMediaSource.Factory(dsFactory)
-                        .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                        .createMediaSource(buildMediaItem(url, withSubtitles))
+                    fmt.url
                 }
-            }
-
-            val newProxyUrls = mutableListOf<String>()
-            var usedTrimmedHlsProxy = false
-
-            val finalSource: MediaSource = if (st.audioOnlyMode && !activeAudioUrl.isNullOrBlank()) {
-                val proxiedAudio = if (!isHlsUrl(activeAudioUrl)) {
+                createSource(proxiedV)
+            } else {
+                val proxiedV = if (!isHlsUrl(fmt.url)) {
+                    repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
+                } else {
+                    fmt.url
+                }
+                val proxiedA = if (!isHlsUrl(activeAudioUrl)) {
                     repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
                 } else {
                     activeAudioUrl
                 }
-                createSource(proxiedAudio)
-            } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
-                createSource(hlsUrl)
-            } else {
-                val fmt = option.format ?: return@launch
-                if (!hlsUrl.isNullOrBlank() && isHlsUrl(fmt.url) && st.selectedAudioTrackIndex == 0) {
-                    // Use a single trimmed HLS master manifest via StreamProxy for BOTH Live and VOD
-                    // so video and audio stay natively synced in one HlsMediaSource instead of desyncing
-                    // inside MergingMediaSource(HlsMediaSource, HlsMediaSource).
-                    val targetH = fmt.qualityClass.toInt().coerceAtLeast(144)
-                    val proxiedHls = repository.proxyHlsUrl(hlsUrl, targetH, data.isLive)
-                    usedTrimmedHlsProxy = proxiedHls.startsWith("http://127.0.0.1:")
-                    if (usedTrimmedHlsProxy) newProxyUrls.add(proxiedHls)
-                    createSource(proxiedHls)
-                } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
-                    val proxiedV = if (!isHlsUrl(fmt.url)) {
-                        repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
-                    } else {
-                        fmt.url
-                    }
-                    createSource(proxiedV)
-                } else {
-                    val proxiedV = if (!isHlsUrl(fmt.url)) {
-                        repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
-                    } else {
-                        fmt.url
-                    }
-                    val proxiedA = if (!isHlsUrl(activeAudioUrl)) {
-                        repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
-                    } else {
-                        activeAudioUrl
-                    }
-                    val allowChunkless = !(isHlsUrl(proxiedV) && isHlsUrl(proxiedA))
-                    val videoSrc = createSource(proxiedV, withSubtitles = true, allowChunkless = allowChunkless)
-                    val audioSrc = createSource(proxiedA, withSubtitles = false, allowChunkless = allowChunkless)
-                    MergingMediaSource(true, videoSrc, audioSrc)
-                }
+                val allowChunkless = !(isHlsUrl(proxiedV) && isHlsUrl(proxiedA))
+                val videoSrc = createSource(proxiedV, withSubtitles = true, allowChunkless = allowChunkless)
+                val audioSrc = createSource(proxiedA, withSubtitles = false, allowChunkless = allowChunkless)
+                MergingMediaSource(true, videoSrc, audioSrc)
             }
+        }
+
+        return BuiltMediaSource(
+            source = finalSource,
+            proxyUrls = newProxyUrls,
+            usedTrimmedHlsProxy = usedTrimmedHlsProxy,
+            isBackgroundAudioOnly = usedAudioOnly,
+        )
+    }
+
+    private fun prepareStream(data: AndroidWatchData, option: QualityOption, seekToMs: Long) {
+        prepareJob?.cancel()
+        prepareJob = scope.launch {
+            val st = _state.value
+            if (st.activeVideo?.id != data.id) return@launch
+            val subUrl = if (data.isLive) null else resolveSubtitleUrl(data)
+            attachedSubUrl = subUrl
+            val bgAudioOnly = !appInForeground &&
+                !inPipMode &&
+                st.backgroundPlaybackEnabled &&
+                !data.isLive &&
+                (!data.audioUrl.isNullOrBlank() || data.audioTracks.isNotEmpty())
+            val wantAudioOnly = st.audioOnlyMode || bgAudioOnly
+            val built = buildMediaSourceForWatch(
+                data = data,
+                option = option,
+                thumbnailUrl = st.activeVideo?.thumbnailUrl.orEmpty(),
+                audioTrackIdx = st.selectedAudioTrackIndex,
+                audioOnly = wantAudioOnly,
+                subUrl = subUrl,
+            ) ?: return@launch
 
             if (_state.value.activeVideo?.id != data.id) return@launch
-            playingTrimmedHlsProxy = usedTrimmedHlsProxy
-            activeProxyUrls = newProxyUrls
-            scope.launch { repository.cancelIdleProxySessions(activeProxyUrls) }
+            playingTrimmedHlsProxy = built.usedTrimmedHlsProxy
+            playingBackgroundAudioOnlySource = built.isBackgroundAudioOnly && !st.audioOnlyMode
+            activeProxyUrls = built.proxyUrls
+            val keepProxies = (activeProxyUrls + queuedNextEntry?.proxyUrls.orEmpty()).distinct()
+            scope.launch { repository.cancelIdleProxySessions(keepProxies) }
 
             updateVideoTrackDisable()
 
-            exoPlayer.setMediaSource(finalSource)
+            exoPlayer.setMediaSource(built.source)
             exoPlayer.playbackParameters = PlaybackParameters(
                 if (_state.value.isHolding2x) 2.0f else _state.value.playbackSpeed,
             )
@@ -2438,10 +2779,9 @@ class YtPlayerController(
         watchtimeHandle = null
         watchJob?.cancel()
         prepareJob?.cancel()
-        prefetchNextJob?.cancel()
-        prefetchNextJob = null
-        prefetchAttemptedForActiveId = null
+        clearQueuedNextMediaItem()
         prefetchedNextWatch = null
+        playingBackgroundAudioOnlySource = false
         dislikesJob?.cancel()
         queueLoadJob?.cancel()
         relatedJob?.cancel()
@@ -2474,9 +2814,10 @@ class YtPlayerController(
         )
     }
 
-    fun retryWatch() {
+    fun retryWatch(preservePosition: Boolean = false) {
         val active = _state.value.activeVideo ?: return
-        openVideoInternal(active, _state.value.queue, _state.value.queueIndex, _state.value.isExpanded)
+        val startMs = if (preservePosition) _progressState.value.positionMs else 0L
+        openVideoInternal(active, _state.value.queue, _state.value.queueIndex, _state.value.isExpanded, startMs = startMs)
     }
 
     fun toggleLike() {
@@ -3147,10 +3488,9 @@ class YtPlayerController(
         flushWatchtime(isFinal = true)
         watchJob?.cancel()
         prepareJob?.cancel()
-        prefetchNextJob?.cancel()
-        prefetchNextJob = null
-        prefetchAttemptedForActiveId = null
+        clearQueuedNextMediaItem()
         prefetchedNextWatch = null
+        playingBackgroundAudioOnlySource = false
         dislikesJob?.cancel()
         queueLoadJob?.cancel()
         relatedJob?.cancel()
@@ -3160,6 +3500,13 @@ class YtPlayerController(
         silenceCutJob?.cancel()
         aiCutJob?.cancel()
         resyncSeekJob?.cancel()
+        if (networkCallbackRegistered) {
+            networkCallbackRegistered = false
+            runCatching {
+                val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(networkCallback)
+            }
+        }
         mediaControllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
         mediaControllerFuture = null
         exoPlayer.release()

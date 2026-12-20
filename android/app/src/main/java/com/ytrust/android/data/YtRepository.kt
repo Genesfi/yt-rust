@@ -555,15 +555,17 @@ class YtRepository(context: Context) {
     ): AndroidWatchData = withContext(Dispatchers.IO) {
         ensureInitialized()
         var primaryErr: Exception? = null
+        var lastFallbackErr: Exception? = null
         var sdFallback: AndroidWatchData? = null
         if (!forceFallback) {
             for (attempt in 0..1) {
                 try {
                     val primary = client.fetchWatch(videoId)
+                    val hasAudio = !primary.audioUrl.isNullOrBlank() || primary.audioTracks.isNotEmpty()
                     val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
                     val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
                         getPreferredMaxQuality() > 360
-                    if (!isSdCapped) {
+                    if (!isSdCapped || (!allowWebViewPoToken && hasAudio)) {
                         return@withContext primary
                     }
                     sdFallback = primary
@@ -586,7 +588,10 @@ class YtRepository(context: Context) {
         // (~0.5s) instead of blocking up to 25s waiting for a BotGuard WebView PO token.
         if (tvLinked) {
             val tvFast = runCatching { fetchWatchViaTvFallback(videoId) }
-                .onFailure { appendAppLog("WARN", "Fallback", "TV OAuth fallback failed for $videoId: ${it.message}") }
+                .onFailure {
+                    lastFallbackErr = it as? Exception ?: Exception(it.message)
+                    appendAppLog("WARN", "Fallback", "TV OAuth fallback failed for $videoId: ${it.message}")
+                }
                 .getOrNull()
             if (tvFast != null) {
                 val tvMaxQ = tvFast.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
@@ -610,7 +615,10 @@ class YtRepository(context: Context) {
                 val minted = runCatching {
                     poTokenMinter.mint(bindingId, videoId, allowWebView = allowWebViewPoToken)
                 }
-                    .onFailure { appendAppLog("WARN", "BotGuard", "PO mint failed for $videoId: ${it.message}") }
+                    .onFailure {
+                        lastFallbackErr = it as? Exception ?: Exception(it.message)
+                        appendAppLog("WARN", "BotGuard", "PO mint failed for $videoId: ${it.message}")
+                    }
                     .getOrNull()
                 if (minted != null) {
                     runCatching {
@@ -620,6 +628,7 @@ class YtRepository(context: Context) {
                             return@withContext webSolved
                         }
                     }.onFailure {
+                        lastFallbackErr = it as? Exception ?: Exception(it.message)
                         appendAppLog("WARN", "Fallback", "WEB+BotGuard failed for $videoId: ${it.message}")
                     }
                     runCatching {
@@ -629,6 +638,7 @@ class YtRepository(context: Context) {
                             minted.streamPot,
                         )
                     }.onFailure {
+                        lastFallbackErr = it as? Exception ?: Exception(it.message)
                         appendAppLog("WARN", "Fallback", "watch_with_pot failed for $videoId: ${it.message}")
                     }
                 }
@@ -637,12 +647,15 @@ class YtRepository(context: Context) {
 
         if (!tvLinked) {
             val tvResult = runCatching { fetchWatchViaTvFallback(videoId) }
-                .onFailure { appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}") }
+                .onFailure {
+                    lastFallbackErr = it as? Exception ?: Exception(it.message)
+                    appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}")
+                }
                 .getOrNull()
             if (tvResult != null) return@withContext tvResult
         }
         sdFallback?.let { return@withContext it }
-        throw (primaryErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
+        throw (primaryErr ?: lastFallbackErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
     }
 
     suspend fun proxyStreamUrl(
