@@ -1,5 +1,28 @@
 # Release Notes
 
+## v0.3.7
+
+### Desktop Performance, Memory & Playback
+- **Virtualization & Lower Memory**: Virtualized Queue, Up Next, Comments, and PiP lists; enabled VP9/AV1 hardware decoding (`hwdec`); cached Ambilight/Win11 checks; switched stream proxy blocks to zero-copy; and hibernated idle paused tabs
+- **Playback & Audio Stability**: Removed keyframe-seek audio delay, guarded WASAPI recovery, isolated per-tab stream errors, fixed `mpv` stop idle state, ignored background stalls when `vid=no`, and fixed audio silence on long AI Cut spans and rapid arrow-key seeks
+- **Video Quality**: Disabled linear downscaling into 8-bit FBO to fix tiled video banding (PR #11 by @mo7sen)
+- **History & UI**: Isolated per-video watchtime sync, sanitized jump/EOF spans, and fixed playlist history thumbnail fallback and stack bar rendering
+
+### Core & Community
+- **Network Reliability**: Added IPv4 cooldown and fresh-socket retry to prevent YouTube player request timeouts
+- **Community Post Comments**: Fixed empty comments on channel Community Posts by querying the `browse` continuation endpoint and parsing `onResponseReceivedActions` and inline comment sections (with `"next"` fallback and reply support)
+
+### Android (`v0.1.0-alpha.2` — Early Preview)
+- **In-App Updater**: Added GitHub Releases update checker, APK downloader with progress, and Package Installer launcher under **Settings › About** with **Stable** and **Beta (Rolling)** channels, plus a non-intrusive 12h startup check for newer stable APKs
+- **Background Autoplay & Gapless Playback**: Added gapless pre-queueing via `exoPlayer.addMediaSource`, background audio-only hot-swap (auto-switching back to video on foreground), Wi-Fi + CPU WakeLocks, transient DNS/network retry backoff, and `ConnectivityManager.NetworkCallback` auto-recovery
+- **SponsorBlock, Controls & Up Next**: Added per-category SponsorBlock settings (`auto` / `manual` / `seekbar` / `off`), compact *Skipped / Undo* pill, slim sky-blue POI highlight ticks, boxless double-tap/multi-tap seek, previous-video history navigation, members-only/unplayable auto-skip, and Up Next ranking
+- **UI & Feed Improvements**: Aligned Watch portrait/fullscreen seekbars flush with the bottom video edge (with YouTube-style timer pill and drag-only heatmap), centered the Shorts scrubber thumb, rotated Home pull-to-refresh to surface unseen videos, added persistent watched-Shorts deduplication, enabled `keepScreenOn` while watching, and refreshed the adaptive launcher icon
+
+### CI & Docs
+- Added Android release APK building and publishing to the rolling beta GitHub Actions workflow
+- Automated AppImage metainfo syncing and version bumping (`scripts/bump-version.ps1`)
+- Redesigned landing page (`docs/index.html`) with Optical Acrylic UI, animations, and scroll ribbon
+
 ## v0.3.6
 
 ### New
