@@ -1781,6 +1781,138 @@ use super::watch::*;
     }
 
     #[test]
+    fn parses_community_post_comments_from_actions_and_inline_contents() {
+        // Variant 1: browse continuation response uses `onResponseReceivedActions`
+        // with `commentViewModel` + `commentEntityPayload`
+        let browse_actions = json!({
+            "onResponseReceivedActions": [{
+                "reloadContinuationItemsCommand": {
+                    "continuationItems": [
+                        {
+                            "commentsHeaderRenderer": {
+                                "createRenderer": {
+                                    "commentSimpleboxRenderer": {
+                                        "submitButton": {
+                                            "buttonRenderer": {
+                                                "serviceEndpoint": {
+                                                    "createCommentEndpoint": {
+                                                        "createCommentParams": "POST_CREATE_PARAMS"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "commentThreadRenderer": {
+                                "commentViewModel": {
+                                    "commentViewModel": {
+                                        "commentKey": "ck_post_1"
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "continuationItemRenderer": {
+                                "continuationEndpoint": {
+                                    "continuationCommand": { "token": "NEXT_POST_PAGE_TOK" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }],
+            "frameworkUpdates": {
+                "entityBatchUpdate": {
+                    "mutations": [{
+                        "entityKey": "ck_post_1",
+                        "payload": {
+                            "commentEntityPayload": {
+                                "key": "ck_post_1",
+                                "author": {
+                                    "displayName": "@Budi",
+                                    "avatarThumbnailUrl": "https://yt3.ggpht.com/a/budi=s48"
+                                },
+                                "properties": {
+                                    "commentId": "UgwPostComment1",
+                                    "publishedTime": "2 hours ago",
+                                    "content": { "content": "Keren banget infonya!" }
+                                },
+                                "toolbar": {
+                                    "likeCountNotliked": "4",
+                                    "likeState": "TOOLBAR_LIKE_STATE_INDIFFERENT"
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let page1 = parse_comments_page(&browse_actions);
+        assert_eq!(page1.comments.len(), 1);
+        assert_eq!(page1.comments[0].id, "UgwPostComment1");
+        assert_eq!(page1.comments[0].author, "@Budi");
+        assert_eq!(page1.comments[0].text, "Keren banget infonya!");
+        assert_eq!(page1.create_params.as_deref(), Some("POST_CREATE_PARAMS"));
+        assert_eq!(page1.next_token.as_deref(), Some("NEXT_POST_PAGE_TOK"));
+
+        // Variant 2: inline `contents` with post body section (skipped) + comments section
+        let inline_browse = json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "backstagePostThreadRenderer": {
+                                                        "post": {
+                                                            "backstagePostRenderer": {
+                                                                "postId": "UgkxPostBody",
+                                                                "contentText": { "runs": [{ "text": "Post body" }] }
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "itemSectionRenderer": {
+                                                "contents": [{
+                                                    "commentThreadRenderer": {
+                                                        "comment": {
+                                                            "commentRenderer": {
+                                                                "commentId": "UgwInline1",
+                                                                "authorText": { "simpleText": "Siti" },
+                                                                "publishedTimeText": { "runs": [{ "text": "1 day ago" }] },
+                                                                "contentText": { "runs": [{ "text": "Ikutan daftar!" }] }
+                                                            }
+                                                        }
+                                                    }
+                                                }]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let page2 = parse_comments_page(&inline_browse);
+        assert_eq!(page2.comments.len(), 1);
+        assert_eq!(page2.comments[0].id, "UgwInline1");
+        assert_eq!(page2.comments[0].author, "Siti");
+        assert_eq!(page2.comments[0].text, "Ikutan daftar!");
+    }
+
+    #[test]
     fn parses_transcript_vtt_and_exports_srt_txt() {
         let vtt = "WEBVTT\nKind: captions\n\n00:00:01.200 --> 00:00:03.500\n<c>Hello</c> world\n\n00:01:05.000 --> 00:01:08.250\nSecond line &amp; more\n";
         let cues = parse_vtt_cues(vtt);

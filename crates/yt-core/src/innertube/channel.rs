@@ -564,6 +564,65 @@ pub(super) fn extract_browse_endpoint(v: &Value) -> Option<(String, Option<Strin
     }
 }
 
+async fn fetch_post_comments_continuation(
+    http: &reqwest::Client,
+    tok: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<CommentPage> {
+    let first_browse = fetch_comments_via_browse(http, tok, cfg, session).await;
+    let mut page = match first_browse {
+        Ok(bp) if !bp.comments.is_empty() => return Ok(bp),
+        Ok(bp) => match fetch_comments(http, tok, cfg, session).await {
+            Ok(np) if !np.comments.is_empty() => return Ok(np),
+            Ok(np) => CommentPage {
+                comments: bp.comments,
+                next_token: bp.next_token.or(np.next_token),
+                sort_options: if bp.sort_options.is_empty() {
+                    np.sort_options
+                } else {
+                    bp.sort_options
+                },
+                create_params: bp.create_params.or(np.create_params),
+                custom_emojis: if bp.custom_emojis.is_empty() {
+                    np.custom_emojis
+                } else {
+                    bp.custom_emojis
+                },
+            },
+            Err(_) => bp,
+        },
+        Err(browse_err) => match fetch_comments(http, tok, cfg, session).await {
+            Ok(np) => np,
+            Err(_) => return Err(browse_err),
+        },
+    };
+
+    if page.comments.is_empty() {
+        if let Some(hop_tok) = page.next_token.clone().filter(|t| !t.is_empty() && t != tok) {
+            let hop_res = match fetch_comments_via_browse(http, &hop_tok, cfg, session).await {
+                Ok(bp) if !bp.comments.is_empty() => Ok(bp),
+                Ok(bp) => fetch_comments(http, &hop_tok, cfg, session).await.or(Ok(bp)),
+                Err(_) => fetch_comments(http, &hop_tok, cfg, session).await,
+            };
+            if let Ok(mut hop) = hop_res {
+                if hop.create_params.is_none() {
+                    hop.create_params = page.create_params.take();
+                }
+                if hop.sort_options.is_empty() {
+                    hop.sort_options = page.sort_options;
+                }
+                if hop.custom_emojis.is_empty() {
+                    hop.custom_emojis = page.custom_emojis;
+                }
+                return Ok(hop);
+            }
+        }
+    }
+
+    Ok(page)
+}
+
 pub async fn fetch_post_comments(
     http: &reqwest::Client,
     browse_id: Option<&str>,
@@ -573,7 +632,7 @@ pub async fn fetch_post_comments(
     session: Option<&Session>,
 ) -> anyhow::Result<CommentPage> {
     if let Some(tok) = continuation.filter(|s| !s.is_empty()) {
-        return fetch_comments(http, tok, cfg, session).await;
+        return fetch_post_comments_continuation(http, tok, cfg, session).await;
     }
     let bid = browse_id.unwrap_or("FEpost_detail");
     let mut body = json!({ "browseId": bid });
@@ -590,11 +649,17 @@ pub async fn fetch_post_comments(
         .take()
         .or_else(|| find_comment_continuation_in_browse(&v));
     if let Some(tok) = tok {
-        let mut page = fetch_comments(http, &tok, cfg, session).await?;
+        let mut page = fetch_post_comments_continuation(http, &tok, cfg, session).await?;
         if page.create_params.is_none() {
             page.create_params = inline
                 .create_params
                 .or_else(|| find_nested_str(&v, "createCommentParams").map(str::to_owned));
+        }
+        if page.sort_options.is_empty() {
+            page.sort_options = inline.sort_options;
+        }
+        if page.custom_emojis.is_empty() {
+            page.custom_emojis = inline.custom_emojis;
         }
         return Ok(page);
     }

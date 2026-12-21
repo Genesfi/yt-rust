@@ -249,6 +249,169 @@ pub async fn fetch_comments(
     Ok(parse_comments_page(&v))
 }
 
+pub(super) async fn fetch_comments_via_browse(
+    http: &reqwest::Client,
+    continuation: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+) -> anyhow::Result<CommentPage> {
+    let v = post_web(
+        http,
+        "browse",
+        json!({ "continuation": continuation }),
+        cfg,
+        session,
+    )
+    .await?;
+    Ok(parse_comments_page(&v))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_comment_items_from_array(
+    arr: &[Value],
+    entity_map: &std::collections::HashMap<String, Value>,
+    surface_map: &std::collections::HashMap<String, Value>,
+    out: &mut Vec<CommentItem>,
+    next_token: &mut Option<String>,
+    sort_options: &mut Vec<(String, String)>,
+    create_params: &mut Option<String>,
+    custom_emojis: &mut Vec<LiveChatEmote>,
+) {
+    for entry in arr {
+        if let Some(header) = entry.get("commentsHeaderRenderer") {
+            if let Some(menu_items) = header["sortMenu"]["sortFilterSubMenuRenderer"]
+                ["subMenuItems"]
+                .as_array()
+            {
+                for mi in menu_items {
+                    let label = mi["title"].as_str().unwrap_or_default().to_owned();
+                    let tok = mi["serviceEndpoint"]["continuationCommand"]["token"]
+                        .as_str()
+                        .or_else(|| {
+                            mi["continuationEndpoint"]["continuationCommand"]["token"].as_str()
+                        })
+                        .map(str::to_owned);
+                    if let (false, Some(tok)) = (label.is_empty(), tok) {
+                        sort_options.push((label, tok));
+                    }
+                }
+            }
+            if create_params.is_none() {
+                *create_params =
+                    find_nested_str(header, "createCommentParams").map(str::to_owned);
+            }
+            if custom_emojis.is_empty() {
+                let mut ch_ids = HashSet::new();
+                let mut yt_ids = HashSet::new();
+                let mut locked_ids = HashSet::new();
+                let mut _upsell = false;
+                let mut _unlocked_ch = false;
+                collect_picker_category_hints(
+                    header,
+                    &mut ch_ids,
+                    &mut yt_ids,
+                    &mut locked_ids,
+                    &mut _upsell,
+                    &mut _unlocked_ch,
+                );
+                if let Some(arr) = header["customEmojis"].as_array() {
+                    for em in arr {
+                        if let Some(parsed) =
+                            parse_emoji_object(em, &ch_ids, &yt_ids, &locked_ids)
+                        {
+                            if !custom_emojis.iter().any(|e| e.emoji_id == parsed.emoji_id) {
+                                custom_emojis.push(parsed);
+                            }
+                        }
+                    }
+                }
+                collect_picker_emotes(
+                    header,
+                    &ch_ids,
+                    &yt_ids,
+                    &locked_ids,
+                    custom_emojis,
+                );
+            }
+            continue;
+        }
+        if let Some(tok) = entry["continuationItemRenderer"]["continuationEndpoint"]
+            ["continuationCommand"]["token"]
+            .as_str()
+        {
+            *next_token = Some(tok.to_owned());
+            continue;
+        }
+        if let Some(item) = parse_comment_entry(entry, entity_map, surface_map) {
+            out.push(item);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_inline_comment_sections(
+    val: &Value,
+    entity_map: &std::collections::HashMap<String, Value>,
+    surface_map: &std::collections::HashMap<String, Value>,
+    out: &mut Vec<CommentItem>,
+    next_token: &mut Option<String>,
+    sort_options: &mut Vec<(String, String)>,
+    create_params: &mut Option<String>,
+    custom_emojis: &mut Vec<LiveChatEmote>,
+) {
+    match val {
+        Value::Object(map) => {
+            if let Some(sec) = map.get("itemSectionRenderer").and_then(Value::as_object) {
+                if let Some(arr) = sec.get("contents").and_then(Value::as_array) {
+                    let has_post = arr.iter().any(|c| {
+                        c.get("backstagePostThreadRenderer").is_some()
+                            || c.get("backstagePostRenderer").is_some()
+                    });
+                    if !has_post {
+                        collect_comment_items_from_array(
+                            arr,
+                            entity_map,
+                            surface_map,
+                            out,
+                            next_token,
+                            sort_options,
+                            create_params,
+                            custom_emojis,
+                        );
+                    }
+                }
+            }
+            for child in map.values() {
+                walk_inline_comment_sections(
+                    child,
+                    entity_map,
+                    surface_map,
+                    out,
+                    next_token,
+                    sort_options,
+                    create_params,
+                    custom_emojis,
+                );
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                walk_inline_comment_sections(
+                    child,
+                    entity_map,
+                    surface_map,
+                    out,
+                    next_token,
+                    sort_options,
+                    create_params,
+                    custom_emojis,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn parse_comments_page(v: &Value) -> CommentPage {
     let mut entity_map = std::collections::HashMap::<String, Value>::new();
     let mut surface_map = std::collections::HashMap::<String, Value>::new();
@@ -280,84 +443,40 @@ pub(super) fn parse_comments_page(v: &Value) -> CommentPage {
     let mut create_params = None;
     let mut custom_emojis: Vec<LiveChatEmote> = Vec::new();
 
-    if let Some(eps) = v["onResponseReceivedEndpoints"].as_array() {
-        for ep in eps {
-            let items = ep["reloadContinuationItemsCommand"]["continuationItems"]
-                .as_array()
-                .or_else(|| ep["appendContinuationItemsAction"]["continuationItems"].as_array());
-            let Some(arr) = items else { continue };
-            for entry in arr {
-                if let Some(header) = entry.get("commentsHeaderRenderer") {
-                    if let Some(menu_items) = header["sortMenu"]["sortFilterSubMenuRenderer"]
-                        ["subMenuItems"]
-                        .as_array()
-                    {
-                        for mi in menu_items {
-                            let label = mi["title"].as_str().unwrap_or_default().to_owned();
-                            let tok = mi["serviceEndpoint"]["continuationCommand"]["token"]
-                                .as_str()
-                                .or_else(|| {
-                                    mi["continuationEndpoint"]["continuationCommand"]["token"]
-                                        .as_str()
-                                })
-                                .map(str::to_owned);
-                            if let (false, Some(tok)) = (label.is_empty(), tok) {
-                                sort_options.push((label, tok));
-                            }
-                        }
-                    }
-                    if create_params.is_none() {
-                        create_params = find_nested_str(header, "createCommentParams")
-                            .map(str::to_owned);
-                    }
-                    if custom_emojis.is_empty() {
-                        let mut ch_ids = HashSet::new();
-                        let mut yt_ids = HashSet::new();
-                        let mut locked_ids = HashSet::new();
-                        let mut _upsell = false;
-                        let mut _unlocked_ch = false;
-                        collect_picker_category_hints(
-                            header,
-                            &mut ch_ids,
-                            &mut yt_ids,
-                            &mut locked_ids,
-                            &mut _upsell,
-                            &mut _unlocked_ch,
-                        );
-                        if let Some(arr) = header["customEmojis"].as_array() {
-                            for em in arr {
-                                if let Some(parsed) =
-                                    parse_emoji_object(em, &ch_ids, &yt_ids, &locked_ids)
-                                {
-                                    if !custom_emojis.iter().any(|e| e.emoji_id == parsed.emoji_id)
-                                    {
-                                        custom_emojis.push(parsed);
-                                    }
-                                }
-                            }
-                        }
-                        collect_picker_emotes(
-                            header,
-                            &ch_ids,
-                            &yt_ids,
-                            &locked_ids,
-                            &mut custom_emojis,
-                        );
-                    }
-                    continue;
-                }
-                if let Some(tok) = entry["continuationItemRenderer"]["continuationEndpoint"]
-                    ["continuationCommand"]["token"]
-                    .as_str()
-                {
-                    next_token = Some(tok.to_owned());
-                    continue;
-                }
-                if let Some(item) = parse_comment_entry(entry, &entity_map, &surface_map) {
-                    out.push(item);
-                }
+    for key in ["onResponseReceivedEndpoints", "onResponseReceivedActions"] {
+        if let Some(eps) = v[key].as_array() {
+            for ep in eps {
+                let items = ep["reloadContinuationItemsCommand"]["continuationItems"]
+                    .as_array()
+                    .or_else(|| {
+                        ep["appendContinuationItemsAction"]["continuationItems"].as_array()
+                    });
+                let Some(arr) = items else { continue };
+                collect_comment_items_from_array(
+                    arr,
+                    &entity_map,
+                    &surface_map,
+                    &mut out,
+                    &mut next_token,
+                    &mut sort_options,
+                    &mut create_params,
+                    &mut custom_emojis,
+                );
             }
         }
+    }
+
+    if out.is_empty() && v["contents"].is_object() {
+        walk_inline_comment_sections(
+            &v["contents"],
+            &entity_map,
+            &surface_map,
+            &mut out,
+            &mut next_token,
+            &mut sort_options,
+            &mut create_params,
+            &mut custom_emojis,
+        );
     }
 
     CommentPage {
@@ -375,8 +494,17 @@ pub async fn fetch_comment_replies(
     cfg: &WebConfig,
     session: Option<&Session>,
 ) -> anyhow::Result<(Vec<CommentItem>, Option<String>)> {
-    let page = fetch_comments(http, continuation, cfg, session).await?;
-    Ok((page.comments, page.next_token))
+    match fetch_comments(http, continuation, cfg, session).await {
+        Ok(page) if !page.comments.is_empty() => Ok((page.comments, page.next_token)),
+        Ok(page) => match fetch_comments_via_browse(http, continuation, cfg, session).await {
+            Ok(bp) if !bp.comments.is_empty() => Ok((bp.comments, bp.next_token)),
+            _ => Ok((page.comments, page.next_token)),
+        },
+        Err(err) => match fetch_comments_via_browse(http, continuation, cfg, session).await {
+            Ok(bp) if !bp.comments.is_empty() => Ok((bp.comments, bp.next_token)),
+            _ => Err(err),
+        },
+    }
 }
 
 pub async fn create_comment(
