@@ -7,13 +7,19 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -32,7 +38,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ytrust.android.data.AndroidUpdateInfo
+import com.ytrust.android.data.AndroidUpdater
+import com.ytrust.android.data.InstallApkResult
+import com.ytrust.android.data.UpdateChannel
+import kotlinx.coroutines.delay
+import java.io.File
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -107,6 +121,28 @@ fun YtRustRoot(
     var authRefreshTrigger by remember { mutableIntStateOf(0) }
     var unseenNotifications by remember { mutableIntStateOf(0) }
     var userAvatarUrl by remember { mutableStateOf<String?>(null) }
+
+    var pendingUpdateDialog by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+    var isDownloadingStartupUpdate by remember { mutableStateOf(false) }
+    var startupDownloadBytes by remember { mutableStateOf(0L to 0L) }
+    var startupDownloadedApk by remember { mutableStateOf<File?>(null) }
+    var startupUpdateError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        delay(4_000L)
+        val now = System.currentTimeMillis()
+        if (now - repository.getLastUpdateCheckMs() >= 12L * 3600L * 1000L) {
+            repository.setLastUpdateCheckMs(now)
+            val info = runCatching { AndroidUpdater.checkLatestRelease(UpdateChannel.STABLE) }.getOrNull()
+            if (info != null &&
+                info.isNewer &&
+                info.assetUrl != null &&
+                repository.getDismissedUpdateKey() != info.releaseKey
+            ) {
+                pendingUpdateDialog = info
+            }
+        }
+    }
 
     val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(repository))
     val shortsVm: ShortsViewModel = viewModel(factory = ShortsViewModel.factory(repository))
@@ -640,6 +676,160 @@ fun YtRustRoot(
             repository = repository,
             onDismiss = { saveToPlaylistVideoId = null },
             onMessage = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+        )
+    }
+
+    pendingUpdateDialog?.let { info ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDownloadingStartupUpdate) {
+                    repository.setDismissedUpdateKey(info.releaseKey)
+                    pendingUpdateDialog = null
+                }
+            },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Text(
+                    text = "Update Available (${info.tagName})",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = buildString {
+                            append(info.releaseTitle)
+                            if (info.publishedAt.isNotBlank()) append(" · ${info.publishedAt}")
+                            if (info.assetSize > 0L) append(" · ${AndroidUpdater.formatBytes(info.assetSize)}")
+                        },
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    if (info.body.isNotBlank()) {
+                        Text(
+                            text = info.body.lineSequence().take(8).joinToString("\n").take(380),
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                    if (isDownloadingStartupUpdate) {
+                        val (got, total) = startupDownloadBytes
+                        if (total > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (got.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.ytRed,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.ytRed,
+                            )
+                        }
+                        Text(
+                            text = if (total > 0L) {
+                                "Downloading… ${AndroidUpdater.formatBytes(got)} / ${AndroidUpdater.formatBytes(total)}"
+                            } else {
+                                "Downloading… ${AndroidUpdater.formatBytes(got)}"
+                            },
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    startupUpdateError?.let { err ->
+                        Text(text = err, color = colors.ytRed, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                val apkFile = startupDownloadedApk
+                if (apkFile != null && !isDownloadingStartupUpdate) {
+                    TextButton(
+                        onClick = {
+                            when (AndroidUpdater.installApk(context, apkFile)) {
+                                InstallApkResult.LAUNCHED -> pendingUpdateDialog = null
+                                InstallApkResult.PERMISSION_REQUESTED -> Toast.makeText(
+                                    context,
+                                    "Allow 'Install unknown apps', then tap Install APK again",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                InstallApkResult.FAILED -> Toast.makeText(
+                                    context,
+                                    "Could not open package installer",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    ) {
+                        Text("Install APK", color = colors.ytRed, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    TextButton(
+                        enabled = !isDownloadingStartupUpdate && info.assetUrl != null,
+                        onClick = {
+                            val url = info.assetUrl ?: return@TextButton
+                            val name = info.assetName ?: "yt-rust-android.apk"
+                            scope.launch {
+                                isDownloadingStartupUpdate = true
+                                startupUpdateError = null
+                                startupDownloadBytes = 0L to info.assetSize
+                                try {
+                                    val file = AndroidUpdater.downloadApk(
+                                        context = context,
+                                        url = url,
+                                        fileName = name,
+                                        totalHint = info.assetSize,
+                                    ) { got, total ->
+                                        startupDownloadBytes = got to total
+                                    }
+                                    startupDownloadedApk = file
+                                    when (AndroidUpdater.installApk(context, file)) {
+                                        InstallApkResult.LAUNCHED -> pendingUpdateDialog = null
+                                        InstallApkResult.PERMISSION_REQUESTED -> Toast.makeText(
+                                            context,
+                                            "Allow 'Install unknown apps', then tap Install APK again",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        InstallApkResult.FAILED -> Toast.makeText(
+                                            context,
+                                            "Could not open package installer",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                } catch (e: Exception) {
+                                    startupUpdateError = e.message ?: "APK download failed"
+                                } finally {
+                                    isDownloadingStartupUpdate = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = if (isDownloadingStartupUpdate) "Downloading…" else "Download & Install",
+                            color = colors.ytRed,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDownloadingStartupUpdate,
+                    onClick = {
+                        repository.setDismissedUpdateKey(info.releaseKey)
+                        pendingUpdateDialog = null
+                    },
+                ) {
+                    Text("Later", color = colors.textSecondary)
+                }
+                TextButton(
+                    onClick = { AndroidUpdater.openUrl(context, info.htmlUrl) },
+                ) {
+                    Text("GitHub", color = colors.textSecondary)
+                }
+            },
         )
     }
 }

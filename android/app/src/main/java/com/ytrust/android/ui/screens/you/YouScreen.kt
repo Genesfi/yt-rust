@@ -72,6 +72,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -110,7 +111,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.ytrust.android.BuildConfig
+import com.ytrust.android.data.AndroidUpdateInfo
+import com.ytrust.android.data.AndroidUpdater
+import com.ytrust.android.data.InstallApkResult
+import com.ytrust.android.data.UpdateChannel
 import com.ytrust.android.data.YtRepository
+import java.io.File
 import com.ytrust.android.diag.AndroidDiagnostics
 import com.ytrust.android.diag.AndroidDiagnosticsSnapshot
 import com.ytrust.android.diag.HealthLevel
@@ -1188,6 +1194,75 @@ private fun YouSettingsModalSheet(
     var diagActionMsg by remember { mutableStateOf<String?>(null) }
     var logFilter by remember { mutableStateOf("All") }
 
+    var updateChannel by remember { mutableStateOf(UpdateChannel.fromKey(repository.getUpdateChannel())) }
+    var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgressBytes by remember { mutableStateOf(0L to 0L) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+
+    fun checkForUpdates(channel: UpdateChannel = updateChannel) {
+        if (isCheckingUpdate || isDownloadingUpdate) return
+        scope.launch {
+            isCheckingUpdate = true
+            updateError = null
+            downloadedApkFile = null
+            try {
+                val info = AndroidUpdater.checkLatestRelease(channel)
+                updateInfo = info
+                repository.setLastUpdateCheckMs(System.currentTimeMillis())
+            } catch (e: Exception) {
+                updateError = e.message ?: "Failed to check for updates"
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
+    }
+
+    fun launchApkInstall(file: File) {
+        when (AndroidUpdater.installApk(context, file)) {
+            InstallApkResult.LAUNCHED -> Unit
+            InstallApkResult.PERMISSION_REQUESTED -> {
+                Toast.makeText(
+                    context,
+                    "Allow 'Install unknown apps', then tap Install APK again",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            InstallApkResult.FAILED -> {
+                Toast.makeText(context, "Could not open package installer", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun downloadAndInstall(info: AndroidUpdateInfo) {
+        val url = info.assetUrl ?: return
+        val name = info.assetName ?: "yt-rust-android.apk"
+        if (isDownloadingUpdate) return
+        scope.launch {
+            isDownloadingUpdate = true
+            updateError = null
+            downloadProgressBytes = 0L to info.assetSize
+            try {
+                val file = AndroidUpdater.downloadApk(
+                    context = context,
+                    url = url,
+                    fileName = name,
+                    totalHint = info.assetSize,
+                ) { got, total ->
+                    downloadProgressBytes = got to total
+                }
+                downloadedApkFile = file
+                launchApkInstall(file)
+            } catch (e: Exception) {
+                updateError = e.message ?: "APK download failed"
+            } finally {
+                isDownloadingUpdate = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         aiCfg = repository.getAiCutConfigAsync()
         aiCfgLoaded = true
@@ -1315,7 +1390,7 @@ private fun YouSettingsModalSheet(
                         SettingsCategoryRow(
                             icon = Icons.Outlined.Info,
                             title = "About",
-                            subtitle = "YT-Rust Android v${BuildConfig.VERSION_NAME}",
+                            subtitle = "YT-Rust Android v${BuildConfig.VERSION_NAME} · Check for updates",
                             onClick = { section = "about" },
                         )
                     }
@@ -2149,17 +2224,239 @@ private fun YouSettingsModalSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("YT-Rust Android", color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("Version ${BuildConfig.VERSION_NAME}", color = colors.textSecondary, fontSize = 13.sp)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Native Jetpack Compose + Media3 ExoPlayer client powered by shared Rust InnerTube engine (yt-core via UniFFI), with SponsorBlock, DeArrow, Live Chat, PO Token minter, and AI Storytelling / Silence Auto-Cut.",
-                                color = colors.textSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("YT-Rust Android", color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                Text("Version ${BuildConfig.VERSION_NAME}", color = colors.textSecondary, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Native Jetpack Compose + Media3 ExoPlayer client powered by shared Rust InnerTube engine (yt-core via UniFFI), with SponsorBlock, DeArrow, Live Chat, PO Token minter, and AI Storytelling / Silence Auto-Cut.",
+                                    color = colors.textSecondary,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.surfaceVariant)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Software Update",
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        UpdateChannel.STABLE to "Stable",
+                                        UpdateChannel.BETA to "Beta (Rolling)",
+                                    ).forEach { (ch, label) ->
+                                        val selected = updateChannel == ch
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(if (selected) colors.chipSelectedBg else colors.chipUnselectedBg)
+                                                .clickable {
+                                                    if (updateChannel != ch && !isDownloadingUpdate) {
+                                                        updateChannel = ch
+                                                        repository.setUpdateChannel(ch.prefKey)
+                                                        updateInfo = null
+                                                        updateError = null
+                                                        downloadedApkFile = null
+                                                    }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (selected) colors.chipSelectedText else colors.chipUnselectedText,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { checkForUpdates(updateChannel) },
+                                        enabled = !isCheckingUpdate && !isDownloadingUpdate,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.chipSelectedBg,
+                                            contentColor = colors.chipSelectedText,
+                                        ),
+                                        shape = RoundedCornerShape(20.dp),
+                                    ) {
+                                        if (isCheckingUpdate) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = colors.chipSelectedText,
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Checking…", fontSize = 13.sp)
+                                        } else {
+                                            Text("Check for updates", fontSize = 13.sp)
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { AndroidUpdater.openUrl(context, updateInfo?.htmlUrl ?: AndroidUpdater.RELEASES_URL) },
+                                        shape = RoundedCornerShape(20.dp),
+                                    ) {
+                                        Text("GitHub", fontSize = 13.sp, color = colors.textPrimary)
+                                    }
+                                }
+
+                                updateError?.let { err ->
+                                    Text(
+                                        text = err,
+                                        color = colors.ytRed,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                    )
+                                }
+
+                                updateInfo?.let { info ->
+                                    val badgeText = when {
+                                        info.channel == UpdateChannel.BETA && info.assetUrl != null -> "Beta build available"
+                                        info.isNewer -> "Update available"
+                                        else -> "Up to date"
+                                    }
+                                    val badgeColor = when {
+                                        info.isNewer || (info.channel == UpdateChannel.BETA && info.assetUrl != null) -> Color(0xFF1F6FEB)
+                                        else -> Color(0xFF2EA043)
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.background)
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(badgeColor.copy(alpha = 0.2f))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            ) {
+                                                Text(badgeText, color = badgeColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            if (info.publishedAt.isNotBlank()) {
+                                                Text(info.publishedAt, color = colors.textSecondary, fontSize = 11.sp)
+                                            }
+                                        }
+                                        Text(
+                                            text = info.releaseTitle,
+                                            color = colors.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (info.assetName != null) {
+                                            val sizeLabel = if (info.assetSize > 0L) " · ${AndroidUpdater.formatBytes(info.assetSize)}" else ""
+                                            Text(
+                                                text = "${info.assetName}$sizeLabel",
+                                                color = colors.textSecondary,
+                                                fontSize = 11.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "No Android APK attached to this release yet.",
+                                                color = colors.textSecondary,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+
+                                        if (info.body.isNotBlank()) {
+                                            val preview = info.body.lineSequence().take(10).joinToString("\n").take(500)
+                                            Text(
+                                                text = preview,
+                                                color = colors.textSecondary,
+                                                fontSize = 11.sp,
+                                                lineHeight = 16.sp,
+                                            )
+                                        }
+
+                                        if (isDownloadingUpdate) {
+                                            val (got, total) = downloadProgressBytes
+                                            val frac = if (total > 0L) (got.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                                            if (frac != null) {
+                                                LinearProgressIndicator(
+                                                    progress = { frac },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    color = colors.ytRed,
+                                                )
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    color = colors.ytRed,
+                                                )
+                                            }
+                                            Text(
+                                                text = if (total > 0L) {
+                                                    "Downloading… ${AndroidUpdater.formatBytes(got)} / ${AndroidUpdater.formatBytes(total)}"
+                                                } else {
+                                                    "Downloading… ${AndroidUpdater.formatBytes(got)}"
+                                                },
+                                                color = colors.textSecondary,
+                                                fontSize = 11.sp,
+                                            )
+                                        }
+
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (downloadedApkFile != null && !isDownloadingUpdate) {
+                                                Button(
+                                                    onClick = { launchApkInstall(downloadedApkFile!!) },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = colors.ytRed,
+                                                        contentColor = Color.White,
+                                                    ),
+                                                    shape = RoundedCornerShape(20.dp),
+                                                ) {
+                                                    Text("Install APK", fontSize = 13.sp)
+                                                }
+                                            } else if (info.assetUrl != null && !isDownloadingUpdate) {
+                                                val btnLabel = if (info.isNewer || info.channel == UpdateChannel.BETA) {
+                                                    "Download & Install"
+                                                } else {
+                                                    "Re-download APK"
+                                                }
+                                                Button(
+                                                    onClick = { downloadAndInstall(info) },
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = if (info.isNewer || info.channel == UpdateChannel.BETA) {
+                                                            colors.ytRed
+                                                        } else {
+                                                            colors.chipUnselectedBg
+                                                        },
+                                                        contentColor = if (info.isNewer || info.channel == UpdateChannel.BETA) {
+                                                            Color.White
+                                                        } else {
+                                                            colors.textPrimary
+                                                        },
+                                                    ),
+                                                    shape = RoundedCornerShape(20.dp),
+                                                ) {
+                                                    Text(btnLabel, fontSize = 13.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

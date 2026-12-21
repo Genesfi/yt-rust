@@ -160,6 +160,30 @@ class YtRepository(context: Context) {
 
     fun getThemeMode(): String = prefs.getString("theme_mode", "dark") ?: "dark"
 
+    fun getUpdateChannel(): String =
+        if (prefs.getString("update_channel", "stable") == "beta") "beta" else "stable"
+
+    fun setUpdateChannel(channel: String) {
+        val norm = if (channel == "beta") "beta" else "stable"
+        prefs.edit().putString("update_channel", norm).apply()
+    }
+
+    fun getLastUpdateCheckMs(): Long = prefs.getLong("last_update_check_ms", 0L)
+
+    fun setLastUpdateCheckMs(ms: Long) {
+        prefs.edit().putLong("last_update_check_ms", ms).apply()
+    }
+
+    fun getDismissedUpdateKey(): String? = prefs.getString("dismissed_update_key", null)
+
+    fun setDismissedUpdateKey(key: String?) {
+        if (key.isNullOrBlank()) {
+            prefs.edit().remove("dismissed_update_key").apply()
+        } else {
+            prefs.edit().putString("dismissed_update_key", key).apply()
+        }
+    }
+
     fun isBackgroundPlaybackEnabled(): Boolean =
         prefs.getBoolean("background_playback", true)
 
