@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::auth::Session;
 #[allow(unused_imports)]
 use crate::model::{
-    AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
+    AudioTrack, CaptionTrack, ChannelHomeChannelCard, ChannelHomeFeatured, ChannelHomeSection,
+    ChannelHomeSectionKind, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
     CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote,
     LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatPoll, LiveChatPollAction,
     LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
@@ -120,6 +121,8 @@ pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInf
     let cont = find_continuation(v);
     let chips = collect_chips(v);
     let posts = collect_community_posts(v, &channel_name, avatar_url.as_deref());
+    let home_sections =
+        collect_channel_home_sections(v, &channel_name, channel_id, avatar_url.as_deref());
     (
         ChannelInfo {
             id: channel_id.to_owned(),
@@ -135,6 +138,7 @@ pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInf
         FeedPage {
             items,
             posts,
+            home_sections,
             chips,
             continuation: cont,
             visitor_data: new_vd,
@@ -773,6 +777,341 @@ pub(super) fn find_comment_continuation_in_browse(v: &Value) -> Option<String> {
         }
     }
     walk_post_detail_fallback(v)
+}
+
+fn extract_play_all_playlist_id(shelf: &Value) -> Option<String> {
+    let candidates = [
+        &shelf["playAllButton"]["buttonRenderer"]["navigationEndpoint"],
+        &shelf["endpoint"],
+        &shelf["title"]["runs"][0]["navigationEndpoint"],
+    ];
+    for ep in candidates {
+        if let Some(pid) = ep["watchEndpoint"]["playlistId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+        {
+            return Some(if pid.starts_with("VL") {
+                pid.to_owned()
+            } else {
+                format!("VL{pid}")
+            });
+        }
+        if let Some(bid) = ep["browseEndpoint"]["browseId"]
+            .as_str()
+            .filter(|s| s.starts_with("VL") || s.starts_with("PL"))
+        {
+            return Some(if bid.starts_with("VL") {
+                bid.to_owned()
+            } else {
+                format!("VL{bid}")
+            });
+        }
+    }
+    None
+}
+
+fn parse_channel_card_for_home(node: &Value) -> Option<ChannelHomeChannelCard> {
+    let id = node["channelId"]
+        .as_str()
+        .or_else(|| node["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())?
+        .to_owned();
+    if id.is_empty() {
+        return None;
+    }
+    let title = text(&node["title"])
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| id.clone());
+    let subscribers_text = text(&node["subscriberCountText"])
+        .or_else(|| text(&node["videoCountText"]))
+        .unwrap_or_default();
+    let avatar_url = node["thumbnail"]["thumbnails"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|t| t["url"].as_str())
+        .map(normalize_url)
+        .or_else(|| find_first_thumb_url(&node["thumbnail"]));
+    Some(ChannelHomeChannelCard {
+        id,
+        title,
+        subscribers_text,
+        avatar_url,
+    })
+}
+
+fn collect_channel_cards_for_home(node: &Value, out: &mut Vec<ChannelHomeChannelCard>, seen: &mut HashSet<String>) {
+    match node {
+        Value::Object(map) => {
+            if let Some(gc) = map
+                .get("gridChannelRenderer")
+                .or_else(|| map.get("channelRenderer"))
+            {
+                if let Some(card) = parse_channel_card_for_home(gc) {
+                    if seen.insert(card.id.clone()) {
+                        out.push(card);
+                    }
+                }
+                return;
+            }
+            for child in map.values() {
+                collect_channel_cards_for_home(child, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                collect_channel_cards_for_home(child, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_featured_home_video(
+    node: &Value,
+    default_channel: &str,
+    channel_id: &str,
+    avatar_url: Option<&str>,
+) -> Option<ChannelHomeFeatured> {
+    let vid = node["videoId"]
+        .as_str()
+        .or_else(|| node["items"][0]["videoRenderer"]["videoId"].as_str())
+        .filter(|s| s.len() == 11)
+        .map(str::to_owned)?;
+    let src = if node["videoId"].is_string() {
+        node
+    } else if node["items"][0]["videoRenderer"].is_object() {
+        &node["items"][0]["videoRenderer"]
+    } else {
+        node
+    };
+    let title = text(&src["title"]).unwrap_or_else(|| vid.clone());
+    let views_text = text(&src["viewCountText"])
+        .or_else(|| text(&src["shortViewCountText"]))
+        .unwrap_or_default();
+    let published_text = text(&src["publishedTimeText"]).unwrap_or_default();
+    let duration_text = text(&src["lengthText"]).unwrap_or_default();
+    let description = text(&src["description"])
+        .or_else(|| text(&src["descriptionSnippet"]))
+        .unwrap_or_default();
+    let thumbnail_url = find_first_thumb_url(&src["thumbnail"])
+        .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"));
+    let video = VideoItem {
+        id: vid,
+        title,
+        channel: text(&src["longBylineText"])
+            .or_else(|| text(&src["shortBylineText"]))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| default_channel.to_owned()),
+        channel_id: Some(channel_id.to_owned()),
+        channel_avatar_url: avatar_url.map(str::to_owned),
+        views_text,
+        published_text,
+        duration_text,
+        thumbnail_url,
+        ..Default::default()
+    };
+    Some(ChannelHomeFeatured { video, description })
+}
+
+pub(super) fn collect_channel_home_sections(
+    v: &Value,
+    default_channel: &str,
+    channel_id: &str,
+    avatar_url: Option<&str>,
+) -> Vec<ChannelHomeSection> {
+    let Some(tabs) = v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"].as_array() else {
+        return Vec::new();
+    };
+    let Some(selected_tab) = tabs
+        .iter()
+        .filter_map(|t| t.get("tabRenderer"))
+        .find(|tr| tr["selected"].as_bool().unwrap_or(false))
+    else {
+        return Vec::new();
+    };
+
+    let tab_title = selected_tab["title"].as_str().unwrap_or_default().trim();
+    let is_non_home_tab = [
+        "videos",
+        "video",
+        "shorts",
+        "live",
+        "playlists",
+        "playlist",
+        "podcasts",
+        "releases",
+        "posts",
+        "postingan",
+        "community",
+        "komunitas",
+        "membership",
+        "store",
+        "shop",
+        "about",
+    ]
+    .iter()
+    .any(|k| tab_title.eq_ignore_ascii_case(k));
+    if is_non_home_tab {
+        return Vec::new();
+    }
+
+    let Some(sec_list) =
+        selected_tab["content"]["sectionListRenderer"]["contents"].as_array()
+    else {
+        return Vec::new();
+    };
+
+    let mut sections = Vec::new();
+    for entry in sec_list {
+        let Some(item_contents) = entry["itemSectionRenderer"]["contents"].as_array() else {
+            continue;
+        };
+        for item in item_contents {
+            if let Some(featured) = item
+                .get("channelVideoPlayerRenderer")
+                .or_else(|| item.get("channelFeaturedContentRenderer"))
+            {
+                if let Some(feat) =
+                    parse_featured_home_video(featured, default_channel, channel_id, avatar_url)
+                {
+                    sections.push(ChannelHomeSection {
+                        title: String::new(),
+                        subtitle: String::new(),
+                        kind: ChannelHomeSectionKind::Featured(feat),
+                    });
+                }
+                continue;
+            }
+
+            if let Some(shelf) = item.get("shelfRenderer") {
+                let title = text(&shelf["title"]).unwrap_or_default();
+                let subtitle = text(&shelf["subtitle"]).unwrap_or_default();
+                let play_all_playlist_id = extract_play_all_playlist_id(shelf);
+                let content = &shelf["content"];
+
+                let mut channels = Vec::new();
+                let mut seen_ch = HashSet::new();
+                collect_channel_cards_for_home(content, &mut channels, &mut seen_ch);
+                if !channels.is_empty() {
+                    sections.push(ChannelHomeSection {
+                        title,
+                        subtitle,
+                        kind: ChannelHomeSectionKind::Channels { channels },
+                    });
+                    continue;
+                }
+
+                let posts = collect_community_posts(content, default_channel, avatar_url);
+                if !posts.is_empty() {
+                    sections.push(ChannelHomeSection {
+                        title: if title.is_empty() {
+                            "Posts".to_owned()
+                        } else {
+                            title
+                        },
+                        subtitle,
+                        kind: ChannelHomeSectionKind::Posts { posts },
+                    });
+                    continue;
+                }
+
+                let mut videos = Vec::new();
+                let mut seen_v = HashSet::new();
+                collect_videos_with_channel_items(
+                    content,
+                    &mut videos,
+                    &mut seen_v,
+                    default_channel,
+                    channel_id,
+                );
+                if !videos.is_empty() {
+                    for vid in &mut videos {
+                        if vid.channel_avatar_url.is_none() {
+                            vid.channel_avatar_url = avatar_url.map(str::to_owned);
+                        }
+                    }
+                    let is_shorts_shelf = title.to_ascii_lowercase().contains("short")
+                        || videos.iter().all(|vid| vid.is_short());
+                    let kind = if is_shorts_shelf {
+                        ChannelHomeSectionKind::Shorts { items: videos }
+                    } else {
+                        ChannelHomeSectionKind::Videos {
+                            items: videos,
+                            play_all_playlist_id,
+                        }
+                    };
+                    sections.push(ChannelHomeSection {
+                        title,
+                        subtitle,
+                        kind,
+                    });
+                }
+                continue;
+            }
+
+            if let Some(reel_shelf) = item
+                .get("reelShelfRenderer")
+                .or_else(|| item.get("richShelfRenderer"))
+            {
+                let is_reel = item.get("reelShelfRenderer").is_some();
+                let title = text(&reel_shelf["title"]).unwrap_or_else(|| {
+                    if is_reel {
+                        "Shorts".to_owned()
+                    } else {
+                        String::new()
+                    }
+                });
+                let subtitle = text(&reel_shelf["subtitle"]).unwrap_or_default();
+
+                let posts = collect_community_posts(reel_shelf, default_channel, avatar_url);
+                if !posts.is_empty() {
+                    sections.push(ChannelHomeSection {
+                        title: if title.is_empty() {
+                            "Posts".to_owned()
+                        } else {
+                            title
+                        },
+                        subtitle,
+                        kind: ChannelHomeSectionKind::Posts { posts },
+                    });
+                    continue;
+                }
+
+                let mut videos = Vec::new();
+                let mut seen_v = HashSet::new();
+                collect_videos_with_channel_items(
+                    reel_shelf,
+                    &mut videos,
+                    &mut seen_v,
+                    default_channel,
+                    channel_id,
+                );
+                if !videos.is_empty() {
+                    for vid in &mut videos {
+                        if vid.channel_avatar_url.is_none() {
+                            vid.channel_avatar_url = avatar_url.map(str::to_owned);
+                        }
+                    }
+                    let is_shorts_shelf = is_reel
+                        || title.to_ascii_lowercase().contains("short")
+                        || videos.iter().all(|vid| vid.is_short());
+                    let kind = if is_shorts_shelf {
+                        ChannelHomeSectionKind::Shorts { items: videos }
+                    } else {
+                        ChannelHomeSectionKind::Videos {
+                            items: videos,
+                            play_all_playlist_id: extract_play_all_playlist_id(reel_shelf),
+                        }
+                    };
+                    sections.push(ChannelHomeSection {
+                        title,
+                        subtitle,
+                        kind,
+                    });
+                }
+            }
+        }
+    }
+    sections
 }
 
 pub(super) fn collect_community_posts(

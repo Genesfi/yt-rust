@@ -1913,6 +1913,152 @@ use super::watch::*;
     }
 
     #[test]
+    fn parses_channel_home_shelves_featured_videos_shorts_channels_and_posts() {
+        let home_resp = json!({
+            "header": {
+                "c4TabbedHeaderRenderer": {
+                    "title": "Kok Bisa?"
+                }
+            },
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [
+                        {
+                            "tabRenderer": {
+                                "title": "Home",
+                                "selected": true,
+                                "content": {
+                                    "sectionListRenderer": {
+                                        "contents": [
+                                            {
+                                                "itemSectionRenderer": {
+                                                    "contents": [{
+                                                        "channelVideoPlayerRenderer": {
+                                                            "videoId": "FeatVid0001",
+                                                            "title": { "runs": [{ "text": "Featured Video" }] },
+                                                            "viewCountText": { "simpleText": "2,642 views" },
+                                                            "publishedTimeText": { "simpleText": "5 months ago" },
+                                                            "description": { "runs": [{ "text": "Intro description" }] }
+                                                        }
+                                                    }]
+                                                }
+                                            },
+                                            {
+                                                "itemSectionRenderer": {
+                                                    "contents": [{
+                                                        "shelfRenderer": {
+                                                            "title": { "runs": [{ "text": "Popular videos" }] },
+                                                            "endpoint": { "browseEndpoint": { "browseId": "PLPopular123" } },
+                                                            "content": {
+                                                                "horizontalListRenderer": {
+                                                                    "items": [{
+                                                                        "gridVideoRenderer": {
+                                                                            "videoId": "PopVid00001",
+                                                                            "title": { "simpleText": "Video Populer 1" },
+                                                                            "shortViewCountText": { "simpleText": "1M views" },
+                                                                            "publishedTimeText": { "simpleText": "1 year ago" },
+                                                                            "lengthText": { "simpleText": "10:04" }
+                                                                        }
+                                                                    }]
+                                                                }
+                                                            }
+                                                        }
+                                                    }]
+                                                }
+                                            },
+                                            {
+                                                "itemSectionRenderer": {
+                                                    "contents": [{
+                                                        "reelShelfRenderer": {
+                                                            "title": { "runs": [{ "text": "Shorts" }] },
+                                                            "items": [{
+                                                                "shortsLockupViewModel": {
+                                                                    "onTap": {
+                                                                        "innertubeCommand": {
+                                                                            "reelWatchEndpoint": { "videoId": "Short000001" }
+                                                                        }
+                                                                    },
+                                                                    "overlayMetadata": {
+                                                                        "primaryText": { "content": "Short 1" },
+                                                                        "secondaryText": { "content": "50K views" }
+                                                                    }
+                                                                }
+                                                            }]
+                                                        }
+                                                    }]
+                                                }
+                                            },
+                                            {
+                                                "itemSectionRenderer": {
+                                                    "contents": [{
+                                                        "shelfRenderer": {
+                                                            "title": { "runs": [{ "text": "Featured Channels" }] },
+                                                            "content": {
+                                                                "horizontalListRenderer": {
+                                                                    "items": [{
+                                                                        "gridChannelRenderer": {
+                                                                            "channelId": "UCSubCh0001",
+                                                                            "title": { "simpleText": "Berani Bertanya" },
+                                                                            "subscriberCountText": { "simpleText": "6.8K subscribers" }
+                                                                        }
+                                                                    }]
+                                                                }
+                                                            }
+                                                        }
+                                                    }]
+                                                }
+                                            },
+                                            {
+                                                "itemSectionRenderer": {
+                                                    "contents": [{
+                                                        "shelfRenderer": {
+                                                            "title": { "runs": [{ "text": "Posts" }] },
+                                                            "content": {
+                                                                "horizontalListRenderer": {
+                                                                    "items": [{
+                                                                        "backstagePostRenderer": {
+                                                                            "postId": "UgkxShelfPost1",
+                                                                            "contentText": { "runs": [{ "text": "Webinar gratis!" }] },
+                                                                            "voteCount": { "simpleText": "166" }
+                                                                        }
+                                                                    }]
+                                                                }
+                                                            }
+                                                        }
+                                                    }]
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        let (_info, page) = parse_channel_response(&home_resp, "UCMainCh");
+        assert_eq!(page.home_sections.len(), 5);
+        assert!(matches!(page.home_sections[0].kind, ChannelHomeSectionKind::Featured(_)));
+        assert!(matches!(
+            page.home_sections[1].kind,
+            ChannelHomeSectionKind::Videos { ref play_all_playlist_id, .. }
+            if play_all_playlist_id.as_deref() == Some("VLPLPopular123")
+        ));
+        assert!(matches!(page.home_sections[2].kind, ChannelHomeSectionKind::Shorts { .. }));
+        assert!(matches!(
+            page.home_sections[3].kind,
+            ChannelHomeSectionKind::Channels { ref channels }
+            if channels.len() == 1 && channels[0].title == "Berani Bertanya"
+        ));
+        assert!(matches!(
+            page.home_sections[4].kind,
+            ChannelHomeSectionKind::Posts { ref posts }
+            if posts.len() == 1 && posts[0].id == "UgkxShelfPost1"
+        ));
+    }
+
+    #[test]
     fn parses_transcript_vtt_and_exports_srt_txt() {
         let vtt = "WEBVTT\nKind: captions\n\n00:00:01.200 --> 00:00:03.500\n<c>Hello</c> world\n\n00:01:05.000 --> 00:01:08.250\nSecond line &amp; more\n";
         let cues = parse_vtt_cues(vtt);

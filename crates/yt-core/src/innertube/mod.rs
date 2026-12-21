@@ -81,6 +81,7 @@ impl WebConfig {
 pub struct FeedPage {
     pub items: Vec<VideoItem>,
     pub posts: Vec<CommunityPost>,
+    pub home_sections: Vec<crate::model::ChannelHomeSection>,
     pub chips: Vec<FeedChip>,
     pub continuation: Option<String>,
     pub visitor_data: Option<String>,

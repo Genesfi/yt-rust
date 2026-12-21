@@ -1056,6 +1056,7 @@ impl Backend {
                                         FeedPage {
                                             items,
                                             posts,
+                                            home_sections,
                                             chips,
                                             continuation,
                                             visitor_data,
@@ -1070,6 +1071,7 @@ impl Backend {
                                             info,
                                             items,
                                             posts,
+                                            home_sections,
                                             chips,
                                             continuation,
                                             append,

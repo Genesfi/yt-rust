@@ -209,6 +209,7 @@ pub struct YtApp {
     pub(super) channel_chips: Vec<FeedChip>,
     pub(super) channel_items: Vec<VideoItem>,
     pub(super) channel_posts: Vec<CommunityPost>,
+    pub(super) channel_home_sections: Vec<crate::model::ChannelHomeSection>,
     pub(super) expanded_post_id: Option<String>,
     pub(super) post_comments: Vec<CommentItem>,
     pub(super) post_comments_next_token: Option<String>,
@@ -1229,6 +1230,7 @@ impl YtApp {
             channel_chips: Vec::new(),
             channel_items: Vec::new(),
             channel_posts: Vec::new(),
+            channel_home_sections: Vec::new(),
             expanded_post_id: None,
             post_comments: Vec::new(),
             post_comments_next_token: None,
@@ -1838,6 +1840,7 @@ impl YtApp {
         self.history_feedback_tokens.clear();
         self.channel_items.clear();
         self.channel_posts.clear();
+        self.channel_home_sections.clear();
         self.post_comments.clear();
         self.search_items.clear();
         self.diagnostics_snapshot = None;
@@ -2444,6 +2447,7 @@ impl YtApp {
         self.channel_chips.clear();
         self.channel_items.clear();
         self.channel_posts.clear();
+        self.channel_home_sections.clear();
         self.expanded_post_id = None;
         self.post_comments.clear();
         self.post_comments_next_token = None;

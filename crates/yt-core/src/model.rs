@@ -107,6 +107,45 @@ pub struct CommunityPost {
     pub is_members_only: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ChannelHomeFeatured {
+    pub video: VideoItem,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ChannelHomeChannelCard {
+    pub id: String,
+    pub title: String,
+    pub subscribers_text: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ChannelHomeSectionKind {
+    Featured(ChannelHomeFeatured),
+    Videos {
+        items: Vec<VideoItem>,
+        play_all_playlist_id: Option<String>,
+    },
+    Shorts {
+        items: Vec<VideoItem>,
+    },
+    Channels {
+        channels: Vec<ChannelHomeChannelCard>,
+    },
+    Posts {
+        posts: Vec<CommunityPost>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct ChannelHomeSection {
+    pub title: String,
+    pub subtitle: String,
+    pub kind: ChannelHomeSectionKind,
+}
+
 impl VideoItem {
     /// Returns true if this item represents a vertical YouTube Short.
     pub fn is_short(&self) -> bool {

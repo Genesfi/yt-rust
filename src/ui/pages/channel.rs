@@ -70,21 +70,30 @@ impl YtApp {
         let mut grid_action: Option<crate::ui::cards::GridAction> = None;
         let mut clicked_channel_chip: Option<usize> = None;
         let mut open_post_video: Option<VideoItem> = None;
+        let mut open_home_short: Option<(VideoItem, Vec<VideoItem>)> = None;
+        let mut open_home_channel: Option<(String, String)> = None;
+        let mut open_home_playlist: Option<(String, String)> = None;
+        let mut open_home_posts_tab = false;
         let mut vote_poll: Option<(String, usize, Option<String>)> = None;
         let mut like_post: Option<(String, String, bool)> = None;
         let mut toggle_post_comments: Option<crate::model::CommunityPost> = None;
         let mut measured_header_h = sticky.header_h;
+        let active_tab_is_posts_tab = info.tabs.iter().any(|t| {
+            (t.title.eq_ignore_ascii_case("Posts")
+                || t.title.eq_ignore_ascii_case("Community")
+                || t.title.eq_ignore_ascii_case("Postingan")
+                || t.title.eq_ignore_ascii_case("Komunitas"))
+                && match (&self.channel_tab_params, &t.params) {
+                    (Some(cur), Some(p)) => cur == p,
+                    (None, _) => t.selected,
+                    _ => false,
+                }
+        });
         let active_is_posts = search_active.is_empty()
-            && (!self.channel_posts.is_empty()
-                || info.tabs.iter().any(|t| {
-                    (t.title.eq_ignore_ascii_case("Posts")
-                        || t.title.eq_ignore_ascii_case("Community"))
-                        && match (&self.channel_tab_params, &t.params) {
-                            (Some(cur), Some(p)) => cur == p,
-                            (None, _) => t.selected,
-                            _ => false,
-                        }
-                }));
+            && (active_tab_is_posts_tab
+                || (items.is_empty()
+                    && self.channel_home_sections.is_empty()
+                    && !self.channel_posts.is_empty()));
         let active_is_shorts = search_active.is_empty()
             && !active_is_posts
             && (info.tabs.iter().any(|t| {
@@ -297,6 +306,10 @@ impl YtApp {
                 ui.add_space(12.0);
             }
 
+            let active_is_home = search_active.is_empty()
+                && !active_is_posts
+                && !active_is_shorts
+                && !self.channel_home_sections.is_empty();
             if active_is_posts {
                 let posts = self.channel_posts.clone();
                 let load_more_posts = self.draw_channel_posts_feed(
@@ -312,6 +325,18 @@ impl YtApp {
                 if load_more_posts {
                     grid_action = Some(crate::ui::cards::GridAction::LoadMore);
                 }
+            } else if active_is_home {
+                let sections = self.channel_home_sections.clone();
+                Self::draw_channel_home_sections(
+                    ui,
+                    &sections,
+                    &cid_key,
+                    &mut open_post_video,
+                    &mut open_home_short,
+                    &mut open_home_channel,
+                    &mut open_home_playlist,
+                    &mut open_home_posts_tab,
+                );
             } else if active_is_shorts {
                 grid_action = crate::ui::cards::draw_shorts_portrait_grid_body(
                     ui,
@@ -461,6 +486,7 @@ impl YtApp {
                                     self.channel_chips.clear();
                                     self.channel_items.clear();
                                     self.channel_posts.clear();
+                                    self.channel_home_sections.clear();
                                     self.expanded_post_id = None;
                                     self.post_comments.clear();
                                     self.post_comments_next_token = None;
@@ -539,6 +565,7 @@ impl YtApp {
                 self.channel_chips.clear();
                 self.channel_items.clear();
                 self.channel_posts.clear();
+                self.channel_home_sections.clear();
                 self.channel_continuation = None;
                 self.channel_loading = true;
                 if cur_scroll_y > measured_header_h {
@@ -613,6 +640,50 @@ impl YtApp {
         if let Some(vid) = open_post_video {
             self.open_video(vid);
             return;
+        }
+        if let Some((short_item, shelf_items)) = open_home_short {
+            self.open_short(short_item, shelf_items);
+            return;
+        }
+        if let Some((target_cid, target_name)) = open_home_channel {
+            self.open_channel(target_cid, target_name);
+            return;
+        }
+        if let Some((browse_id, title)) = open_home_playlist {
+            self.open_playlist(browse_id, title);
+            return;
+        }
+        if open_home_posts_tab {
+            if let (Some(cid), Some(posts_tab)) = (
+                self.channel_id.clone(),
+                tabs.iter()
+                    .find(|t| {
+                        t.title.eq_ignore_ascii_case("Posts")
+                            || t.title.eq_ignore_ascii_case("Community")
+                            || t.title.eq_ignore_ascii_case("Postingan")
+                            || t.title.eq_ignore_ascii_case("Komunitas")
+                    })
+                    .cloned(),
+            ) {
+                self.channel_search_active.clear();
+                self.channel_tab_params = posts_tab.params.clone();
+                self.channel_chips.clear();
+                self.channel_items.clear();
+                self.channel_posts.clear();
+                self.channel_home_sections.clear();
+                self.expanded_post_id = None;
+                self.post_comments.clear();
+                self.post_comments_next_token = None;
+                self.channel_continuation = None;
+                self.channel_loading = true;
+                let _ = self.backend.tx.send(Request::LoadChannel {
+                    channel_id: cid,
+                    params: posts_tab.params,
+                    continuation: None,
+                    append: false,
+                });
+                return;
+            }
         }
         if let Some((post_id, choice_idx, action_params)) = vote_poll {
             if let Some(p) = self.channel_posts.iter_mut().find(|p| p.id == post_id) {
@@ -689,6 +760,581 @@ impl YtApp {
                     }
                 }
             });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_channel_home_sections(
+        ui: &mut egui::Ui,
+        sections: &[crate::model::ChannelHomeSection],
+        channel_key: &str,
+        open_video: &mut Option<VideoItem>,
+        open_short: &mut Option<(VideoItem, Vec<VideoItem>)>,
+        open_channel: &mut Option<(String, String)>,
+        open_playlist: &mut Option<(String, String)>,
+        open_posts_tab: &mut bool,
+    ) {
+        use crate::model::ChannelHomeSectionKind;
+
+        let scroll_step = 480.0_f32;
+        for (sec_idx, section) in sections.iter().enumerate() {
+            match &section.kind {
+                ChannelHomeSectionKind::Featured(feat) => {
+                    let avail = ui.available_width().max(320.0);
+                    let thumb_w = (avail * 0.36).clamp(240.0, 360.0);
+                    let thumb_h = (thumb_w * 9.0 / 16.0).round();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        let trect = draw_thumbnail(
+                            ui,
+                            &feat.video.thumbnail_url,
+                            &feat.video.duration_text,
+                            Vec2::new(thumb_w, thumb_h),
+                            10.0,
+                            feat.video.watched_percent,
+                        );
+                        let resp = ui.interact(
+                            trect,
+                            ui.scope_id().with(("ch_home_feat", channel_key, sec_idx)),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(
+                                trect,
+                                CornerRadius::same(10),
+                                Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+                            );
+                            ui.painter().text(
+                                trect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                icon::PLAY,
+                                theme::medium(26.0),
+                                Color32::WHITE,
+                            );
+                        }
+                        if resp.clicked() {
+                            *open_video = Some(feat.video.clone());
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_max_width((avail - thumb_w - 28.0).max(160.0));
+                            let title_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&feat.video.title)
+                                        .font(theme::semibold(16.0))
+                                        .color(theme::text()),
+                                )
+                                .sense(Sense::click()),
+                            );
+                            if title_resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if title_resp.clicked() {
+                                *open_video = Some(feat.video.clone());
+                            }
+                            let mut meta_parts = Vec::new();
+                            if !feat.video.views_text.is_empty() {
+                                meta_parts.push(feat.video.views_text.as_str());
+                            }
+                            if !feat.video.published_text.is_empty() {
+                                meta_parts.push(feat.video.published_text.as_str());
+                            }
+                            if !meta_parts.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(meta_parts.join(" · "))
+                                        .font(theme::regular(12.5))
+                                        .color(theme::text_dim()),
+                                );
+                            }
+                            if !feat.description.is_empty() {
+                                ui.add_space(8.0);
+                                let snippet: String =
+                                    feat.description.chars().take(320).collect();
+                                let snippet = if feat.description.chars().count() > 320 {
+                                    format!("{snippet}…")
+                                } else {
+                                    snippet
+                                };
+                                ui.label(
+                                    RichText::new(snippet)
+                                        .font(theme::regular(12.5))
+                                        .color(theme::text_dim()),
+                                );
+                            }
+                        });
+                    });
+                }
+
+                ChannelHomeSectionKind::Videos {
+                    items,
+                    play_all_playlist_id,
+                } => {
+                    let shelf_id = egui::Id::unique(("ch_home_vid_scroll", channel_key, sec_idx));
+                    let mut target_x: Option<f32> = None;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if !section.title.is_empty() {
+                            ui.label(
+                                RichText::new(&section.title)
+                                    .font(theme::semibold(16.0))
+                                    .color(theme::text()),
+                            );
+                        }
+                        if let Some(pid) = play_all_playlist_id {
+                            let btn = ui.add(
+                                egui::Button::new(
+                                    RichText::new(format!("{} Play all", icon::PLAY))
+                                        .font(theme::medium(12.5))
+                                        .color(theme::text()),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .corner_radius(CornerRadius::same(16)),
+                            );
+                            if btn.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if btn.clicked() {
+                                *open_playlist = Some((pid.clone(), section.title.clone()));
+                            }
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_circle_button(ui, icon::CHEVRON_RIGHT, 14.0, "Scroll right") {
+                                let cur = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(shelf_id))
+                                    .unwrap_or(0.0);
+                                target_x = Some(cur + scroll_step);
+                            }
+                            if icon_circle_button(ui, icon::CHEVRON_LEFT, 14.0, "Scroll left") {
+                                let cur = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(shelf_id))
+                                    .unwrap_or(0.0);
+                                target_x = Some((cur - scroll_step).max(0.0));
+                            }
+                        });
+                    });
+                    if !section.subtitle.is_empty() {
+                        ui.label(
+                            RichText::new(&section.subtitle)
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    let mut sa = ScrollArea::horizontal()
+                        .id_salt(shelf_id)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                    if let Some(tx) = target_x {
+                        sa = sa.horizontal_scroll_offset(tx);
+                    }
+                    let out = sa.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let card_w = 236.0_f32;
+                            let thumb_h = (card_w * 9.0 / 16.0).round();
+                            for (i, vid) in items.iter().enumerate() {
+                                ui.vertical(|ui| {
+                                    ui.set_width(card_w);
+                                    let trect = draw_thumbnail(
+                                        ui,
+                                        &vid.thumbnail_url,
+                                        &vid.duration_text,
+                                        Vec2::new(card_w, thumb_h),
+                                        8.0,
+                                        vid.watched_percent,
+                                    );
+                                    let r = ui.interact(
+                                        trect,
+                                        ui.scope_id().with(("ch_hv", channel_key, sec_idx, i)),
+                                        Sense::click(),
+                                    );
+                                    if r.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if r.clicked() {
+                                        *open_video = Some(vid.clone());
+                                    }
+                                    ui.add_space(6.0);
+                                    let title_r = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&vid.title)
+                                                .font(theme::medium(13.0))
+                                                .color(theme::text()),
+                                        )
+                                        .truncate()
+                                        .sense(Sense::click()),
+                                    );
+                                    if title_r.clicked() {
+                                        *open_video = Some(vid.clone());
+                                    }
+                                    let mut meta = Vec::new();
+                                    if !vid.views_text.is_empty() {
+                                        meta.push(vid.views_text.as_str());
+                                    }
+                                    if !vid.published_text.is_empty() {
+                                        meta.push(vid.published_text.as_str());
+                                    }
+                                    if !meta.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(meta.join(" · "))
+                                                    .font(theme::regular(11.5))
+                                                    .color(theme::text_dim()),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(shelf_id, out.state.clamped_offset().x));
+                }
+
+                ChannelHomeSectionKind::Shorts { items } => {
+                    let shelf_id = egui::Id::unique(("ch_home_short_scroll", channel_key, sec_idx));
+                    let mut target_x: Option<f32> = None;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (sh_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        theme::draw_shorts_icon(
+                            ui.painter(),
+                            sh_rect.center(),
+                            15.0,
+                            Color32::from_rgb(255, 0, 51),
+                        );
+                        ui.label(
+                            RichText::new(if section.title.is_empty() {
+                                "Shorts"
+                            } else {
+                                &section.title
+                            })
+                            .font(theme::semibold(16.0))
+                            .color(theme::text()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_circle_button(ui, icon::CHEVRON_RIGHT, 14.0, "Scroll right") {
+                                let cur = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(shelf_id))
+                                    .unwrap_or(0.0);
+                                target_x = Some(cur + scroll_step);
+                            }
+                            if icon_circle_button(ui, icon::CHEVRON_LEFT, 14.0, "Scroll left") {
+                                let cur = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(shelf_id))
+                                    .unwrap_or(0.0);
+                                target_x = Some((cur - scroll_step).max(0.0));
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    let mut sa = ScrollArea::horizontal()
+                        .id_salt(shelf_id)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                    if let Some(tx) = target_x {
+                        sa = sa.horizontal_scroll_offset(tx);
+                    }
+                    let out = sa.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let card_w = 156.0;
+                            let thumb_h = 276.0;
+                            for (i, vid) in items.iter().enumerate() {
+                                ui.vertical(|ui| {
+                                    ui.set_width(card_w);
+                                    let trect = draw_thumbnail(
+                                        ui,
+                                        &vid.thumbnail_url,
+                                        "",
+                                        Vec2::new(card_w, thumb_h),
+                                        10.0,
+                                        None,
+                                    );
+                                    let r = ui.interact(
+                                        trect,
+                                        ui.scope_id().with(("ch_hs", channel_key, sec_idx, i)),
+                                        Sense::click(),
+                                    );
+                                    if r.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if r.clicked() {
+                                        *open_short = Some((vid.clone(), items.clone()));
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&vid.title)
+                                                .font(theme::medium(12.5))
+                                                .color(theme::text()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if !vid.views_text.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&vid.views_text)
+                                                    .font(theme::regular(11.5))
+                                                    .color(theme::text_dim()),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                    });
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(shelf_id, out.state.clamped_offset().x));
+                }
+
+                ChannelHomeSectionKind::Channels { channels } => {
+                    if !section.title.is_empty() {
+                        ui.label(
+                            RichText::new(&section.title)
+                                .font(theme::semibold(16.0))
+                                .color(theme::text()),
+                        );
+                        ui.add_space(10.0);
+                    }
+                    ScrollArea::horizontal()
+                        .id_salt(("ch_home_chs", channel_key, sec_idx))
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 24.0;
+                                for (i, ch) in channels.iter().enumerate() {
+                                    let card_resp = ui
+                                        .vertical_centered(|ui| {
+                                            ui.set_width(132.0);
+                                            draw_avatar(
+                                                ui,
+                                                ch.avatar_url.as_deref(),
+                                                &ch.title,
+                                                84.0,
+                                            );
+                                            ui.add_space(6.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&ch.title)
+                                                        .font(theme::medium(13.0))
+                                                        .color(theme::text()),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if !ch.subscribers_text.is_empty() {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&ch.subscribers_text)
+                                                            .font(theme::regular(11.5))
+                                                            .color(theme::text_dim()),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                        })
+                                        .response;
+                                    let resp = ui.interact(
+                                        card_resp.rect,
+                                        ui.scope_id().with(("ch_hc", channel_key, sec_idx, i)),
+                                        Sense::click(),
+                                    );
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked() {
+                                        *open_channel = Some((ch.id.clone(), ch.title.clone()));
+                                    }
+                                }
+                            });
+                        });
+                }
+
+                ChannelHomeSectionKind::Posts { posts } => {
+                    let shelf_id = egui::Id::unique(("ch_home_post_scroll", channel_key, sec_idx));
+                    let mut target_x: Option<f32> = None;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if section.title.is_empty() {
+                                "Posts"
+                            } else {
+                                &section.title
+                            })
+                            .font(theme::semibold(16.0))
+                            .color(theme::text()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_circle_button(ui, icon::CHEVRON_RIGHT, 14.0, "Scroll right") {
+                                let cur = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(shelf_id))
+                                    .unwrap_or(0.0);
+                                target_x = Some(cur + 360.0);
+                            }
+                            if icon_circle_button(ui, icon::CHEVRON_LEFT, 14.0, "Scroll left") {
+                                let cur = ui
+                                    .ctx()
+                                    .data(|d| d.get_temp::<f32>(shelf_id))
+                                    .unwrap_or(0.0);
+                                target_x = Some((cur - 360.0).max(0.0));
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    let mut sa = ScrollArea::horizontal()
+                        .id_salt(shelf_id)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                    if let Some(tx) = target_x {
+                        sa = sa.horizontal_scroll_offset(tx);
+                    }
+                    let out = sa.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            for (i, post) in posts.iter().enumerate() {
+                                let card_w = 340.0;
+                                let frame = Frame::new()
+                                    .fill(theme::surface())
+                                    .stroke(Stroke::new(1.0, theme::border()))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::same(12))
+                                    .show(ui, |ui| {
+                                        ui.set_width(card_w - 24.0);
+                                        ui.set_min_height(132.0);
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                draw_avatar(
+                                                    ui,
+                                                    post.author_avatar_url.as_deref(),
+                                                    &post.author,
+                                                    24.0,
+                                                );
+                                                ui.label(
+                                                    RichText::new(&post.author)
+                                                        .font(theme::medium(12.0))
+                                                        .color(theme::text()),
+                                                );
+                                                if !post.published_text.is_empty() {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "· {}",
+                                                            post.published_text
+                                                        ))
+                                                        .font(theme::regular(11.5))
+                                                        .color(theme::text_dim()),
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                let has_img = !post.images.is_empty();
+                                                let text_w = if has_img {
+                                                    card_w - 24.0 - 104.0
+                                                } else {
+                                                    card_w - 24.0
+                                                };
+                                                let preview: String =
+                                                    post.content.chars().take(130).collect();
+                                                let preview = if post.content.chars().count() > 130
+                                                {
+                                                    format!("{preview}…")
+                                                } else {
+                                                    preview
+                                                };
+                                                ui.allocate_ui(
+                                                    Vec2::new(text_w.max(120.0), 82.0),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(preview)
+                                                                .font(theme::regular(12.5))
+                                                                .color(theme::text()),
+                                                        );
+                                                    },
+                                                );
+                                                if let Some(img_url) = post.images.first() {
+                                                    draw_thumbnail(
+                                                        ui,
+                                                        img_url,
+                                                        "",
+                                                        Vec2::new(92.0, 92.0),
+                                                        8.0,
+                                                        None,
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                let (lrect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(14.0),
+                                                    Sense::hover(),
+                                                );
+                                                theme::draw_thumbs_up(
+                                                    ui.painter(),
+                                                    lrect.center(),
+                                                    12.0,
+                                                    theme::text_dim(),
+                                                    post.is_liked,
+                                                );
+                                                ui.label(
+                                                    RichText::new(&post.likes_text)
+                                                        .font(theme::regular(11.5))
+                                                        .color(theme::text_dim()),
+                                                );
+                                                ui.add_space(6.0);
+                                                let (crect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(14.0),
+                                                    Sense::hover(),
+                                                );
+                                                theme::draw_comment_icon(
+                                                    ui.painter(),
+                                                    crect.center(),
+                                                    12.0,
+                                                    theme::text_dim(),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&post.comments_text)
+                                                        .font(theme::regular(11.5))
+                                                        .color(theme::text_dim()),
+                                                );
+                                            });
+                                        });
+                                    });
+                                let resp = ui.interact(
+                                    frame.response.rect,
+                                    ui.scope_id().with(("ch_hp", channel_key, sec_idx, i)),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    *open_posts_tab = true;
+                                }
+                            }
+                        });
+                    });
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(shelf_id, out.state.clamped_offset().x));
+                }
+            }
+
+            if sec_idx + 1 < sections.len() {
+                ui.add_space(16.0);
+                let div_y = ui.cursor().top();
+                ui.painter().line_segment(
+                    [
+                        pos2(ui.available_rect_before_wrap().left(), div_y),
+                        pos2(ui.available_rect_before_wrap().right(), div_y),
+                    ],
+                    Stroke::new(1.0, theme::border()),
+                );
+                ui.add_space(16.0);
+            }
         }
     }
 

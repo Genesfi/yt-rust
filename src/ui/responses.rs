@@ -431,6 +431,7 @@ impl YtApp {
                     info,
                     mut items,
                     mut posts,
+                    mut home_sections,
                     chips,
                     continuation,
                     append,
@@ -442,6 +443,25 @@ impl YtApp {
                             if let Some(v) = p.attached_video.as_mut() {
                                 let single = std::slice::from_mut(v);
                                 self.ingest_resume_metadata(single);
+                            }
+                        }
+                        for sec in &mut home_sections {
+                            match &mut sec.kind {
+                                crate::model::ChannelHomeSectionKind::Featured(feat) => {
+                                    self.ingest_resume_metadata(std::slice::from_mut(&mut feat.video));
+                                }
+                                crate::model::ChannelHomeSectionKind::Videos { items, .. }
+                                | crate::model::ChannelHomeSectionKind::Shorts { items } => {
+                                    self.ingest_resume_metadata(items);
+                                }
+                                crate::model::ChannelHomeSectionKind::Posts { posts } => {
+                                    for p in posts {
+                                        if let Some(v) = p.attached_video.as_mut() {
+                                            self.ingest_resume_metadata(std::slice::from_mut(v));
+                                        }
+                                    }
+                                }
+                                crate::model::ChannelHomeSectionKind::Channels { .. } => {}
                             }
                         }
                         if !info.name.is_empty() && info.name != "Channel" {
@@ -483,9 +503,14 @@ impl YtApp {
                                     added_any = true;
                                 }
                             }
+                            if !home_sections.is_empty() {
+                                self.channel_home_sections.extend(home_sections);
+                                added_any = true;
+                            }
                         } else {
                             self.channel_items = items;
                             self.channel_posts = posts;
+                            self.channel_home_sections = home_sections;
                         }
                         self.channel_continuation = if added_any { continuation } else { None };
                     }

@@ -477,6 +477,7 @@ pub enum Response {
         info: ChannelInfo,
         items: Vec<VideoItem>,
         posts: Vec<CommunityPost>,
+        home_sections: Vec<crate::model::ChannelHomeSection>,
         chips: Vec<FeedChip>,
         continuation: Option<String>,
         append: bool,
