@@ -167,6 +167,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -408,6 +409,7 @@ fun WatchPlayerOverlay(
     val playerSurface: @Composable (Modifier) -> Unit = { playerMod ->
         Box(
             modifier = playerMod
+                .zIndex(1f)
                 .background(Color.Black)
                 // Two-finger pinch-to-zoom toggle (Original vs Zoomed to fill)
                 .pointerInput(Unit) {
@@ -888,7 +890,7 @@ fun WatchPlayerOverlay(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .padding(
-                                bottom = if (state.isFullscreen) 10.dp else 0.dp,
+                                bottom = if (state.isFullscreen) 14.dp else 0.dp,
                             ),
                     )
                 }
@@ -915,39 +917,40 @@ fun WatchPlayerOverlay(
 
             val activeSkip = state.activeSkipSegment
             val lastSkip = state.lastSponsorSkip
+            val skipPillBottomPad = if (showControls) (if (state.isFullscreen) 56.dp else 44.dp) else 10.dp
             if (activeSkip != null) {
                 val catColor = sponsorCategoryColor(activeSkip.category)
                 val catName = sponsorCategoryLabel(activeSkip.category)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = if (showControls) 58.dp else 14.dp)
+                        .padding(end = 10.dp, bottom = skipPillBottomPad)
                         .clip(CircleShape)
                         .background(Color(0xDD141418))
                         .clickable { controller.skipCurrentSponsorSegment() }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(catColor),
                         )
                         Text(
                             text = "Skip $catName",
                             color = Color.White,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Icon(
                             imageVector = Icons.Filled.SkipNext,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
@@ -957,40 +960,40 @@ fun WatchPlayerOverlay(
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = if (showControls) 58.dp else 14.dp)
+                        .padding(end = 10.dp, bottom = skipPillBottomPad)
                         .clip(CircleShape)
                         .background(Color(0xDD141418))
-                        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(catColor),
                     )
                     Text(
                         text = "Skipped $catName",
                         color = Color.White,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Box(
                         modifier = Modifier
                             .width(1.dp)
-                            .height(14.dp)
+                            .height(12.dp)
                             .background(Color.White.copy(alpha = 0.25f)),
                     )
                     Text(
                         text = "Undo",
                         color = colors.linkBlue,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable { controller.undoLastSponsorSkip() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -1360,11 +1363,16 @@ private fun WatchPlayerBottomControls(
         progressState.positionMs
     }
 
-    Column(modifier = modifier) {
+    Box(modifier = modifier) {
         Row(
             modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 2.dp),
+                .padding(
+                    start = if (state.isFullscreen) 16.dp else 10.dp,
+                    end = if (state.isFullscreen) 12.dp else 6.dp,
+                    bottom = if (state.isFullscreen) 20.dp else 10.dp,
+                ),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1377,9 +1385,10 @@ private fun WatchPlayerBottomControls(
                 }
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x66000000))
                         .clickable { controller.seekToLiveEdge() }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -1392,7 +1401,7 @@ private fun WatchPlayerBottomControls(
                     Text(
                         text = liveLabel,
                         color = Color.White,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -1405,17 +1414,24 @@ private fun WatchPlayerBottomControls(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f, fill = false),
                 ) {
-                    Text(
-                        text = "${formatMillis(displayPosMs)} / ${formatMillis(progressState.durationMs)}",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x66000000))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "${formatMillis(displayPosMs)} / ${formatMillis(progressState.durationMs)}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                     if (activeChapter != null) {
                         Text(
                             text = "· ${activeChapter.title} ›",
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable { onOpenChapters() },
@@ -1425,7 +1441,7 @@ private fun WatchPlayerBottomControls(
             }
             IconButton(
                 onClick = { controller.setFullscreen(!state.isFullscreen) },
-                modifier = Modifier.size(30.dp),
+                modifier = Modifier.size(32.dp),
             ) {
                 Icon(
                     imageVector = if (state.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
@@ -1473,14 +1489,17 @@ private fun WatchPlayerBottomControls(
                     controller.seekTo((frac * dur).toLong())
                 },
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = if (state.isFullscreen) 14.dp else 0.dp),
+                    .padding(horizontal = if (state.isFullscreen) 16.dp else 0.dp)
+                    .offset(y = if (state.isFullscreen) 0.dp else if (isScrubbing) 7.5.dp else 5.5.dp),
             )
         } else if (state.watchData?.isLive == true) {
             Box(
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = if (state.isFullscreen) 14.dp else 0.dp)
+                    .padding(horizontal = if (state.isFullscreen) 16.dp else 0.dp)
                     .height(2.5.dp)
                     .background(colors.ytRed),
             )
@@ -3731,13 +3750,13 @@ private fun YouTubeSlimSeekbar(
     onTapSeek: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val hasHeatmap = heatmap.isNotEmpty() && durationSecs > 0.0
+    val showHeatmap = isDragging && heatmap.isNotEmpty() && durationSecs > 0.0
     val currentOnTapSeek by rememberUpdatedState(onTapSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubMove by rememberUpdatedState(onScrubMove)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
     val heatmapNorm = remember(heatmap, durationSecs) {
-        if (!hasHeatmap) emptyList()
+        if (heatmap.isEmpty() || durationSecs <= 0.0) emptyList()
         else heatmap.map { pt ->
             val midFrac = (((pt.startSecs + pt.endSecs) * 0.5) / durationSecs).toFloat().coerceIn(0f, 1f)
             val normInt = pt.intensity.toFloat().coerceIn(0f, 1f)
@@ -3749,7 +3768,7 @@ private fun YouTubeSlimSeekbar(
 
     Box(
         modifier = modifier
-            .height(if (hasHeatmap) 40.dp else 26.dp)
+            .height(if (showHeatmap) 42.dp else 20.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = if (size.width > 0) (offset.x / size.width.toFloat()).coerceIn(0f, 1f) else 0f
@@ -3776,16 +3795,16 @@ private fun YouTubeSlimSeekbar(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (hasHeatmap) 34.dp else 18.dp),
+                .height(if (showHeatmap) 38.dp else 14.dp),
         ) {
             val trackHeight = (if (isDragging) 4.dp else 2.5.dp).toPx()
-            val dotRadius = (if (isDragging) 7.dp else 5.5.dp).toPx()
-            val bottomPad = 7.5.dp.toPx()
+            val dotRadius = (if (isDragging) 7.dp else 5.dp).toPx()
+            val bottomPad = (if (isDragging) 7.5.dp else 5.5.dp).toPx()
             val trackY = (size.height - bottomPad - trackHeight / 2f).coerceAtLeast(0f)
             val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
-            // Most Replayed heatmap curve sitting directly above the seekbar track
-            if (hasHeatmap) {
+            // Most Replayed heatmap curve sitting directly above the seekbar track while scrubbing
+            if (showHeatmap) {
                 val key = Triple(heatmapNorm, size.width, trackY)
                 if (cachedHeatmapKey != key) {
                     val maxCurveH = (trackY - 2.dp.toPx()).coerceAtLeast(6.dp.toPx())

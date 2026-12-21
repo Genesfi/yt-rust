@@ -272,6 +272,47 @@ object AndroidUpdater {
         }.getOrDefault(InstallApkResult.FAILED)
     }
 
+    fun displayTitle(info: AndroidUpdateInfo): String {
+        return if (info.channel == UpdateChannel.STABLE && !info.apkVersion.isNullOrBlank()) {
+            "Android v${info.apkVersion} (Release ${info.tagName})"
+        } else {
+            info.releaseTitle
+        }
+    }
+
+    fun formatReleaseNotesForAndroid(
+        rawBody: String,
+        maxLines: Int = 8,
+        maxChars: Int = 420,
+    ): String {
+        if (rawBody.isBlank()) return ""
+        val afterQuickStart = if (rawBody.contains("### Quick Start", ignoreCase = true)) {
+            val sepIdx = rawBody.indexOf("\n---")
+            if (sepIdx >= 0) rawBody.substring(sepIdx + 4) else rawBody
+        } else {
+            rawBody
+        }
+        val cleanedLines = afterQuickStart
+            .lineSequence()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !line.startsWith("- **Windows", ignoreCase = true) &&
+                    !line.startsWith("- **macOS", ignoreCase = true) &&
+                    !line.startsWith("- **Linux", ignoreCase = true) &&
+                    !line.startsWith("### Quick Start", ignoreCase = true) &&
+                    line != "---"
+            }
+            .map { line ->
+                line.replace(Regex("""^#{1,4}\s+"""), "")
+                    .replace("**", "")
+                    .replace("`", "")
+            }
+            .take(maxLines)
+            .toList()
+        return cleanedLines.joinToString("\n").take(maxChars).trim()
+    }
+
     fun openUrl(context: Context, url: String) {
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

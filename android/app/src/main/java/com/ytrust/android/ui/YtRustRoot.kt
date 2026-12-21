@@ -699,16 +699,19 @@ fun YtRustRoot(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = buildString {
-                            append(info.releaseTitle)
+                            append(AndroidUpdater.displayTitle(info))
                             if (info.publishedAt.isNotBlank()) append(" · ${info.publishedAt}")
                             if (info.assetSize > 0L) append(" · ${AndroidUpdater.formatBytes(info.assetSize)}")
                         },
                         color = colors.textSecondary,
                         fontSize = 12.sp,
                     )
-                    if (info.body.isNotBlank()) {
+                    val notesPreview = remember(info.body) {
+                        AndroidUpdater.formatReleaseNotesForAndroid(info.body, maxLines = 8, maxChars = 380)
+                    }
+                    if (notesPreview.isNotBlank()) {
                         Text(
-                            text = info.body.lineSequence().take(8).joinToString("\n").take(380),
+                            text = notesPreview,
                             color = colors.textPrimary,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,

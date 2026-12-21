@@ -1860,34 +1860,58 @@ private fun ShortsScrubSeekbar(
                 },
             contentAlignment = Alignment.BottomStart,
         ) {
-            val barHeight = if (isScrubbing) 5.dp else 3.dp
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(barHeight)
-                    .background(Color(0x55FFFFFF)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(displayFraction)
-                        .height(barHeight)
-                        .background(Color(0xFFFF0033)),
-                )
-            }
-            if (isScrubbing && barWidthPx > 0) {
-                val thumbSizePx = with(LocalDensity.current) { 12.dp.roundToPx() }
-                val xPx = ((displayFraction * barWidthPx) - thumbSizePx / 2f)
-                    .roundToInt()
-                    .coerceIn(0, (barWidthPx - thumbSizePx).coerceAtLeast(0))
+            if (isScrubbing) {
+                val barHeight = 4.dp
+                val thumbSize = 12.dp
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .offset { IntOffset(xPx, 0) }
-                        .size(12.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFFF0033))
-                        .border(1.5.dp, Color.White, CircleShape),
-                )
+                        .fillMaxWidth()
+                        .height(thumbSize),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(barHeight)
+                            .background(Color(0x55FFFFFF)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(displayFraction)
+                                .height(barHeight)
+                                .background(Color(0xFFFF0033)),
+                        )
+                    }
+                    if (barWidthPx > 0) {
+                        val thumbSizePx = with(LocalDensity.current) { thumbSize.roundToPx() }
+                        val xPx = ((displayFraction * barWidthPx) - thumbSizePx / 2f)
+                            .roundToInt()
+                            .coerceIn(0, (barWidthPx - thumbSizePx).coerceAtLeast(0))
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(xPx, 0) }
+                                .size(thumbSize)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF0033))
+                                .border(1.5.dp, Color.White, CircleShape),
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color(0x55FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(displayFraction)
+                            .height(3.dp)
+                            .background(Color(0xFFFF0033)),
+                    )
+                }
             }
         }
     }

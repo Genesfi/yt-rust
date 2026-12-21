@@ -2359,7 +2359,7 @@ private fun YouSettingsModalSheet(
                                             }
                                         }
                                         Text(
-                                            text = info.releaseTitle,
+                                            text = AndroidUpdater.displayTitle(info),
                                             color = colors.textPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -2380,8 +2380,10 @@ private fun YouSettingsModalSheet(
                                             )
                                         }
 
-                                        if (info.body.isNotBlank()) {
-                                            val preview = info.body.lineSequence().take(10).joinToString("\n").take(500)
+                                        val preview = remember(info.body) {
+                                            AndroidUpdater.formatReleaseNotesForAndroid(info.body, maxLines = 10, maxChars = 500)
+                                        }
+                                        if (preview.isNotBlank()) {
                                             Text(
                                                 text = preview,
                                                 color = colors.textSecondary,
