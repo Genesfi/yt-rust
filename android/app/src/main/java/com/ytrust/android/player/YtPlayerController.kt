@@ -269,6 +269,7 @@ class YtPlayerController(
     private val recentRebuffersElapsed = ArrayDeque<Long>()
     private var recoveryAttemptedForVideoId: String? = null
     private var autoStepDownCountForVideo: Int = 0
+    private var behindLiveWindowRetriesForVideo: Int = 0
     private var playingTrimmedHlsProxy: Boolean = false
     private var activeProxyUrls: List<String> = emptyList()
     private var dislikesJob: Job? = null
@@ -382,6 +383,7 @@ class YtPlayerController(
                     if (playbackState == Player.STATE_READY) {
                         hasStartedPlaybackForVideo = true
                         consecutiveAutoplaySkips = 0
+                        behindLiveWindowRetriesForVideo = 0
                         if (lastSeekAtElapsedMs > 0L && nowElapsed - lastSeekAtElapsedMs < 2_500L) {
                             seekGraceUntilElapsedMs = maxOf(seekGraceUntilElapsedMs, nowElapsed + 800L)
                         }
@@ -415,6 +417,26 @@ class YtPlayerController(
                 )
                 val data = _state.value.watchData
                 val canRecoverFresh = vid != null && recoveryAttemptedForVideoId != vid
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    if (behindLiveWindowRetriesForVideo < 3) {
+                        behindLiveWindowRetriesForVideo++
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        lastSeekAtElapsedMs = nowElapsed
+                        seekGraceUntilElapsedMs = nowElapsed + 4_500L
+                        bufferingStartedElapsedMs = 0L
+                        recentRebuffersElapsed.clear()
+                        _state.update { it.copy(isBuffering = true, watchError = null) }
+                        _progressState.update { it.copy(isAtLiveEdge = true) }
+                        exoPlayer.seekToDefaultPosition()
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                        return
+                    }
+                    if (vid != null && recoveryAttemptedForVideoId != vid) {
+                        recoverExpiredOrStalledStream(vid, forceFallback = false)
+                        return
+                    }
+                }
                 val looksExpiredOrHttp = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
@@ -829,6 +851,7 @@ class YtPlayerController(
         consecutiveAutoplaySkips = 0
         hasStartedPlaybackForVideo = true
         autoStepDownCountForVideo = 0
+        behindLiveWindowRetriesForVideo = 0
         bufferingStartedElapsedMs = 0L
         recentRebuffersElapsed.clear()
         sponsorUnskipped.clear()
@@ -1796,6 +1819,7 @@ class YtPlayerController(
         if (recoveryAttemptedForVideoId == videoId) return
         recoveryAttemptedForVideoId = videoId
         autoStepDownCountForVideo = 0
+        behindLiveWindowRetriesForVideo = 0
         hasStartedPlaybackForVideo = false
         bufferingStartedElapsedMs = 0L
         recentRebuffersElapsed.clear()
@@ -1900,6 +1924,7 @@ class YtPlayerController(
         attachedSubUrl = null
         hasStartedPlaybackForVideo = false
         autoStepDownCountForVideo = 0
+        behindLiveWindowRetriesForVideo = 0
         playingTrimmedHlsProxy = false
         bufferingStartedElapsedMs = 0L
         lastSeekAtElapsedMs = 0L
@@ -2245,6 +2270,7 @@ class YtPlayerController(
         if (!isAutoStepDown) {
             autoStepDownCountForVideo = 0
         }
+        behindLiveWindowRetriesForVideo = 0
         _state.update { it.copy(selectedQualityId = option.id, watchError = null) }
         prepareStream(data, option, seekToMs = if (data.isLive) 0L else pos)
     }
@@ -2782,6 +2808,7 @@ class YtPlayerController(
         clearQueuedNextMediaItem()
         prefetchedNextWatch = null
         playingBackgroundAudioOnlySource = false
+        behindLiveWindowRetriesForVideo = 0
         dislikesJob?.cancel()
         queueLoadJob?.cancel()
         relatedJob?.cancel()
