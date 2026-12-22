@@ -71,6 +71,7 @@ import com.ytrust.android.ui.screens.notifications.NotificationsScreen
 import com.ytrust.android.ui.screens.notifications.NotificationsViewModel
 import com.ytrust.android.ui.screens.search.SearchScreen
 import com.ytrust.android.ui.screens.search.SearchViewModel
+import com.ytrust.android.ui.screens.shorts.ChannelShortsLaunch
 import com.ytrust.android.ui.screens.shorts.ShortsScreen
 import com.ytrust.android.ui.screens.shorts.ShortsViewModel
 import com.ytrust.android.ui.screens.subscriptions.SubscriptionsScreen
@@ -113,6 +114,8 @@ fun YtRustRoot(
 
     var selectedTab by remember { mutableStateOf(BottomTab.Home) }
     val overlayStack = remember { mutableStateListOf<OverlayRoute>() }
+    var returnTabFromShorts by remember { mutableStateOf<BottomTab?>(null) }
+    var returnOverlayFromShorts by remember { mutableStateOf<List<OverlayRoute>?>(null) }
     var optionsSheetVideo by remember { mutableStateOf<AndroidVideoItem?>(null) }
     var saveToPlaylistVideoId by remember { mutableStateOf<String?>(null) }
 
@@ -152,8 +155,10 @@ fun YtRustRoot(
     val youVm: YouViewModel = viewModel(factory = YouViewModel.factory(repository))
     val channelStores = remember { mutableStateMapOf<String, ViewModelStore>() }
 
-    LaunchedEffect(overlayStack.toList()) {
-        val activeChannels = overlayStack.filterIsInstance<OverlayRoute.Channel>().mapTo(HashSet()) { it.channelId }
+    LaunchedEffect(overlayStack.toList(), returnOverlayFromShorts) {
+        val activeChannels = (overlayStack + returnOverlayFromShorts.orEmpty())
+            .filterIsInstance<OverlayRoute.Channel>()
+            .mapTo(HashSet()) { it.channelId }
         val stale = channelStores.keys.filter { it !in activeChannels }
         stale.forEach { cid -> channelStores.remove(cid)?.clear() }
     }
@@ -200,6 +205,8 @@ fun YtRustRoot(
             is DeepLinkTarget.Short -> {
                 playerController.exoPlayer.pause()
                 if (playerState.isExpanded) playerController.minimize()
+                returnTabFromShorts = null
+                returnOverlayFromShorts = null
                 overlayStack.clear()
                 selectedTab = BottomTab.Shorts
                 shortsVm.openSeededShort(DeepLinkParser.placeholderVideoItem(link.videoId, isShort = true))
@@ -224,13 +231,43 @@ fun YtRustRoot(
     }
 
     val openChannel: (String) -> Unit = { channelId ->
+        returnTabFromShorts = null
+        returnOverlayFromShorts = null
         if (playerState.isExpanded) playerController.minimize()
         overlayStack.add(OverlayRoute.Channel(channelId))
     }
 
     val openPlaylist: (String) -> Unit = { browseId ->
+        returnTabFromShorts = null
+        returnOverlayFromShorts = null
         if (playerState.isExpanded) playerController.minimize()
         overlayStack.add(OverlayRoute.PlaylistDetail(browseId))
+    }
+
+    val openChannelShorts: (ChannelShortsLaunch) -> Unit = { launch ->
+        playerController.exoPlayer.pause()
+        if (playerState.isExpanded) playerController.minimize()
+        returnTabFromShorts = selectedTab
+        returnOverlayFromShorts = overlayStack.toList().takeIf { it.isNotEmpty() }
+        overlayStack.clear()
+        selectedTab = BottomTab.Shorts
+        shortsVm.openChannelShorts(launch)
+    }
+
+    val exitShortsToReturnTarget: () -> Unit = {
+        val savedTab = returnTabFromShorts
+        val savedOverlays = returnOverlayFromShorts
+        returnTabFromShorts = null
+        returnOverlayFromShorts = null
+        if (savedTab != null && shortsVm.state.value.isSeeded) {
+            selectedTab = savedTab
+            if (!savedOverlays.isNullOrEmpty()) {
+                overlayStack.clear()
+                overlayStack.addAll(savedOverlays)
+            }
+        } else {
+            selectedTab = BottomTab.Home
+        }
     }
 
     val handleVideoOrPlaylistTap: (AndroidVideoItem) -> Unit = { item ->
@@ -246,6 +283,8 @@ fun YtRustRoot(
             item.isShort -> {
                 playerController.exoPlayer.pause()
                 if (playerState.isExpanded) playerController.minimize()
+                returnTabFromShorts = null
+                returnOverlayFromShorts = null
                 overlayStack.clear()
                 selectedTab = BottomTab.Shorts
                 shortsVm.openSeededShort(item)
@@ -257,6 +296,8 @@ fun YtRustRoot(
     }
 
     val openSearch: () -> Unit = {
+        returnTabFromShorts = null
+        returnOverlayFromShorts = null
         if (playerState.isExpanded) playerController.minimize()
         searchVm.startEditing()
         if (overlayStack.lastOrNull() !is OverlayRoute.Search) {
@@ -296,6 +337,8 @@ fun YtRustRoot(
             playerState.isFullscreen -> playerController.setFullscreen(false)
             playerState.isExpanded -> playerController.minimize()
             overlayStack.isNotEmpty() -> overlayStack.removeAt(overlayStack.lastIndex)
+            selectedTab == BottomTab.Shorts && !returnOverlayFromShorts.isNullOrEmpty() && shortsVm.state.value.isSeeded ->
+                exitShortsToReturnTarget()
             selectedTab != BottomTab.Home -> selectedTab = BottomTab.Home
         }
     }
@@ -341,6 +384,8 @@ fun YtRustRoot(
                     YouTubeBottomBar(
                         selectedTab = selectedTab,
                         onSelectTab = { tab ->
+                            returnTabFromShorts = null
+                            returnOverlayFromShorts = null
                             overlayStack.clear()
                             topBarScrollBehavior.state.heightOffset = 0f
                             if (playerState.isExpanded) playerController.minimize()
@@ -380,7 +425,7 @@ fun YtRustRoot(
                         onOpenSignIn = { openSignIn(false) },
                         onSaveShort = { vid -> saveToPlaylistVideoId = vid },
                         onSearchClick = openSearch,
-                        onBackClick = { selectedTab = BottomTab.Home },
+                        onBackClick = exitShortsToReturnTarget,
                         isTabActive = isShortsActive && !playerState.isExpanded,
                     )
 
@@ -560,6 +605,7 @@ fun YtRustRoot(
                                             if (overlayStack.isNotEmpty()) overlayStack.removeAt(overlayStack.lastIndex)
                                         },
                                         onVideoClick = handleVideoOrPlaylistTap,
+                                        onShortClick = openChannelShorts,
                                         onMoreClick = { optionsSheetVideo = it },
                                         onShareChannel = { url -> shareText("Channel", url) },
                                         bottomContentPadding = 0.dp,

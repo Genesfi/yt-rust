@@ -157,6 +157,17 @@ import uniffi.yt_core_ffi.AndroidShortsFeedMode
 import uniffi.yt_core_ffi.AndroidVideoItem
 import uniffi.yt_core_ffi.AndroidWatchData
 
+data class ChannelShortsLaunch(
+    val tappedItem: AndroidVideoItem,
+    val channelId: String,
+    val channelName: String,
+    val items: List<AndroidVideoItem>,
+    val continuation: String?,
+    val shortsTabParams: String?,
+    val searchQuery: String?,
+    val fromShortsTab: Boolean,
+)
+
 data class ShortsUiState(
     val mode: AndroidShortsFeedMode = AndroidShortsFeedMode.RECOMMENDED,
     val items: List<AndroidVideoItem> = emptyList(),
@@ -165,6 +176,8 @@ data class ShortsUiState(
     val isLoadingMore: Boolean = false,
     val feedError: String? = null,
     val isSeeded: Boolean = false,
+    val feedNonce: Int = 0,
+    val initialPageIndex: Int = 0,
     val activePageIndex: Int = 0,
     val watchCache: Map<String, AndroidWatchData> = emptyMap(),
     val loadingWatchIds: Set<String> = emptySet(),
@@ -187,14 +200,83 @@ class ShortsViewModel(
     private val repository: YtRepository,
 ) : ViewModel() {
 
+    private sealed interface ShortsFeedSource {
+        data object GlobalFeed : ShortsFeedSource
+        data object SeededSequence : ShortsFeedSource
+        data class ChannelShorts(
+            val channelId: String,
+            val channelName: String,
+            val shortsTabParams: String?,
+            val searchQuery: String?,
+            val fromShortsTab: Boolean,
+            val fetchedShortsTabInitial: Boolean,
+        ) : ShortsFeedSource
+    }
+
     private val _state = MutableStateFlow(ShortsUiState())
     val state: StateFlow<ShortsUiState> = _state.asStateFlow()
 
     private var feedSequenceNonce = 0
+    private var feedSource: ShortsFeedSource = ShortsFeedSource.GlobalFeed
     private val reportedPlayIds = HashSet<String>()
 
     init {
         loadFeed(AndroidShortsFeedMode.RECOMMENDED)
+    }
+
+    private fun normalizeChannelShort(
+        item: AndroidVideoItem,
+        channelId: String,
+        channelName: String,
+    ): AndroidVideoItem {
+        val resolvedChannelId = item.channelId?.takeIf { it.isNotBlank() } ?: channelId
+        val resolvedChannelName = item.channel.ifBlank { channelName }
+        return if (item.channelId != resolvedChannelId || item.channel != resolvedChannelName || !item.isShort) {
+            item.copy(
+                channelId = resolvedChannelId,
+                channel = resolvedChannelName,
+                isShort = true,
+            )
+        } else {
+            item
+        }
+    }
+
+    fun openChannelShorts(launch: ChannelShortsLaunch) {
+        feedSequenceNonce++
+        val nonce = feedSequenceNonce
+        val deduped = launch.items.ifEmpty { listOf(launch.tappedItem) }.distinctBy { it.id }
+        val rawList = if (deduped.any { it.id == launch.tappedItem.id }) {
+            deduped
+        } else {
+            listOf(launch.tappedItem) + deduped
+        }
+        val normalized = rawList.map { normalizeChannelShort(it, launch.channelId, launch.channelName) }
+        val startIdx = normalized.indexOfFirst { it.id == launch.tappedItem.id }.coerceAtLeast(0)
+        feedSource = ShortsFeedSource.ChannelShorts(
+            channelId = launch.channelId,
+            channelName = launch.channelName,
+            shortsTabParams = launch.shortsTabParams,
+            searchQuery = launch.searchQuery,
+            fromShortsTab = launch.fromShortsTab,
+            fetchedShortsTabInitial = launch.fromShortsTab || !launch.searchQuery.isNullOrBlank(),
+        )
+        _state.update {
+            it.copy(
+                items = normalized,
+                continuation = launch.continuation,
+                isLoadingFeed = false,
+                isLoadingMore = false,
+                feedError = null,
+                isSeeded = true,
+                feedNonce = nonce,
+                initialPageIndex = startIdx,
+                activePageIndex = startIdx,
+                commentsSheetVideoId = null,
+            )
+        }
+        prefetchAround(startIdx)
+        maybeLoadMore(startIdx)
     }
 
     fun markShortWatched(videoId: String) {
@@ -215,6 +297,7 @@ class ShortsViewModel(
     fun openSeededShort(item: AndroidVideoItem) {
         feedSequenceNonce++
         val nonce = feedSequenceNonce
+        feedSource = ShortsFeedSource.SeededSequence
         _state.update {
             it.copy(
                 items = listOf(item),
@@ -223,6 +306,8 @@ class ShortsViewModel(
                 isLoadingMore = true,
                 feedError = null,
                 isSeeded = true,
+                feedNonce = nonce,
+                initialPageIndex = 0,
                 activePageIndex = 0,
                 commentsSheetVideoId = null,
             )
@@ -260,6 +345,7 @@ class ShortsViewModel(
     fun loadFeed(mode: AndroidShortsFeedMode = _state.value.mode, isRefresh: Boolean = false) {
         feedSequenceNonce++
         val nonce = feedSequenceNonce
+        feedSource = ShortsFeedSource.GlobalFeed
         val previousItemIds = if (isRefresh) _state.value.items.map { it.id } else emptyList()
         _state.update {
             it.copy(
@@ -270,6 +356,8 @@ class ShortsViewModel(
                 isLoadingMore = false,
                 feedError = null,
                 isSeeded = false,
+                feedNonce = nonce,
+                initialPageIndex = 0,
                 activePageIndex = 0,
                 commentsSheetVideoId = null,
             )
@@ -337,9 +425,97 @@ class ShortsViewModel(
         val st = _state.value
         if (st.isLoadingFeed || st.isLoadingMore) return
         if (st.items.isEmpty() || currentIndex < (st.items.size - 3).coerceAtLeast(0)) return
-        val initialCont = st.continuation ?: return
         val nonce = feedSequenceNonce
 
+        val source = feedSource
+        if (source is ShortsFeedSource.ChannelShorts) {
+            val needsInitialShortsTab = !source.fetchedShortsTabInitial && !source.shortsTabParams.isNullOrBlank()
+            if (!needsInitialShortsTab && st.continuation.isNullOrBlank()) return
+
+            _state.update { it.copy(isLoadingMore = true) }
+            viewModelScope.launch {
+                try {
+                    val existingIds = _state.value.items.mapTo(HashSet()) { it.id }
+                    val fresh = mutableListOf<AndroidVideoItem>()
+                    var cont: String? = st.continuation
+                    var fetchInitial = needsInitialShortsTab
+                    var curSource: ShortsFeedSource.ChannelShorts = source
+                    var hops = 0
+                    while (fresh.isEmpty() && (fetchInitial || !cont.isNullOrBlank()) && hops < 3) {
+                        hops++
+                        val searchQuery = curSource.searchQuery
+                        if (fetchInitial) {
+                            fetchInitial = false
+                            val chPage = repository.fetchChannel(
+                                channelId = curSource.channelId,
+                                params = curSource.shortsTabParams,
+                                continuation = null,
+                            )
+                            if (nonce != feedSequenceNonce) return@launch
+                            curSource = curSource.copy(fromShortsTab = true, fetchedShortsTabInitial = true)
+                            feedSource = curSource
+                            for (item in chPage.feed.items) {
+                                if (item.playlistBrowseId.isNullOrBlank() &&
+                                    item.mixPlaylistId.isNullOrBlank() &&
+                                    existingIds.add(item.id)
+                                ) {
+                                    fresh.add(normalizeChannelShort(item, curSource.channelId, curSource.channelName))
+                                }
+                            }
+                            cont = chPage.feed.continuation
+                        } else if (!searchQuery.isNullOrBlank()) {
+                            val page = repository.searchChannel(
+                                channelId = curSource.channelId,
+                                query = searchQuery,
+                                continuation = cont,
+                            )
+                            if (nonce != feedSequenceNonce) return@launch
+                            for (item in page.items) {
+                                if (item.isShort && existingIds.add(item.id)) {
+                                    fresh.add(normalizeChannelShort(item, curSource.channelId, curSource.channelName))
+                                }
+                            }
+                            cont = page.continuation
+                        } else {
+                            val chPage = repository.fetchChannel(
+                                channelId = curSource.channelId,
+                                params = null,
+                                continuation = cont,
+                            )
+                            if (nonce != feedSequenceNonce) return@launch
+                            for (item in chPage.feed.items) {
+                                if ((item.isShort || curSource.fromShortsTab) &&
+                                    item.playlistBrowseId.isNullOrBlank() &&
+                                    item.mixPlaylistId.isNullOrBlank() &&
+                                    existingIds.add(item.id)
+                                ) {
+                                    fresh.add(normalizeChannelShort(item, curSource.channelId, curSource.channelName))
+                                }
+                            }
+                            cont = chPage.feed.continuation
+                        }
+                    }
+                    if (nonce != feedSequenceNonce) return@launch
+                    _state.update {
+                        it.copy(
+                            items = it.items + fresh,
+                            continuation = cont,
+                            isLoadingMore = false,
+                        )
+                    }
+                    if (fresh.isNotEmpty()) {
+                        prefetchAround(_state.value.activePageIndex)
+                    }
+                } catch (_: Exception) {
+                    if (nonce == feedSequenceNonce) {
+                        _state.update { it.copy(isLoadingMore = false) }
+                    }
+                }
+            }
+            return
+        }
+
+        val initialCont = st.continuation ?: return
         _state.update { it.copy(isLoadingMore = true) }
         viewModelScope.launch {
             try {
@@ -867,15 +1043,29 @@ fun ShortsScreen(
         pageCount = { state.items.size.coerceAtLeast(1) },
     )
 
-    // Scroll back to activePageIndex (0 on fresh load/seed) only when pager drifted
-    LaunchedEffect(state.items.firstOrNull()?.id, state.mode, state.isSeeded) {
-        val target = state.activePageIndex.coerceIn(0, (state.items.size - 1).coerceAtLeast(0))
-        if (state.items.isNotEmpty() && pagerState.currentPage != target) {
-            pagerState.scrollToPage(target)
+    var syncedFeedNonce by remember { mutableIntStateOf(state.feedNonce) }
+    val isSyncingNewFeed = syncedFeedNonce != state.feedNonce
+
+    LaunchedEffect(state.feedNonce, state.items.isNotEmpty()) {
+        if (syncedFeedNonce != state.feedNonce) {
+            if (state.items.isNotEmpty()) {
+                val target = state.initialPageIndex.coerceIn(0, state.items.lastIndex)
+                if (pagerState.currentPage != target) {
+                    pagerState.scrollToPage(target)
+                }
+                syncedFeedNonce = state.feedNonce
+            } else if (pagerState.currentPage != 0) {
+                pagerState.scrollToPage(0)
+            }
         }
     }
 
-    val activeItem = state.items.getOrNull(pagerState.currentPage)
+    val effectivePage = if (isSyncingNewFeed && state.items.isNotEmpty()) {
+        state.initialPageIndex.coerceIn(0, state.items.lastIndex)
+    } else {
+        pagerState.currentPage
+    }
+    val activeItem = state.items.getOrNull(effectivePage)
     val activeWatch = activeItem?.let { state.watchCache[it.id] }
 
     LaunchedEffect(activeItem?.id, isTabActive, isPlaying) {
@@ -885,8 +1075,8 @@ fun ShortsScreen(
         viewModel.markShortWatched(itemId)
     }
 
-    LaunchedEffect(pagerState.currentPage, state.items.size) {
-        if (state.items.isNotEmpty()) {
+    LaunchedEffect(pagerState.currentPage, state.items.size, isSyncingNewFeed) {
+        if (!isSyncingNewFeed && state.items.isNotEmpty()) {
             viewModel.prefetchAround(pagerState.currentPage)
             viewModel.maybeLoadMore(pagerState.currentPage)
         }
