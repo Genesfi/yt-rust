@@ -333,6 +333,7 @@ struct StreamSession {
     cancelled: AtomicBool,
     failed: AtomicBool,
     forbidden: AtomicBool,
+    prefer_range_header: AtomicBool,
     notify: Notify,
 }
 
@@ -363,6 +364,7 @@ impl StreamSession {
             cancelled: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             forbidden: AtomicBool::new(false),
+            prefer_range_header: AtomicBool::new(false),
             notify: Notify::new(),
         }
     }
@@ -1515,6 +1517,20 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
     Some(out)
 }
 
+fn build_chunk_request_url_and_range(
+    base_url: &str,
+    a: u64,
+    b: u64,
+    use_range_header: bool,
+) -> (String, Option<String>) {
+    if use_range_header {
+        (base_url.to_owned(), Some(format!("bytes={a}-{b}")))
+    } else {
+        let sep = if base_url.contains('?') { '&' } else { '?' };
+        (format!("{base_url}{sep}range={a}-{b}"), None)
+    }
+}
+
 async fn worker_loop(
     http: HttpPool,
     sess: Arc<StreamSession>,
@@ -1566,15 +1582,15 @@ async fn worker_loop(
         let expected_len = (b - a + 1) as usize;
         let is_last_block = idx + 1 >= sess.num_blocks;
         let mut ok_data = None;
+        let mut use_range_header = sess.prefer_range_header.load(Ordering::Acquire);
         let mut try_alt_ua = false;
         let mut saw_403 = false;
         for attempt in 0..4 {
-            if sess.cancelled.load(Ordering::Acquire) {
+            if sess.cancelled.load(Ordering::Acquire) || sess.failed.load(Ordering::Acquire) {
                 sess.release_flight(idx);
                 return;
             }
-            let sep = if sess.url.contains('?') { '&' } else { '?' };
-            let ranged_url = format!("{}{sep}range={a}-{b}", sess.url);
+            let (req_url, range_hdr) = build_chunk_request_url_and_range(&sess.url, a, b, use_range_header);
             let ua = if try_alt_ua {
                 if sess.user_agent == VISIONOS_UA {
                     WEB_UA
@@ -1585,13 +1601,15 @@ async fn worker_loop(
                 sess.user_agent.as_str()
             };
             let chunk_start = Instant::now();
-            let res = http
-                .client_for(&ranged_url)
-                .get(&ranged_url)
+            let mut req = http
+                .client_for(&req_url)
+                .get(&req_url)
                 .header("User-Agent", ua)
-                .timeout(Duration::from_secs(9))
-                .send()
-                .await;
+                .timeout(Duration::from_secs(9));
+            if let Some(ref rv) = range_hdr {
+                req = req.header("Range", rv);
+            }
+            let res = req.send().await;
 
             match res {
                 Ok(resp) if resp.status().is_success() => {
@@ -1602,6 +1620,9 @@ async fn worker_loop(
                             bytes.len() == expected_len
                         };
                         if complete {
+                            if use_range_header {
+                                sess.prefer_range_header.store(true, Ordering::Release);
+                            }
                             bandwidth.record(bytes.len(), chunk_start.elapsed());
                             saw_403 = false;
                             ok_data = Some(Arc::<[u8]>::from(bytes.as_ref()));
@@ -1612,6 +1633,12 @@ async fn worker_loop(
                 Ok(resp) if resp.status().as_u16() == 403 => {
                     log::warn!("proxy chunk {idx} HTTP 403");
                     saw_403 = true;
+                    // Some googlevideo edges reject `&range=` query params with HTTP 403 while
+                    // accepting standard HTTP `Range: bytes=` headers; try header mode first.
+                    if !use_range_header {
+                        use_range_header = true;
+                        continue;
+                    }
                     if !try_alt_ua {
                         try_alt_ua = true;
                         continue;
@@ -2039,6 +2066,23 @@ mod tests {
         assert_eq!(parse_range("bytes=0-", 1000), Some((0, 999)));
         assert_eq!(parse_range("bytes=100-199", 1000), Some((100, 199)));
         assert_eq!(parse_range("bytes=-200", 1000), Some((800, 999)));
+    }
+
+    #[test]
+    fn builds_chunk_request_url_and_range_header() {
+        let base = "https://example.com/videoplayback?itag=22";
+        assert_eq!(
+            build_chunk_request_url_and_range(base, 0, 511, false),
+            ("https://example.com/videoplayback?itag=22&range=0-511".to_owned(), None)
+        );
+        assert_eq!(
+            build_chunk_request_url_and_range("https://example.com/v.mp4", 10, 20, false),
+            ("https://example.com/v.mp4?range=10-20".to_owned(), None)
+        );
+        assert_eq!(
+            build_chunk_request_url_and_range(base, 0, 511, true),
+            (base.to_owned(), Some("bytes=0-511".to_owned()))
+        );
     }
 
     #[test]

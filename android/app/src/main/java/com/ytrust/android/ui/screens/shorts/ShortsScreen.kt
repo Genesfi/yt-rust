@@ -2557,7 +2557,8 @@ private fun selectShortsStreams(watch: AndroidWatchData, maxHeightCap: Int): Sel
     // If formats came from an HLS master manifest (VisionOS/Safari HLS), play the single trimmed
     // master HLS playlist so video & audio stay natively synced instead of dropping audio or merging two HLS sources.
     val chosenIsHls = videoOnlyBest?.let { isShortsHlsUrl(it.url) } == true ||
-        (videoOnlyBest == null && mergedBest?.let { isShortsHlsUrl(it.url) } == true)
+        (videoOnlyBest == null && mergedBest?.let { isShortsHlsUrl(it.url) } == true) ||
+        watch.playerClientLabel.contains("VisionOS", ignoreCase = true)
     if (chosenIsHls && !hls.isNullOrBlank()) {
         return SelectedShortsStream(videoUrl = hls, audioUrl = null, isHlsMaster = true)
     }

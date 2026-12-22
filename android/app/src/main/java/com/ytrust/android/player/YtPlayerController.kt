@@ -2507,10 +2507,12 @@ class YtPlayerController(
             }
         } else {
             val fmt = option.format ?: return null
-            if (!hlsUrl.isNullOrBlank() && isHlsUrl(fmt.url) && audioTrackIdx == 0) {
-                // Use a single trimmed HLS master manifest via StreamProxy for BOTH Live and VOD
-                // so video and audio stay natively synced in one HlsMediaSource instead of desyncing
-                // inside MergingMediaSource(HlsMediaSource, HlsMediaSource).
+            val preferHlsProxy = isHlsUrl(fmt.url) ||
+                data.playerClientLabel.contains("VisionOS", ignoreCase = true)
+            if (!hlsUrl.isNullOrBlank() && preferHlsProxy && audioTrackIdx == 0) {
+                // Use a single trimmed HLS master manifest via StreamProxy for Live, HLS-backed,
+                // and VisionOS streams so video and audio stay natively synced in one HlsMediaSource
+                // without hitting HTTP 403 on VisionOS progressive videoplayback range requests.
                 val targetH = fmt.qualityClass.toInt().coerceAtLeast(144)
                 val proxiedHls = repository.proxyHlsUrl(hlsUrl, targetH, data.isLive)
                 usedTrimmedHlsProxy = proxiedHls.startsWith("http://127.0.0.1:")
