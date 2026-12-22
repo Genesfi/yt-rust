@@ -1452,15 +1452,20 @@ private fun WatchPlayerBottomControls(
             }
         }
 
-        val canSeek = state.watchData?.isLive != true || progressState.isLiveSeekable || progressState.durationMs > 5000L
+        val isLive = state.watchData?.isLive == true
+        val canSeek = !isLive || (progressState.isLiveSeekable && progressState.durationMs > 15_000L)
         if (canSeek && progressState.durationMs > 0L) {
             val dur = progressState.durationMs.coerceAtLeast(1L).toFloat()
-            val playedFrac = if (isScrubbing) {
-                dragFraction
-            } else {
-                (progressState.positionMs.toFloat() / dur).coerceIn(0f, 1f)
+            val playedFrac = when {
+                isScrubbing -> dragFraction
+                isLive && progressState.isAtLiveEdge -> 1f
+                else -> (progressState.positionMs.toFloat() / dur).coerceIn(0f, 1f)
             }
-            val bufferedFrac = (progressState.bufferedPositionMs.toFloat() / dur).coerceIn(0f, 1f)
+            val bufferedFrac = if (isLive && progressState.isAtLiveEdge) {
+                1f
+            } else {
+                (progressState.bufferedPositionMs.toFloat() / dur).coerceIn(0f, 1f)
+            }
 
             YouTubeSlimSeekbar(
                 progress = playedFrac,
