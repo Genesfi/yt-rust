@@ -2447,6 +2447,28 @@ class YtPlayerController(
         var usedTrimmedHlsProxy = false
         var usedAudioOnly = false
 
+        suspend fun buildVideoAudioSource(
+            videoUrl: String,
+            videoLen: Long,
+            audioUrl: String,
+            audioLen: Long,
+        ): MediaSource {
+            val proxiedV = if (!isHlsUrl(videoUrl)) {
+                repository.proxyStreamUrl(videoUrl, videoLen, ua).also { newProxyUrls.add(it) }
+            } else {
+                videoUrl
+            }
+            val proxiedA = if (!isHlsUrl(audioUrl)) {
+                repository.proxyStreamUrl(audioUrl, audioLen, ua).also { newProxyUrls.add(it) }
+            } else {
+                audioUrl
+            }
+            val allowChunkless = !(isHlsUrl(proxiedV) && isHlsUrl(proxiedA))
+            val videoSrc = createSource(proxiedV, withSubtitles = true, allowChunkless = allowChunkless)
+            val audioSrc = createSource(proxiedA, withSubtitles = false, allowChunkless = allowChunkless)
+            return MergingMediaSource(true, videoSrc, audioSrc)
+        }
+
         val finalSource: MediaSource = if (audioOnly && !activeAudioUrl.isNullOrBlank()) {
             usedAudioOnly = true
             val proxiedAudio = if (!isHlsUrl(activeAudioUrl)) {
@@ -2456,7 +2478,33 @@ class YtPlayerController(
             }
             createSource(proxiedAudio)
         } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
-            createSource(hlsUrl)
+            val hasMultiAudio = data.audioTracks.size > 1
+            if (hasMultiAudio && audioTrackIdx == 0) {
+                // Raw VisionOS HLS master manifests can mark an AI-dubbed track as DEFAULT=YES
+                // (especially when gl=US/hl=en). Route through proxyHlsUrl so select_hls_master
+                // keeps only the creator's original audio track inside one synced HlsMediaSource.
+                val targetH = repository.getPreferredMaxQuality().takeIf { it > 0 } ?: 1080
+                val proxiedHls = repository.proxyHlsUrl(hlsUrl, targetH, data.isLive)
+                usedTrimmedHlsProxy = proxiedHls.startsWith("http://127.0.0.1:")
+                if (usedTrimmedHlsProxy) newProxyUrls.add(proxiedHls)
+                createSource(proxiedHls)
+            } else if (hasMultiAudio && !activeAudioUrl.isNullOrBlank()) {
+                val prefH = repository.getPreferredMaxQuality().takeIf { it > 0 } ?: 1080
+                val fallbackFmt = data.videoFormats.firstOrNull { it.qualityClass.toInt() <= prefH }
+                    ?: data.videoFormats.firstOrNull()
+                if (fallbackFmt != null) {
+                    buildVideoAudioSource(
+                        videoUrl = fallbackFmt.url,
+                        videoLen = fallbackFmt.contentLength.toLong(),
+                        audioUrl = activeAudioUrl,
+                        audioLen = activeAudioLen,
+                    )
+                } else {
+                    createSource(hlsUrl)
+                }
+            } else {
+                createSource(hlsUrl)
+            }
         } else {
             val fmt = option.format ?: return null
             if (!hlsUrl.isNullOrBlank() && isHlsUrl(fmt.url) && audioTrackIdx == 0) {
@@ -2476,20 +2524,12 @@ class YtPlayerController(
                 }
                 createSource(proxiedV)
             } else {
-                val proxiedV = if (!isHlsUrl(fmt.url)) {
-                    repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
-                } else {
-                    fmt.url
-                }
-                val proxiedA = if (!isHlsUrl(activeAudioUrl)) {
-                    repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
-                } else {
-                    activeAudioUrl
-                }
-                val allowChunkless = !(isHlsUrl(proxiedV) && isHlsUrl(proxiedA))
-                val videoSrc = createSource(proxiedV, withSubtitles = true, allowChunkless = allowChunkless)
-                val audioSrc = createSource(proxiedA, withSubtitles = false, allowChunkless = allowChunkless)
-                MergingMediaSource(true, videoSrc, audioSrc)
+                buildVideoAudioSource(
+                    videoUrl = fmt.url,
+                    videoLen = fmt.contentLength.toLong(),
+                    audioUrl = activeAudioUrl,
+                    audioLen = activeAudioLen,
+                )
             }
         }
 
