@@ -76,6 +76,7 @@ import com.ytrust.android.ui.components.CompactShimmerList
 import com.ytrust.android.ui.components.CompactVideoCard
 import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
+import com.ytrust.android.ui.screens.shorts.ChannelShortsLaunch
 import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -308,6 +309,7 @@ fun ChannelScreen(
     viewModel: ChannelViewModel,
     onBack: () -> Unit,
     onVideoClick: (AndroidVideoItem) -> Unit,
+    onShortClick: (ChannelShortsLaunch) -> Unit = { onVideoClick(it.tappedItem) },
     onMoreClick: (AndroidVideoItem) -> Unit,
     onShareChannel: (String) -> Unit,
     bottomContentPadding: Dp = 0.dp,
@@ -664,7 +666,57 @@ fun ChannelScreen(
                     items(state.videos, key = { "chv_${it.id}" }) { video ->
                         CompactVideoCard(
                             video = video,
-                            onClick = { onVideoClick(video) },
+                            onClick = {
+                                val chInfo = state.info
+                                val activeTab = chInfo?.tabs?.getOrNull(state.selectedTabIndex)
+                                val isOnShortsTab = !state.isSearchMode &&
+                                    activeTab?.title?.equals("Shorts", ignoreCase = true) == true
+                                val isPlaylistOrMix = !video.playlistBrowseId.isNullOrBlank() ||
+                                    !video.mixPlaylistId.isNullOrBlank()
+                                if ((video.isShort || isOnShortsTab) && !isPlaylistOrMix) {
+                                    val shortsTabParams = chInfo?.tabs
+                                        ?.firstOrNull { it.title.equals("Shorts", ignoreCase = true) }
+                                        ?.params
+                                    val channelShorts = if (isOnShortsTab) {
+                                        state.videos.filter {
+                                            it.playlistBrowseId.isNullOrBlank() &&
+                                                it.mixPlaylistId.isNullOrBlank()
+                                        }
+                                    } else {
+                                        state.videos.filter {
+                                            (it.isShort || it.id == video.id) &&
+                                                it.playlistBrowseId.isNullOrBlank() &&
+                                                it.mixPlaylistId.isNullOrBlank()
+                                        }
+                                    }
+                                    onShortClick(
+                                        ChannelShortsLaunch(
+                                            tappedItem = video,
+                                            channelId = state.channelId,
+                                            channelName = chInfo?.name.orEmpty(),
+                                            items = channelShorts,
+                                            continuation = if (isOnShortsTab || state.isSearchMode) {
+                                                state.continuation
+                                            } else {
+                                                null
+                                            },
+                                            shortsTabParams = if (isOnShortsTab || state.isSearchMode) {
+                                                null
+                                            } else {
+                                                shortsTabParams
+                                            },
+                                            searchQuery = if (state.isSearchMode) {
+                                                state.searchQuery.trim().takeIf { it.isNotEmpty() }
+                                            } else {
+                                                null
+                                            },
+                                            fromShortsTab = isOnShortsTab,
+                                        ),
+                                    )
+                                } else {
+                                    onVideoClick(video)
+                                }
+                            },
                             onMoreClick = { onMoreClick(video) },
                             showChannel = false,
                         )
