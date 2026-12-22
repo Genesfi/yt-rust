@@ -5,6 +5,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
@@ -27,19 +29,29 @@ import java.io.File
  * Preprocesses `player_es6_tcl` once per player version and caches the lightweight preprocessed solver on disk.
  */
 class AndroidTvJscSolver(context: Context) {
+    companion object {
+        private const val SOLVER_NOT_LOADED_ERR = "SOLVER_NOT_LOADED"
+    }
+
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val cacheDir = File(appContext.filesDir, "tv_ejs_cache").apply { mkdirs() }
 
+    @Volatile
     private var webView: WebView? = null
+    @Volatile
     private var loadedPlayerId: String? = null
     private var idleJob: Job? = null
 
+    @Volatile
     private var bridgePayloadBaseJs: String = ""
+    @Volatile
     private var bridgePayloadSolverJs: String = ""
+    @Volatile
     private var activeDeferred: CompletableDeferred<Pair<Map<String, String>, Map<String, String>>>? = null
+    @Volatile
     private var activePreprocessDeferred: CompletableDeferred<String>? = null
 
     fun cachedPlayerId(): String? {
@@ -71,7 +83,22 @@ class AndroidTvJscSolver(context: Context) {
                     }
                 }
 
-                evaluateBatch(prep.ns, prep.sigs)
+                try {
+                    evaluateBatch(prep.ns, prep.sigs)
+                } catch (e: Exception) {
+                    if (e.message?.contains(SOLVER_NOT_LOADED_ERR) == true) {
+                        releaseInternal()
+                        try {
+                            loadPreprocessedInWebView(prep.playerId, cacheFile.readText())
+                        } catch (reloadErr: Exception) {
+                            cacheFile.delete()
+                            throw reloadErr
+                        }
+                        evaluateBatch(prep.ns, prep.sigs)
+                    } else {
+                        throw e
+                    }
+                }
             } finally {
                 bridgePayloadBaseJs = ""
                 bridgePayloadSolverJs = ""
@@ -87,7 +114,12 @@ class AndroidTvJscSolver(context: Context) {
         ensureWebViewReady()
 
         mainHandler.post {
-            val wv = webView ?: return@post
+            val wv = webView ?: run {
+                if (!deferred.isCompleted) {
+                    deferred.completeExceptionally(IllegalStateException("WebView unavailable"))
+                }
+                return@post
+            }
             wv.evaluateJavascript(
                 """
                 (function() {
@@ -133,7 +165,12 @@ class AndroidTvJscSolver(context: Context) {
         ensureWebViewReady()
 
         mainHandler.post {
-            val wv = webView ?: return@post
+            val wv = webView ?: run {
+                if (!deferred.isCompleted) {
+                    deferred.completeExceptionally(IllegalStateException("WebView unavailable"))
+                }
+                return@post
+            }
             wv.evaluateJavascript(
                 """
                 (function() {
@@ -141,7 +178,8 @@ class AndroidTvJscSolver(context: Context) {
                         window._r = { n: null, sig: null };
                         var pre = window._tvBridge.getSolverJs();
                         (new Function("_result", pre))(window._r);
-                        if (typeof window._r.n !== "function" && typeof window._r.sig !== "function") {
+                        var r = window._r;
+                        if (!r || (typeof r.n !== "function" && typeof r.sig !== "function")) {
                             window._tvBridge.onPreprocessError("Loaded solver exposes neither n nor sig");
                             return;
                         }
@@ -173,23 +211,33 @@ class AndroidTvJscSolver(context: Context) {
         val nsJson = JSONArray(ns).toString()
         val sigsJson = JSONArray(sigs).toString()
         mainHandler.post {
-            val wv = webView ?: return@post
+            val wv = webView ?: run {
+                if (!deferred.isCompleted) {
+                    deferred.completeExceptionally(IllegalStateException(SOLVER_NOT_LOADED_ERR))
+                }
+                return@post
+            }
             wv.evaluateJavascript(
                 """
                 (function() {
                     try {
+                        var r = window._r;
+                        if (!r || (typeof r.n !== "function" && typeof r.sig !== "function")) {
+                            window._tvBridge.onSolveError("$SOLVER_NOT_LOADED_ERR");
+                            return;
+                        }
                         var ns = $nsJson;
                         var sigs = $sigsJson;
                         var nOut = {};
                         var sigOut = {};
-                        if (typeof window._r.n === "function") {
+                        if (typeof r.n === "function") {
                             for (var i = 0; i < ns.length; i++) {
-                                nOut[ns[i]] = window._r.n(ns[i]);
+                                nOut[ns[i]] = r.n(ns[i]);
                             }
                         }
-                        if (typeof window._r.sig === "function") {
+                        if (typeof r.sig === "function") {
                             for (var j = 0; j < sigs.length; j++) {
-                                sigOut[sigs[j]] = window._r.sig(sigs[j]);
+                                sigOut[sigs[j]] = r.sig(sigs[j]);
                             }
                         }
                         window._tvBridge.onSolved(JSON.stringify({ n: nOut, sig: sigOut }));
@@ -201,7 +249,11 @@ class AndroidTvJscSolver(context: Context) {
                 null,
             )
         }
-        return withTimeout(15_000L) { deferred.await() }
+        return try {
+            withTimeout(15_000L) { deferred.await() }
+        } finally {
+            if (activeDeferred === deferred) activeDeferred = null
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -218,9 +270,29 @@ class AndroidTvJscSolver(context: Context) {
             wv.settings.javaScriptEnabled = true
             wv.addJavascriptInterface(Bridge(), "_tvBridge")
             wv.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    webView = view
-                    if (!ready.isCompleted) ready.complete(Unit)
+                    if (view !== createdWv) return
+                    if (!ready.isCompleted) {
+                        webView = view
+                        ready.complete(Unit)
+                    } else if (webView === view) {
+                        loadedPlayerId = null
+                    }
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    if (webView === view) {
+                        webView = null
+                        loadedPlayerId = null
+                    }
+                    val err = IllegalStateException("WebView render process gone")
+                    if (!ready.isCompleted) ready.completeExceptionally(err)
+                    activePreprocessDeferred?.takeIf { !it.isCompleted }?.completeExceptionally(err)
+                    activeDeferred?.takeIf { !it.isCompleted }?.completeExceptionally(err)
+                    runCatching { view?.destroy() }
+                    return true
                 }
             }
             createdWv = wv
@@ -248,23 +320,28 @@ class AndroidTvJscSolver(context: Context) {
 
     fun release() {
         idleJob?.cancel()
-        releaseInternal()
+        scope.launch {
+            mutex.withLock { releaseInternal() }
+        }
     }
 
     private fun releaseInternal() {
+        val wv = webView
+        webView = null
         loadedPlayerId = null
         bridgePayloadBaseJs = ""
         bridgePayloadSolverJs = ""
-        mainHandler.post {
-            webView?.let { wv ->
-                wv.stopLoading()
-                wv.loadUrl("about:blank")
-                wv.clearHistory()
-                wv.removeJavascriptInterface("_tvBridge")
-                wv.removeAllViews()
-                wv.destroy()
+        if (wv != null) {
+            mainHandler.post {
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.clearHistory()
+                    wv.removeJavascriptInterface("_tvBridge")
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
             }
-            webView = null
         }
     }
 
