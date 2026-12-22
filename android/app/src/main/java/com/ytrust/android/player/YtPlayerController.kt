@@ -3187,7 +3187,11 @@ class YtPlayerController(
 
                     val freshMsgs = page.messages.filter { seenIds.add(it.id) }
                     _state.update { st ->
-                        val combined = (st.liveChatMessages + freshMsgs).takeLast(250)
+                        val combined = if (freshMsgs.isEmpty()) {
+                            st.liveChatMessages
+                        } else {
+                            (st.liveChatMessages + freshMsgs).takeLast(250)
+                        }
                         val updatedPoll = when (val pa = page.pollAction) {
                             is AndroidLiveChatPollAction.Show -> pa.poll
                             is AndroidLiveChatPollAction.Update -> pa.poll

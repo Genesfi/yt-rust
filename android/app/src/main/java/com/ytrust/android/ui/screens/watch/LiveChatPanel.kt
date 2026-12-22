@@ -86,6 +86,8 @@ import uniffi.yt_core_ffi.AndroidLiveChatKindTag
 import uniffi.yt_core_ffi.AndroidLiveChatMessage
 import uniffi.yt_core_ffi.AndroidLiveChatPoll
 
+private const val LIVE_CHAT_BOTTOM_ANCHOR_KEY = "__live_chat_bottom_anchor__"
+
 @Composable
 fun LiveChatPanel(
     state: PlayerUiState,
@@ -103,17 +105,22 @@ fun LiveChatPanel(
 
     val isAtBottom by remember {
         derivedStateOf {
-            val layout = listState.layoutInfo
-            if (layout.totalItemsCount == 0) return@derivedStateOf true
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible >= layout.totalItemsCount - 2
+            listState.firstVisibleItemIndex == 0
         }
     }
 
-    val lastMessageId = state.liveChatMessages.lastOrNull()?.id
-    LaunchedEffect(lastMessageId) {
-        if (isAtBottom && state.liveChatMessages.isNotEmpty()) {
-            listState.animateScrollToItem((state.liveChatMessages.size - 1).coerceAtLeast(0))
+    val activeVideoId = state.activeVideo?.id
+    LaunchedEffect(activeVideoId) {
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(state.liveChatMessages.isEmpty()) {
+        if (
+            state.liveChatMessages.isEmpty() &&
+            (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
+        ) {
+            listState.scrollToItem(0)
         }
     }
 
@@ -200,6 +207,7 @@ fun LiveChatPanel(
                                 },
                                 onClick = {
                                     showViewMenu = false
+                                    scope.launch { listState.scrollToItem(0) }
                                     onSelectViewOption(opt.continuation)
                                 },
                             )
@@ -306,14 +314,25 @@ fun LiveChatPanel(
                     }
                 }
                 else -> {
+                    val reversedMessages = remember(state.liveChatMessages) {
+                        state.liveChatMessages.asReversed()
+                    }
                     LazyColumn(
                         state = listState,
+                        reverseLayout = true,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 0.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
                     ) {
+                        item(key = LIVE_CHAT_BOTTOM_ANCHOR_KEY) {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp),
+                            )
+                        }
                         items(
-                            state.liveChatMessages,
+                            items = reversedMessages,
                             key = { it.id },
                         ) { msg ->
                             LiveChatMessageRow(msg = msg)
@@ -331,7 +350,7 @@ fun LiveChatPanel(
                         .background(colors.linkBlue)
                         .clickable {
                             scope.launch {
-                                listState.animateScrollToItem((state.liveChatMessages.size - 1).coerceAtLeast(0))
+                                listState.animateScrollToItem(0)
                             }
                         }
                         .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -393,7 +412,12 @@ fun LiveChatPanel(
             isReplay = state.liveChatIsReplay,
             restrictedMessage = state.liveChatRestrictedMessage,
             emotes = state.liveChatEmotes,
-            onSendMessage = onSendMessage,
+            onSendMessage = { text ->
+                onSendMessage(text)
+                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                    scope.launch { listState.animateScrollToItem(0) }
+                }
+            },
         )
     }
 }
