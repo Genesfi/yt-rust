@@ -834,6 +834,14 @@ class ShortsViewModel(
         repository.appendAppLog("WARN", "Shorts", msg)
     }
 
+    fun recordRebuffer(videoId: String, reason: String) {
+        AndroidDiagnostics.recordRebuffer(repository, videoId, "short: $reason")
+    }
+
+    fun recordBufferingStall(context: Context, videoId: String, detail: String) {
+        AndroidDiagnostics.recordBufferingStall(context, repository, videoId, "short: $detail")
+    }
+
     fun getPreferredMaxQuality(): Int =
         repository.getPreferredMaxQuality().coerceIn(360, 1080)
 
@@ -976,6 +984,7 @@ fun ShortsScreen(
                 if (buf) {
                     if (bufferingStartedElapsedMs == 0L) bufferingStartedElapsedMs = now
                     if (firstFrameRendered) {
+                        attachedVideoId?.let { viewModel.recordRebuffer(it, "STATE_BUFFERING") }
                         recentRebuffersElapsed.addLast(now)
                         while (recentRebuffersElapsed.isNotEmpty() && now - recentRebuffersElapsed.first() > 18_000L) {
                             recentRebuffersElapsed.removeFirst()
@@ -1100,6 +1109,11 @@ fun ShortsScreen(
                 0L
             }
             if (stalledFor >= 7_500L || recentRebuffersElapsed.size >= 3) {
+                viewModel.recordBufferingStall(
+                    context,
+                    item.id,
+                    "stalled ${stalledFor}ms at ${exoPlayer.currentPosition.coerceAtLeast(0L)}ms (cap=${activeMaxHeightCap}p)",
+                )
                 recentRebuffersElapsed.clear()
                 bufferingStartedElapsedMs = SystemClock.elapsedRealtime()
                 val canFallback = retriedFallbackVideoId != item.id
