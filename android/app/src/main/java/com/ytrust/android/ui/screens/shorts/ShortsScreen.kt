@@ -144,6 +144,8 @@ import com.ytrust.android.data.AppNetwork
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.diag.AndroidDiagnostics
 import com.ytrust.android.ui.components.ChannelAvatar
+import com.ytrust.android.ui.components.CommentRichText
+import com.ytrust.android.ui.components.mergeCommentEmotes
 import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,6 +155,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidCommentItem
+import uniffi.yt_core_ffi.AndroidLiveChatEmote
 import uniffi.yt_core_ffi.AndroidShortsFeedMode
 import uniffi.yt_core_ffi.AndroidVideoItem
 import uniffi.yt_core_ffi.AndroidWatchData
@@ -188,6 +191,7 @@ data class ShortsUiState(
     // Comments panel state
     val commentsSheetVideoId: String? = null,
     val comments: List<AndroidCommentItem> = emptyList(),
+    val commentEmotes: List<AndroidLiveChatEmote> = emptyList(),
     val commentsNextToken: String? = null,
     val commentsCreateParams: String? = null,
     val isLoadingComments: Boolean = false,
@@ -676,6 +680,7 @@ class ShortsViewModel(
             it.copy(
                 commentsSheetVideoId = videoId,
                 comments = emptyList(),
+                commentEmotes = emptyList(),
                 commentsNextToken = token,
                 commentsCreateParams = null,
                 expandedReplies = emptyMap(),
@@ -703,6 +708,7 @@ class ShortsViewModel(
                 _state.update {
                     it.copy(
                         comments = if (reset) page.comments else it.comments + page.comments,
+                        commentEmotes = if (reset) page.customEmojis else mergeCommentEmotes(it.commentEmotes, page.customEmojis),
                         commentsNextToken = page.nextToken,
                         commentsCreateParams = page.createParams ?: it.commentsCreateParams,
                         isLoadingComments = false,
@@ -818,6 +824,7 @@ class ShortsViewModel(
             it.copy(
                 commentsSheetVideoId = null,
                 comments = emptyList(),
+                commentEmotes = emptyList(),
                 commentsNextToken = null,
                 commentsCreateParams = null,
                 expandedReplies = emptyMap(),
@@ -2330,8 +2337,9 @@ private fun ShortsCommentsPanel(
                                             fontSize = 12.sp,
                                         )
                                         Spacer(modifier = Modifier.height(3.dp))
-                                        Text(
+                                        CommentRichText(
                                             text = c.text,
+                                            emotes = state.commentEmotes,
                                             color = colors.textPrimary,
                                             fontSize = 14.sp,
                                             lineHeight = 19.sp,
@@ -2393,8 +2401,9 @@ private fun ShortsCommentsPanel(
                                                                 color = colors.textSecondary,
                                                                 fontSize = 11.sp,
                                                             )
-                                                            Text(
+                                                            CommentRichText(
                                                                 text = r.text,
+                                                                emotes = state.commentEmotes,
                                                                 color = colors.textPrimary,
                                                                 fontSize = 13.sp,
                                                                 lineHeight = 18.sp,

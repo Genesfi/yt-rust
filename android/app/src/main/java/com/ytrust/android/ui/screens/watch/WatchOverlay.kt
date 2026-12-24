@@ -175,6 +175,7 @@ import coil3.compose.AsyncImage
 import com.ytrust.android.player.PlayerUiState
 import com.ytrust.android.player.YtPlayerController
 import com.ytrust.android.ui.components.ChannelAvatar
+import com.ytrust.android.ui.components.CommentRichText
 import com.ytrust.android.ui.components.FullBleedVideoCard
 import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
@@ -188,6 +189,7 @@ import uniffi.yt_core_ffi.AndroidChapter
 import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidCutSegment
 import uniffi.yt_core_ffi.AndroidHeatmapPoint
+import uniffi.yt_core_ffi.AndroidLiveChatEmote
 import uniffi.yt_core_ffi.AndroidNotificationLevel
 import uniffi.yt_core_ffi.AndroidSponsorCategory
 import uniffi.yt_core_ffi.AndroidSponsorSegment
@@ -3463,6 +3465,7 @@ private fun CommentsPanel(
             items(shownComments, key = { "c_${it.id}_${it.author}" }) { c ->
                 CommentRow(
                     comment = c,
+                    commentEmotes = state.commentEmotes,
                     replies = state.expandedReplies[c.id].orEmpty(),
                     isLoadingReplies = state.loadingReplyIds.contains(c.id),
                     onLike = { onLikeComment(c) },
@@ -3590,6 +3593,7 @@ private fun CommentsPanel(
 @Composable
 private fun CommentRow(
     comment: AndroidCommentItem,
+    commentEmotes: List<AndroidLiveChatEmote>,
     replies: List<AndroidCommentItem>,
     isLoadingReplies: Boolean,
     onLike: () -> Unit,
@@ -3643,8 +3647,9 @@ private fun CommentRow(
                 fontSize = 12.sp,
             )
             Spacer(modifier = Modifier.height(3.dp))
-            Text(
+            CommentRichText(
                 text = comment.text,
+                emotes = commentEmotes,
                 color = colors.textPrimary,
                 fontSize = 14.sp,
                 lineHeight = 19.sp,
@@ -3722,8 +3727,9 @@ private fun CommentRow(
                                     color = colors.textSecondary,
                                     fontSize = 11.sp,
                                 )
-                                Text(
+                                CommentRichText(
                                     text = rep.text,
+                                    emotes = commentEmotes,
                                     color = colors.textPrimary,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
