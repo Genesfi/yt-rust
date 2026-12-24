@@ -769,24 +769,31 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
     }
 }
 
-pub async fn fetch_hls_variants_with_ua(
+pub async fn fetch_hls_master_text_with_ua(
     http: &reqwest::Client,
     hls_url: &str,
     ua: &str,
-) -> (Vec<VideoFormat>, Vec<AudioTrack>) {
-    let Ok(resp) = http
+) -> Option<String> {
+    let resp = http
         .get(hls_url)
         .header("User-Agent", ua)
         .timeout(Duration::from_secs(6))
         .send()
         .await
-    else {
-        return (Vec::new(), Vec::new());
-    };
+        .ok()?;
     if !resp.status().is_success() {
-        return (Vec::new(), Vec::new());
+        return None;
     }
-    let Ok(text) = resp.text().await else {
+    let text = resp.text().await.ok()?;
+    text.trim_start().starts_with("#EXTM3U").then_some(text)
+}
+
+pub async fn fetch_hls_variants_with_ua(
+    http: &reqwest::Client,
+    hls_url: &str,
+    ua: &str,
+) -> (Vec<VideoFormat>, Vec<AudioTrack>) {
+    let Some(text) = fetch_hls_master_text_with_ua(http, hls_url, ua).await else {
         return (Vec::new(), Vec::new());
     };
     parse_hls_master_variants(&text, hls_url)
@@ -1402,7 +1409,20 @@ pub(super) async fn fetch_player_with_pot(
         (PlayerClient::VisionOs, vis_res),
         (PlayerClient::AndroidVr, avr_res),
     ]) {
-        Ok(ok) => Ok(ok),
+        Ok((v, client)) => {
+            if client == PlayerClient::AndroidVr
+                && v["streamingData"]["hlsManifestUrl"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+            {
+                if let Ok(ios_v) = player_ios(http, video_id, visitor_data, gl, po_player).await {
+                    if player_response_score(&ios_v) > player_response_score(&v) {
+                        return Ok((ios_v, PlayerClient::Ios));
+                    }
+                }
+            }
+            Ok((v, client))
+        }
         Err(first_err) => {
             // YouTube Kids and some restricted streams are refused to VisionOS/Android VR
             // but succeed via the iOS HLS client.
@@ -1662,7 +1682,7 @@ pub(super) fn max_format_video_height(v: &Value, bucket: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Rank InnerTube player responses so HD adaptive (>360p) > HLS manifest > SD adaptive > muxed-only.
+/// Rank InnerTube player responses so HLS-capable manifests (full-length, no 1 MiB cap) > HD adaptive (>360p) > SD adaptive > muxed-only.
 pub(super) fn player_response_score(v: &Value) -> (u8, u32) {
     let is_live = v["videoDetails"]["isLive"].as_bool().unwrap_or(false);
     let has_hls = v["streamingData"]["hlsManifestUrl"]
@@ -1672,17 +1692,17 @@ pub(super) fn player_response_score(v: &Value) -> (u8, u32) {
     let muxed_h = max_format_video_height(v, "formats");
     if is_live {
         if has_hls {
-            return (4, adaptive_h.max(muxed_h));
+            return (5, adaptive_h.max(muxed_h));
         }
         if adaptive_h > 0 {
             return (3, adaptive_h);
         }
         return (u8::from(muxed_h > 0), muxed_h);
     }
-    if adaptive_h > 360 {
+    if has_hls {
+        (5, adaptive_h.max(muxed_h))
+    } else if adaptive_h > 360 {
         (4, adaptive_h)
-    } else if has_hls {
-        (3, adaptive_h.max(muxed_h))
     } else if adaptive_h > 0 {
         (2, adaptive_h)
     } else if muxed_h > 0 {

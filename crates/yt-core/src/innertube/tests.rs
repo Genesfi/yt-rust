@@ -444,12 +444,40 @@ use super::watch::*;
         .unwrap();
         assert_eq!(client_hls, PlayerClient::VisionOs);
 
-        let (_, client_hd_over_hls) = select_best_player_response([
+        let (_, client_hls_over_avr) = select_best_player_response([
             (PlayerClient::VisionOs, Ok(vis_hls_with_360)),
             (PlayerClient::AndroidVr, Ok(avr_1080)),
         ])
         .unwrap();
-        assert_eq!(client_hd_over_hls, PlayerClient::AndroidVr);
+        assert_eq!(client_hls_over_avr, PlayerClient::VisionOs);
+
+        let vis_hls_1080 = json!({
+            "streamingData": {
+                "adaptiveFormats": [{
+                    "itag": 137,
+                    "height": 1080,
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "url": "https://example.com/1080.mp4"
+                }],
+                "hlsManifestUrl": "https://manifest.googlevideo.com/master.m3u8"
+            }
+        });
+        let avr_2160 = json!({
+            "streamingData": {
+                "adaptiveFormats": [{
+                    "itag": 313,
+                    "height": 2160,
+                    "mimeType": "video/webm; codecs=\"vp9\"",
+                    "url": "https://example.com/2160.webm"
+                }]
+            }
+        });
+        let (_, client_hls_1080_over_avr_2160) = select_best_player_response([
+            (PlayerClient::VisionOs, Ok(vis_hls_1080)),
+            (PlayerClient::AndroidVr, Ok(avr_2160)),
+        ])
+        .unwrap();
+        assert_eq!(client_hls_1080_over_avr_2160, PlayerClient::VisionOs);
     }
 
     #[test]

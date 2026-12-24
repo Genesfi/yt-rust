@@ -830,6 +830,10 @@ class ShortsViewModel(
         AndroidDiagnostics.recordPlaybackError(repository, msg)
     }
 
+    fun logPlaybackWarning(msg: String) {
+        repository.appendAppLog("WARN", "Shorts", msg)
+    }
+
     fun getPreferredMaxQuality(): Int =
         repository.getPreferredMaxQuality().coerceIn(360, 1080)
 
@@ -988,14 +992,16 @@ fun ShortsScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 val curId = attachedVideoId
+                val detail = "short vid=$curId code=${error.errorCodeName}: ${error.localizedMessage ?: error.message}"
                 if (curId != null && retriedFallbackVideoId != curId) {
+                    viewModel.logPlaybackWarning("$detail (retrying fallback)")
                     retriedFallbackVideoId = curId
                     shortStepDownCount = 0
                     activeMaxHeightCap = viewModel.getPreferredMaxQuality()
                     viewModel.reloadWatchWithFallback(curId)
                 } else {
+                    viewModel.reportPlaybackError(detail)
                     val msg = error.message?.take(80) ?: "Short playback error"
-                    viewModel.reportPlaybackError(msg)
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -2558,7 +2564,8 @@ private fun selectShortsStreams(watch: AndroidWatchData, maxHeightCap: Int): Sel
     // master HLS playlist so video & audio stay natively synced instead of dropping audio or merging two HLS sources.
     val chosenIsHls = videoOnlyBest?.let { isShortsHlsUrl(it.url) } == true ||
         (videoOnlyBest == null && mergedBest?.let { isShortsHlsUrl(it.url) } == true) ||
-        watch.playerClientLabel.contains("VisionOS", ignoreCase = true)
+        watch.playerClientLabel.contains("VisionOS", ignoreCase = true) ||
+        watch.playerClientLabel.contains("iOS", ignoreCase = true)
     if (chosenIsHls && !hls.isNullOrBlank()) {
         return SelectedShortsStream(videoUrl = hls, audioUrl = null, isHlsMaster = true)
     }

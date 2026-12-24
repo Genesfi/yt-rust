@@ -1812,7 +1812,13 @@ pub(super) async fn resolve_watch_inner(
                     populate_hls_variants_if_needed(http, &mut data, innertube::VISIONOS_UA).await;
                 let max_h = max_watch_height(&data);
                 let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
-                let use_hls_master = data.is_live || !had_direct_formats || upgraded_from_hls;
+                let use_hls_master = data.is_live
+                    || !had_direct_formats
+                    || upgraded_from_hls
+                    || (matches!(
+                        client,
+                        innertube::PlayerClient::VisionOs | innertube::PlayerClient::Ios
+                    ) && data.hls_url.is_some());
                 let source_label = if use_hls_master && data.hls_url.is_some() {
                     format!("{} HLS", client.label())
                 } else {

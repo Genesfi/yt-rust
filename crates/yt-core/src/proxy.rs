@@ -899,6 +899,18 @@ impl StreamProxy {
         format!("http://127.0.0.1:{}/h/{id}.m3u8?max={max_height}", self.port)
     }
 
+    /// Seeds the VOD HLS master playlist cache so an upcoming `/h/{id}.m3u8` request
+    /// avoids re-fetching a manifest already parsed during watch enrichment.
+    pub fn cache_hls_master(&self, url: &str, text: String) {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return;
+        }
+        if !text.trim_start().starts_with("#EXTM3U") {
+            return;
+        }
+        self.state.lock().unwrap().cache_master(url, Arc::from(text));
+    }
+
     /// Registers a live HLS media playlist URL (such as standalone audio-only live HLS)
     /// so each fetch returns only the trailing live segments right at the live edge.
     pub fn register_hls_live_tail(&self, url: &str) -> String {
@@ -2325,5 +2337,33 @@ seg105.m4s
         assert!(!proxy.is_session_failed(&tab1_url));
         assert!(!proxy.is_session_failed(&tab2_url));
         assert!(proxy.is_session_failed(&orphan_url));
+    }
+
+    #[test]
+    fn caches_valid_hls_master_text_and_ignores_invalid() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let proxy = rt.block_on(async {
+            StreamProxy::start(reqwest::Client::new()).await.unwrap()
+        });
+        let valid_url = "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8";
+        let valid_text = "#EXTM3U\n#EXT-X-VERSION:3\n".to_owned();
+        proxy.cache_hls_master(valid_url, valid_text.clone());
+        assert_eq!(
+            proxy
+                .state
+                .lock()
+                .unwrap()
+                .get_cached_master(valid_url)
+                .as_deref(),
+            Some(valid_text.as_str())
+        );
+
+        let non_hls_url = "https://manifest.googlevideo.com/api/manifest/hls_variant/bad.m3u8";
+        proxy.cache_hls_master(non_hls_url, "not a playlist".to_owned());
+        assert!(proxy.state.lock().unwrap().get_cached_master(non_hls_url).is_none());
+
+        let non_http_url = "file:///tmp/master.m3u8";
+        proxy.cache_hls_master(non_http_url, valid_text);
+        assert!(proxy.state.lock().unwrap().get_cached_master(non_http_url).is_none());
     }
 }

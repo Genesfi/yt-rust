@@ -1581,8 +1581,10 @@ impl YtAndroidClient {
         ua: String,
         label: String,
     ) -> AndroidWatchData {
-        // Expand HLS master playlist variants if needed (e.g., Live, missing direct formats, or >360p ladder),
-        // guarding against dubbed-only muxed playlists overwriting primary HD formats.
+        // Expand HLS master playlist variants if needed (e.g., Live, missing direct formats,
+        // >360p ladder, or VisionOS/iOS streams so audio tracks don't stay on progressive HTTPS
+        // URLs), guarding against dubbed-only muxed playlists overwriting primary HD formats.
+        let prefer_hls_variants = label.contains("VisionOS") || label.contains("iOS");
         if let Some(hls) = data.hls_url.clone() {
             let cur_max_h = data
                 .video_formats
@@ -1595,36 +1597,48 @@ impl YtAndroidClient {
                 .iter()
                 .map(|f| f.quality_class())
                 .collect();
-            if data.is_live || data.video_formats.is_empty() || cur_max_h <= 360 {
+            if data.is_live || data.video_formats.is_empty() || cur_max_h <= 360 || prefer_hls_variants
+            {
                 let hls_http = yt_core::proxy::client_for_url(&self.http, &hls);
-                let (fmts, audio) =
-                    innertube::fetch_hls_variants_with_ua(hls_http, &hls, &ua).await;
-                let hls_max_h = fmts.iter().map(|f| f.quality_class()).max().unwrap_or(0);
-                let hls_tiers: HashSet<u32> = fmts.iter().map(|f| f.quality_class()).collect();
-                let hls_only_dubbed_muxed = audio.is_empty()
-                    && !fmts.is_empty()
-                    && fmts
-                        .iter()
-                        .all(|f| f.has_audio && innertube::url_is_dubbed_audio(&f.url));
-                let upgraded = !fmts.is_empty()
-                    && !(hls_only_dubbed_muxed && !data.video_formats.is_empty())
-                    && (data.is_live
-                        || data.video_formats.is_empty()
-                        || hls_max_h > cur_max_h
-                        || hls_tiers.len() > cur_tiers.len());
-                if upgraded {
-                    data.video_formats = fmts;
-                }
-                if !audio.is_empty()
-                    && (data.is_live
-                        || data.audio_tracks.is_empty()
-                        || data.video_formats.is_empty()
-                        || (upgraded
-                            && data.video_formats.iter().any(|f| !f.has_audio)
-                            && audio.len() >= data.audio_tracks.len()))
+                if let Some(raw_master) =
+                    innertube::fetch_hls_master_text_with_ua(hls_http, &hls, &ua).await
                 {
-                    data.audio_url = audio.first().map(|a| a.url.clone());
-                    data.audio_tracks = audio;
+                    let (fmts, audio) = innertube::parse_hls_master_variants(&raw_master, &hls);
+                    if !data.is_live {
+                        if let Some(proxy) = self.ensure_proxy().await {
+                            proxy.cache_hls_master(&hls, raw_master);
+                        }
+                    }
+                    let hls_max_h = fmts.iter().map(|f| f.quality_class()).max().unwrap_or(0);
+                    let hls_tiers: HashSet<u32> = fmts.iter().map(|f| f.quality_class()).collect();
+                    let hls_only_dubbed_muxed = audio.is_empty()
+                        && !fmts.is_empty()
+                        && fmts
+                            .iter()
+                            .all(|f| f.has_audio && innertube::url_is_dubbed_audio(&f.url));
+                    let upgraded = !fmts.is_empty()
+                        && !(hls_only_dubbed_muxed && !data.video_formats.is_empty())
+                        && (data.is_live
+                            || data.video_formats.is_empty()
+                            || prefer_hls_variants
+                            || hls_max_h > cur_max_h
+                            || hls_tiers.len() > cur_tiers.len());
+                    if upgraded {
+                        data.video_formats = fmts;
+                    }
+                    if !audio.is_empty()
+                        && (data.is_live
+                            || prefer_hls_variants
+                            || data.audio_tracks.is_empty()
+                            || data.video_formats.is_empty()
+                            || (upgraded
+                                && data.video_formats.iter().any(|f| !f.has_audio)
+                                && audio.len() >= data.audio_tracks.len()))
+                    {
+                        data.audio_url = audio.first().map(|a| a.url.clone());
+                        data.audio_content_length = 0;
+                        data.audio_tracks = audio;
+                    }
                 }
             }
         }

@@ -2,10 +2,12 @@ package com.ytrust.android.data
 
 import android.content.Context
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -101,7 +103,30 @@ object AppNetwork {
 
     @OptIn(UnstableApi::class)
     fun buildLoadErrorHandlingPolicy(minRetryCount: Int = 5): LoadErrorHandlingPolicy =
-        DefaultLoadErrorHandlingPolicy(minRetryCount)
+        object : DefaultLoadErrorHandlingPolicy(minRetryCount) {
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+            ): Long {
+                var cause: Throwable? = loadErrorInfo.exception
+                while (cause != null) {
+                    if (cause is HttpDataSource.InvalidResponseCodeException) {
+                        val code = cause.responseCode
+                        val host = cause.dataSpec.uri.host
+                        if ((host == "127.0.0.1" || host == "localhost") &&
+                            (code == 403 || code == 404 || code == 410)
+                        ) {
+                            return C.TIME_UNSET
+                        }
+                        if ((code == 403 || code == 410) && loadErrorInfo.errorCount > 1) {
+                            return C.TIME_UNSET
+                        }
+                        break
+                    }
+                    cause = cause.cause
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        }
 
     @OptIn(UnstableApi::class)
     fun buildHttpDataSourceFactory(userAgent: String): OkHttpDataSource.Factory =
