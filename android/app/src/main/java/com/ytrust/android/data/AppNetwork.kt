@@ -85,6 +85,15 @@ object AppNetwork {
             .build()
     }
 
+    /**
+     * Evicts idle pooled TCP/TLS sockets so requests after a Wi-Fi/Cellular handoff
+     * immediately open fresh connections on the new default network instead of hanging.
+     */
+    fun resetConnectionPools() {
+        runCatching { mediaOkHttp.connectionPool.evictAll() }
+        runCatching { sharedOkHttp.connectionPool.evictAll() }
+    }
+
     @Volatile
     private var mediaCacheInstance: SimpleCache? = null
 

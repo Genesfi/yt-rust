@@ -299,16 +299,46 @@ class YtPlayerController(
         val isBackgroundAudioOnly: Boolean,
     )
 
+    @Volatile
+    private var lastNetworkHandle: Long? = null
+    private var networkRecoveryJob: Job? = null
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            scope.launch {
+            val newHandle = network.networkHandle
+            val prevHandle = lastNetworkHandle
+            lastNetworkHandle = newHandle
+            val switched = prevHandle != null && prevHandle != newHandle
+            if (switched) {
+                AppNetwork.resetConnectionPools()
+                recoveryAttemptedForVideoId = null
+            }
+
+            networkRecoveryJob?.cancel()
+            networkRecoveryJob = scope.launch {
                 val st = _state.value
-                if (st.activeVideo != null &&
-                    st.watchError != null &&
+                val activeId = st.activeVideo?.id ?: return@launch
+                if (st.watchError != null &&
                     isTransientNetworkError(st.watchError) &&
                     !st.isLoadingWatch
                 ) {
-                    retryWatch(preservePosition = true)
+                    retryWatch(preservePosition = st.watchData?.isLive != true)
+                    return@launch
+                }
+                if (!switched || st.isLoadingWatch || st.watchData == null) return@launch
+
+                repository.appendAppLog("INFO", "Network", "Default network switched; checking playback for $activeId")
+                val beforePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                delay(1_500L)
+                val latest = _state.value
+                if (latest.activeVideo?.id != activeId || latest.isLoadingWatch) return@launch
+                val afterPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val isStuckBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING &&
+                    (afterPosMs <= beforePosMs + 250L)
+                val hasError = latest.watchError != null
+                if (isStuckBuffering || hasError) {
+                    repository.appendAppLog("WARN", "Network", "Recovering stalled stream for $activeId after network switch")
+                    retryWatch(preservePosition = latest.watchData?.isLive != true)
                 }
             }
         }
@@ -2882,6 +2912,7 @@ class YtPlayerController(
         watchtimeHandle = null
         watchJob?.cancel()
         prepareJob?.cancel()
+        networkRecoveryJob?.cancel()
         clearQueuedNextMediaItem()
         prefetchedNextWatch = null
         playingBackgroundAudioOnlySource = false
@@ -3596,6 +3627,7 @@ class YtPlayerController(
         flushWatchtime(isFinal = true)
         watchJob?.cancel()
         prepareJob?.cancel()
+        networkRecoveryJob?.cancel()
         clearQueuedNextMediaItem()
         prefetchedNextWatch = null
         playingBackgroundAudioOnlySource = false
