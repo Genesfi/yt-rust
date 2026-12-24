@@ -1137,7 +1137,18 @@ class YtPlayerController(
         }
         val existingIdx = current.queue.indexOfFirst { it.id == video.id }
         if (existingIdx >= 0) {
-            openVideoInternal(current.queue[existingIdx], current.queue, existingIdx, expand, startMs)
+            val existing = current.queue[existingIdx]
+            val merged = if (video.watchedPercent != null && video.watchedPercent != existing.watchedPercent) {
+                existing.copy(watchedPercent = video.watchedPercent)
+            } else {
+                existing
+            }
+            val updatedQueue = if (merged !== existing) {
+                current.queue.toMutableList().apply { set(existingIdx, merged) }
+            } else {
+                current.queue
+            }
+            openVideoInternal(merged, updatedQueue, existingIdx, expand, startMs)
         } else {
             _state.update {
                 it.copy(
@@ -2124,9 +2135,10 @@ class YtPlayerController(
                         isLive = data.isLive,
                         isShort = false,
                     )
+                    val effectiveStartMs = resolveResumeStartMs(video, data, startMs, fromAutoplay)
                     repository.recordLocalWatchHistory(enrichedItem)
-                    prepareStream(data, defaultQuality, seekToMs = startMs)
-                    startWatchtimeTracking(video.id)
+                    prepareStream(data, defaultQuality, seekToMs = effectiveStartMs)
+                    startWatchtimeTracking(video.id, initialPosSecs = effectiveStartMs / 1000.0)
                 } else {
                     recordUnplayableVideo(video.id)
                     if ((fromAutoplay || (_state.value.autoplayEnabled && !appInForeground)) && consecutiveAutoplaySkips < 5) {
@@ -2178,13 +2190,26 @@ class YtPlayerController(
         }
     }
 
-    private fun startWatchtimeTracking(videoId: String) {
+    private fun resolveResumeStartMs(
+        video: AndroidVideoItem,
+        data: AndroidWatchData,
+        explicitStartMs: Long,
+        fromAutoplay: Boolean,
+    ): Long {
+        if (explicitStartMs > 0L) return explicitStartMs
+        if (fromAutoplay || data.isLive || data.durationSecs <= 10.0) return 0L
+        val pct = video.watchedPercent ?: return 0L
+        if (pct <= 0.02f || pct >= 0.94f) return 0L
+        return (pct * data.durationSecs * 1000.0).toLong().coerceAtLeast(0L)
+    }
+
+    private fun startWatchtimeTracking(videoId: String, initialPosSecs: Double = 0.0) {
         scope.launch {
             val handle = repository.reportPlay(videoId) ?: return@launch
             watchtimeHandle = handle
             watchtimeStartedAtMs = System.currentTimeMillis()
             lastReportWallMs = watchtimeStartedAtMs
-            lastReportedPosSecs = 0.0
+            lastReportedPosSecs = initialPosSecs.coerceAtLeast(0.0)
         }
     }
 
@@ -2583,17 +2608,18 @@ class YtPlayerController(
 
             updateVideoTrackDisable()
 
-            exoPlayer.setMediaSource(built.source)
-            exoPlayer.playbackParameters = PlaybackParameters(
-                if (_state.value.isHolding2x) 2.0f else _state.value.playbackSpeed,
-            )
-            exoPlayer.prepare()
             if (seekToMs > 0L) {
                 val nowElapsed = SystemClock.elapsedRealtime()
                 lastSeekAtElapsedMs = nowElapsed
                 seekGraceUntilElapsedMs = nowElapsed + 4_500L
-                exoPlayer.seekTo(seekToMs)
+                exoPlayer.setMediaSource(built.source, seekToMs)
+            } else {
+                exoPlayer.setMediaSource(built.source)
             }
+            exoPlayer.playbackParameters = PlaybackParameters(
+                if (_state.value.isHolding2x) 2.0f else _state.value.playbackSpeed,
+            )
+            exoPlayer.prepare()
             exoPlayer.playWhenReady = true
             exoPlayer.play()
             ensureMediaSessionBound()
