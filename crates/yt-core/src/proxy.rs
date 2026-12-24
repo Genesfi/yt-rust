@@ -899,6 +899,18 @@ impl StreamProxy {
         format!("http://127.0.0.1:{}/h/{id}.m3u8?max={max_height}", self.port)
     }
 
+    /// Seeds the VOD HLS master playlist cache so an upcoming `/h/{id}.m3u8` request
+    /// avoids re-fetching a manifest already parsed during watch enrichment.
+    pub fn cache_hls_master(&self, url: &str, text: String) {
+        if !url.starts_with("http://") && !url.starts_with("https://") {
+            return;
+        }
+        if !text.trim_start().starts_with("#EXTM3U") {
+            return;
+        }
+        self.state.lock().unwrap().cache_master(url, Arc::from(text));
+    }
+
     /// Registers a live HLS media playlist URL (such as standalone audio-only live HLS)
     /// so each fetch returns only the trailing live segments right at the live edge.
     pub fn register_hls_live_tail(&self, url: &str) -> String {
@@ -1517,6 +1529,219 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
     Some(out)
 }
 
+/// Filters a YouTube HLS master playlist down to one best video variant per resolution tier
+/// (`<= max_height`) sharing the single best original audio rendition, so ExoPlayer can adapt
+/// bitrate smoothly without probing 25+ unused variants or selecting AI-dubbed tracks.
+pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if !lines.first().is_some_and(|l| l.starts_with("#EXTM3U")) {
+        return None;
+    }
+
+    let mut header = Vec::new();
+    let mut medias = Vec::new();
+    let mut variants: Vec<(&str, &str)> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if l.starts_with("#EXT-X-STREAM-INF") {
+            if let Some(u) = lines.get(i + 1).filter(|u| !u.starts_with('#')) {
+                variants.push((l, u));
+                i += 2;
+                continue;
+            }
+        } else if l.starts_with("#EXT-X-MEDIA") {
+            medias.push(l);
+        } else if l.starts_with("#EXT-X-I-FRAME-STREAM-INF") || !l.starts_with('#') {
+            // Skip I-frame trickplay playlists and stray URIs.
+        } else {
+            header.push(l);
+        }
+        i += 1;
+    }
+    if variants.is_empty() {
+        return None;
+    }
+
+    let parse_dims = |inf: &str| -> (u32, u32) {
+        hls_attr(inf, "RESOLUTION")
+            .and_then(|r| {
+                let (ws, hs) = r.split_once('x')?;
+                Some((ws.parse::<u32>().ok()?, hs.parse::<u32>().ok()?))
+            })
+            .unwrap_or((0, 0))
+    };
+    let quality_h = |inf: &str| -> u32 {
+        let (w, h) = parse_dims(inf);
+        if w == 0 || h == 0 {
+            return 0;
+        }
+        w.min(h)
+    };
+    let parse_bw = |inf: &str| -> u64 {
+        hls_attr(inf, "BANDWIDTH")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let parse_fps = |inf: &str| -> u32 {
+        hls_attr(inf, "FRAME-RATE")
+            .and_then(|s| s.parse::<f32>().ok())
+            .map(|f| f.round() as u32)
+            .unwrap_or(30)
+    };
+    let codec_rank = |inf: &str| -> u8 {
+        let c = hls_attr(inf, "CODECS").unwrap_or_default().to_ascii_lowercase();
+        if c.contains("avc1") {
+            3
+        } else if c.contains("vp9") || c.contains("vp09") {
+            2
+        } else if c.contains("av01") {
+            1
+        } else {
+            0
+        }
+    };
+    let is_dubbed_uri = |uri: &str| -> bool {
+        let lc = uri.to_ascii_lowercase();
+        lc.contains("acont=dubbed")
+            || lc.contains("acont%3ddubbed")
+            || lc.contains("dubbed-auto")
+    };
+    let is_original_uri = |uri: &str| -> bool {
+        let lc = uri.to_ascii_lowercase();
+        lc.contains("acont=original") || lc.contains("acont%3doriginal")
+    };
+    let not_muxed_dubbed = |inf: &str, uri: &str| -> u8 {
+        if hls_attr(inf, "AUDIO").is_none_or(|a| a.is_empty()) && is_dubbed_uri(uri) {
+            0
+        } else {
+            1
+        }
+    };
+
+    let cap = if max_height == 0 { u32::MAX } else { max_height };
+    let primary = variants
+        .iter()
+        .copied()
+        .filter(|(inf, _)| {
+            let h = quality_h(inf);
+            h > 0 && h <= cap
+        })
+        .max_by_key(|(inf, uri)| {
+            (
+                not_muxed_dubbed(inf, uri),
+                quality_h(inf),
+                parse_fps(inf),
+                codec_rank(inf),
+                parse_bw(inf),
+            )
+        })
+        .or_else(|| {
+            variants
+                .iter()
+                .copied()
+                .filter(|(inf, _)| quality_h(inf) > 0)
+                .min_by_key(|(inf, uri)| (1 - not_muxed_dubbed(inf, uri), quality_h(inf)))
+        })
+        .unwrap_or(variants[0]);
+
+    let chosen_audio_group = hls_attr(primary.0, "AUDIO");
+    let chosen_media = chosen_audio_group.as_deref().and_then(|grp| {
+        let group_medias: Vec<&str> = medias
+            .iter()
+            .copied()
+            .filter(|m| {
+                hls_attr(m, "TYPE").as_deref() == Some("AUDIO")
+                    && hls_attr(m, "GROUP-ID").as_deref() == Some(grp)
+            })
+            .collect();
+        let media_tier = |m: &str| -> u8 {
+            let name_lc = hls_attr(m, "NAME").unwrap_or_default().to_ascii_lowercase();
+            let uri = hls_attr(m, "URI").unwrap_or_default();
+            let content_id = hls_attr(m, "YT-EXT-AUDIO-CONTENT-ID").unwrap_or_default();
+            let is_dubbed = name_lc.contains("dubbed") || is_dubbed_uri(&uri);
+            let is_orig = !is_dubbed
+                && (content_id.ends_with(".4")
+                    || name_lc.contains("original")
+                    || name_lc.contains("asli")
+                    || is_original_uri(&uri));
+            let is_def = hls_attr(m, "DEFAULT").is_some_and(|v| v.eq_ignore_ascii_case("YES"));
+            if is_orig {
+                3
+            } else if is_def && !is_dubbed {
+                2
+            } else if !is_dubbed {
+                1
+            } else {
+                0
+            }
+        };
+        [3u8, 2, 1, 0]
+            .into_iter()
+            .find_map(|tier| group_medias.iter().copied().find(|m| media_tier(m) == tier))
+            .or_else(|| group_medias.first().copied())
+    });
+
+    // Collect one best variant per resolution tier sharing the selected audio group.
+    let mut by_tier: HashMap<u32, (&str, &str)> = HashMap::new();
+    for &(inf, uri) in &variants {
+        let h = quality_h(inf);
+        if h == 0 || h > cap {
+            continue;
+        }
+        if let Some(ref grp) = chosen_audio_group {
+            if hls_attr(inf, "AUDIO").as_deref() != Some(grp.as_str()) {
+                continue;
+            }
+        }
+        let key = (
+            not_muxed_dubbed(inf, uri),
+            codec_rank(inf),
+            parse_fps(inf),
+            parse_bw(inf),
+        );
+        let replace = by_tier.get(&h).is_none_or(|&(einf, euri)| {
+            let ekey = (
+                not_muxed_dubbed(einf, euri),
+                codec_rank(einf),
+                parse_fps(einf),
+                parse_bw(einf),
+            );
+            key > ekey
+        });
+        if replace {
+            by_tier.insert(h, (inf, uri));
+        }
+    }
+    if by_tier.is_empty() {
+        by_tier.insert(quality_h(primary.0), primary);
+    }
+
+    let mut chosen_list: Vec<(u32, (&str, &str))> = by_tier.into_iter().collect();
+    chosen_list.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut out = String::with_capacity(1024);
+    for h in header {
+        out.push_str(h);
+        out.push('\n');
+    }
+    if let Some(m) = chosen_media {
+        out.push_str(m);
+        out.push('\n');
+    }
+    for (_, (inf, uri)) in chosen_list {
+        out.push_str(inf);
+        out.push('\n');
+        out.push_str(uri);
+        out.push('\n');
+    }
+    Some(out)
+}
+
 fn build_chunk_request_url_and_range(
     base_url: &str,
     a: u64,
@@ -1810,6 +2035,9 @@ async fn handle_conn(
             .find_map(|kv| kv.strip_prefix("max="))
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(entry.max_height);
+        let use_abr = query_part
+            .split('&')
+            .any(|kv| kv == "abr=1" || kv == "abr=true");
 
         let master_text = if !entry.is_live {
             let cached = state.lock().unwrap().get_cached_master(&entry.url);
@@ -1832,8 +2060,12 @@ async fn handle_conn(
             return Ok(());
         };
 
-        let filtered =
-            select_hls_master(&master_text, query_max).unwrap_or_else(|| master_text.to_string());
+        let filtered = if use_abr {
+            select_hls_master_abr(&master_text, query_max)
+        } else {
+            select_hls_master(&master_text, query_max)
+        }
+        .unwrap_or_else(|| master_text.to_string());
         // Rewrite any variant playlist URI that was preloaded into RAM so mpv gets instant 0ms start.
         let final_body = {
             let st = state.lock().unwrap();
@@ -2325,5 +2557,62 @@ seg105.m4s
         assert!(!proxy.is_session_failed(&tab1_url));
         assert!(!proxy.is_session_failed(&tab2_url));
         assert!(proxy.is_session_failed(&orphan_url));
+    }
+
+    #[test]
+    fn caches_valid_hls_master_text_and_ignores_invalid() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let proxy = rt.block_on(async {
+            StreamProxy::start(reqwest::Client::new()).await.unwrap()
+        });
+        let valid_url = "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8";
+        let valid_text = "#EXTM3U\n#EXT-X-VERSION:3\n".to_owned();
+        proxy.cache_hls_master(valid_url, valid_text.clone());
+        assert_eq!(
+            proxy
+                .state
+                .lock()
+                .unwrap()
+                .get_cached_master(valid_url)
+                .as_deref(),
+            Some(valid_text.as_str())
+        );
+
+        let non_hls_url = "https://manifest.googlevideo.com/api/manifest/hls_variant/bad.m3u8";
+        proxy.cache_hls_master(non_hls_url, "not a playlist".to_owned());
+        assert!(proxy.state.lock().unwrap().get_cached_master(non_hls_url).is_none());
+
+        let non_http_url = "file:///tmp/master.m3u8";
+        proxy.cache_hls_master(non_http_url, valid_text);
+        assert!(proxy.state.lock().unwrap().get_cached_master(non_http_url).is_none());
+    }
+
+    #[test]
+    fn filters_hls_master_abr_keeps_ladder_and_original_audio() {
+        let sample = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"English (US)\",DEFAULT=YES,YT-EXT-AUDIO-CONTENT-ID=\"en-US.10\",URI=\"https://cdn.example/a_en.m3u8?xtags=acont=dubbed-auto:lang=en-US\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Indonesian\",DEFAULT=NO,YT-EXT-AUDIO-CONTENT-ID=\"id.4\",URI=\"https://cdn.example/a_id.m3u8?xtags=acont=original:lang=id\"
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=120000,RESOLUTION=180x320,URI=\"https://cdn.example/iframe.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=4200000,RESOLUTION=1080x1920,FRAME-RATE=60.000,CODECS=\"avc1.64002a\",AUDIO=\"234\"
+https://cdn.example/v1080_avc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3800000,RESOLUTION=1080x1920,FRAME-RATE=60.000,CODECS=\"vp09.00.41.08\",AUDIO=\"234\"
+https://cdn.example/v1080_vp9.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=720x1280,FRAME-RATE=60.000,CODECS=\"avc1.4d4020\",AUDIO=\"234\"
+https://cdn.example/v720_avc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=480x854,FRAME-RATE=30.000,CODECS=\"avc1.4d401f\",AUDIO=\"234\"
+https://cdn.example/v480_avc.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=360x640,FRAME-RATE=30.000,CODECS=\"avc1.4d401e\"
+https://cdn.example/v360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
+";
+        let out = select_hls_master_abr(sample, 1080).expect("should build ABR ladder");
+        assert!(out.contains("a_id.m3u8"), "{out}");
+        assert!(!out.contains("a_en.m3u8"), "{out}");
+        assert!(!out.contains("iframe.m3u8"), "{out}");
+        assert!(out.contains("v1080_avc.m3u8"), "{out}");
+        assert!(!out.contains("v1080_vp9.m3u8"), "{out}");
+        assert!(out.contains("v720_avc.m3u8"), "{out}");
+        assert!(out.contains("v480_avc.m3u8"), "{out}");
+        assert!(!out.contains("v360_dub.m3u8"), "{out}");
     }
 }

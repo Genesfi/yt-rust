@@ -830,6 +830,18 @@ class ShortsViewModel(
         AndroidDiagnostics.recordPlaybackError(repository, msg)
     }
 
+    fun logPlaybackWarning(msg: String) {
+        repository.appendAppLog("WARN", "Shorts", msg)
+    }
+
+    fun recordRebuffer(videoId: String, reason: String) {
+        AndroidDiagnostics.recordRebuffer(repository, videoId, "short: $reason")
+    }
+
+    fun recordBufferingStall(context: Context, videoId: String, detail: String) {
+        AndroidDiagnostics.recordBufferingStall(context, repository, videoId, "short: $detail")
+    }
+
     fun getPreferredMaxQuality(): Int =
         repository.getPreferredMaxQuality().coerceIn(360, 1080)
 
@@ -972,6 +984,7 @@ fun ShortsScreen(
                 if (buf) {
                     if (bufferingStartedElapsedMs == 0L) bufferingStartedElapsedMs = now
                     if (firstFrameRendered) {
+                        attachedVideoId?.let { viewModel.recordRebuffer(it, "STATE_BUFFERING") }
                         recentRebuffersElapsed.addLast(now)
                         while (recentRebuffersElapsed.isNotEmpty() && now - recentRebuffersElapsed.first() > 18_000L) {
                             recentRebuffersElapsed.removeFirst()
@@ -988,14 +1001,16 @@ fun ShortsScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 val curId = attachedVideoId
+                val detail = "short vid=$curId code=${error.errorCodeName}: ${error.localizedMessage ?: error.message}"
                 if (curId != null && retriedFallbackVideoId != curId) {
+                    viewModel.logPlaybackWarning("$detail (retrying fallback)")
                     retriedFallbackVideoId = curId
                     shortStepDownCount = 0
                     activeMaxHeightCap = viewModel.getPreferredMaxQuality()
                     viewModel.reloadWatchWithFallback(curId)
                 } else {
+                    viewModel.reportPlaybackError(detail)
                     val msg = error.message?.take(80) ?: "Short playback error"
-                    viewModel.reportPlaybackError(msg)
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -1094,6 +1109,11 @@ fun ShortsScreen(
                 0L
             }
             if (stalledFor >= 7_500L || recentRebuffersElapsed.size >= 3) {
+                viewModel.recordBufferingStall(
+                    context,
+                    item.id,
+                    "stalled ${stalledFor}ms at ${exoPlayer.currentPosition.coerceAtLeast(0L)}ms (cap=${activeMaxHeightCap}p)",
+                )
                 recentRebuffersElapsed.clear()
                 bufferingStartedElapsedMs = SystemClock.elapsedRealtime()
                 val canFallback = retriedFallbackVideoId != item.id
@@ -2558,7 +2578,8 @@ private fun selectShortsStreams(watch: AndroidWatchData, maxHeightCap: Int): Sel
     // master HLS playlist so video & audio stay natively synced instead of dropping audio or merging two HLS sources.
     val chosenIsHls = videoOnlyBest?.let { isShortsHlsUrl(it.url) } == true ||
         (videoOnlyBest == null && mergedBest?.let { isShortsHlsUrl(it.url) } == true) ||
-        watch.playerClientLabel.contains("VisionOS", ignoreCase = true)
+        watch.playerClientLabel.contains("VisionOS", ignoreCase = true) ||
+        watch.playerClientLabel.contains("iOS", ignoreCase = true)
     if (chosenIsHls && !hls.isNullOrBlank()) {
         return SelectedShortsStream(videoUrl = hls, audioUrl = null, isHlsMaster = true)
     }

@@ -442,7 +442,10 @@ class YtPlayerController(
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
 
-                val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" || playingTrimmedHlsProxy
+                val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" ||
+                    playingTrimmedHlsProxy ||
+                    _state.value.audioOnlyMode ||
+                    playingBackgroundAudioOnlySource
                 if (data?.hlsUrl != null && !alreadyOnHls) {
                     selectQuality("auto_hls", isAutoStepDown = true)
                 } else if (canRecoverFresh && looksExpiredOrHttp && vid != null) {
@@ -2469,14 +2472,21 @@ class YtPlayerController(
             return MergingMediaSource(true, videoSrc, audioSrc)
         }
 
+        val preferHlsClient = data.playerClientLabel.contains("VisionOS", ignoreCase = true) ||
+            data.playerClientLabel.contains("iOS", ignoreCase = true)
         val finalSource: MediaSource = if (audioOnly && !activeAudioUrl.isNullOrBlank()) {
             usedAudioOnly = true
-            val proxiedAudio = if (!isHlsUrl(activeAudioUrl)) {
-                repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
-            } else {
-                activeAudioUrl
+            val resolvedAudio = when {
+                isHlsUrl(activeAudioUrl) -> activeAudioUrl
+                preferHlsClient && !hlsUrl.isNullOrBlank() -> {
+                    val proxiedHls = repository.proxyHlsUrl(hlsUrl, 144, data.isLive)
+                    usedTrimmedHlsProxy = proxiedHls.startsWith("http://127.0.0.1:")
+                    if (usedTrimmedHlsProxy) newProxyUrls.add(proxiedHls)
+                    proxiedHls
+                }
+                else -> repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
             }
-            createSource(proxiedAudio)
+            createSource(resolvedAudio)
         } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
             val hasMultiAudio = data.audioTracks.size > 1
             if (hasMultiAudio && audioTrackIdx == 0) {
@@ -2507,8 +2517,7 @@ class YtPlayerController(
             }
         } else {
             val fmt = option.format ?: return null
-            val preferHlsProxy = isHlsUrl(fmt.url) ||
-                data.playerClientLabel.contains("VisionOS", ignoreCase = true)
+            val preferHlsProxy = isHlsUrl(fmt.url) || preferHlsClient
             if (!hlsUrl.isNullOrBlank() && preferHlsProxy && audioTrackIdx == 0) {
                 // Use a single trimmed HLS master manifest via StreamProxy for Live, HLS-backed,
                 // and VisionOS streams so video and audio stay natively synced in one HlsMediaSource
