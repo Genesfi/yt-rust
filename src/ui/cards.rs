@@ -2864,9 +2864,30 @@ pub(super) fn draw_menu_option_row(
     draw_menu_action_row_ex(ui, None, label, selected, enabled, false)
 }
 
+pub(super) fn draw_menu_action_row_custom(
+    ui: &mut egui::Ui,
+    label: &str,
+    paint_icon: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32),
+) -> bool {
+    draw_menu_action_row_impl(ui, None, Some(paint_icon), label, false, true, false)
+}
+
 pub(super) fn draw_menu_action_row_ex(
     ui: &mut egui::Ui,
     ico: Option<char>,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+    danger: bool,
+) -> bool {
+    let no_custom: Option<fn(&egui::Painter, egui::Pos2, f32, Color32)> = None;
+    draw_menu_action_row_impl(ui, ico, no_custom, label, selected, enabled, danger)
+}
+
+fn draw_menu_action_row_impl(
+    ui: &mut egui::Ui,
+    ico: Option<char>,
+    custom_icon: Option<impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32)>,
     label: &str,
     selected: bool,
     enabled: bool,
@@ -2916,33 +2937,37 @@ pub(super) fn draw_menu_action_row_ex(
         theme::text()
     };
 
-    let left_icon = match ico {
-        Some(ch) if ch != ' ' => Some((
-            ch,
-            if !enabled {
-                theme::text_faint()
-            } else if danger {
-                fg
-            } else if selected {
-                theme::yt_blue()
-            } else if hovered {
-                theme::text()
-            } else {
-                theme::text_dim()
-            },
-        )),
-        _ if selected => Some((icon::CHECK, if enabled { theme::yt_blue() } else { theme::text_faint() })),
-        _ => None,
+    let icon_col = if !enabled {
+        theme::text_faint()
+    } else if danger {
+        fg
+    } else if selected {
+        theme::yt_blue()
+    } else if hovered {
+        theme::text()
+    } else {
+        theme::text_dim()
     };
+    let icon_center = pos2(rect.left() + 18.0, rect.center().y);
 
-    if let Some((ch, icon_col)) = left_icon {
-        theme::draw_icon_centered(
-            ui.painter(),
-            pos2(rect.left() + 18.0, rect.center().y),
-            ch,
-            15.0,
-            icon_col,
-        );
+    if let Some(paint) = custom_icon {
+        paint(ui.painter(), icon_center, 15.0, icon_col);
+    } else {
+        let left_icon = match ico {
+            Some(ch) if ch != ' ' => Some((ch, icon_col)),
+            _ if selected => Some((
+                icon::CHECK,
+                if enabled {
+                    theme::yt_blue()
+                } else {
+                    theme::text_faint()
+                },
+            )),
+            _ => None,
+        };
+        if let Some((ch, col)) = left_icon {
+            theme::draw_icon_centered(ui.painter(), icon_center, ch, 15.0, col);
+        }
     }
 
     let has_right_check = ico.is_some_and(|c| c != ' ') && selected;
@@ -3761,7 +3786,11 @@ where
             ui.ctx().copy_text(txt.to_owned());
             ui.close();
         }
-        if draw_menu_action_row_ex(ui, None, i18n::t("common.select_all"), false, true, false) {
+        if draw_menu_action_row_custom(
+            ui,
+            i18n::t("common.select_all"),
+            theme::draw_select_all_icon,
+        ) {
             let all = egui::text_selection::CCursorRange::select_all(&galley_for_menu);
             ui.ctx().data_mut(|d| {
                 let st =
