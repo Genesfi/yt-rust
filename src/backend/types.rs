@@ -817,6 +817,8 @@ pub enum Response {
         items: Vec<VideoItem>,
         next_continuation: Option<String>,
     },
+    /// Emitted when the host's primary local IPv4/IPv6 route changes (e.g. Wi-Fi <-> hotspot).
+    NetworkChanged,
     Error(String),
 }
 

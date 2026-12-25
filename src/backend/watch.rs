@@ -36,7 +36,7 @@ pub(super) async fn populate_hls_variants_if_needed(
         return false;
     }
     let (fmts, audio) = innertube::fetch_hls_variants_with_ua(
-        crate::proxy::client_for_url(http, hls),
+        &crate::proxy::client_for_url(http, hls),
         hls,
         ua,
     )
@@ -823,7 +823,7 @@ async fn probe_and_wrap_solved_watch_with_pot_fallback(
                 .all(|f| f.url.contains(".m3u8") || f.url.contains("/manifest/hls"));
         if hls_formats_only {
             let (fmts, audio) = innertube::fetch_hls_variants_with_ua(
-                crate::proxy::client_for_url(http, &hls),
+                &crate::proxy::client_for_url(http, &hls),
                 &hls,
                 ua,
             )
@@ -1792,7 +1792,7 @@ pub(super) async fn resolve_watch_inner(
     // recently been bot-blocked — it resolves direct 1080p/4K adaptive streams in ~0.3-0.5s.
     let skip_anon = force_skip_anon || anon_recently_bot_blocked();
     if po_mode != PoTokenMode::On && !skip_anon {
-        let mut watch_res = innertube::watch(yt_http, video_id, cfg, session).await;
+        let mut watch_res = innertube::watch(&yt_http, video_id, cfg, session).await;
         if let Err(ref e) = watch_res {
             let is_connect = e.chain().any(|c| {
                 c.downcast_ref::<reqwest::Error>()
@@ -1801,8 +1801,8 @@ pub(super) async fn resolve_watch_inner(
             if is_connect && !crate::proxy::ipv4_disabled() {
                 log::warn!("IPv4 connect failed for YouTube player; switching to dual-stack HTTP");
                 crate::proxy::mark_ipv4_connect_failed();
-                yt_http = http;
-                watch_res = innertube::watch(yt_http, video_id, cfg, session).await;
+                yt_http = http.clone();
+                watch_res = innertube::watch(&yt_http, video_id, cfg, session).await;
             }
         }
         match watch_res {
@@ -1946,7 +1946,7 @@ pub(super) async fn resolve_watch_inner(
     }
 
     let (web_res, next_json, minted_pot, hard_err) = resolve_web_native(
-        yt_http,
+        &yt_http,
         http,
         data_dir,
         video_id,

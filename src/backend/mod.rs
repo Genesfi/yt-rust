@@ -167,6 +167,49 @@ impl Backend {
                     let proxy = StreamProxy::start(http.clone()).await.ok();
                     let _ = proxy_tx.send(proxy.clone());
 
+                    // Monitor the host's primary IPv4/IPv6 local route (zero packets sent) to
+                    // evict stale pooled sockets and notify playback immediately on network switch.
+                    {
+                        let proxy_net = proxy.clone();
+                        let resp_net = resp_tx.clone();
+                        let wake_net = wake.clone();
+                        tokio::spawn(async move {
+                            let mut last_fp = probe_network_fingerprint();
+                            let mut interval =
+                                tokio::time::interval(std::time::Duration::from_secs(2));
+                            interval.set_missed_tick_behavior(
+                                tokio::time::MissedTickBehavior::Skip,
+                            );
+                            interval.tick().await;
+                            loop {
+                                interval.tick().await;
+                                let fp = probe_network_fingerprint();
+                                if fp == last_fp {
+                                    continue;
+                                }
+                                let prev = last_fp;
+                                last_fp = fp;
+                                // Only trigger recovery when transitioning onto a reachable route.
+                                if fp != (None, None) && prev != (None, None)
+                                    || (prev == (None, None) && fp != (None, None))
+                                {
+                                    log::info!(
+                                        "Network change detected: {:?} -> {:?}; resetting HTTP connection pools",
+                                        prev,
+                                        fp
+                                    );
+                                    if let Some(p) = proxy_net.as_ref() {
+                                        p.reset_connection_pools();
+                                    } else {
+                                        crate::proxy::reset_http_clients();
+                                    }
+                                    let _ = resp_net.send(Response::NetworkChanged);
+                                    wake_net();
+                                }
+                            }
+                        });
+                    }
+
                     // Pre-warm the in-process QuickJS challenge solver immediately in parallel with
                     // initial web config and account fetches so TVHTML5/WEB fallback is instant.
                     let jsc = Arc::new(crate::jsc::Solver::new(&dir_clone));
@@ -2497,7 +2540,7 @@ impl Backend {
                                     } else {
                                         let yt_http = crate::proxy::youtube_player_client(&http);
                                         match innertube::watch(
-                                            yt_http,
+                                            &yt_http,
                                             &video_id,
                                             &cfg_clone,
                                             sess_clone.as_ref(),
@@ -2620,7 +2663,7 @@ impl Backend {
                                             };
                                             if resolve_meta {
                                                 if let Ok((data, _)) = innertube::watch(
-                                                    yt_http,
+                                                    &yt_http,
                                                     &vid,
                                                     &cfg_clone,
                                                     sess_clone.as_ref(),
@@ -3441,7 +3484,12 @@ impl Backend {
                                     let is_superseded = move || {
                                         !is_video_gen_current(&check_gens, &check_vid, my_recover_gen)
                                     };
-                                    // Always invalidate stale cached URLs when recovering/reloading.
+                                    // Always invalidate stale cached URLs and pooled sockets when recovering/reloading.
+                                    if let Some(p) = proxy_clone.as_ref() {
+                                        p.reset_connection_pools();
+                                    } else {
+                                        crate::proxy::reset_http_clients();
+                                    }
                                     watch_cache.lock().await.remove(&video_id);
                                     if let Some((
                                         Response::WatchReady {
@@ -5089,4 +5137,24 @@ fn is_video_gen_current(
         .get(video_id)
         .copied()
         == Some(expected_gen)
+}
+
+/// Probes the OS routing table for the primary local IPv4 and IPv6 addresses without sending
+/// any network packets. Returns `(v4, v6)` so changes in active interface/IP are detected.
+fn probe_network_fingerprint() -> (Option<std::net::IpAddr>, Option<std::net::IpAddr>) {
+    let v4 = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("8.8.8.8:80")?;
+            s.local_addr()
+        })
+        .ok()
+        .map(|a| a.ip());
+    let v6 = std::net::UdpSocket::bind("[::]:0")
+        .and_then(|s| {
+            s.connect("[2001:4860:4860::8888]:80")?;
+            s.local_addr()
+        })
+        .ok()
+        .map(|a| a.ip());
+    (v4, v6)
 }

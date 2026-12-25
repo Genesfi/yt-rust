@@ -332,9 +332,9 @@ impl YtAndroidClient {
         // Prefer IPv4 for YouTube InnerTube player requests (matches desktop) so dual-stack ISPs
         // with throttled/bot-flagged IPv6 ranges get clean IPv4-signed streams.
         let yt_http = yt_core::proxy::youtube_player_client(&self.http);
-        let used_v4 = !std::ptr::eq(yt_http, &self.http);
+        let used_v4 = !yt_core::proxy::ipv4_disabled();
         let mut watch_res =
-            innertube::watch_with_pot(yt_http, &video_id, &cfg, sess_ref, pot.as_ref()).await;
+            innertube::watch_with_pot(&yt_http, &video_id, &cfg, sess_ref, pot.as_ref()).await;
         if let Err(ref e) = watch_res {
             if is_transient_net_error(e) {
                 if used_v4 {
@@ -1134,10 +1134,11 @@ impl YtAndroidClient {
         video_id: String,
     ) -> Result<Vec<AndroidSponsorSegment>, YtError> {
         let v4 = yt_core::proxy::youtube_player_client(&self.http);
-        let res = match yt_core::sponsorblock::fetch_segments(v4, &video_id).await {
+        let used_v4 = !yt_core::proxy::ipv4_disabled();
+        let res = match yt_core::sponsorblock::fetch_segments(&v4, &video_id).await {
             Ok(segs) => Ok(segs),
             Err(e4) => {
-                if std::ptr::eq(v4, &self.http) {
+                if !used_v4 {
                     Err(e4)
                 } else {
                     yt_core::sponsorblock::fetch_segments(&self.http, &video_id).await
@@ -1152,9 +1153,10 @@ impl YtAndroidClient {
 
     pub async fn fetch_dearrow(&self, video_id: String) -> Option<AndroidDeArrowBranding> {
         let v4 = yt_core::proxy::youtube_player_client(&self.http);
-        match yt_core::sponsorblock::fetch_dearrow(v4, &video_id).await {
+        let used_v4 = !yt_core::proxy::ipv4_disabled();
+        match yt_core::sponsorblock::fetch_dearrow(&v4, &video_id).await {
             Ok(b) => b.map(Into::into),
-            Err(_) if !std::ptr::eq(v4, &self.http) => {
+            Err(_) if used_v4 => {
                 yt_core::sponsorblock::fetch_dearrow(&self.http, &video_id)
                     .await
                     .ok()
@@ -1167,14 +1169,15 @@ impl YtAndroidClient {
 
     pub async fn fetch_dislikes(&self, video_id: String) -> Option<String> {
         let v4 = yt_core::proxy::youtube_player_client(&self.http);
+        let used_v4 = !yt_core::proxy::ipv4_disabled();
         let res = tokio::time::timeout(
             Duration::from_secs(3),
-            yt_core::sponsorblock::fetch_dislikes_count(v4, &video_id),
+            yt_core::sponsorblock::fetch_dislikes_count(&v4, &video_id),
         )
         .await
         .ok()
         .flatten();
-        if res.is_some() || std::ptr::eq(v4, &self.http) {
+        if res.is_some() || !used_v4 {
             return res;
         }
         tokio::time::timeout(
@@ -1217,10 +1220,11 @@ impl YtAndroidClient {
 
     pub async fn ping_sponsorblock_ms(&self) -> Option<u64> {
         let v4 = yt_core::proxy::youtube_player_client(&self.http);
-        if let Ok(ms) = yt_core::sponsorblock::ping_sponsorblock(v4).await {
+        let used_v4 = !yt_core::proxy::ipv4_disabled();
+        if let Ok(ms) = yt_core::sponsorblock::ping_sponsorblock(&v4).await {
             return Some(ms as u64);
         }
-        if !std::ptr::eq(v4, &self.http) {
+        if used_v4 {
             if let Ok(ms) = yt_core::sponsorblock::ping_sponsorblock(&self.http).await {
                 return Some(ms as u64);
             }
@@ -1408,15 +1412,16 @@ impl YtAndroidClient {
     ) -> Result<AndroidTvWatchPrep, YtError> {
         let (cfg, session) = self.ensure_config().await;
         let yt_http = yt_core::proxy::youtube_player_client(&self.http);
+        let used_v4 = !yt_core::proxy::ipv4_disabled();
         let (player_id, sts, base_js) = match fetch_tv_player_js_with_cached(
-            yt_http,
+            &yt_http,
             &self.data_dir,
             cached_player_id.as_deref(),
         )
         .await
         {
             Ok(v) => v,
-            Err(e) if is_transient_net_error(&e) && !std::ptr::eq(yt_http, &self.http) => {
+            Err(e) if is_transient_net_error(&e) && used_v4 => {
                 fetch_tv_player_js_with_cached(
                     &self.http,
                     &self.data_dir,
@@ -1438,7 +1443,7 @@ impl YtAndroidClient {
                     session.as_ref(),
                 );
                 let player_fut = innertube::player_web_with_ua(
-                    yt_http,
+                    &yt_http,
                     &video_id,
                     &cfg,
                     session.as_ref(),
@@ -1494,7 +1499,7 @@ impl YtAndroidClient {
                     "InnerTube (TVHTML5)".to_owned()
                 };
                 let player_fut = innertube::player_tv(
-                    yt_http,
+                    &yt_http,
                     &video_id,
                     &cfg,
                     session.as_ref().filter(|_| tv_bearer.is_none()),
@@ -1618,7 +1623,7 @@ impl YtAndroidClient {
             {
                 let hls_http = yt_core::proxy::client_for_url(&self.http, &hls);
                 if let Some(raw_master) =
-                    innertube::fetch_hls_master_text_with_ua(hls_http, &hls, &ua).await
+                    innertube::fetch_hls_master_text_with_ua(&hls_http, &hls, &ua).await
                 {
                     let (fmts, audio) = innertube::parse_hls_master_variants(&raw_master, &hls);
                     if !data.is_live {
