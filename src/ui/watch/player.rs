@@ -2068,6 +2068,39 @@ impl YtApp {
                 }
             }
 
+            // Fullscreen Live Chat toggle (shown in fullscreen when video has live chat / replay)
+            if self.fullscreen && !is_shorts && self.has_live_chat() {
+                let chat_open = self.fullscreen_live_chat_open;
+                let (ch_rect, ch_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                paint_hover_circle(ui, ch_rect, &ch_resp, alpha);
+                let ch_col = if chat_open {
+                    theme::yt_blue().gamma_multiply(alpha)
+                } else {
+                    white
+                };
+                theme::draw_comment_icon(ui.painter(), ch_rect.center(), 17.0, ch_col);
+                if chat_open {
+                    ui.painter().line_segment(
+                        [
+                            pos2(ch_rect.center().x - 8.0, ch_rect.bottom() - 4.5),
+                            pos2(ch_rect.center().x + 8.0, ch_rect.bottom() - 4.5),
+                        ],
+                        Stroke::new(2.0, theme::yt_blue().gamma_multiply(alpha)),
+                    );
+                }
+                let is_live_chat = self.watch.as_ref().is_some_and(|w| w.is_live);
+                let ch_tip = match (is_live_chat, chat_open) {
+                    (true, true) => i18n::t("watch.player.hide_live_chat"),
+                    (true, false) => i18n::t("watch.player.show_live_chat"),
+                    (false, true) => i18n::t("watch.player.hide_chat_replay"),
+                    (false, false) => i18n::t("watch.player.show_chat_replay"),
+                };
+                if ch_resp.on_hover_text(ch_tip).clicked() {
+                    any_interacted = true;
+                    self.toggle_fullscreen_live_chat();
+                }
+            }
+
             // Sleep timer quick toggle button
             let sleep_active = self.sleep_timer != SleepTimer::Off;
             let (sl_rect, sl_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());

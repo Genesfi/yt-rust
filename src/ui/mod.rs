@@ -453,6 +453,7 @@ pub struct YtApp {
     pub(super) auto_resume_on_start: bool,
     pub(super) theater_mode: bool,
     pub(super) fullscreen: bool,
+    pub(super) fullscreen_live_chat_open: bool,
     pub(super) win_pip_mode: bool,
     pub(super) win_pip_saved_rect: Option<egui::Rect>,
     pub(super) win_pip_saved_phys_pos: Option<(i32, i32)>,
@@ -650,6 +651,7 @@ impl YtApp {
         let mut default_audio_only = false;
         let mut auto_resume_on_start = false;
         let mut theater_mode = false;
+        let mut fullscreen_live_chat_open = false;
         let mut up_next_mode = UpNextFilterMode::All;
         let mut shorts_feed_mode = ShortsFeedMode::Recommended;
         let mut always_on_top = false;
@@ -790,6 +792,9 @@ impl YtApp {
             }
             if let Some(tm) = storage.get_string("theater_mode") {
                 theater_mode = tm == "1";
+            }
+            if let Some(flc) = storage.get_string("fullscreen_live_chat") {
+                fullscreen_live_chat_open = flc == "1";
             }
             if let Some(um) = storage.get_string("up_next_mode") {
                 up_next_mode = UpNextFilterMode::from_key(&um);
@@ -1474,6 +1479,7 @@ impl YtApp {
             auto_resume_on_start,
             theater_mode,
             fullscreen: false,
+            fullscreen_live_chat_open,
             win_pip_mode: false,
             win_pip_saved_rect: None,
             win_pip_saved_phys_pos: None,
@@ -3445,6 +3451,41 @@ impl YtApp {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
     }
 
+    pub(super) fn has_live_chat(&self) -> bool {
+        self.watch.as_ref().is_some_and(|w| {
+            w.live_chat_token.is_some()
+                || self.live_chat_token.is_some()
+                || !self.live_chat.is_empty()
+        })
+    }
+
+    pub(super) fn is_live_chat_visible(&self) -> bool {
+        if self.page != Page::Watch || !self.has_live_chat() {
+            return false;
+        }
+        if self.fullscreen {
+            self.fullscreen_live_chat_open
+        } else {
+            self.right_tab == RightTab::LiveChat
+        }
+    }
+
+    pub(super) fn set_fullscreen_live_chat_open(&mut self, open: bool) {
+        self.fullscreen_live_chat_open = open;
+        if open {
+            if self.live_chat_token.is_some() && self.live_chat_next_poll.is_none() {
+                self.live_chat_next_poll = Some(Instant::now());
+            }
+        } else {
+            self.live_chat_view_menu_open = false;
+            self.live_chat_emote_picker_open = false;
+        }
+    }
+
+    pub(super) fn toggle_fullscreen_live_chat(&mut self) {
+        self.set_fullscreen_live_chat_open(!self.fullscreen_live_chat_open);
+    }
+
     pub(super) fn set_app_logo(&mut self, ctx: &egui::Context, logo: AppLogo) {
         if self.app_logo == logo {
             return;
@@ -4089,6 +4130,10 @@ impl eframe::App for YtApp {
         storage.set_string(
             "theater_mode",
             if self.theater_mode { "1" } else { "0" }.into(),
+        );
+        storage.set_string(
+            "fullscreen_live_chat",
+            if self.fullscreen_live_chat_open { "1" } else { "0" }.into(),
         );
         storage.set_string("up_next_mode", self.up_next_mode.key().into());
         storage.set_string(

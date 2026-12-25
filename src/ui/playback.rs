@@ -2378,7 +2378,7 @@ impl YtApp {
             self.maybe_check_dropboard(false);
         }
 
-        if self.page == Page::Watch && self.right_tab == RightTab::LiveChat {
+        if self.is_live_chat_visible() {
             if let Some(w) = &self.watch {
                 if self.live_chat_is_replay {
                     let pos = self.playback.time_pos.max(0.0);

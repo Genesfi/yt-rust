@@ -118,6 +118,10 @@ impl YtApp {
                     self.notifications_open = false;
                 } else if self.player_menu != PlayerMenu::None {
                     self.player_menu = PlayerMenu::None;
+                } else if self.live_chat_view_menu_open {
+                    self.live_chat_view_menu_open = false;
+                } else if self.live_chat_emote_picker_open {
+                    self.live_chat_emote_picker_open = false;
                 } else if self.win_pip_mode {
                     exit_pip = true;
                 } else if self.fullscreen {
