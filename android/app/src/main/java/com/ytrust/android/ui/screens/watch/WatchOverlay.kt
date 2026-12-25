@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -2419,31 +2420,29 @@ private fun QueueBottomSheet(
                 val currentItemKeys by rememberUpdatedState(itemKeys)
                 val currentOnMoveItem by rememberUpdatedState(onMoveItem)
                 var draggingKey by remember { mutableStateOf<String?>(null) }
-                var dragOffsetY by remember { mutableFloatStateOf(0f) }
-                var lastSwapFromOffset by remember { mutableStateOf<Int?>(null) }
+                var dragStartIdx by remember { mutableStateOf(-1) }
+                var dragTargetIdx by remember { mutableStateOf(-1) }
+                var dragItemHeightPx by remember { mutableFloatStateOf(0f) }
+                var dragGrabOffsetPx by remember { mutableFloatStateOf(0f) }
+                var dragCurrentY by remember { mutableFloatStateOf(0f) }
                 var hasInitialScroll by remember { mutableStateOf(false) }
 
-                fun checkAndPerformSwap() {
-                    val activeKey = draggingKey ?: return
-                    val fromIdx = currentItemKeys.indexOf(activeKey)
-                    if (fromIdx < 0) return
-                    val layoutItems = listState.layoutInfo.visibleItemsInfo
-                    val curInfo = layoutItems.firstOrNull { it.key == activeKey } ?: return
-                    // Wait for layout to reflect the previous swap before swapping again
-                    if (lastSwapFromOffset != null && curInfo.offset == lastSwapFromOffset) return
-                    lastSwapFromOffset = null
-                    val draggedCenter = curInfo.offset + dragOffsetY + curInfo.size / 2f
-                    val target = layoutItems.firstOrNull { info ->
-                        info.key != activeKey &&
-                            info.index in currentItemKeys.indices &&
-                            draggedCenter >= info.offset &&
-                            draggedCenter <= info.offset + info.size
-                    }
-                    if (target != null) {
-                        val delta = curInfo.offset - target.offset
-                        lastSwapFromOffset = curInfo.offset
-                        currentOnMoveItem(fromIdx, target.index)
-                        dragOffsetY += delta
+                fun updateDragTarget() {
+                    val start = dragStartIdx
+                    if (start < 0 || draggingKey == null) return
+                    val visible = listState.layoutInfo.visibleItemsInfo
+                    val maxIdx = currentItemKeys.lastIndex
+                    if (visible.isEmpty() || maxIdx < 0) return
+                    val draggedCenter = (dragCurrentY - dragGrabOffsetPx) + dragItemHeightPx / 2f
+                    val newTarget = when {
+                        draggedCenter < visible.first().offset -> visible.first().index
+                        draggedCenter > visible.last().offset + visible.last().size -> visible.last().index
+                        else -> visible.firstOrNull { info ->
+                            draggedCenter >= info.offset && draggedCenter <= info.offset + info.size
+                        }?.index ?: dragTargetIdx
+                    }.coerceIn(0, maxIdx)
+                    if (newTarget != dragTargetIdx) {
+                        dragTargetIdx = newTarget
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
                 }
@@ -2452,33 +2451,28 @@ private fun QueueBottomSheet(
                 LaunchedEffect(draggingKey) {
                     if (draggingKey == null) return@LaunchedEffect
                     while (draggingKey != null) {
-                        val activeKey = draggingKey ?: break
                         val info = listState.layoutInfo
-                        val curInfo = info.visibleItemsInfo.firstOrNull { it.key == activeKey }
-                        if (curInfo != null) {
-                            val top = curInfo.offset + dragOffsetY
-                            val bottom = top + curInfo.size
-                            val vpStart = info.viewportStartOffset.toFloat()
-                            val vpEnd = info.viewportEndOffset.toFloat()
-                            val step = when {
-                                top < vpStart + edgeScrollZonePx && listState.canScrollBackward -> {
-                                    val factor = ((vpStart + edgeScrollZonePx - top) / edgeScrollZonePx)
-                                        .coerceIn(0.2f, 1f)
-                                    -maxEdgeScrollStepPx * factor
-                                }
-                                bottom > vpEnd - edgeScrollZonePx && listState.canScrollForward -> {
-                                    val factor = ((bottom - (vpEnd - edgeScrollZonePx)) / edgeScrollZonePx)
-                                        .coerceIn(0.2f, 1f)
-                                    maxEdgeScrollStepPx * factor
-                                }
-                                else -> 0f
+                        val top = dragCurrentY - dragGrabOffsetPx
+                        val bottom = top + dragItemHeightPx
+                        val vpStart = info.viewportStartOffset.toFloat()
+                        val vpEnd = info.viewportEndOffset.toFloat()
+                        val step = when {
+                            top < vpStart + edgeScrollZonePx && listState.canScrollBackward -> {
+                                val factor = ((vpStart + edgeScrollZonePx - top) / edgeScrollZonePx)
+                                    .coerceIn(0.2f, 1f)
+                                -maxEdgeScrollStepPx * factor
                             }
-                            if (step != 0f) {
-                                val consumed = listState.scrollBy(step)
-                                if (consumed != 0f) {
-                                    dragOffsetY += consumed
-                                    checkAndPerformSwap()
-                                }
+                            bottom > vpEnd - edgeScrollZonePx && listState.canScrollForward -> {
+                                val factor = ((bottom - (vpEnd - edgeScrollZonePx)) / edgeScrollZonePx)
+                                    .coerceIn(0.2f, 1f)
+                                maxEdgeScrollStepPx * factor
+                            }
+                            else -> 0f
+                        }
+                        if (step != 0f) {
+                            val consumed = listState.scrollBy(step)
+                            if (consumed != 0f) {
+                                updateDragTarget()
                             }
                         }
                         delay(16L)
@@ -2515,10 +2509,15 @@ private fun QueueBottomSheet(
                                     down.position.y >= info.offset && down.position.y <= info.offset + info.size
                                 } ?: return@awaitEachGesture
                                 val key = hitItem.key as? String ?: return@awaitEachGesture
+                                val startIdx = currentItemKeys.indexOf(key)
+                                if (startIdx < 0) return@awaitEachGesture
                                 down.consume()
                                 draggingKey = key
-                                dragOffsetY = 0f
-                                lastSwapFromOffset = null
+                                dragStartIdx = startIdx
+                                dragTargetIdx = startIdx
+                                dragItemHeightPx = hitItem.size.toFloat()
+                                dragGrabOffsetPx = down.position.y - hitItem.offset
+                                dragCurrentY = down.position.y
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val pointerId = down.id
                                 try {
@@ -2531,17 +2530,26 @@ private fun QueueBottomSheet(
                                             change.consume()
                                             break
                                         }
-                                        val dy = change.positionChange().y
                                         change.consume()
-                                        if (dy != 0f) {
-                                            dragOffsetY += dy
-                                            checkAndPerformSwap()
-                                        }
+                                        dragCurrentY = change.position.y
+                                        updateDragTarget()
                                     }
                                 } finally {
+                                    val from = dragStartIdx
+                                    val to = dragTargetIdx
                                     draggingKey = null
-                                    dragOffsetY = 0f
-                                    lastSwapFromOffset = null
+                                    dragStartIdx = -1
+                                    dragTargetIdx = -1
+                                    dragItemHeightPx = 0f
+                                    if (
+                                        from >= 0 &&
+                                        to >= 0 &&
+                                        from != to &&
+                                        from in currentItemKeys.indices &&
+                                        to in currentItemKeys.indices
+                                    ) {
+                                        currentOnMoveItem(from, to)
+                                    }
                                 }
                             }
                         },
@@ -2549,19 +2557,37 @@ private fun QueueBottomSheet(
                     itemsIndexed(state.queue, key = { idx, _ -> itemKeys[idx] }) { idx, item ->
                         val itemKey = itemKeys[idx]
                         val isCurrent = idx == state.queueIndex
-                        val isDragging = draggingKey == itemKey
+                        val isDragging = draggingKey != null && idx == dragStartIdx
+                        val targetShiftY = when {
+                            draggingKey == null || isDragging -> 0f
+                            dragStartIdx < dragTargetIdx && idx in (dragStartIdx + 1)..dragTargetIdx -> -dragItemHeightPx
+                            dragStartIdx > dragTargetIdx && idx in dragTargetIdx until dragStartIdx -> dragItemHeightPx
+                            else -> 0f
+                        }
+                        val shiftY by animateFloatAsState(
+                            targetValue = targetShiftY,
+                            animationSpec = tween(durationMillis = 120),
+                            label = "queueRowShift",
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(if (!isDragging) Modifier.animateItem() else Modifier)
                                 .zIndex(if (isDragging) 1f else 0f)
                                 .graphicsLayer {
                                     if (isDragging) {
-                                        translationY = dragOffsetY
+                                        val curOffset = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == itemKey }?.offset?.toFloat()
+                                        translationY = if (curOffset != null) {
+                                            (dragCurrentY - dragGrabOffsetPx) - curOffset
+                                        } else {
+                                            0f
+                                        }
                                         scaleX = 1.02f
                                         scaleY = 1.02f
                                         shadowElevation = dragElevationPx
                                         alpha = 0.96f
+                                    } else if (draggingKey != null) {
+                                        translationY = shiftY
                                     }
                                 }
                                 .background(
