@@ -31,17 +31,20 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayCircleOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -68,6 +71,7 @@ import com.ytrust.android.ui.theme.YtTheme
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidVideoItem
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     repository: YtRepository,
@@ -91,15 +95,21 @@ fun HistoryScreen(
     var isSearchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
-    fun load(query: String? = null) {
+    fun load(query: String? = null, isRefresh: Boolean = false) {
+        if (isRefresh && (isRefreshing || isLoading)) return
         scope.launch {
-            isLoading = true
-            error = null
+            if (isRefresh) {
+                isRefreshing = true
+            } else {
+                isLoading = true
+                error = null
+            }
             try {
                 val page = repository.fetchHistory(query = query?.takeIf { it.isNotBlank() })
                 items = page.items.distinctBy { it.id }
@@ -108,10 +118,20 @@ fun HistoryScreen(
                 clearToken = page.clearToken
                 pauseToken = page.pauseToken
                 isPaused = page.isPaused
+                error = null
             } catch (e: Exception) {
-                error = e.message ?: "Failed to load Watch history"
+                val msg = e.message ?: "Failed to load Watch history"
+                if (isRefresh && items.isNotEmpty()) {
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                } else {
+                    error = msg
+                }
             } finally {
-                isLoading = false
+                if (isRefresh) {
+                    isRefreshing = false
+                } else {
+                    isLoading = false
+                }
             }
         }
     }
@@ -232,6 +252,12 @@ fun HistoryScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(
+                    onClick = { load(query = searchQuery, isRefresh = items.isNotEmpty()) },
+                    enabled = !isLoading && !isRefreshing,
+                ) {
+                    Icon(Icons.Filled.Refresh, "Reload history", tint = colors.textPrimary)
+                }
                 IconButton(onClick = { isSearchMode = true }) {
                     Icon(Icons.Filled.Search, "Search history", tint = colors.textPrimary)
                 }
@@ -293,11 +319,16 @@ fun HistoryScreen(
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        LazyColumn(
-            state = listState,
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { load(query = searchQuery, isRefresh = true) },
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
         ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
+            ) {
             when {
                 isLoading -> item(key = "hist_shimmer") { CompactShimmerList(count = 7) }
                 error != null && items.isEmpty() -> item(key = "hist_err") {
@@ -382,6 +413,7 @@ fun HistoryScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
