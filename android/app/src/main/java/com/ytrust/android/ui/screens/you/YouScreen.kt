@@ -69,6 +69,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +79,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -156,6 +158,7 @@ data class YouUiState(
     val playlists: List<AndroidPlaylistSummary> = emptyList(),
     val isLoadingHistory: Boolean = false,
     val isLoadingPlaylists: Boolean = false,
+    val isRefreshing: Boolean = false,
 )
 
 class YouViewModel(
@@ -189,10 +192,17 @@ class YouViewModel(
         }
     }
 
-    fun loadLibrary(force: Boolean = true) {
+    fun refresh() {
+        loadLibrary(force = true, isRefresh = true)
+    }
+
+    fun loadLibrary(force: Boolean = true, isRefresh: Boolean = false) {
         if (!force && loadJob?.isActive == true) return
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
+            if (isRefresh) {
+                _state.update { it.copy(isRefreshing = true) }
+            }
             val tv = runCatching { repository.isTvLinked() }.getOrDefault(false)
             val signed = repository.isSignedIn()
             if (!signed) {
@@ -216,25 +226,26 @@ class YouViewModel(
 
             // 2. Fetch History, Account Info, and Playlists independently so History renders immediately
             // without waiting on account info or 100+ playlist thumbnails.
-            launch {
+            val histJob = launch {
                 val fresh = runCatching { repository.fetchHistory() }.getOrNull()
                 _state.update { cur ->
                     val localRecent = repository.recentWatchedVideos.value
                     val freshItems = fresh?.items.orEmpty()
                     val merged = when {
+                        freshItems.isNotEmpty() && isRefresh -> (freshItems + localRecent).distinctBy { it.id }
                         freshItems.isNotEmpty() -> (localRecent + freshItems).distinctBy { it.id }
                         else -> cur.historyItems
                     }
                     cur.copy(historyItems = merged, isLoadingHistory = false)
                 }
             }
-            launch {
+            val accJob = launch {
                 val acc = runCatching { repository.fetchAccountInfo() }.getOrNull()
                 if (acc != null) {
                     _state.update { it.copy(accountInfo = acc) }
                 }
             }
-            launch {
+            val plsJob = launch {
                 if (_state.value.playlists.isEmpty()) {
                     _state.update { it.copy(isLoadingPlaylists = true) }
                 }
@@ -245,6 +256,12 @@ class YouViewModel(
                         isLoadingPlaylists = false,
                     )
                 }
+            }
+            histJob.join()
+            accJob.join()
+            plsJob.join()
+            if (isRefresh) {
+                _state.update { it.copy(isRefreshing = false) }
             }
         }
     }
@@ -270,6 +287,7 @@ class YouViewModel(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun YouScreen(
     repository: YtRepository,
@@ -366,13 +384,18 @@ fun YouScreen(
 
     val listState = rememberLazyListState()
 
-    LazyColumn(
-        state = listState,
+    PullToRefreshBox(
+        isRefreshing = uiState.isRefreshing,
+        onRefresh = { viewModel.refresh() },
         modifier = modifier
             .fillMaxSize()
             .background(colors.background),
-        contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp),
     ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = bottomContentPadding + 24.dp),
+        ) {
         // 0. You Tab Clean Top Bar (Accounts v pill + Search + Settings gear)
         item(key = "you_topbar") {
             Row(
@@ -728,6 +751,7 @@ fun YouScreen(
                     }
                 }
             }
+        }
         }
     }
 
