@@ -27,6 +27,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -142,6 +144,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -155,11 +158,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -2393,6 +2400,13 @@ private fun QueueBottomSheet(
                 }
             } else {
                 val listState = rememberLazyListState()
+                val haptic = LocalHapticFeedback.current
+                val density = LocalDensity.current
+                val handleHitWidthPx = with(density) { 52.dp.toPx() }
+                val edgeScrollZonePx = with(density) { 64.dp.toPx() }
+                val maxEdgeScrollStepPx = with(density) { 14.dp.toPx() }
+                val dragElevationPx = with(density) { 8.dp.toPx() }
+
                 val itemKeys = remember(state.queue) {
                     val seen = HashMap<String, Int>()
                     state.queue.map { item ->
@@ -2406,6 +2420,64 @@ private fun QueueBottomSheet(
                 var draggingKey by remember { mutableStateOf<String?>(null) }
                 var dragOffsetY by remember { mutableFloatStateOf(0f) }
                 var hasInitialScroll by remember { mutableStateOf(false) }
+
+                fun checkAndPerformSwap() {
+                    val activeKey = draggingKey ?: return
+                    val fromIdx = currentItemKeys.indexOf(activeKey)
+                    if (fromIdx < 0) return
+                    val layoutItems = listState.layoutInfo.visibleItemsInfo
+                    val curInfo = layoutItems.firstOrNull { it.key == activeKey } ?: return
+                    val draggedCenter = curInfo.offset + dragOffsetY + curInfo.size / 2f
+                    val target = layoutItems.firstOrNull { info ->
+                        info.key != activeKey &&
+                            info.index in currentItemKeys.indices &&
+                            draggedCenter >= info.offset &&
+                            draggedCenter <= info.offset + info.size
+                    }
+                    if (target != null) {
+                        val delta = curInfo.offset - target.offset
+                        currentOnMoveItem(fromIdx, target.index)
+                        dragOffsetY += delta
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                }
+
+                // Smooth edge auto-scroll while dragging near top or bottom of the sheet
+                LaunchedEffect(draggingKey) {
+                    if (draggingKey == null) return@LaunchedEffect
+                    while (draggingKey != null) {
+                        val activeKey = draggingKey ?: break
+                        val info = listState.layoutInfo
+                        val curInfo = info.visibleItemsInfo.firstOrNull { it.key == activeKey }
+                        if (curInfo != null) {
+                            val top = curInfo.offset + dragOffsetY
+                            val bottom = top + curInfo.size
+                            val vpStart = info.viewportStartOffset.toFloat()
+                            val vpEnd = info.viewportEndOffset.toFloat()
+                            val step = when {
+                                top < vpStart + edgeScrollZonePx && listState.canScrollBackward -> {
+                                    val factor = ((vpStart + edgeScrollZonePx - top) / edgeScrollZonePx)
+                                        .coerceIn(0.2f, 1f)
+                                    -maxEdgeScrollStepPx * factor
+                                }
+                                bottom > vpEnd - edgeScrollZonePx && listState.canScrollForward -> {
+                                    val factor = ((bottom - (vpEnd - edgeScrollZonePx)) / edgeScrollZonePx)
+                                        .coerceIn(0.2f, 1f)
+                                    maxEdgeScrollStepPx * factor
+                                }
+                                else -> 0f
+                            }
+                            if (step != 0f) {
+                                val consumed = listState.scrollBy(step)
+                                if (consumed != 0f) {
+                                    dragOffsetY += consumed
+                                    checkAndPerformSwap()
+                                }
+                            }
+                        }
+                        delay(16L)
+                    }
+                }
 
                 LaunchedEffect(state.activeVideo?.id) {
                     if (draggingKey != null || state.queueIndex !in state.queue.indices) {
@@ -2422,7 +2494,35 @@ private fun QueueBottomSheet(
 
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f),
+                    userScrollEnabled = draggingKey == null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                // Only grab immediately on the left drag-handle strip so normal scrolling works everywhere else
+                                if (down.position.x > handleHitWidthPx) return@awaitEachGesture
+                                val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    down.position.y >= info.offset && down.position.y <= info.offset + info.size
+                                } ?: return@awaitEachGesture
+                                val key = hitItem.key as? String ?: return@awaitEachGesture
+                                down.consume()
+                                draggingKey = key
+                                dragOffsetY = 0f
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                try {
+                                    verticalDrag(down.id) { change ->
+                                        val dy = change.positionChange().y
+                                        change.consume()
+                                        dragOffsetY += dy
+                                        checkAndPerformSwap()
+                                    }
+                                } finally {
+                                    draggingKey = null
+                                    dragOffsetY = 0f
+                                }
+                            }
+                        },
                 ) {
                     itemsIndexed(state.queue, key = { idx, _ -> itemKeys[idx] }) { idx, item ->
                         val itemKey = itemKeys[idx]
@@ -2431,8 +2531,17 @@ private fun QueueBottomSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(if (!isDragging) Modifier.animateItem() else Modifier)
                                 .zIndex(if (isDragging) 1f else 0f)
-                                .offset { IntOffset(0, if (isDragging) dragOffsetY.roundToInt() else 0) }
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationY = dragOffsetY
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                        shadowElevation = dragElevationPx
+                                        alpha = 0.96f
+                                    }
+                                }
                                 .background(
                                     when {
                                         isDragging -> colors.surfaceVariant
@@ -2440,64 +2549,26 @@ private fun QueueBottomSheet(
                                         else -> Color.Transparent
                                     },
                                 )
-                                .clickable(enabled = !isDragging) { onPlayIndex(idx) }
-                                .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                .clickable(enabled = draggingKey == null) { onPlayIndex(idx) }
+                                .padding(end = 8.dp, top = 7.dp, bottom = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
-                                    .pointerInput(itemKey) {
-                                        detectVerticalDragGestures(
-                                            onDragStart = {
-                                                draggingKey = itemKey
-                                                dragOffsetY = 0f
-                                            },
-                                            onDragEnd = {
-                                                draggingKey = null
-                                                dragOffsetY = 0f
-                                            },
-                                            onDragCancel = {
-                                                draggingKey = null
-                                                dragOffsetY = 0f
-                                            },
-                                            onVerticalDrag = { change, dragAmount ->
-                                                change.consume()
-                                                val activeKey = draggingKey ?: return@detectVerticalDragGestures
-                                                val fromIdx = currentItemKeys.indexOf(activeKey)
-                                                if (fromIdx < 0) return@detectVerticalDragGestures
-                                                dragOffsetY += dragAmount
-                                                val layoutItems = listState.layoutInfo.visibleItemsInfo
-                                                val curInfo = layoutItems.firstOrNull { it.key == activeKey }
-                                                    ?: return@detectVerticalDragGestures
-                                                val draggedCenter = curInfo.offset + dragOffsetY + curInfo.size / 2f
-                                                val target = layoutItems.firstOrNull { info ->
-                                                    info.key != activeKey &&
-                                                        info.index in currentItemKeys.indices &&
-                                                        draggedCenter >= info.offset &&
-                                                        draggedCenter <= info.offset + info.size
-                                                }
-                                                if (target != null) {
-                                                    val delta = curInfo.offset - target.offset
-                                                    currentOnMoveItem(fromIdx, target.index)
-                                                    dragOffsetY += delta
-                                                }
-                                            },
-                                        )
-                                    },
+                                    .width(44.dp)
+                                    .height(52.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.DragHandle,
                                     contentDescription = "Reorder queue item",
                                     tint = if (isDragging) colors.linkBlue else colors.textSecondary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
                             Box(
                                 modifier = Modifier
-                                    .width(80.dp)
+                                    .width(92.dp)
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(colors.surfaceVariant),
@@ -2525,12 +2596,12 @@ private fun QueueBottomSheet(
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.title,
                                     color = if (isCurrent) colors.linkBlue else colors.textPrimary,
-                                    fontSize = 13.sp,
+                                    fontSize = 13.5.sp,
                                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -2539,47 +2610,21 @@ private fun QueueBottomSheet(
                                     Text(
                                         text = item.channel,
                                         color = colors.textSecondary,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
-                            if (idx > 0) {
-                                IconButton(
-                                    onClick = { onMoveItem(idx, idx - 1) },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.KeyboardArrowUp,
-                                        contentDescription = "Move up",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            if (idx < state.queue.lastIndex) {
-                                IconButton(
-                                    onClick = { onMoveItem(idx, idx + 1) },
-                                    modifier = Modifier.size(28.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.KeyboardArrowDown,
-                                        contentDescription = "Move down",
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
                             IconButton(
                                 onClick = { onRemoveItem(idx) },
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     Icons.Filled.Close,
                                     contentDescription = "Remove from queue",
                                     tint = colors.textSecondary,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
