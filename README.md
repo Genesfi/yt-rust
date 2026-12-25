@@ -151,6 +151,10 @@ cargo build --release
 
 > **Tip:** On Windows, if `libmpv-2.dll` is not yet installed, open **Settings › Downloads & Engine** in the app and click **Download libmpv-2.dll** (or place `libmpv-2.dll` beside `yt-rust.exe`).
 
+### Portable Mode
+
+Create a folder named `data` next to the executable and `yt-rust` keeps its settings, session files, caches, downloaded tools and WebView2 profiles there instead of the per-user application data folder. Without that folder nothing changes. Existing data is not moved automatically: copy the contents of the old data folder (on Windows `%LOCALAPPDATA%\yt-rust\yt-rust\data`) into the new one. Credentials held in the OS credential store stay on the machine.
+
 ### Android (Preview)
 Requires Android SDK 35, Android NDK, `cargo-ndk`, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`). See [android/README.md](android/README.md) for full details:
 

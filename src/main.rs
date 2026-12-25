@@ -21,7 +21,18 @@ pub use yt_core::{ai_cut, auth, autocut, i18n, innertube, jsc, model, proxy, reg
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+/// `data` folder next to the executable, if the user created one (portable mode).
+fn portable_data_dir(exe: &std::path::Path) -> Option<PathBuf> {
+    exe.parent().map(|d| d.join("data")).filter(|d| d.is_dir())
+}
+
 fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| portable_data_dir(&exe))
+    {
+        return dir;
+    }
     if let Some(proj) = directories::ProjectDirs::from("com", "yt-rust", "yt-rust") {
         let dir = proj.data_local_dir().to_path_buf();
         let _ = std::fs::create_dir_all(&dir);
@@ -202,4 +213,27 @@ fn read_saved_app_logo(app_ron: &std::path::Path) -> model::AppLogo {
         }
     }
     model::AppLogo::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::portable_data_dir;
+
+    #[test]
+    fn portable_mode_needs_a_data_folder_next_to_the_exe() {
+        let root = std::env::temp_dir().join(format!("yt-rust-portable-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = root.join("yt-rust.exe");
+        assert_eq!(portable_data_dir(&exe), None);
+
+        // A plain file named `data` must not switch the mode on.
+        std::fs::write(root.join("data"), b"").unwrap();
+        assert_eq!(portable_data_dir(&exe), None);
+
+        std::fs::remove_file(root.join("data")).unwrap();
+        std::fs::create_dir(root.join("data")).unwrap();
+        assert_eq!(portable_data_dir(&exe), Some(root.join("data")));
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
