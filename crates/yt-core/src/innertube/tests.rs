@@ -3146,3 +3146,179 @@ https://cdn.example/v720.m3u8
         assert_eq!(items[1].playlist_browse_id.as_deref(), Some("VLPL_GRID_99"));
         assert_eq!(items[1].views_text, "18");
     }
+
+    #[test]
+    fn filters_sponsored_and_ad_entries_from_shorts_sequence_and_feeds() {
+        let seq = json!({
+            "entries": [
+                {
+                    "command": {
+                        "reelWatchEndpoint": {
+                            "videoId": "adShort0001",
+                            "adClientParams": { "isAd": true },
+                            "overlay": {
+                                "reelPlayerOverlayRenderer": {
+                                    "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS",
+                                    "reelPlayerHeaderSupportedRenderers": {
+                                        "reelPlayerHeaderRenderer": {
+                                            "reelTitleText": { "simpleText": "20260522_JokerMario.mp4" },
+                                            "channelTitleText": { "simpleText": "MeshyAI" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "adSlotRenderer": {
+                        "command": {
+                            "reelWatchEndpoint": {
+                                "videoId": "adShort0002"
+                            }
+                        }
+                    }
+                },
+                {
+                    "command": {
+                        "reelWatchEndpoint": {
+                            "videoId": "adShort0003",
+                            "overlay": {
+                                "reelPlayerOverlayRenderer": {
+                                    "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS_AD"
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "command": {
+                        "reelWatchEndpoint": {
+                            "videoId": "adShort0004",
+                            "overlay": {
+                                "reelPlayerOverlayRenderer": {
+                                    "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS"
+                                }
+                            },
+                            "unserializedPrefetchData": {
+                                "reelItemWatchResponse": {
+                                    "overlay": {
+                                        "reelPlayerOverlayRenderer": {
+                                            "adBadgeRenderer": { "label": "Sponsored" },
+                                            "adInfoRenderer": {}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "command": {
+                        "reelWatchEndpoint": {
+                            "videoId": "organic0001",
+                            "overlay": {
+                                "reelPlayerOverlayRenderer": {
+                                    "style": "REEL_PLAYER_OVERLAY_STYLE_SHORTS"
+                                }
+                            },
+                            "unserializedPrefetchData": {
+                                "playerResponse": {
+                                    "videoDetails": {
+                                        "title": "Real Organic Short",
+                                        "author": "Organic Creator",
+                                        "channelId": "UC1234567890123456789012"
+                                    },
+                                    "adSlots": [{ "adSlotRenderer": {} }],
+                                    "adBreakHeartbeatParams": "Q0FBJTNE"
+                                },
+                                "reelItemWatchResponse": {
+                                    "overlay": {
+                                        "reelPlayerOverlayRenderer": {
+                                            "playerOverlay": {
+                                                "reelPlayerOverlayViewModel": {
+                                                    "metapanel": {
+                                                        "reelMetapanelViewModel": {
+                                                            "metadataItems": [{
+                                                                "reelChannelBarViewModel": {
+                                                                    "sponsorStateEntityStoreKey": "EhhVQ123"
+                                                                }
+                                                            }]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ],
+            "continuationEndpoint": {
+                "continuationCommand": { "token": "NEXT_TOKEN_AFTER_ADS" }
+            }
+        });
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let cont = parse_shorts_sequence_response(&seq, &mut seen, &mut out);
+        assert_eq!(cont.as_deref(), Some("NEXT_TOKEN_AFTER_ADS"));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "organic0001");
+        assert_eq!(out[0].title, "Real Organic Short");
+
+        let feed = json!({
+            "items": [
+                {
+                    "inFeedAdLayoutRenderer": {
+                        "shortsLockupViewModel": {
+                            "entityId": "shorts-shelf-item-adFeed00001",
+                            "overlayMetadata": {
+                                "primaryText": { "content": "Wrapped Ad Short" }
+                            }
+                        }
+                    }
+                },
+                {
+                    "shortsLockupViewModel": {
+                        "entityId": "shorts-shelf-item-adFeed00002",
+                        "overlayMetadata": {
+                            "primaryText": { "content": "Endpoint Ad Short" }
+                        },
+                        "onTap": {
+                            "innertubeCommand": {
+                                "reelWatchEndpoint": {
+                                    "videoId": "adFeed00002",
+                                    "adClientParams": { "isAd": true }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "reelItemRenderer": {
+                        "videoId": "adFeed00003",
+                        "headline": { "simpleText": "Badged Ad Short" },
+                        "adBadgeRenderer": { "label": "Sponsored" }
+                    }
+                },
+                {
+                    "shortsLockupViewModel": {
+                        "entityId": "shorts-shelf-item-realFeed001",
+                        "overlayMetadata": {
+                            "primaryText": { "content": "Genuine Short" },
+                            "secondaryText": { "content": "12K views" }
+                        }
+                    }
+                }
+            ]
+        });
+        let mut feed_items = Vec::new();
+        let mut feed_seen = HashSet::new();
+        collect_videos(&feed, &mut feed_items, &mut feed_seen);
+        assert_eq!(feed_items.len(), 1);
+        assert_eq!(feed_items[0].id, "realFeed001");
+        assert_eq!(feed_items[0].title, "Genuine Short");
+    }
+

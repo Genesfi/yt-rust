@@ -161,13 +161,35 @@ pub async fn shorts_feed(
     Ok((out, continuation))
 }
 
+fn is_shorts_sequence_ad_entry(entry: &Value) -> bool {
+    if entry.as_object().is_some_and(is_ad_container) {
+        return true;
+    }
+    if entry["command"].as_object().is_some_and(is_ad_container) {
+        return true;
+    }
+    if entry["isAd"].as_bool() == Some(true)
+        || entry.get("adSlotLoggingData").is_some()
+        || entry.get("adLayoutLoggingData").is_some()
+    {
+        return true;
+    }
+    is_shorts_ad_endpoint(&entry["command"]["reelWatchEndpoint"])
+}
+
 pub(super) fn parse_shorts_sequence_response(
     v: &Value,
     seen: &mut HashSet<String>,
     out: &mut Vec<VideoItem>,
 ) -> Option<String> {
-    if let Some(entries) = v["entries"].as_array() {
+    if let Some(entries) = v["entries"]
+        .as_array()
+        .or_else(|| v["reelWatchSequenceResponse"]["entries"].as_array())
+    {
         for e in entries {
+            if is_shorts_sequence_ad_entry(e) {
+                continue;
+            }
             let ep = &e["command"]["reelWatchEndpoint"];
             let Some(vid) = ep["videoId"].as_str() else {
                 continue;
@@ -281,23 +303,34 @@ pub(super) async fn fetch_shorts_sequence_impl(
     let mut next_cont = parse_shorts_sequence_response(&v, &mut seen, &mut out);
 
     // Initial seedless/seeded reel_watch_sequence responses return only 1 seed Short plus
-    // a continuation token; follow that continuation immediately when a full batch is requested.
-    if follow_if_short && !has_continuation && out.len() < 4 {
-        if let Some(tok) = next_cont.clone() {
-            if let Ok(v2) = post_web(
-                http,
-                "reel/reel_watch_sequence",
-                json!({ "continuation": tok }),
-                cfg,
-                session,
-            )
-            .await
-            {
+    // a continuation token; also follow up to 2 hops when an all-ad batch leaves `out` empty.
+    let mut hops = 0u8;
+    while next_cont.is_some()
+        && hops < 2
+        && (out.is_empty() || (follow_if_short && !has_continuation && out.len() < 4))
+    {
+        let Some(tok) = next_cont.clone() else {
+            break;
+        };
+        hops += 1;
+        match post_web(
+            http,
+            "reel/reel_watch_sequence",
+            json!({ "continuation": tok }),
+            cfg,
+            session,
+        )
+        .await
+        {
+            Ok(v2) => {
                 let next2 = parse_shorts_sequence_response(&v2, &mut seen, &mut out);
-                if next2.is_some() {
-                    next_cont = next2;
+                if next2.as_deref() == Some(tok.as_str()) {
+                    next_cont = None;
+                    break;
                 }
+                next_cont = next2;
             }
+            Err(_) => break,
         }
     }
 
