@@ -655,20 +655,18 @@ impl YtApp {
                         let filtered: Vec<crate::model::SearchSuggestion> = suggestions
                             .into_iter()
                             .filter(|s| {
-                                !self
-                                    .removed_search_history
-                                    .contains(&s.query.to_lowercase())
-                            })
-                            .map(|mut s| {
-                                s.is_history = true;
-                                s
+                                s.is_history
+                                    && s.delete_url.is_some()
+                                    && !self
+                                        .removed_search_history
+                                        .contains(&s.query.to_lowercase())
                             })
                             .collect();
                         self.remote_search_history = filtered;
                         self.search_history_synced_at = Some(Instant::now());
                     } else {
                         for s in &suggestions {
-                            if s.is_history {
+                            if s.is_history && s.delete_url.is_some() {
                                 let key = s.query.to_lowercase();
                                 if !self.removed_search_history.contains(&key)
                                     && !self

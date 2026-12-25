@@ -246,7 +246,7 @@ pub async fn search_suggestions(
         ("q", q),
     ];
 
-    match send_complete_search(http, SUGGEST_PRIMARY_URL, &params, cfg, session).await {
+    let result = match send_complete_search(http, SUGGEST_PRIMARY_URL, &params, cfg, session).await {
         Ok(list) => Ok(list),
         Err(err) if !q.is_empty() => {
             send_complete_search(http, SUGGEST_FALLBACK_URL, &params, cfg, session)
@@ -254,7 +254,15 @@ pub async fn search_suggestions(
                 .map_err(|_| err)
         }
         Err(err) => Err(err),
+    };
+    if q.is_empty() {
+        return result.map(|list| {
+            list.into_iter()
+                .filter(|s| s.is_history && s.delete_url.is_some())
+                .collect()
+        });
     }
+    result
 }
 
 /// Resolves and validates a YouTube search history delete URL (`meta.du`) against trusted hosts.

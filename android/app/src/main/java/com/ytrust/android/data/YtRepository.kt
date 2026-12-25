@@ -628,10 +628,10 @@ class YtRepository(context: Context) {
                 }
             }
             if (query.isBlank()) {
-                _remoteSearchHistory.value = filtered.map { it.copy(isHistory = true) }
+                _remoteSearchHistory.value = filtered.filter { it.isHistory && !it.deleteUrl.isNullOrBlank() }
                 lastSearchHistorySyncMs = android.os.SystemClock.elapsedRealtime()
             } else {
-                val remoteHist = filtered.filter { it.isHistory }
+                val remoteHist = filtered.filter { it.isHistory && !it.deleteUrl.isNullOrBlank() }
                 if (remoteHist.isNotEmpty()) {
                     val cur = _remoteSearchHistory.value
                     val seen = cur.mapTo(HashSet()) { it.query.lowercase(Locale.ROOT) }
