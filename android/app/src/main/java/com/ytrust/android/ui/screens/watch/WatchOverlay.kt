@@ -160,6 +160,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -2419,6 +2420,7 @@ private fun QueueBottomSheet(
                 val currentOnMoveItem by rememberUpdatedState(onMoveItem)
                 var draggingKey by remember { mutableStateOf<String?>(null) }
                 var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                var lastSwapFromOffset by remember { mutableStateOf<Int?>(null) }
                 var hasInitialScroll by remember { mutableStateOf(false) }
 
                 fun checkAndPerformSwap() {
@@ -2427,6 +2429,9 @@ private fun QueueBottomSheet(
                     if (fromIdx < 0) return
                     val layoutItems = listState.layoutInfo.visibleItemsInfo
                     val curInfo = layoutItems.firstOrNull { it.key == activeKey } ?: return
+                    // Wait for layout to reflect the previous swap before swapping again
+                    if (lastSwapFromOffset != null && curInfo.offset == lastSwapFromOffset) return
+                    lastSwapFromOffset = null
                     val draggedCenter = curInfo.offset + dragOffsetY + curInfo.size / 2f
                     val target = layoutItems.firstOrNull { info ->
                         info.key != activeKey &&
@@ -2436,6 +2441,7 @@ private fun QueueBottomSheet(
                     }
                     if (target != null) {
                         val delta = curInfo.offset - target.offset
+                        lastSwapFromOffset = curInfo.offset
                         currentOnMoveItem(fromIdx, target.index)
                         dragOffsetY += delta
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2499,8 +2505,11 @@ private fun QueueBottomSheet(
                         .weight(1f)
                         .pointerInput(Unit) {
                             awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                // Only grab immediately on the left drag-handle strip so normal scrolling works everywhere else
+                                // Initial pass sees touch events BEFORE ModalBottomSheet swipe-to-dismiss or Row.clickable
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial,
+                                )
                                 if (down.position.x > handleHitWidthPx) return@awaitEachGesture
                                 val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
                                     down.position.y >= info.offset && down.position.y <= info.offset + info.size
@@ -2509,17 +2518,30 @@ private fun QueueBottomSheet(
                                 down.consume()
                                 draggingKey = key
                                 dragOffsetY = 0f
+                                lastSwapFromOffset = null
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val pointerId = down.id
                                 try {
-                                    verticalDrag(down.id) { change ->
+                                    while (true) {
+                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == pointerId }
+                                            ?: event.changes.firstOrNull()
+                                            ?: break
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            break
+                                        }
                                         val dy = change.positionChange().y
                                         change.consume()
-                                        dragOffsetY += dy
-                                        checkAndPerformSwap()
+                                        if (dy != 0f) {
+                                            dragOffsetY += dy
+                                            checkAndPerformSwap()
+                                        }
                                     }
                                 } finally {
                                     draggingKey = null
                                     dragOffsetY = 0f
+                                    lastSwapFromOffset = null
                                 }
                             }
                         },
