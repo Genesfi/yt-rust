@@ -374,22 +374,18 @@ impl Solver {
                     }
                     Err(err) => return Err(err),
                 };
-                // Keep sibling variant caches for the same `(id, tag)` (e.g. `tcl` + `tv`),
-                // pruning only stale player IDs or older solver tags.
-                let keep_tcl = format!("{id}_tcl_{tag}.");
-                let keep_tv = format!("{id}_tv_{tag}.");
-                if let Ok(old) = std::fs::read_dir(&self.dir) {
-                    for f in old.flatten() {
-                        let p = f.path();
-                        if p.is_file() {
-                            let name = f.file_name();
-                            let s = name.to_string_lossy();
-                            if !s.starts_with(&keep_tcl) && !s.starts_with(&keep_tv) {
-                                let _ = std::fs::remove_file(p);
-                            }
-                        }
-                    }
-                }
+                // Keep sibling variant caches for the same `(id, tag)` (e.g. `tcl` + `tv`) and
+                // every player still held in memory: YouTube may serve different player ids
+                // to consecutive requests, and deleting a live script breaks later solves.
+                let mut keep = vec![format!("{id}_tcl_{tag}"), format!("{id}_tv_{tag}")];
+                keep.extend(
+                    self.players
+                        .lock()
+                        .await
+                        .values()
+                        .map(|(p, _)| p.cache_key.clone()),
+                );
+                prune_player_cache(&self.dir, &keep);
                 std::fs::create_dir_all(&self.dir)?;
                 std::fs::write(&script, pre)?;
                 std::fs::write(self.dir.join(format!("{cache_key}.sts")), sts.to_string())?;
@@ -542,6 +538,24 @@ impl Solver {
             .map_err(|_| anyhow::anyhow!("jsc solver thread failed to start"))?;
         *worker = Some(tx);
         Ok(())
+    }
+}
+
+/// Removes cached player files whose cache key is not listed in `keep`.
+fn prune_player_cache(dir: &Path, keep: &[String]) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for f in files.flatten() {
+        let path = f.path();
+        let name = f.file_name();
+        let name = name.to_string_lossy();
+        let kept = keep
+            .iter()
+            .any(|k| name.strip_prefix(k.as_str()).is_some_and(|r| r.starts_with('.')));
+        if path.is_file() && !kept {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -759,6 +773,21 @@ fn solve_batch_ctx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pruning_keeps_scripts_of_players_still_in_use() {
+        let dir = std::env::temp_dir().join(format!("yt-rust-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["old_tcl_x.js", "live_tcl_x.js", "new_tv_x.js", "new_tv_x.sts"] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        super::prune_player_cache(&dir, &["new_tv_x".to_owned(), "live_tcl_x".to_owned()]);
+        assert!(!dir.join("old_tcl_x.js").exists());
+        for name in ["live_tcl_x.js", "new_tv_x.js", "new_tv_x.sts"] {
+            assert!(dir.join(name).exists(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn finds_player_id_and_sts() {
