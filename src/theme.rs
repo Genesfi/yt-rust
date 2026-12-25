@@ -546,6 +546,7 @@ pub fn sync_active_theme(ctx: &egui::Context, mode: crate::model::ThemeMode) -> 
 
 fn build_style(dark: bool, oled: bool, accent_rgb: [u8; 3]) -> egui::Style {
     let mut style = egui::Style::default();
+    style.interaction.selectable_labels = false;
     let accent_col = Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     let (
         panel_bg,
@@ -903,6 +904,81 @@ pub fn draw_comment_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: 
     };
     draw_round_line(c.x - s * 0.20, c.x + s * 0.20, c.y - s * 0.14);
     draw_round_line(c.x - s * 0.20, c.x + s * 0.08, c.y + s * 0.01);
+}
+
+/// Crisp Lucide-style dashed Select all (`text-select`) icon centered at `c`.
+pub fn draw_select_all_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
+    let w = (s * 0.085).max(1.25);
+    let cap_r = w * 0.5;
+    let stroke = Stroke::new(w, color);
+    let h = s * 0.37;
+    let r = s * 0.10;
+    let arm = s * 0.09;
+    let pi = std::f32::consts::PI;
+
+    let left = c.x - h;
+    let right = c.x + h;
+    let top = c.y - h;
+    let bottom = c.y + h;
+
+    let draw_corner = |cx: f32, cy: f32, a0: f32, a1: f32, p_start: egui::Pos2, p_end: egui::Pos2| {
+        let mut pts = Vec::with_capacity(7);
+        pts.push(p_start);
+        for i in 0..=4 {
+            let t = i as f32 / 4.0;
+            let a = a0 + (a1 - a0) * t;
+            pts.push(egui::pos2(cx + a.cos() * r, cy + a.sin() * r));
+        }
+        pts.push(p_end);
+        painter.circle_filled(p_start, cap_r, color);
+        painter.circle_filled(p_end, cap_r, color);
+        painter.add(egui::Shape::line(pts, stroke));
+    };
+
+    // Four rounded dashed corners
+    draw_corner(
+        left + r,
+        top + r,
+        pi,
+        1.5 * pi,
+        egui::pos2(left, top + r + arm),
+        egui::pos2(left + r + arm, top),
+    );
+    draw_corner(
+        right - r,
+        top + r,
+        1.5 * pi,
+        2.0 * pi,
+        egui::pos2(right - r - arm, top),
+        egui::pos2(right, top + r + arm),
+    );
+    draw_corner(
+        right - r,
+        bottom - r,
+        0.0,
+        0.5 * pi,
+        egui::pos2(right, bottom - r - arm),
+        egui::pos2(right - r - arm, bottom),
+    );
+    draw_corner(
+        left + r,
+        bottom - r,
+        0.5 * pi,
+        pi,
+        egui::pos2(left + r + arm, bottom),
+        egui::pos2(left, bottom - r - arm),
+    );
+
+    // Two centered text lines inside the selection frame
+    let draw_round_line = |x0: f32, x1: f32, y: f32| {
+        let p0 = egui::pos2(x0, y);
+        let p1 = egui::pos2(x1, y);
+        painter.line_segment([p0, p1], stroke);
+        painter.circle_filled(p0, cap_r, color);
+        painter.circle_filled(p1, cap_r, color);
+    };
+    draw_round_line(c.x - s * 0.17, c.x + s * 0.17, c.y - s * 0.10);
+    draw_round_line(c.x - s * 0.17, c.x + s * 0.10, c.y + s * 0.10);
 }
 
 /// YouTube-style Next track (`|>|`) icon centered at `c`.

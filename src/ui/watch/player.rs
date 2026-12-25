@@ -2494,13 +2494,13 @@ impl YtApp {
                             )
                             .truncate(),
                         );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(v)
-                                    .font(theme::regular(11.0))
-                                    .color(Color32::WHITE),
-                            )
-                            .truncate(),
+                        crate::ui::cards::draw_selectable_label_truncated(
+                            ui,
+                            ("sfn", k),
+                            &v,
+                            theme::regular(11.0),
+                            Color32::WHITE,
+                            (max_w - 24.0 - label_col_w - 10.0).max(60.0),
                         );
                     });
                 }

@@ -3922,14 +3922,12 @@ impl YtApp {
                                     } else {
                                         snap.recent_log_tail.trim()
                                     };
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(text)
-                                                .font(egui::FontId::monospace(11.0))
-                                                .color(theme::text_dim()),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
+                                    crate::ui::cards::draw_selectable_label(
+                                        ui,
+                                        "diag_recent_logs",
+                                        text,
+                                        egui::FontId::monospace(11.0),
+                                        theme::text_dim(),
                                     );
                                 });
                         });

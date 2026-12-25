@@ -145,10 +145,12 @@ impl YtApp {
                     draw_avatar(ui, info.avatar_url.as_deref(), &info.name, 72.0);
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(&info.name)
-                                .font(theme::bold(22.0))
-                                .color(theme::text()),
+                        crate::ui::cards::draw_selectable_label(
+                            ui,
+                            ("ch_name", &info.id),
+                            &info.name,
+                            theme::bold(22.0),
+                            theme::text(),
                         );
                         let loc_subs = crate::region::localize_yt_meta(&info.subscribers_text);
                         let sub_line = match (info.handle.is_empty(), loc_subs.is_empty()) {
@@ -158,10 +160,12 @@ impl YtApp {
                             (true, true) => String::new(),
                         };
                         if !sub_line.is_empty() {
-                            ui.label(
-                                RichText::new(sub_line)
-                                    .font(theme::regular(13.0))
-                                    .color(theme::text_dim()),
+                            crate::ui::cards::draw_selectable_label(
+                                ui,
+                                ("ch_sub", &info.id),
+                                &sub_line,
+                                theme::regular(13.0),
+                                theme::text_dim(),
                             );
                         }
                         ui.add_space(4.0);
@@ -856,10 +860,12 @@ impl YtApp {
                                 } else {
                                     snippet
                                 };
-                                ui.label(
-                                    RichText::new(snippet)
-                                        .font(theme::regular(12.5))
-                                        .color(theme::text_dim()),
+                                crate::ui::cards::draw_selectable_label(
+                                    ui,
+                                    ("ch_feat_desc", channel_key, sec_idx),
+                                    &snippet,
+                                    theme::regular(12.5),
+                                    theme::text_dim(),
                                 );
                             }
                         });
@@ -1457,13 +1463,12 @@ impl YtApp {
 
                             if !post.content.is_empty() {
                                 ui.add_space(8.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&post.content)
-                                            .font(theme::regular(13.5))
-                                            .color(theme::text()),
-                                    )
-                                    .wrap(),
+                                crate::ui::cards::draw_selectable_label(
+                                    ui,
+                                    ("ch_post_body", &post.id),
+                                    &post.content,
+                                    theme::regular(13.5),
+                                    theme::text(),
                                 );
                             }
 

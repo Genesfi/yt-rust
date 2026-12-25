@@ -1351,10 +1351,12 @@ impl YtApp {
         let has_da_title = self.dearrow_has_title(&w.id, &w.title);
         let (effective_title, showing_da_title) = self.dearrow_effective_title(&w.id, &w.title);
         let effective_title = effective_title.to_owned();
-        ui.label(
-            RichText::new(&effective_title)
-                .font(theme::bold(20.0))
-                .color(theme::text()),
+        crate::ui::cards::draw_selectable_label(
+            ui,
+            ("watch_title", &w.id),
+            &effective_title,
+            theme::bold(20.0),
+            theme::text(),
         );
         if has_da_title {
             ui.add_space(5.0);
@@ -1607,6 +1609,7 @@ impl YtApp {
                     let max_seek = (!w.is_live && dur_limit > 0.0).then_some(dur_limit);
                     if let Some(action) = draw_rich_text(
                         ui,
+                        ("watch_desc", &w.id),
                         desc,
                         13.0,
                         theme::text(),
@@ -2240,7 +2243,10 @@ pub(super) fn fullscreen_live_chat_layout(
 
 #[cfg(test)]
 mod watch_timestamp_tests {
-    use super::panels::{RichTextAction, collapse_typed_emotes_to_pua, expand_pua_draft_for_send, extract_rich_spans, extract_timestamp_spans};
+    use super::panels::{
+        RichTextAction, collapse_typed_emotes_to_pua, expand_pua_draft_for_send,
+        extract_rich_spans, extract_timestamp_spans, slice_rich_text_with_emotes,
+    };
     use super::player::find_jump_ahead_target;
     use super::popovers::{dedup_quality_tiers, segments_to_secs, step_timer_segment};
 
@@ -2446,5 +2452,22 @@ mod watch_timestamp_tests {
         assert_eq!(c_max, 560.0);
         let (_, _, c_min) = super::fullscreen_live_chat_layout(1920.0, Some(100.0)).unwrap();
         assert_eq!(c_min, 280.0);
+    }
+
+    #[test]
+    fn slices_rich_text_with_emotes_restoring_shortcuts() {
+        assert_eq!(
+            slice_rich_text_with_emotes("hello world", 0, 5, &[]),
+            "hello"
+        );
+        let emotes = [(7usize, ":cool-cat:", "https://example.com/cat.png")];
+        assert_eq!(
+            slice_rich_text_with_emotes("Mantap \u{00A0} banget!", 0, 15, &emotes),
+            "Mantap :cool-cat: banget"
+        );
+        assert_eq!(
+            slice_rich_text_with_emotes("Mantap \u{00A0} banget!", 0, 6, &emotes),
+            "Mantap"
+        );
     }
 }

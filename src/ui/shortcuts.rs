@@ -112,6 +112,8 @@ impl YtApp {
         let mut step_chapter_delta: i32 = 0;
         let mut step_speed_delta: i32 = 0;
         let mut set_fullscreen: Option<bool> = None;
+        let had_text_sel = crate::ui::cards::has_active_text_selection(ctx);
+        let mut clear_text_sel = false;
         ctx.input(|i| {
             if i.key_pressed(Key::Escape) {
                 if self.notifications_open {
@@ -122,6 +124,8 @@ impl YtApp {
                     self.live_chat_view_menu_open = false;
                 } else if self.live_chat_emote_picker_open {
                     self.live_chat_emote_picker_open = false;
+                } else if had_text_sel {
+                    clear_text_sel = true;
                 } else if self.win_pip_mode {
                     exit_pip = true;
                 } else if self.fullscreen {
@@ -362,6 +366,9 @@ impl YtApp {
                 wake_controls = true;
             }
         });
+        if clear_text_sel {
+            crate::ui::cards::clear_active_text_selection(ctx);
+        }
         if exit_pip {
             self.exit_win_pip(ctx);
         }
