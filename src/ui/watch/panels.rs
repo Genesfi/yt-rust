@@ -318,11 +318,7 @@ impl YtApp {
         };
         let max_seek = (!w.is_live && dur_limit > 0.0).then_some(dur_limit);
         let backend_tx = self.backend.tx.clone();
-        let comment_emotes = if self.comment_reply_target_id.is_some() {
-            self.merged_comment_emotes()
-        } else {
-            Vec::new()
-        };
+        let comment_emotes = self.merged_comment_emotes();
         let text_action = draw_comments_thread_ui(
             ui,
             &w.id,
@@ -3394,7 +3390,77 @@ pub(super) fn draw_rich_text(
     base_color: Color32,
     max_secs: Option<f64>,
 ) -> Option<RichTextAction> {
+    draw_rich_text_with_emotes(ui, text, font_size, base_color, max_secs, &[])
+}
+
+fn find_emote_spans<'a>(
+    text: &str,
+    emotes: &'a [crate::model::LiveChatEmote],
+    blocked_ranges: &[(usize, usize)],
+) -> Vec<(usize, usize, &'a str, &'a str)> {
+    if !text.contains(':') || emotes.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<(&str, &str)> = emotes
+        .iter()
+        .filter_map(|em| {
+            let url = em.url.as_deref().filter(|u| !u.is_empty())?;
+            if em.shortcut.len() >= 3
+                && em.shortcut.starts_with(':')
+                && em.shortcut.ends_with(':')
+            {
+                Some((em.shortcut.as_str(), url))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if sorted.is_empty() {
+        return Vec::new();
+    }
+    sorted.sort_unstable_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        if let Some((_, blocked_end)) = blocked_ranges.iter().find(|(s, e)| i >= *s && i < *e) {
+            i = *blocked_end;
+            continue;
+        }
+        if bytes[i] == b':' {
+            let rest = &text[i..];
+            if let Some(&(shortcut, url)) = sorted.iter().find(|(sc, _)| {
+                rest.starts_with(sc)
+                    && !blocked_ranges
+                        .iter()
+                        .any(|(bs, be)| i < *be && i + sc.len() > *bs)
+            }) {
+                out.push((i, i + shortcut.len(), shortcut, url));
+                i += shortcut.len();
+                continue;
+            }
+        }
+        if let Some(ch) = text[i..].chars().next() {
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub(super) fn draw_rich_text_with_emotes(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_size: f32,
+    base_color: Color32,
+    max_secs: Option<f64>,
+    emotes: &[crate::model::LiveChatEmote],
+) -> Option<RichTextAction> {
     let spans = extract_rich_spans(text, max_secs);
+    let blocked: Vec<(usize, usize)> = spans.iter().map(|(s, e, _)| (*s, *e)).collect();
+    let emote_spans = find_emote_spans(text, emotes, &blocked);
     let max_w = ui.available_width().max(60.0);
 
     let mut job = egui::text::LayoutJob::default();
@@ -3410,22 +3476,78 @@ pub(super) fn draw_rich_text(
         ..Default::default()
     };
 
+    let icon_sz = (font_size + 4.0).round();
+    let emote_fmt = if !emote_spans.is_empty() {
+        let nbsp_w = ui.fonts_mut(|f| {
+            f.layout_no_wrap("\u{00A0}".to_string(), theme::regular(font_size), base_color)
+                .size()
+                .x
+        });
+        let pad = (icon_sz + 2.0 - nbsp_w).max(0.0);
+        egui::TextFormat {
+            font_id: theme::regular(font_size),
+            color: Color32::TRANSPARENT,
+            extra_letter_spacing: pad,
+            valign: Align::Center,
+            ..Default::default()
+        }
+    } else {
+        normal_fmt.clone()
+    };
+
+    // Merge rich link spans and emote spans in ascending byte order.
+    enum Segment<'a> {
+        Rich(usize, usize, RichTextAction),
+        Emote(usize, usize, &'a str, &'a str),
+    }
+    impl Segment<'_> {
+        fn start(&self) -> usize {
+            match self {
+                Segment::Rich(s, _, _) | Segment::Emote(s, _, _, _) => *s,
+            }
+        }
+    }
+    let mut merged: Vec<Segment<'_>> = Vec::with_capacity(spans.len() + emote_spans.len());
+    for (s, e, a) in spans {
+        merged.push(Segment::Rich(s, e, a));
+    }
+    for (s, e, sc, url) in emote_spans {
+        merged.push(Segment::Emote(s, e, sc, url));
+    }
+    merged.sort_unstable_by_key(|seg| seg.start());
+
     let mut cursor_byte = 0usize;
     let mut char_pos = 0usize;
-    let mut char_spans: Vec<(usize, usize, RichTextAction)> = Vec::with_capacity(spans.len());
+    let mut char_spans: Vec<(usize, usize, RichTextAction)> = Vec::new();
+    let mut char_emotes: Vec<(usize, &str, &str)> = Vec::new();
 
-    for (s, e, action) in spans {
-        if s > cursor_byte {
-            let plain = &text[cursor_byte..s];
-            job.append(plain, 0.0, normal_fmt.clone());
-            char_pos += plain.chars().count();
+    for seg in merged {
+        match seg {
+            Segment::Rich(s, e, action) => {
+                if s > cursor_byte {
+                    let plain = &text[cursor_byte..s];
+                    job.append(plain, 0.0, normal_fmt.clone());
+                    char_pos += plain.chars().count();
+                }
+                let tok = &text[s..e];
+                let tok_chars = tok.chars().count();
+                job.append(tok, 0.0, link_fmt.clone());
+                char_spans.push((char_pos, char_pos + tok_chars, action));
+                char_pos += tok_chars;
+                cursor_byte = e;
+            }
+            Segment::Emote(s, e, shortcut, url) => {
+                if s > cursor_byte {
+                    let plain = &text[cursor_byte..s];
+                    job.append(plain, 0.0, normal_fmt.clone());
+                    char_pos += plain.chars().count();
+                }
+                job.append("\u{00A0}", 0.0, emote_fmt.clone());
+                char_emotes.push((char_pos, shortcut, url));
+                char_pos += 1;
+                cursor_byte = e;
+            }
         }
-        let tok = &text[s..e];
-        let tok_chars = tok.chars().count();
-        job.append(tok, 0.0, link_fmt.clone());
-        char_spans.push((char_pos, char_pos + tok_chars, action));
-        char_pos += tok_chars;
-        cursor_byte = e;
     }
     if cursor_byte < text.len() {
         job.append(&text[cursor_byte..], 0.0, normal_fmt);
@@ -3475,7 +3597,32 @@ pub(super) fn draw_rich_text(
             })
     };
 
-    ui.painter().galley(rect.min, galley, base_color);
+    ui.painter().galley(rect.min, galley.clone(), base_color);
+
+    let mut hovered_emote: Option<&str> = None;
+    let ptr_opt = resp.hover_pos();
+    for (cidx, shortcut, url) in char_emotes {
+        let r0 = galley.pos_from_cursor(egui::text::CCursor::new(cidx));
+        let r1 = galley.pos_from_cursor(egui::text::CCursor::new(cidx + 1));
+        let same_line = (r1.top() - r0.top()).abs() < 2.0 && r1.left() > r0.left() + 2.0;
+        let cell_w = if same_line {
+            (r1.left() - r0.left()).max(icon_sz)
+        } else {
+            icon_sz + 2.0
+        };
+        let cx = rect.left() + r0.left() + cell_w * 0.5;
+        let cy = rect.top() + r0.center().y;
+        let icon_rect = Rect::from_center_size(pos2(cx, cy), vec2(icon_sz, icon_sz));
+        if ui.is_rect_visible(icon_rect) {
+            egui::Image::new(url)
+                .show_loading_spinner(false)
+                .fit_to_exact_size(vec2(icon_sz, icon_sz))
+                .paint_at(ui, icon_rect);
+        }
+        if hovered_emote.is_none() && ptr_opt.is_some_and(|p| icon_rect.contains(p)) {
+            hovered_emote = Some(shortcut);
+        }
+    }
 
     if let Some((hit_rect_opt, action)) = hovered_span {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3503,6 +3650,8 @@ pub(super) fn draw_rich_text(
         if clicked {
             return Some(action);
         }
+    } else if let Some(shortcut) = hovered_emote {
+        resp.on_hover_text(shortcut);
     }
     None
 }
@@ -3821,7 +3970,14 @@ fn draw_comments_thread_ui(
                         );
                     }
                 });
-                if let Some(act) = draw_rich_text(ui, &c.text, 13.0, theme::text(), max_seek) {
+                if let Some(act) = draw_rich_text_with_emotes(
+                    ui,
+                    &c.text,
+                    13.0,
+                    theme::text(),
+                    max_seek,
+                    comment_emotes,
+                ) {
                     text_action = Some(act);
                 }
                 ui.horizontal(|ui| {
@@ -3930,12 +4086,13 @@ fn draw_comments_thread_ui(
                                         );
                                     }
                                 });
-                                if let Some(act) = draw_rich_text(
+                                if let Some(act) = draw_rich_text_with_emotes(
                                     ui,
                                     &r.text,
                                     12.5,
                                     theme::text(),
                                     max_seek,
+                                    comment_emotes,
                                 ) {
                                     text_action = Some(act);
                                 }
