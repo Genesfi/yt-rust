@@ -98,6 +98,9 @@ impl YtApp {
         let pip_seek_hot_id = egui::Id::unique("mini_pip_bar_hot");
         let pip_seek_emit_id = egui::Id::unique("mini_pip_bar_emit");
         let pip_queue_hot_id = egui::Id::unique("mini_pip_queue_hot");
+        let pip_force_pos_id = egui::Id::unique("mini_pip_force_pos");
+        let pip_collapsed_h_id = egui::Id::unique("mini_pip_collapsed_h");
+        let pip_anchor_bottom_id = egui::Id::unique("mini_pip_anchor_bottom");
         let pip_bar_hot = ctx
             .data_mut(|d| d.get_temp::<bool>(pip_seek_hot_id))
             .unwrap_or(false);
@@ -107,6 +110,18 @@ impl YtApp {
                 d.insert_temp(pip_queue_hot_id, false);
                 v
             });
+        let forced_pos = ctx.data_mut(|d| {
+            let v = d.get_temp::<egui::Pos2>(pip_force_pos_id);
+            if v.is_some() {
+                d.remove_temp::<egui::Pos2>(pip_force_pos_id);
+            }
+            v
+        });
+        if let Some(p) = forced_pos {
+            self.pip_pos = Some(p);
+            self.pip_snap_target = None;
+            snap_pos_this_frame = Some(p);
+        }
 
         let mut area = egui::Area::new(egui::Id::unique("mini_player"))
             .default_pos(pos2(default_x, default_y))
@@ -1094,6 +1109,15 @@ impl YtApp {
                     });
             });
 
+        if !self.pip_queue_open && !toggle_queue_open {
+            ctx.data_mut(|d| d.insert_temp(pip_collapsed_h_id, area_resp.response.rect.height()));
+            ctx.data_mut(|d| d.remove_temp::<f32>(pip_anchor_bottom_id));
+        }
+
+        let cached_collapsed_h = ctx
+            .data_mut(|d| d.get_temp::<f32>(pip_collapsed_h_id))
+            .filter(|h| *h > 100.0 && *h < 400.0);
+
         let snap_after_queue_close =
             |pre_pos: &mut Option<egui::Pos2>,
              pip_pos: &mut Option<egui::Pos2>,
@@ -1101,11 +1125,19 @@ impl YtApp {
              r: egui::Rect,
              drawer_total_h: f32| {
                 let margin = 18.0;
-                let collapsed_h = (r.height() - drawer_total_h).clamp(240.0, 270.0);
+                let collapsed_h = cached_collapsed_h
+                    .unwrap_or_else(|| (r.height() - drawer_total_h).clamp(240.0, 270.0));
                 let bottom_y = (screen.bottom() - collapsed_h - margin).max(screen.top() + 70.0);
-                let parked_near_bottom = r.bottom() >= screen.bottom() - 120.0;
+                let anchored_bottom = ctx
+                    .data_mut(|d| {
+                        let v = d.get_temp::<f32>(pip_anchor_bottom_id);
+                        d.remove_temp::<f32>(pip_anchor_bottom_id);
+                        v
+                    })
+                    .filter(|b| *b >= screen.bottom() - 140.0);
+                let parked_near_bottom =
+                    anchored_bottom.is_some() || r.bottom() >= screen.bottom() - 140.0;
                 let target_y = if parked_near_bottom {
-                    // Drawer was anchored near the bottom edge: always magnet-snap collapsed PiP down.
                     pre_pos.take();
                     bottom_y
                 } else if let Some(prev) = pre_pos.take() {
@@ -1115,16 +1147,15 @@ impl YtApp {
                         prev.y.clamp(screen.top() + 70.0, bottom_y)
                     }
                 } else if r.top() <= screen.top() + 95.0 {
-                    // User explicitly parked the mini-player near the top edge: keep it anchored top.
                     r.top()
                 } else {
                     bottom_y
                 };
-                if (r.top() - target_y).abs() > 1.0 {
-                    *pip_pos = Some(r.min);
-                    *snap_target = Some(pos2(r.left(), target_y));
-                    ctx.request_repaint();
-                }
+                let target = pos2(r.left(), target_y);
+                *pip_pos = Some(target);
+                *snap_target = None;
+                ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                ctx.request_repaint();
             };
 
         let drawer_total_h = 46.0 + queue_scroll_h;
@@ -1133,15 +1164,21 @@ impl YtApp {
             let r = area_resp.response.rect;
             let margin = 18.0;
             if self.pip_queue_open {
+                ctx.data_mut(|d| d.insert_temp(pip_collapsed_h_id, r.height()));
                 let est_h = r.height() + drawer_total_h;
                 if r.center().y >= screen.center().y || r.top() + est_h + margin > screen.bottom() {
                     self.pip_pre_queue_pos = Some(r.min);
-                    let target_y = (screen.bottom() - est_h - margin).max(screen.top() + 70.0);
-                    self.pip_pos = Some(r.min);
-                    self.pip_snap_target = Some(pos2(r.left(), target_y));
+                    let anchor_b = r.bottom().min(screen.bottom() - margin);
+                    ctx.data_mut(|d| d.insert_temp(pip_anchor_bottom_id, anchor_b));
+                    let target_y = (anchor_b - est_h).max(screen.top() + 70.0);
+                    let target = pos2(r.left(), target_y);
+                    self.pip_pos = Some(target);
+                    self.pip_snap_target = None;
+                    ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
                     ctx.request_repaint();
                 } else {
                     self.pip_pre_queue_pos = None;
+                    ctx.data_mut(|d| d.remove_temp::<f32>(pip_anchor_bottom_id));
                 }
             } else {
                 snap_after_queue_close(
@@ -1152,18 +1189,28 @@ impl YtApp {
                     drawer_total_h,
                 );
             }
-        } else if self.pip_queue_open
-            && self.pip_snap_target.is_none()
-            && !area_resp.response.dragged()
-            && area_resp.response.rect.bottom() + 10.0 > screen.bottom()
-        {
+        } else if self.pip_queue_open && !area_resp.response.dragged() {
             let r = area_resp.response.rect;
             let margin = 18.0;
-            let target_y = (screen.bottom() - r.height() - margin).max(screen.top() + 70.0);
-            if (r.top() - target_y).abs() > 2.0 {
-                self.pip_pos = Some(r.min);
-                self.pip_snap_target = Some(pos2(r.left(), target_y));
-                ctx.request_repaint();
+            let anchor_b = ctx.data_mut(|d| d.get_temp::<f32>(pip_anchor_bottom_id));
+            if let Some(target_b) = anchor_b {
+                let target_y = (target_b - r.height()).max(screen.top() + 70.0);
+                if (r.top() - target_y).abs() > 1.5 {
+                    let target = pos2(r.left(), target_y);
+                    self.pip_pos = Some(target);
+                    self.pip_snap_target = None;
+                    ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                    ctx.request_repaint();
+                }
+            } else if r.bottom() + 10.0 > screen.bottom() {
+                let target_y = (screen.bottom() - r.height() - margin).max(screen.top() + 70.0);
+                if (r.top() - target_y).abs() > 1.5 {
+                    let target = pos2(r.left(), target_y);
+                    self.pip_pos = Some(target);
+                    self.pip_snap_target = None;
+                    ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                    ctx.request_repaint();
+                }
             }
         }
         if clear_queue_now {
@@ -1234,6 +1281,7 @@ impl YtApp {
                 self.pip_snap_target = None;
                 self.pip_pre_queue_pos = None;
                 self.pip_pos = Some(area_resp.response.rect.min);
+                ctx.data_mut(|d| d.remove_temp::<f32>(pip_anchor_bottom_id));
             } else if area_resp.response.drag_stopped() {
             let r = area_resp.response.rect;
             self.pip_pos = Some(r.min);
