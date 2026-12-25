@@ -108,12 +108,15 @@ jobs:
         shell: pwsh
         run: |
           $archive = "yt-rust-${{ needs.check.outputs.tag }}-${{ matrix.asset_suffix }}.zip"
+          $exe = "yt-rust-${{ needs.check.outputs.tag }}-${{ matrix.asset_suffix }}.exe"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/yt-rust.exe" dist/yt-rust.exe
+          Copy-Item "target/${{ matrix.target }}/release/yt-rust.exe" $exe -Force
           if (Test-Path README.md) { Copy-Item README.md dist/README.md }
           if (Test-Path LICENSE) { Copy-Item LICENSE dist/LICENSE }
           Compress-Archive -Path dist/* -DestinationPath $archive -Force
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "exe=$exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
       - name: Package Unix archive
         if: runner.os != 'Windows'
         id: pkg_unix
@@ -126,6 +129,13 @@ jobs:
           [ -f LICENSE ] && cp LICENSE dist/LICENSE || true
           tar -czf "$ARCHIVE" -C dist .
           echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+      - name: Package macOS DMG
+        if: runner.os == 'macOS'
+        id: pkg_dmg
+        run: |
+          DMG_FILE="yt-rust-${{ needs.check.outputs.tag }}-${{ matrix.asset_suffix }}.dmg"
+          scripts/build_dmg.sh "target/${{ matrix.target }}/release/yt-rust" "${{ needs.check.outputs.tag }}" "$DMG_FILE"
+          echo "file=$DMG_FILE" >> "$GITHUB_OUTPUT"
       - name: Package Linux AppImage
         if: runner.os == 'Linux'
         id: pkg_appimage
@@ -138,6 +148,8 @@ jobs:
           name: beta-${{ matrix.asset_suffix }}
           path: |
             ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
+            ${{ steps.pkg_win.outputs.exe }}
+            ${{ steps.pkg_dmg.outputs.file }}
             ${{ steps.pkg_appimage.outputs.file }}
 
   build-android:
@@ -281,8 +293,8 @@ jobs:
             echo ""
             echo ""
             echo "### Quick Start"
-            echo "- **Windows (x64)**: Extract \`yt-rust-${TAG}-windows-x86_64.zip\` and run \`yt-rust.exe\`. If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
-            echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), extract the \`.tar.gz\`, then run \`./yt-rust\` (if Gatekeeper blocks an unsigned binary, run \`xattr -cr yt-rust\`)."
+            echo "- **Windows (x64)**: Download \`yt-rust-${TAG}-windows-x86_64.exe\` directly (or extract \`yt-rust-${TAG}-windows-x86_64.zip\` and run \`yt-rust.exe\`). If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
+            echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), open the \`.dmg\` and drag \`yt-rust.app\` to Applications (or extract the \`.tar.gz\` and run \`./yt-rust\`). If Gatekeeper blocks an unsigned build, run \`xattr -cr /Applications/yt-rust.app\` (or \`xattr -cr yt-rust\`)."
             echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu, or \`mpv\` on Arch/Fedora), extract the \`.tar.gz\`, then run \`./yt-rust\`. Or download the \`.AppImage\`, \`chmod +x\` it and run it (\`libmpv\`, GTK 3 and WebKitGTK 4.1 are still required)."
             echo "- **Android (Early Preview)**: Sideload \`yt-rust-${TAG}-android.apk\` on Android 8.0+ (\`arm64-v8a\` / \`x86_64\`)."
           } > release_notes.md
