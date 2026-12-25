@@ -1,5 +1,51 @@
 # Release Notes
 
+## v0.3.8
+
+### New
+
+**Desktop UX & Queue**
+- Opt-in **Portable Mode**: create a `data` folder next to the executable to keep settings, sessions, caches, tools, and WebView2 profiles self-contained
+- Drag-and-drop reordering in the **mini-player (PiP) queue drawer**
+- Queue now allows reordering **any item** and automatically scrolls to the currently playing video
+- Toggleable **Live Chat side panel in fullscreen** watch mode (with rounded comment/live chat icon polish)
+- Horizontal **drag-to-scroll** on Channel Home video and Shorts rows
+- YouTube-style **Channel Home shelves** instead of Posts-only view
+- Opt-in copyable rich text with accidental label selection disabled (plus an icon on the *Select all* context menu row)
+
+**Search, Comments & Feeds**
+- **Region-aware personalized search suggestions**, keyboard navigation, and Google account search history sync (empty query now keeps only genuine deletable history)
+- **Inline YouTube custom emojis** rendered inside comments on both Desktop and Android
+- Filter **sponsored and ad Shorts** out of feeds and reel sequences
+- Limit **members-only** videos shown on the Desktop Home feed
+
+**Android (`v1.0.0` — Official Release)**
+- Promoted from Early Preview to official **`v1.0.0`** release (`arm64-v8a` / `x86_64`, Android 8.0+)
+- **History**: pull-to-refresh and reload button
+- **Comments**: inline YouTube custom emoji rendering
+- **Playback**: resume partially watched videos from `watchedPercent`
+
+**Packaging & CI**
+- Added standalone **Windows `.exe`** and **macOS `.dmg`** release artifacts directly to GitHub Releases
+
+### Fixed
+
+**Playback & Network Recovery**
+- Evict stale HTTP connection pools/sockets and auto-recover playback on **network switch** (Desktop & Android)
+- Prefer HLS client over the 1 MiB-capped Android VR client and enable trimmed ABR HLS ladder for Shorts (with Shorts rebuffer logging and trimmed HLS proxy for VisionOS streams)
+- Fallback to HTTP `Range` header on proxy chunk `HTTP 403` and fail fast across proxy workers
+- Android: respect original/selected audio track on Auto HLS
+- Android: recover `BEHIND_LIVE_WINDOW` errors and guard missing JS solver state
+
+**Android UI & Shorts**
+- Keep playing **channel Shorts in order** when opened from a channel page
+- Pin live seekbar to the right edge when at the live edge
+- Fix live chat auto-scroll to latest messages
+
+### Thanks
+
+- **@sergiokapone** — Opt-in portable mode via a `data` folder next to the executable (#52).
+
 ## v0.3.7
 
 ### Desktop Performance, Memory & Playback

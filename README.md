@@ -9,7 +9,7 @@ Desktop powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https:
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024%20Edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![Platform Desktop](https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-0078D4.svg?logo=windows)](https://github.com)
-[![Platform Android](https://img.shields.io/badge/Android-0.1.0--alpha.1%20Preview-3DDC84.svg?logo=android)](android/README.md)
+[![Platform Android](https://img.shields.io/badge/Android-1.0.0-3DDC84.svg?logo=android)](android/README.md)
 [![GUI egui](https://img.shields.io/badge/GUI-eframe%20%2F%20egui-3EA6FF.svg)](https://crates.io/crates/egui)
 [![Media libmpv](https://img.shields.io/badge/Player-libmpv%20OpenGL-FF0033.svg)](https://mpv.io/)
 [![RAM Footprint](https://img.shields.io/badge/RAM-~200--300%20MB%20(1--2%20tabs)-2EA043.svg)](#key-features)
@@ -95,16 +95,16 @@ Desktop powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https:
 
 ---
 
-## Android Edition (`v0.1.0-alpha.1` — Early Preview)
+## Android Edition (`v1.0.0` — Official Release)
 
-> **Status:** Early Preview (`0.1.0-alpha.1`). Core playback, feeds, Shorts, auth, background audio, PiP, and community tools are already playable on `arm64-v8a` and `x86_64` (Android 8.0+), while offline downloads and full desktop theme/i18n parity are still in active development.
+> **Status:** Stable `v1.0.0` release for `arm64-v8a` and `x86_64` (Android 8.0+). Core playback, feeds, Shorts, comments with custom emojis, auth, background audio, PiP, in-app updater, SponsorBlock/DeArrow, Live Chat, and AI / Auto-Cut are ready for daily use.
 
 - **Shared Pure-Rust Core**: Uses the same `crates/yt-core` InnerTube, EJS solver, BotGuard/PO Token, SponsorBlock, DeArrow, proxy, and auth engine via [UniFFI](crates/yt-core-ffi/Cargo.toml).
-- **Native Jetpack Compose & Media3 ExoPlayer**: Home, Search, Subscriptions, Channels, Library/History, Bell Notifications, swipe-to-miniplayer, adaptive tablet layout, and full-screen vertical Shorts reel.
+- **Native Jetpack Compose & Media3 ExoPlayer**: Home, Search, Subscriptions, Channels, Library/History (with pull-to-refresh & resume position), Bell Notifications, swipe-to-miniplayer, adaptive tablet layout, and full-screen vertical Shorts reel.
 - **Auth & Playback Security**: In-app Google WebView sign-in backed by Android Keystore, on-demand BotGuard PO Token minting, and TV OAuth linking.
-- **Player & Extras**: Background `MediaSessionService` playback, Picture-in-Picture (PiP), Sleep Timer, deep links, CC & auto-translate, Most Replayed heatmap, chapters, transcripts, Audio-Only / track selection, Live Chat & Replay, SponsorBlock/DeArrow, and AI / Auto-Cut.
+- **Player & Extras**: Background `MediaSessionService` playback with gapless autoplay & audio-only hot-swap, Picture-in-Picture (PiP), Sleep Timer, deep links, CC & auto-translate, Most Replayed heatmap, chapters, transcripts, Live Chat & Replay, SponsorBlock/DeArrow, AI / Auto-Cut, and in-app GitHub Releases updater (Stable / Beta).
 
-See [android/README.md](android/README.md) for setup details and [android/ROADMAP.md](android/ROADMAP.md) for remaining preview milestones.
+See [android/README.md](android/README.md) for setup details and [android/ROADMAP.md](android/ROADMAP.md) for completed milestones and upcoming enhancements (offline downloads, full i18n/theme parity).
 
 ---
 
@@ -155,7 +155,7 @@ cargo build --release
 
 Create a folder named `data` next to the executable and `yt-rust` keeps its settings, session files, caches, downloaded tools and WebView2 profiles there instead of the per-user application data folder. Without that folder nothing changes. Existing data is not moved automatically: copy the contents of the old data folder (on Windows `%LOCALAPPDATA%\yt-rust\yt-rust\data`) into the new one. Credentials held in the OS credential store stay on the machine.
 
-### Android (Preview)
+### Android (`v1.0.0`)
 Requires Android SDK 35, Android NDK, `cargo-ndk`, and Rust targets (`aarch64-linux-android`, `x86_64-linux-android`). See [android/README.md](android/README.md) for full details:
 
 ```powershell

@@ -7110,7 +7110,7 @@ dependencies = [
 
 [[package]]
 name = "yt-core"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -7129,7 +7129,7 @@ dependencies = [
 
 [[package]]
 name = "yt-core-ffi"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -7144,7 +7144,7 @@ dependencies = [
 
 [[package]]
 name = "yt-rust"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "crossbeam-channel",

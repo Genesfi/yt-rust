@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **yt-rust**! Contributions of all
 
 ## Finding Something to Work On & When to Open an Issue
 
-- Check [ROADMAP.md](ROADMAP.md) for planned features in **Phase 11–14** (each item is tagged by area and scoped for 1 PR = 1 change).
+- Check [ROADMAP.md](ROADMAP.md) and [android/ROADMAP.md](android/ROADMAP.md) for the few remaining items (most of Phases 1–14 are complete; each open item is tagged by area and scoped for 1 PR = 1 change).
 - Want to add a UI translation? See [TRANSLATING.md](TRANSLATING.md) — adding a language takes a single `assets/locales/<code>.json` file with zero Rust changes.
 - **No Issue needed for direct fixes & small PRs**: If you are fixing a bug, adding/updating a translation, polishing UI, or making small improvements, **open a Pull Request directly** instead of opening an Issue first (just glance at open PRs so work isn't duplicated).
 - **When to open an Issue**: Open an Issue when **reporting a bug you encountered as a user** (without a fix ready yet), or when **proposing a large feature / new architectural direction** that needs design discussion before implementation.
@@ -14,7 +14,8 @@ Thank you for your interest in contributing to **yt-rust**! Contributions of all
 ### Prerequisites
 - [Rust toolchain](https://rustup.rs/) (edition 2024, `stable`)
 - **Windows**: WebView2 Runtime (pre-installed on Windows 10/11, used for Google sign-in)
-- **Linux** *(experimental)*: `pkg-config`, `libssl-dev`, `libdbus-1-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` to build (Debian/Ubuntu names; on Arch: `openssl dbus gtk3 webkit2gtk-4.1`), plus `mpv` / `libmpv` and `yt-dlp` at runtime. A Secret Service provider (KWallet or gnome-keyring) is needed for stored credentials.
+- **Linux**: `pkg-config`, `libssl-dev`, `libdbus-1-dev`, `libgtk-3-dev`, `libwebkit2gtk-4.1-dev` to build (Debian/Ubuntu names; on Arch: `openssl dbus gtk3 webkit2gtk-4.1`), plus `mpv` / `libmpv2` and `yt-dlp` at runtime. A Secret Service provider (KWallet or gnome-keyring) is needed for stored credentials.
+- **macOS**: Install `mpv` via Homebrew (`brew install mpv`). Prebuilt `.dmg` and `.tar.gz` artifacts are published in CI.
 - **`libmpv-2.dll`**: Either let the app download it from **Settings -> Download libmpv-2.dll automatically**, or place `libmpv-2.dll` next to your built binary / in `%LOCALAPPDATA%\yt-rust\yt-rust\`.
 - **Optional**: `ffmpeg` + `node` (or let the app auto-fetch `yt-dlp` / QuickJS `qjs`) for fallback streams and MP4/M4A merging.
 
@@ -38,18 +39,19 @@ cargo build --release --offline
 
 ## Project Architecture & Conventions
 
-- `src/main.rs` — `eframe` OpenGL (`Glow`) bootstrap, custom image/texture loaders (`src/images.rs`), crash/panic logging.
-- `src/ui/` — Modular UI built with `egui`:
-  - `mod.rs` — `YtApp` state, multi-tab player management (up to 8 tabs), shortcuts, stream health/recovery, backend event drain, OS media sync.
-  - `topbar.rs` / `sidebar.rs` — Chrome navigation, autocomplete search bar, collapsible sidebar.
-  - `pages.rs` / `cards.rs` — Home, Subscriptions, Trending, Channel (including Community Posts), Playlists, History, Downloads, responsive Settings, and reusable cards/modals.
-  - `watch.rs` — OpenGL `libmpv` video surface, YouTube-style overlay controls & Settings submenus, Most Replayed heatmap + Jump ahead, Live DVR seekbar, Stats for Nerds, PiP mini-player, smart Windows PiP, Shorts reel, transcripts, comments/replies, queue, and Live Chat.
-- `src/innertube.rs` — Direct YouTube InnerTube web/player requests (including `PlayerClient::Ios` Kids fallback) and JSON parsers (feeds, HLS, heatmaps, transcripts, posts, live chat).
-- `src/backend.rs` — Background Tokio runtime actor, 3.5h watch/hover prefetch cache, Shorts preloading, download progress streaming, watchtime history reporting.
-- `src/mpv.rs` — Event-driven async `libmpv-2.dll` loader (`libloading`, `mpv_observe_property`), FBO render context with stale-frame gating, `loudnessDb`/EQ chains, `AspectMode`, and Windows keep-display-awake.
-- `src/proxy.rs` — Localhost 4-worker range-prefetch proxy (`StreamProxy`), single-variant HLS proxy, Shorts opening-segment preloader, IPv4/IPv6 family pinning, and `307` fallback.
+- `crates/yt-core/` — Shared pure-Rust engine: `innertube/`, `jsc.rs` (EJS solver), `botguard.rs`, `tv_challenge.rs`, `proxy.rs` (`StreamProxy`), `auth.rs`, `sponsorblock.rs`, `region.rs`, `i18n.rs`, `model.rs`, `autocut.rs`, and `ai_cut.rs`.
+- `crates/yt-core-ffi/` — UniFFI Rust-to-Kotlin bridge (`libyt_core_ffi.so`) exposing `yt-core` to Android.
+- `android/` — Native Android client (Kotlin, Jetpack Compose, Media3 ExoPlayer, background `MediaSessionService`, PiP, WebView sign-in & PO Token bridge).
+- `src/main.rs` — Desktop `eframe` OpenGL (`Glow`) bootstrap, `--login` / `--potoken` subprocess dispatch, crash/panic logging.
+- `src/ui/` — Modular desktop UI built with `egui`:
+  - `mod.rs` / `state.rs` / `tabs.rs` / `playback.rs` / `responses.rs` / `shortcuts.rs` — `YtApp` state, multi-tab player management (up to 8 tabs), shortcuts, stream health/recovery, backend event drain, OS media sync.
+  - `topbar.rs` / `sidebar.rs` — Chrome navigation, region-aware autocomplete search bar, collapsible sidebar.
+  - `pages/` — Home, Subscriptions & Channel Groups, Channel (Home shelves & Posts), Playlists, Search, Downloads, and responsive Settings (`settings.rs`, `settings_ai.rs`, `settings_backup.rs`, `settings_about.rs`).
+  - `watch/` — OpenGL `libmpv` video surface, overlay controls & Settings submenus, heatmap + Jump ahead, Live DVR seekbar, Stats for Nerds, mini-player & drag-reorderable queue drawer, Windows PiP, Shorts reel, transcripts, comments/replies, and fullscreen toggleable Live Chat.
+- `src/backend/` — Async Tokio runtime actor (`mod.rs`, `types.rs`, `cache.rs`, `background.rs`, `watch.rs`, `media.rs`), 3.5h watch/hover prefetch cache, Shorts preloading, download progress streaming, watchtime history reporting.
+- `src/mpv.rs` — Event-driven async `libmpv` loader (`libloading`, `mpv_observe_property`), FBO render context with stale-frame gating, `loudnessDb`/EQ chains, `AspectMode`, and Windows keep-display-awake.
 - `src/win_shell.rs` — System Tray, Taskbar `ITaskbarList3` buttons, `IMMNotificationClient` audio watcher, multi-monitor PiP geometry recovery (`WM_DISPLAYCHANGE`), and DWM Acrylic/Mica.
-- `src/os_media.rs` — Windows SMTC & hardware media key integration via `souvlaki`.
+- `src/os_media.rs` — Windows SMTC & Linux MPRIS media key integration via `souvlaki`.
 
 ### Code & UI Guidelines
 1. **Zero Unicode emojis in app UI** — Always use bundled `lucide.ttf` glyphs (`theme::icon::*`) or custom vector painters in `src/theme.rs`, centered via `theme::draw_icon_centered`.
@@ -88,8 +90,8 @@ For larger commits touching two closely related areas, combine them cleanly (e.g
 1. **One PR = One Change** — Keep every Pull Request strictly scoped to a single bug fix, feature, or refactor. Do not bundle unrelated fixes, formatting sweeps, or multiple separate topics in one PR; split them into separate PRs so each change is easy to review, test, and revert independently.
 2. Create a focused branch named after the area you're changing (`playback/...`, `shorts/...`, `video/...`, `ui/...`, `docs/...`) from `main`.
 3. Follow the area-prefixed commit message convention above (`Shorts:`, `Video:`, `Playback:`, `Memory:`, `UI:`, etc.).
-4. Add unit tests for new parsers, range logic, or pure state helpers (see `innertube::tests`, `backend::tests`, `proxy::tests`, `ytdlp::tests`, `win_shell::tests`, `ui::ui_tests`, `os_media::imp::tests` — currently 73 unit tests).
-5. Verify `cargo test --locked` and `cargo check --all-targets` pass cleanly.
+4. Add unit tests for new parsers, range logic, or pure state helpers.
+5. Verify `cargo test --workspace --locked` and `cargo check --all-targets` pass cleanly.
 6. For UI changes, attach a brief before/after screenshot in the PR description.
 
 ## License
