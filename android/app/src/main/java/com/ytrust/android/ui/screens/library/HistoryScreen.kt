@@ -358,7 +358,7 @@ fun HistoryScreen(
 
                 else -> {
                     items(items, key = { "hv_${it.id}" }) { video ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.Top) {
                             CompactVideoCard(
                                 video = video,
                                 onClick = { onVideoClick(video) },
@@ -384,7 +384,9 @@ fun HistoryScreen(
                                             }
                                         }
                                     },
-                                    modifier = Modifier.size(32.dp),
+                                    modifier = Modifier
+                                        .padding(top = 6.dp, end = 4.dp)
+                                        .size(32.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
