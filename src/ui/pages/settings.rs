@@ -805,6 +805,9 @@ impl YtApp {
                             .backend
                             .tx
                             .send(Request::SetLocation(self.youtube_location.clone()));
+                        self.search_suggestions.clear();
+                        self.last_suggest_query.clear();
+                        self.search_suggest_idx = None;
                         let auth_epoch = self.backend.auth_epoch();
                         self.home_loading = true;
                         let _ = self.backend.tx.send(Request::LoadHome {
@@ -891,6 +894,9 @@ impl YtApp {
             if self.youtube_location != "auto" {
                 self.youtube_location = "auto".to_owned();
                 let _ = self.backend.tx.send(Request::SetLocation("auto".to_owned()));
+                self.search_suggestions.clear();
+                self.last_suggest_query.clear();
+                self.search_suggest_idx = None;
             }
             self.close_to_tray = false;
             self.minimize_to_tray = false;

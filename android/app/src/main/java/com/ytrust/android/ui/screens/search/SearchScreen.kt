@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,13 +59,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -91,6 +103,7 @@ import uniffi.yt_core_ffi.AndroidSearchDate
 import uniffi.yt_core_ffi.AndroidSearchDuration
 import uniffi.yt_core_ffi.AndroidSearchFilter
 import uniffi.yt_core_ffi.AndroidSearchSort
+import uniffi.yt_core_ffi.AndroidSearchSuggestion
 import uniffi.yt_core_ffi.AndroidSearchType
 import uniffi.yt_core_ffi.AndroidVideoItem
 
@@ -99,7 +112,10 @@ data class SearchUiState(
     val submittedQuery: String = "",
     val isEditing: Boolean = true,
     val history: List<String> = emptyList(),
-    val suggestions: List<String> = emptyList(),
+    val remoteHistory: List<AndroidSearchSuggestion> = emptyList(),
+    val suggestions: List<AndroidSearchSuggestion> = emptyList(),
+    val selectedSuggestionIndex: Int? = null,
+    val typedDraft: String = "",
     val filter: AndroidSearchFilter = AndroidSearchFilter(
         kind = AndroidSearchType.ALL,
         date = AndroidSearchDate.ANYTIME,
@@ -121,16 +137,98 @@ data class SearchUiState(
             filter.duration != AndroidSearchDuration.ANY,
             filter.sort != AndroidSearchSort.RELEVANCE,
         ).count { it }
+
+    val displaySuggestions: List<AndroidSearchSuggestion>
+        get() {
+            val baseTyped = (if (selectedSuggestionIndex != null) typedDraft else query).trim()
+            val out = ArrayList<AndroidSearchSuggestion>()
+            val seen = HashSet<String>()
+            if (baseTyped.isEmpty()) {
+                for (item in remoteHistory) {
+                    val q = item.query.trim()
+                    if (q.isNotEmpty() && seen.add(q.lowercase())) {
+                        out += item.copy(query = q, isHistory = true)
+                    }
+                    if (out.size >= 20) return out
+                }
+                for (h in history) {
+                    val q = h.trim()
+                    if (q.isNotEmpty() && seen.add(q.lowercase())) {
+                        out += AndroidSearchSuggestion(query = q, isHistory = true, deleteUrl = null)
+                    }
+                    if (out.size >= 20) return out
+                }
+                return out
+            }
+
+            val typedLower = baseTyped.lowercase()
+            val hasGeneral = suggestions.any { !it.isHistory }
+            val histCap = if (hasGeneral) 4 else 8
+            fun pushHistory(q: String, deleteUrl: String?) {
+                if (out.size >= histCap) return
+                val trimmed = q.trim()
+                if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase())) {
+                    out += AndroidSearchSuggestion(
+                        query = trimmed,
+                        isHistory = true,
+                        deleteUrl = deleteUrl,
+                    )
+                }
+            }
+
+            suggestions.filter { it.isHistory }.forEach { pushHistory(it.query, it.deleteUrl) }
+            remoteHistory.filter { it.query.lowercase().startsWith(typedLower) }
+                .forEach { pushHistory(it.query, it.deleteUrl) }
+            history.filter { it.lowercase().startsWith(typedLower) }
+                .forEach { pushHistory(it, null) }
+            remoteHistory.filter { it.query.lowercase().contains(typedLower) }
+                .forEach { pushHistory(it.query, it.deleteUrl) }
+            history.filter { it.lowercase().contains(typedLower) }
+                .forEach { pushHistory(it, null) }
+
+            for (s in suggestions) {
+                if (out.size >= 12) break
+                if (s.isHistory) continue
+                val q = s.query.trim()
+                if (q.isNotEmpty() && seen.add(q.lowercase())) {
+                    out += AndroidSearchSuggestion(query = q, isHistory = false, deleteUrl = null)
+                }
+            }
+            return out
+        }
 }
 
 class SearchViewModel(private val repository: YtRepository) : ViewModel() {
-    private val _uiState = MutableStateFlow(SearchUiState(history = repository.getSearchHistory()))
+    private val _uiState = MutableStateFlow(
+        SearchUiState(
+            history = repository.getSearchHistory(),
+            remoteHistory = repository.remoteSearchHistory.value,
+        ),
+    )
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     private var suggestionJob: Job? = null
 
+    init {
+        viewModelScope.launch {
+            repository.remoteSearchHistory.collect { synced ->
+                _uiState.update { it.copy(remoteHistory = synced) }
+            }
+        }
+        viewModelScope.launch {
+            repository.syncSearchHistory(force = true)
+        }
+    }
+
     fun onQueryChange(newQuery: String) {
-        _uiState.update { it.copy(query = newQuery, isEditing = true) }
+        _uiState.update {
+            it.copy(
+                query = newQuery,
+                typedDraft = newQuery,
+                selectedSuggestionIndex = null,
+                isEditing = true,
+            )
+        }
         suggestionJob?.cancel()
         val trimmed = newQuery.trim()
         if (trimmed.isEmpty()) {
@@ -138,25 +236,84 @@ class SearchViewModel(private val repository: YtRepository) : ViewModel() {
             return
         }
         suggestionJob = viewModelScope.launch {
-            delay(180)
+            delay(130)
             try {
                 val list = repository.fetchSearchSuggestions(trimmed)
-                _uiState.update { it.copy(suggestions = list) }
+                _uiState.update { cur ->
+                    if (cur.query.trim() == trimmed && cur.selectedSuggestionIndex == null) {
+                        cur.copy(suggestions = list)
+                    } else {
+                        cur
+                    }
+                }
             } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun navigateSuggestion(delta: Int) {
+        _uiState.update { cur ->
+            val items = cur.displaySuggestions
+            if (items.isEmpty()) return@update cur
+            val draft = if (cur.selectedSuggestionIndex == null) cur.query else cur.typedDraft
+            val nextIdx = if (delta > 0) {
+                when (cur.selectedSuggestionIndex) {
+                    null -> 0
+                    in 0 until items.lastIndex -> cur.selectedSuggestionIndex + 1
+                    else -> null
+                }
+            } else {
+                when (cur.selectedSuggestionIndex) {
+                    null -> items.lastIndex
+                    0 -> null
+                    else -> cur.selectedSuggestionIndex - 1
+                }
+            }
+            cur.copy(
+                typedDraft = draft,
+                selectedSuggestionIndex = nextIdx,
+                query = if (nextIdx != null) items[nextIdx].query else draft,
+            )
+        }
+    }
+
+    fun dismissSelection() {
+        _uiState.update { cur ->
+            if (cur.selectedSuggestionIndex != null) {
+                cur.copy(
+                    query = cur.typedDraft,
+                    selectedSuggestionIndex = null,
+                )
+            } else {
+                cur
             }
         }
     }
 
     fun startEditing() {
         _uiState.update {
-            it.copy(isEditing = true, history = repository.getSearchHistory())
+            it.copy(
+                isEditing = true,
+                typedDraft = it.query,
+                selectedSuggestionIndex = null,
+                history = repository.getSearchHistory(),
+                remoteHistory = repository.remoteSearchHistory.value,
+            )
+        }
+        viewModelScope.launch {
+            repository.syncSearchHistory()
         }
     }
 
     fun cancelEditing() {
         suggestionJob?.cancel()
         _uiState.update {
-            it.copy(isEditing = false, query = it.submittedQuery)
+            it.copy(
+                isEditing = false,
+                query = it.submittedQuery,
+                typedDraft = it.submittedQuery,
+                selectedSuggestionIndex = null,
+            )
         }
     }
 
@@ -182,16 +339,33 @@ class SearchViewModel(private val repository: YtRepository) : ViewModel() {
         _uiState.update {
             it.copy(
                 query = "",
+                typedDraft = "",
+                selectedSuggestionIndex = null,
                 isEditing = true,
                 suggestions = emptyList(),
                 history = repository.getSearchHistory(),
+                remoteHistory = repository.remoteSearchHistory.value,
             )
+        }
+        viewModelScope.launch {
+            repository.syncSearchHistory()
         }
     }
 
-    fun removeHistoryItem(item: String) {
-        repository.removeSearchHistory(item)
-        _uiState.update { it.copy(history = repository.getSearchHistory()) }
+    fun removeHistoryItem(item: AndroidSearchSuggestion) {
+        val q = item.query
+        _uiState.update { cur ->
+            cur.copy(
+                history = cur.history.filterNot { it.equals(q, ignoreCase = true) },
+                remoteHistory = cur.remoteHistory.filterNot { it.query.equals(q, ignoreCase = true) },
+                suggestions = cur.suggestions.filterNot { it.isHistory && it.query.equals(q, ignoreCase = true) },
+                selectedSuggestionIndex = null,
+            )
+        }
+        viewModelScope.launch {
+            repository.removeSearchHistorySynced(q, item.deleteUrl)
+            _uiState.update { it.copy(history = repository.getSearchHistory()) }
+        }
     }
 
     fun submitSearch(queryOverride: String? = null) {
@@ -202,9 +376,12 @@ class SearchViewModel(private val repository: YtRepository) : ViewModel() {
         _uiState.update {
             it.copy(
                 query = q,
+                typedDraft = q,
                 submittedQuery = q,
+                selectedSuggestionIndex = null,
                 isEditing = false,
                 history = repository.getSearchHistory(),
+                remoteHistory = repository.remoteSearchHistory.value,
             )
         }
         executeSearch(q, _uiState.value.filter)
@@ -312,6 +489,14 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var showFiltersSheet by remember { mutableStateOf(false) }
+    var textFieldValue by remember {
+        mutableStateOf(TextFieldValue(state.query, TextRange(state.query.length)))
+    }
+    LaunchedEffect(state.query) {
+        if (textFieldValue.text != state.query) {
+            textFieldValue = TextFieldValue(state.query, TextRange(state.query.length))
+        }
+    }
 
     LaunchedEffect(state.isEditing) {
         if (state.isEditing) {
@@ -375,8 +560,13 @@ fun SearchScreen(
                         )
                     }
                     BasicTextField(
-                        value = state.query,
-                        onValueChange = { viewModel.onQueryChange(it) },
+                        value = textFieldValue,
+                        onValueChange = { next ->
+                            textFieldValue = next
+                            if (next.text != state.query) {
+                                viewModel.onQueryChange(next.text)
+                            }
+                        },
                         singleLine = true,
                         textStyle = TextStyle(
                             color = colors.textPrimary,
@@ -392,7 +582,45 @@ fun SearchScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .focusRequester(focusRequester),
+                            .focusRequester(focusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (!state.isEditing || event.type != KeyEventType.KeyDown) {
+                                    false
+                                } else {
+                                    when (event.key) {
+                                        Key.DirectionDown -> {
+                                            if (state.displaySuggestions.isNotEmpty()) {
+                                                viewModel.navigateSuggestion(1)
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        Key.DirectionUp -> {
+                                            if (state.displaySuggestions.isNotEmpty()) {
+                                                viewModel.navigateSuggestion(-1)
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        Key.Escape -> {
+                                            if (state.selectedSuggestionIndex != null) {
+                                                viewModel.dismissSelection()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        Key.Enter -> {
+                                            keyboard?.hide()
+                                            viewModel.submitSearch()
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                }
+                            },
                     )
                 }
                 if (state.query.isNotEmpty()) {
@@ -436,35 +664,35 @@ fun SearchScreen(
         }
 
         if (state.isEditing) {
-            // Live autocomplete suggestions & search history
+            // Live autocomplete suggestions mixed with synced search history
+            val displayItems = state.displaySuggestions
+            val typedPrefix = (
+                if (state.selectedSuggestionIndex != null) state.typedDraft else state.query
+                ).trim()
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = bottomContentPadding + 16.dp),
             ) {
-                if (state.suggestions.isNotEmpty()) {
-                    items(state.suggestions, key = { "sug_$it" }) { suggestion ->
-                        SuggestionRow(
-                            text = suggestion,
-                            isHistory = false,
-                            onClick = {
-                                keyboard?.hide()
-                                viewModel.submitSearch(suggestion)
-                            },
-                            onInsertClick = { viewModel.onQueryChange(suggestion) },
-                        )
-                    }
-                } else {
-                    items(state.history, key = { "hist_$it" }) { item ->
-                        SuggestionRow(
-                            text = item,
-                            isHistory = true,
-                            onClick = {
-                                keyboard?.hide()
-                                viewModel.submitSearch(item)
-                            },
-                            onInsertClick = { viewModel.onQueryChange(item) },
-                        )
-                    }
+                itemsIndexed(
+                    items = displayItems,
+                    key = { _, item -> "s_${item.isHistory}_${item.query.lowercase()}" },
+                ) { idx, item ->
+                    SuggestionRow(
+                        text = item.query,
+                        typedPrefix = typedPrefix,
+                        isHistory = item.isHistory,
+                        isSelected = idx == state.selectedSuggestionIndex,
+                        onClick = {
+                            keyboard?.hide()
+                            viewModel.submitSearch(item.query)
+                        },
+                        onInsertClick = { viewModel.onQueryChange(item.query) },
+                        onRemoveClick = if (item.isHistory) {
+                            { viewModel.removeHistoryItem(item) }
+                        } else {
+                            null
+                        },
+                    )
                 }
             }
         } else {
@@ -641,17 +869,42 @@ fun SearchScreen(
     }
 }
 
+private fun buildAnnotatedSuggestion(suggestion: String, typed: String) =
+    buildAnnotatedString {
+        val t = typed.trim()
+        if (t.isNotEmpty() && suggestion.length >= t.length &&
+            suggestion.regionMatches(0, t, 0, t.length, ignoreCase = true)
+        ) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
+                append(suggestion.substring(0, t.length))
+            }
+            if (t.length < suggestion.length) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append(suggestion.substring(t.length))
+                }
+            }
+        } else {
+            withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
+                append(suggestion)
+            }
+        }
+    }
+
 @Composable
 private fun SuggestionRow(
     text: String,
+    typedPrefix: String,
     isHistory: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onInsertClick: () -> Unit,
+    onRemoveClick: (() -> Unit)?,
 ) {
     val colors = YtTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(if (isSelected) colors.surfaceVariant else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -664,14 +917,26 @@ private fun SuggestionRow(
         )
         Spacer(modifier = Modifier.width(18.dp))
         Text(
-            text = text,
+            text = buildAnnotatedSuggestion(text, typedPrefix),
             color = colors.textPrimary,
             fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (onRemoveClick != null) {
+            IconButton(
+                onClick = onRemoveClick,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Remove from search history",
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         IconButton(onClick = onInsertClick) {
             Icon(
                 imageVector = Icons.Filled.NorthWest,

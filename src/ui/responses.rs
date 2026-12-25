@@ -641,8 +641,50 @@ impl YtApp {
                     }
                 }
                 Response::SearchSuggestions { query, suggestions } => {
-                    if query == self.search_input.trim() {
-                        self.search_suggestions = suggestions;
+                    for s in &suggestions {
+                        if s.is_history {
+                            let key = s.query.to_lowercase();
+                            if !self.removed_search_history.contains(&key) {
+                                if let Some(ref du) = s.delete_url {
+                                    self.search_history_delete_urls.insert(key, du.clone());
+                                }
+                            }
+                        }
+                    }
+                    if query.is_empty() {
+                        let filtered: Vec<crate::model::SearchSuggestion> = suggestions
+                            .into_iter()
+                            .filter(|s| {
+                                !self
+                                    .removed_search_history
+                                    .contains(&s.query.to_lowercase())
+                            })
+                            .map(|mut s| {
+                                s.is_history = true;
+                                s
+                            })
+                            .collect();
+                        self.remote_search_history = filtered;
+                        self.search_history_synced_at = Some(Instant::now());
+                    } else {
+                        for s in &suggestions {
+                            if s.is_history {
+                                let key = s.query.to_lowercase();
+                                if !self.removed_search_history.contains(&key)
+                                    && !self
+                                        .remote_search_history
+                                        .iter()
+                                        .any(|h| h.query.eq_ignore_ascii_case(&s.query))
+                                {
+                                    self.remote_search_history.push(s.clone());
+                                }
+                            }
+                        }
+                        if self.search_suggest_idx.is_none()
+                            && query == self.search_input.trim()
+                        {
+                            self.search_suggestions = suggestions;
+                        }
                     }
                 }
                 Response::HoverPreviewReady {
@@ -1872,6 +1914,23 @@ impl YtApp {
                     {
                         self.notifications_loading = true;
                         let _ = self.backend.tx.send(Request::LoadNotifications);
+                    }
+                    if !restored {
+                        self.remote_search_history.clear();
+                        self.search_history_delete_urls.clear();
+                        self.removed_search_history.clear();
+                        self.search_suggestions.clear();
+                        self.last_suggest_query.clear();
+                        self.search_suggest_idx = None;
+                        self.search_history_synced_at = None;
+                    }
+                    if !self.incognito_mode
+                        && (!restored || self.search_history_synced_at.is_none())
+                    {
+                        let _ = self.backend.tx.send(Request::SearchSuggest {
+                            query: String::new(),
+                            incognito: false,
+                        });
                     }
                     if !restored {
                         self.toast(i18n::t("playback.signed_in_yt"));

@@ -227,6 +227,7 @@ impl YtApp {
                         query: q.to_owned(),
                         params: None,
                         continuation: None,
+                        incognito: self.incognito_mode,
                     });
                     self.active_query = q.to_owned();
                     self.page = Page::Search;

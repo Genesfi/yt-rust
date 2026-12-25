@@ -42,6 +42,7 @@ import uniffi.yt_core_ffi.AndroidPlaylistPrivacy
 import uniffi.yt_core_ffi.AndroidPlaylistSummary
 import uniffi.yt_core_ffi.AndroidSearchFilter
 import uniffi.yt_core_ffi.AndroidSearchPage
+import uniffi.yt_core_ffi.AndroidSearchSuggestion
 import uniffi.yt_core_ffi.AndroidShortsFeedMode
 import uniffi.yt_core_ffi.AndroidShortsPage
 import uniffi.yt_core_ffi.AndroidSponsorCategory
@@ -94,6 +95,15 @@ class YtRepository(context: Context) {
 
     private val _recentWatchedVideos = MutableStateFlow<List<AndroidVideoItem>>(emptyList())
     val recentWatchedVideos: StateFlow<List<AndroidVideoItem>> = _recentWatchedVideos.asStateFlow()
+
+    private val _remoteSearchHistory = MutableStateFlow<List<AndroidSearchSuggestion>>(emptyList())
+    val remoteSearchHistory: StateFlow<List<AndroidSearchSuggestion>> = _remoteSearchHistory.asStateFlow()
+    private val searchHistoryLock = Any()
+    private val searchDeleteUrls = LinkedHashMap<String, String>()
+    private val removedSearchQueries = HashSet<String>()
+
+    @Volatile
+    private var lastSearchHistorySyncMs: Long = 0L
 
     fun recordLocalWatchHistory(video: AndroidVideoItem) {
         if (video.id.isBlank() || video.isShort) return
@@ -435,6 +445,15 @@ class YtRepository(context: Context) {
         return hasGemini || hasOpenAi
     }
 
+    private fun clearSearchHistorySyncState() {
+        synchronized(searchHistoryLock) {
+            searchDeleteUrls.clear()
+            removedSearchQueries.clear()
+        }
+        _remoteSearchHistory.value = emptyList()
+        lastSearchHistorySyncMs = 0L
+    }
+
     fun getSearchHistory(): List<String> {
         val raw = prefs.getString("search_history", "") ?: ""
         return raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
@@ -443,19 +462,70 @@ class YtRepository(context: Context) {
     fun addSearchHistory(query: String) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
+        val key = trimmed.lowercase(Locale.ROOT)
+        val existingDu = synchronized(searchHistoryLock) {
+            removedSearchQueries.remove(key)
+            searchDeleteUrls[key]
+        }
         val updated = (listOf(trimmed) + getSearchHistory().filterNot {
             it.equals(trimmed, ignoreCase = true)
-        }).take(25)
+        }).take(30)
         prefs.edit().putString("search_history", updated.joinToString("\n")).apply()
+        if (_remoteSearchHistory.value.isNotEmpty()) {
+            val nextRemote = (listOf(
+                AndroidSearchSuggestion(
+                    query = trimmed,
+                    isHistory = true,
+                    deleteUrl = existingDu,
+                ),
+            ) + _remoteSearchHistory.value.filterNot {
+                it.query.equals(trimmed, ignoreCase = true)
+            }).take(30)
+            _remoteSearchHistory.value = nextRemote
+        }
+        lastSearchHistorySyncMs = 0L
     }
 
     fun removeSearchHistory(query: String) {
-        val updated = getSearchHistory().filterNot { it.equals(query, ignoreCase = true) }
+        val trimmed = query.trim()
+        val key = trimmed.lowercase(Locale.ROOT)
+        synchronized(searchHistoryLock) {
+            if (key.isNotEmpty()) removedSearchQueries.add(key)
+            searchDeleteUrls.remove(key)
+        }
+        val updated = getSearchHistory().filterNot { it.equals(trimmed, ignoreCase = true) }
         prefs.edit().putString("search_history", updated.joinToString("\n")).apply()
+        _remoteSearchHistory.value = _remoteSearchHistory.value.filterNot {
+            it.query.equals(trimmed, ignoreCase = true)
+        }
     }
+
+    suspend fun removeSearchHistorySynced(query: String, deleteUrl: String? = null) =
+        withContext(Dispatchers.IO) {
+            val trimmed = query.trim()
+            val key = trimmed.lowercase(Locale.ROOT)
+            val resolvedDu = synchronized(searchHistoryLock) {
+                if (key.isNotEmpty()) removedSearchQueries.add(key)
+                deleteUrl ?: searchDeleteUrls.remove(key)
+            }
+            val updated = getSearchHistory().filterNot { it.equals(trimmed, ignoreCase = true) }
+            prefs.edit().putString("search_history", updated.joinToString("\n")).apply()
+            _remoteSearchHistory.value = _remoteSearchHistory.value.filterNot {
+                it.query.equals(trimmed, ignoreCase = true)
+            }
+            if (!resolvedDu.isNullOrBlank()) {
+                runCatching {
+                    ensureInitialized()
+                    if (client.isSignedIn()) {
+                        client.deleteSearchHistoryItem(resolvedDu)
+                    }
+                }
+            }
+        }
 
     fun clearSearchHistory() {
         prefs.edit().remove("search_history").apply()
+        clearSearchHistorySyncState()
     }
 
     fun getWatchedShortIds(): Set<String> {
@@ -483,6 +553,7 @@ class YtRepository(context: Context) {
         ensureInitialized()
         feedCache.clearAll()
         _recentWatchedVideos.value = emptyList()
+        clearSearchHistorySyncState()
         secureStore.saveCookie(cookie)
         client.setSessionCookie(cookie)
         runCatching { client.fetchAccountInfo() }.getOrNull()
@@ -492,6 +563,7 @@ class YtRepository(context: Context) {
         ensureInitialized()
         feedCache.clearAll()
         _recentWatchedVideos.value = emptyList()
+        clearSearchHistorySyncState()
         prefs.edit().remove("watched_short_ids").apply()
         secureStore.clear()
         client.setSessionCookie(null)
@@ -529,9 +601,48 @@ class YtRepository(context: Context) {
         client.fetchTrending()
     }
 
-    suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
-        client.fetchSearchSuggestions(query)
+    suspend fun syncSearchHistory(force: Boolean = false) = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        if (!client.isSignedIn()) return@withContext
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastSearchHistorySyncMs > 0L && now - lastSearchHistorySyncMs < 15_000L) {
+            return@withContext
+        }
+        runCatching { fetchSearchSuggestions("") }
     }
+
+    suspend fun fetchSearchSuggestions(query: String): List<AndroidSearchSuggestion> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            val raw = client.fetchSearchSuggestions(query)
+            val filtered = synchronized(searchHistoryLock) {
+                raw.filterNot { item ->
+                    val key = item.query.lowercase(Locale.ROOT)
+                    item.isHistory && key in removedSearchQueries
+                }.also { list ->
+                    for (item in list) {
+                        if (item.isHistory && !item.deleteUrl.isNullOrBlank()) {
+                            searchDeleteUrls[item.query.lowercase(Locale.ROOT)] = item.deleteUrl!!
+                        }
+                    }
+                }
+            }
+            if (query.isBlank()) {
+                _remoteSearchHistory.value = filtered.map { it.copy(isHistory = true) }
+                lastSearchHistorySyncMs = android.os.SystemClock.elapsedRealtime()
+            } else {
+                val remoteHist = filtered.filter { it.isHistory }
+                if (remoteHist.isNotEmpty()) {
+                    val cur = _remoteSearchHistory.value
+                    val seen = cur.mapTo(HashSet()) { it.query.lowercase(Locale.ROOT) }
+                    val additions = remoteHist.filter { seen.add(it.query.lowercase(Locale.ROOT)) }
+                    if (additions.isNotEmpty()) {
+                        _remoteSearchHistory.value = cur + additions
+                    }
+                }
+            }
+            filtered
+        }
 
     suspend fun search(
         query: String,

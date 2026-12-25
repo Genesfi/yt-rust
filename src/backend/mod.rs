@@ -2347,15 +2347,17 @@ impl Backend {
                                 query,
                                 params,
                                 continuation,
+                                incognito,
                             } => {
                                 let append = continuation.is_some();
+                                let search_session = if incognito { None } else { session.as_ref() };
                                 match innertube::search(
                                     &http,
                                     &query,
                                     params.as_deref(),
                                     continuation.as_deref(),
                                     &cfg,
-                                    session.as_ref(),
+                                    search_session,
                                 )
                                 .await
                                 {
@@ -2386,10 +2388,17 @@ impl Backend {
                                 }
                                 wake();
                             }
-                            Request::SearchSuggest { query } => {
+                            Request::SearchSuggest { query, incognito } => {
+                                let cfg_clone = cfg.clone();
+                                let sess = if incognito { None } else { session.clone() };
                                 tokio::spawn(async move {
-                                    if let Ok(suggestions) =
-                                        innertube::search_suggestions(&http, &query).await
+                                    if let Ok(suggestions) = innertube::search_suggestions(
+                                        &http,
+                                        &query,
+                                        &cfg_clone,
+                                        sess.as_ref(),
+                                    )
+                                    .await
                                     {
                                         let _ = resp_tx.send(Response::SearchSuggestions {
                                             query,
@@ -2398,6 +2407,20 @@ impl Backend {
                                         wake();
                                     }
                                 });
+                            }
+                            Request::DeleteSearchHistoryItem { delete_url } => {
+                                if let Some(s) = session.clone() {
+                                    let cfg_clone = cfg.clone();
+                                    tokio::spawn(async move {
+                                        let _ = innertube::delete_search_history_item(
+                                            &http,
+                                            &delete_url,
+                                            &cfg_clone,
+                                            &s,
+                                        )
+                                        .await;
+                                    });
+                                }
                             }
                             Request::DownloadVideo {
                                 job_id,

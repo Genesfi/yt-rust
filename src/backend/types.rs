@@ -8,8 +8,9 @@ use crate::model::{
     AudioTrack, ChannelInfo, CommentItem, CommunityPost, FeedChip, LiveChatEmote, LiveChatMessage,
     LiveChatPollAction, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
     PlaylistOption, PlaylistPrivacy, PlaylistSummary, PoTokenMode, PreferredQuality,
-    SearchChannelResult, ShortsFeedMode, SidebarChannel, SponsorSegment, SubscribedChannel,
-    SubscriptionSortOption, TranscriptCue, UpNextFilterMode, VideoFormat, VideoItem, WatchData,
+    SearchChannelResult, SearchSuggestion, ShortsFeedMode, SidebarChannel, SponsorSegment,
+    SubscribedChannel, SubscriptionSortOption, TranscriptCue, UpNextFilterMode, VideoFormat,
+    VideoItem, WatchData,
 };
 use crate::mpv;
 
@@ -102,9 +103,14 @@ pub enum Request {
         query: String,
         params: Option<String>,
         continuation: Option<String>,
+        incognito: bool,
     },
     SearchSuggest {
         query: String,
+        incognito: bool,
+    },
+    DeleteSearchHistoryItem {
+        delete_url: String,
     },
     Watch {
         video_id: String,
@@ -515,7 +521,7 @@ pub enum Response {
     },
     SearchSuggestions {
         query: String,
-        suggestions: Vec<String>,
+        suggestions: Vec<SearchSuggestion>,
     },
     WatchReady {
         data: Box<WatchData>,

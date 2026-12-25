@@ -41,6 +41,7 @@ pub struct YtAndroidClient {
     cfg: RwLock<WebConfig>,
     cfg_initialized: RwLock<bool>,
     cfg_init_lock: Mutex<()>,
+    region_override: RwLock<Option<String>>,
     session: RwLock<Option<Session>>,
     tv_auth: RwLock<Option<TvAuth>>,
     pending_tv_watches: RwLock<HashMap<String, PendingTvWatch>>,
@@ -82,6 +83,7 @@ impl YtAndroidClient {
             cfg: RwLock::new(cached_cfg.unwrap_or_default()),
             cfg_initialized: RwLock::new(has_cached_cfg),
             cfg_init_lock: Mutex::new(()),
+            region_override: RwLock::new(None),
             session: RwLock::new(saved_session),
             tv_auth: RwLock::new(saved_tv_auth),
             pending_tv_watches: RwLock::new(HashMap::new()),
@@ -95,6 +97,7 @@ impl YtAndroidClient {
     pub async fn set_region(&self, gl: String) {
         let code = gl.trim().to_ascii_uppercase();
         if code.len() == 2 {
+            *self.region_override.write().await = Some(code.clone());
             let mut cfg = self.cfg.write().await;
             cfg.gl = code;
         }
@@ -195,8 +198,22 @@ impl YtAndroidClient {
         Ok(page.into())
     }
 
-    pub async fn fetch_search_suggestions(&self, query: String) -> Result<Vec<String>, YtError> {
-        Ok(innertube::search_suggestions(&self.http, &query).await?)
+    pub async fn fetch_search_suggestions(
+        &self,
+        query: String,
+    ) -> Result<Vec<AndroidSearchSuggestion>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let list =
+            innertube::search_suggestions(&self.http, &query, &cfg, session.as_ref()).await?;
+        Ok(list.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn delete_search_history_item(&self, delete_url: String) -> Result<(), YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        if let Some(sess) = session.as_ref() {
+            innertube::delete_search_history_item(&self.http, &delete_url, &cfg, sess).await?;
+        }
+        Ok(())
     }
 
     pub async fn search(
@@ -1695,7 +1712,7 @@ impl YtAndroidClient {
         if !*self.cfg_initialized.read().await {
             let _guard = self.cfg_init_lock.lock().await;
             if !*self.cfg_initialized.read().await {
-                let current_gl = self.cfg.read().await.gl.clone();
+                let region_override = self.region_override.read().await.clone();
                 let mut fetched = if let Some(cached) =
                     load_cached_web_config(&self.data_dir, session.is_some())
                 {
@@ -1705,8 +1722,8 @@ impl YtAndroidClient {
                     save_cached_web_config(&self.data_dir, &fresh, session.is_some());
                     fresh
                 };
-                if !current_gl.is_empty() && current_gl != "US" {
-                    fetched.gl = current_gl;
+                if let Some(ovr) = region_override {
+                    fetched.gl = ovr;
                 }
                 *self.cfg.write().await = fetched;
                 *self.cfg_initialized.write().await = true;

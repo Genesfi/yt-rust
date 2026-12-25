@@ -224,6 +224,14 @@ pub struct SearchChannelResult {
     pub is_subscribed: bool,
 }
 
+/// A single search dropdown entry returned by YouTube autocomplete / search history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchSuggestion {
+    pub query: String,
+    pub is_history: bool,
+    pub delete_url: Option<String>,
+}
+
 /// A subscribed channel entry on the All Subscriptions / Manage Channels page (`FEchannels`).
 #[derive(Clone, Debug, Default)]
 pub struct SubscribedChannel {

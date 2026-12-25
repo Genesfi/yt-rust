@@ -32,7 +32,8 @@ use crate::model::{
     HoverPreviewQuality, HwdecMode, LastWatched, LiveChatEmote, LiveChatMessage, LiveChatPoll,
     LiveChatViewOption, NotificationMenuItem, PlaylistHistoryEntry, PlaylistOption,
     PlaylistPrivacy, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter, PoTokenMode,
-    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, ShortcutConfig,
+    PreferredQuality, SavedLivePollVote, SearchChannelResult, SearchFilter, SearchSuggestion,
+    ShortcutConfig,
     ShortcutSlot, ShortsFeedMode, SidebarChannel, SpectrumTheme, SponsorAction, SponsorCategory,
     SponsorSegment, SubscribedChannel, SubscriptionSortOption, SubscriptionsSort,
     SubtitleColorPreset, ThemeMode, TranscriptCue, UpNextFilterMode, VideoItem, WatchData,
@@ -120,11 +121,17 @@ pub struct YtApp {
 
     pub(super) search_input: String,
     pub(super) active_query: String,
-    pub(super) search_suggestions: Vec<String>,
+    pub(super) search_suggestions: Vec<SearchSuggestion>,
     pub(super) search_history: Vec<String>,
+    pub(super) remote_search_history: Vec<SearchSuggestion>,
+    pub(super) search_history_delete_urls: HashMap<String, String>,
+    pub(super) removed_search_history: HashSet<String>,
     pub(super) last_suggest_query: String,
     pub(super) last_suggest_edit: Option<Instant>,
     pub(super) search_popup_open: bool,
+    pub(super) search_suggest_idx: Option<usize>,
+    pub(super) search_typed_draft: String,
+    pub(super) search_history_synced_at: Option<Instant>,
 
     pub(super) guide_channels: Vec<SidebarChannel>,
     pub(super) guide_playlists: Vec<PlaylistSummary>,
@@ -1156,9 +1163,15 @@ impl YtApp {
             active_query: String::new(),
             search_suggestions: Vec::new(),
             search_history,
+            remote_search_history: Vec::new(),
+            search_history_delete_urls: HashMap::new(),
+            removed_search_history: HashSet::new(),
             last_suggest_query: String::new(),
             last_suggest_edit: None,
             search_popup_open: false,
+            search_suggest_idx: None,
+            search_typed_draft: String::new(),
+            search_history_synced_at: None,
             guide_channels: Vec::new(),
             guide_playlists: Vec::new(),
             playlists_filter: PlaylistsLibraryFilter::RecentlyAdded,
@@ -1844,6 +1857,13 @@ impl YtApp {
         self.remote_history.clear();
         self.remote_history_continuation = None;
         self.history_feedback_tokens.clear();
+        self.remote_search_history.clear();
+        self.search_history_delete_urls.clear();
+        self.removed_search_history.clear();
+        self.search_suggestions.clear();
+        self.last_suggest_query.clear();
+        self.search_suggest_idx = None;
+        self.search_history_synced_at = None;
         self.channel_items.clear();
         self.channel_posts.clear();
         self.channel_home_sections.clear();
@@ -2747,11 +2767,32 @@ impl YtApp {
             }
             return;
         }
+        self.search_popup_open = false;
+        self.search_suggest_idx = None;
+        self.search_typed_draft.clear();
+        self.last_suggest_edit = None;
         if !self.incognito_mode {
+            let key = q.to_lowercase();
+            self.removed_search_history.remove(&key);
             self.search_history
                 .retain(|h| !h.eq_ignore_ascii_case(&q));
             self.search_history.insert(0, q.clone());
-            self.search_history.truncate(15);
+            self.search_history.truncate(30);
+            if self.signed_in {
+                let existing_du = self.search_history_delete_urls.get(&key).cloned();
+                self.remote_search_history
+                    .retain(|h| !h.query.eq_ignore_ascii_case(&q));
+                self.remote_search_history.insert(
+                    0,
+                    SearchSuggestion {
+                        query: q.clone(),
+                        is_history: true,
+                        delete_url: existing_du,
+                    },
+                );
+                self.remote_search_history.truncate(30);
+                self.search_history_synced_at = None;
+            }
         }
 
         self.active_query = q.clone();
@@ -2767,6 +2808,7 @@ impl YtApp {
             query: q,
             params: innertube::encode_search_params(self.search_filter),
             continuation: None,
+            incognito: self.incognito_mode,
         });
     }
 
@@ -2783,6 +2825,7 @@ impl YtApp {
             query: self.active_query.clone(),
             params: innertube::encode_search_params(self.search_filter),
             continuation: None,
+            incognito: self.incognito_mode,
         });
     }
 
@@ -3606,6 +3649,7 @@ impl YtApp {
                         query,
                         params: innertube::encode_search_params(self.search_filter),
                         continuation: None,
+                        incognito: self.incognito_mode,
                     });
                 }
             }
