@@ -1354,6 +1354,7 @@ impl YtApp {
                                     })
                                     .response
                                     .interact(Sense::click());
+                                crate::ui::cards::draw_copy_context_menu(&frame_resp, &cue.text);
                                 if frame_resp.hovered() {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 }

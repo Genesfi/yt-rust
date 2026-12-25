@@ -3590,3 +3590,246 @@ pub(super) fn draw_subscribe_bell_button(
         }
     });
 }
+
+#[derive(Clone, Debug, Default)]
+struct ActiveTextSelection {
+    owner: Option<egui::Id>,
+    cursor: egui::text_selection::TextCursorState,
+    menu_open_frame: u64,
+}
+
+fn active_text_selection_id() -> egui::Id {
+    egui::Id::unique("yt_active_text_selection")
+}
+
+pub(crate) fn has_active_text_selection(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<ActiveTextSelection>(active_text_selection_id())
+            .is_some_and(|s| s.owner.is_some() && !s.cursor.is_empty())
+    })
+}
+
+pub(crate) fn clear_active_text_selection(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<ActiveTextSelection>(active_text_selection_id());
+        let had = state.owner.is_some() && !state.cursor.is_empty();
+        state.owner = None;
+        state.cursor = egui::text_selection::TextCursorState::default();
+        had
+    })
+}
+
+pub(crate) fn draw_copy_context_menu(resp: &egui::Response, text_to_copy: &str) {
+    let copy_owned = text_to_copy.to_owned();
+    resp.context_menu(|ui| {
+        ui.set_width(168.0);
+        ui.set_max_width(168.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if draw_menu_action_row(ui, icon::COPY, i18n::t("common.copy"), false) {
+            ui.ctx().copy_text(copy_owned.clone());
+            ui.close();
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_selectable_galley<F, P>(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    mut galley: std::sync::Arc<egui::Galley>,
+    min_size: Vec2,
+    fallback_color: Color32,
+    full_copy_text: &str,
+    map_range: F,
+    after_paint: P,
+) -> (Rect, egui::Response, bool)
+where
+    F: Fn(&egui::Galley, &egui::text_selection::CCursorRange) -> String,
+    P: FnOnce(&mut egui::Ui, Rect, &egui::Galley, &egui::Response, bool),
+{
+    let alloc_size = vec2(galley.size().x.max(min_size.x), galley.size().y.max(min_size.y));
+    let (rect, resp) = ui
+        .push_id(id_salt, |ui| ui.allocate_exact_size(alloc_size, Sense::click_and_drag()))
+        .inner;
+    let owner_id = resp.id;
+    let cur_frame = ui.ctx().cumulative_frame_nr();
+
+    let (primary_pressed, primary_down, escape_pressed, copy_event, pointer_pos) =
+        ui.ctx().input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.key_pressed(egui::Key::Escape),
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)),
+                i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()),
+            )
+        });
+
+    let mut state = ui
+        .ctx()
+        .data(|d| d.get_temp::<ActiveTextSelection>(active_text_selection_id()))
+        .unwrap_or_default();
+    let mut state_dirty = false;
+
+    let primary_clicked_here = resp.hovered() && primary_pressed;
+    let primary_dragged = resp.dragged_by(egui::PointerButton::Primary);
+    let primary_dbl = resp.double_clicked_by(egui::PointerButton::Primary);
+    let primary_tpl = resp.triple_clicked_by(egui::PointerButton::Primary);
+    let primary_active = primary_clicked_here || primary_dragged || primary_dbl || primary_tpl;
+    let continuing_drag =
+        state.owner == Some(owner_id) && primary_down && (primary_dragged || resp.is_pointer_button_down_on());
+
+    if state.owner == Some(owner_id)
+        && (escape_pressed
+            || (primary_pressed
+                && !resp.hovered()
+                && cur_frame.saturating_sub(state.menu_open_frame) > 1))
+    {
+        state.owner = None;
+        state.cursor = egui::text_selection::TextCursorState::default();
+        state_dirty = true;
+    }
+
+    if (primary_active || continuing_drag) && pointer_pos.is_some() {
+        if state.owner != Some(owner_id) {
+            state.owner = Some(owner_id);
+            state.cursor = egui::text_selection::TextCursorState::default();
+        }
+        let ptr = pointer_pos.unwrap_or(rect.min);
+        let ccursor = galley.cursor_from_pos(ptr - rect.min);
+        state.cursor.pointer_interaction(
+            ui,
+            &resp,
+            ccursor,
+            &galley,
+            continuing_drag && primary_down,
+        );
+        state_dirty = true;
+    }
+
+    let selection_dragging = state.owner == Some(owner_id)
+        && primary_down
+        && (primary_dragged || resp.is_pointer_button_down_on());
+
+    let active_range = (state.owner == Some(owner_id))
+        .then(|| state.cursor.range(&galley).filter(|r| !r.is_empty()))
+        .flatten();
+
+    let selected_text = active_range.as_ref().map(|r| map_range(&galley, r));
+    if copy_event {
+        if let Some(ref txt) = selected_text {
+            if !txt.is_empty() {
+                ui.ctx().copy_text(txt.clone());
+            }
+        }
+    }
+
+    if state_dirty {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(active_text_selection_id(), state));
+    }
+
+    let galley_for_menu = galley.clone();
+    if let Some(ref range) = active_range {
+        egui::text_selection::visuals::paint_text_selection(&mut galley, ui.visuals(), range, None);
+    }
+
+    if selection_dragging || resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+
+    ui.painter().galley(rect.min, galley.clone(), fallback_color);
+    after_paint(ui, rect, &galley, &resp, selection_dragging);
+
+    let full_copy_owned = full_copy_text.to_owned();
+    let selected_for_menu = selected_text;
+    resp.context_menu(|ui| {
+        ui.ctx().data_mut(|d| {
+            let st = d.get_temp_mut_or_default::<ActiveTextSelection>(active_text_selection_id());
+            st.menu_open_frame = cur_frame;
+        });
+        ui.set_width(168.0);
+        ui.set_max_width(168.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if draw_menu_action_row(ui, icon::COPY, i18n::t("common.copy"), false) {
+            let txt = selected_for_menu
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(full_copy_owned.as_str());
+            ui.ctx().copy_text(txt.to_owned());
+            ui.close();
+        }
+        if draw_menu_action_row_ex(ui, None, i18n::t("common.select_all"), false, true, false) {
+            let all = egui::text_selection::CCursorRange::select_all(&galley_for_menu);
+            ui.ctx().data_mut(|d| {
+                let st =
+                    d.get_temp_mut_or_default::<ActiveTextSelection>(active_text_selection_id());
+                st.owner = Some(owner_id);
+                st.cursor.set_char_range(Some(all));
+                st.menu_open_frame = cur_frame;
+            });
+            ui.close();
+        }
+    });
+
+    (rect, resp, selection_dragging)
+}
+
+pub(crate) fn draw_selectable_label(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> egui::Response {
+    let max_w = ui.available_width().max(40.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap.max_width = max_w;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    draw_selectable_galley(
+        ui,
+        id_salt,
+        galley,
+        Vec2::ZERO,
+        color,
+        text,
+        |g, r| r.slice_str(g.text()).to_owned(),
+        |_, _, _, _, _| {},
+    )
+    .1
+}
+
+pub(crate) fn draw_selectable_label_truncated(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+) -> egui::Response {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap.max_width = max_w.max(24.0);
+    job.wrap.max_rows = 1;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    draw_selectable_galley(
+        ui,
+        id_salt,
+        galley,
+        Vec2::ZERO,
+        color,
+        text,
+        |g, r| r.slice_str(g.text()).to_owned(),
+        |_, _, _, _, _| {},
+    )
+    .1
+}
+

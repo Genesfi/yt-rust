@@ -1833,7 +1833,7 @@ impl YtApp {
                                     ui.set_width(pop_w);
                                     for (i, opt) in self.live_chat_view_options.iter().enumerate()
                                     {
-                                        let row_h = if opt.subtitle.is_empty() { 34.0 } else { 52.0 };
+                                        let row_h = if opt.subtitle.is_empty() { 34.0 } else { 58.0 };
                                         let (r, resp) = ui.allocate_exact_size(
                                             vec2(pop_w, row_h),
                                             Sense::click(),
@@ -1856,6 +1856,8 @@ impl YtApp {
                                                 .max_rect(r.shrink2(vec2(10.0, 6.0)))
                                                 .layout(Layout::top_down(Align::LEFT)),
                                         );
+                                        let tclip = text_ui.clip_rect().intersect(r);
+                                        text_ui.set_clip_rect(tclip);
                                         text_ui.spacing_mut().item_spacing.y = 2.0;
                                         text_ui.horizontal(|ui| {
                                             ui.label(
@@ -1878,10 +1880,13 @@ impl YtApp {
                                             }
                                         });
                                         if !opt.subtitle.is_empty() {
-                                            text_ui.label(
-                                                RichText::new(&opt.subtitle)
-                                                    .font(theme::regular(11.0))
-                                                    .color(theme::text_dim()),
+                                            text_ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&opt.subtitle)
+                                                        .font(theme::regular(11.0))
+                                                        .color(theme::text_dim()),
+                                                )
+                                                .wrap(),
                                             );
                                         }
                                         if resp.clicked() {
@@ -3114,46 +3119,55 @@ fn draw_live_chat_normal_message(ui: &mut egui::Ui, m: &crate::model::LiveChatMe
                 },
             );
             let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let (rect, _) = ui.allocate_exact_size(
-                vec2(body_w, galley.size().y.max(16.0)),
-                Sense::hover(),
+            crate::ui::cards::draw_selectable_galley(
+                ui,
+                ("lc_msg", &m.id),
+                galley,
+                vec2(body_w, 16.0),
+                theme::text(),
+                &m.text,
+                |g, r| r.slice_str(g.text()).to_owned(),
+                |_, _, _, _, _| {},
             );
-            ui.painter().galley(rect.min, galley, theme::text());
             return;
         }
 
         // Rich path (custom member badge / owner pill / inline custom emotes): word-wrapped flush-left!
-        ui.allocate_ui_with_layout(
-            vec2(body_w, 0.0),
-            Layout::top_down(Align::LEFT),
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(3.5, 2.0);
-                    if m.is_owner {
-                        Frame::new()
-                            .fill(Color32::from_rgb(255, 214, 0))
-                            .corner_radius(4)
-                            .inner_margin(Margin::symmetric(5, 0))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&m.author)
-                                        .font(theme::bold(11.5))
-                                        .color(Color32::from_rgb(17, 17, 17)),
-                                );
-                            });
-                    } else {
-                        ui.label(
-                            RichText::new(&m.author)
-                                .font(theme::semibold(12.2))
-                                .color(author_col),
-                        );
-                    }
-                    draw_live_chat_inline_badge(ui, m);
-                    ui.add_space(2.0);
-                    draw_live_chat_runs_word_wrapped(ui, m);
-                });
-            },
-        );
+        let wrap_resp = ui
+            .allocate_ui_with_layout(
+                vec2(body_w, 0.0),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(3.5, 2.0);
+                        if m.is_owner {
+                            Frame::new()
+                                .fill(Color32::from_rgb(255, 214, 0))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(5, 0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&m.author)
+                                            .font(theme::bold(11.5))
+                                            .color(Color32::from_rgb(17, 17, 17)),
+                                    );
+                                });
+                        } else {
+                            ui.label(
+                                RichText::new(&m.author)
+                                    .font(theme::semibold(12.2))
+                                    .color(author_col),
+                            );
+                        }
+                        draw_live_chat_inline_badge(ui, m);
+                        ui.add_space(2.0);
+                        draw_live_chat_runs_word_wrapped(ui, m);
+                    });
+                },
+            )
+            .response
+            .interact(Sense::click());
+        crate::ui::cards::draw_copy_context_menu(&wrap_resp, &m.text);
     });
 }
 
@@ -3206,18 +3220,24 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
 fn draw_live_chat_message_runs(ui: &mut egui::Ui, m: &crate::model::LiveChatMessage) {
     if m.runs.is_empty() {
         if !m.text.is_empty() {
-            ui.label(
-                RichText::new(&m.text)
-                    .font(theme::regular(12.5))
-                    .color(theme::text()),
+            crate::ui::cards::draw_selectable_label(
+                ui,
+                ("lc_body", &m.id),
+                &m.text,
+                theme::regular(12.5),
+                theme::text(),
             );
         }
         return;
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(3.5, 2.0);
-        draw_live_chat_runs_word_wrapped(ui, m);
-    });
+    let wrap_resp = ui
+        .horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(3.5, 2.0);
+            draw_live_chat_runs_word_wrapped(ui, m);
+        })
+        .response
+        .interact(Sense::click());
+    crate::ui::cards::draw_copy_context_menu(&wrap_resp, &m.text);
 }
 
 fn is_ts_left_boundary(ch: char) -> bool {
@@ -3443,14 +3463,38 @@ pub(super) fn extract_rich_spans(text: &str, max_secs: Option<f64>) -> Vec<(usiz
     spans
 }
 
+pub(super) fn slice_rich_text_with_emotes(
+    galley_text: &str,
+    start_char: usize,
+    end_char: usize,
+    char_emotes: &[(usize, &str, &str)],
+) -> String {
+    let mut out = String::new();
+    for (idx, ch) in galley_text.chars().enumerate() {
+        if idx < start_char {
+            continue;
+        }
+        if idx >= end_char {
+            break;
+        }
+        if let Some((_, shortcut, _)) = char_emotes.iter().find(|(ci, _, _)| *ci == idx) {
+            out.push_str(shortcut);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub(super) fn draw_rich_text(
     ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     text: &str,
     font_size: f32,
     base_color: Color32,
     max_secs: Option<f64>,
 ) -> Option<RichTextAction> {
-    draw_rich_text_with_emotes(ui, text, font_size, base_color, max_secs, &[])
+    draw_rich_text_with_emotes(ui, id_salt, text, font_size, base_color, max_secs, &[])
 }
 
 fn find_emote_spans<'a>(
@@ -3512,6 +3556,7 @@ fn find_emote_spans<'a>(
 
 pub(super) fn draw_rich_text_with_emotes(
     ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     text: &str,
     font_size: f32,
     base_color: Color32,
@@ -3614,106 +3659,109 @@ pub(super) fn draw_rich_text_with_emotes(
     }
 
     let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let sense = if char_spans.is_empty() {
-        Sense::hover()
-    } else {
-        Sense::click()
-    };
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
-
-    let hovered_span = if char_spans.is_empty() {
-        None
-    } else {
-        resp.hover_pos()
-            .or_else(|| {
-                if resp.clicked() {
-                    resp.interact_pointer_pos()
+    let mut clicked_action: Option<RichTextAction> = None;
+    crate::ui::cards::draw_selectable_galley(
+        ui,
+        id_salt,
+        galley,
+        Vec2::ZERO,
+        base_color,
+        text,
+        |g, r| {
+            let [lo, hi] = r.sorted_cursors();
+            slice_rich_text_with_emotes(g.text(), lo.index.0, hi.index.0, &char_emotes)
+        },
+        |ui, rect, galley, resp, selection_dragging| {
+            let mut hovered_emote: Option<&str> = None;
+            let ptr_opt = resp.hover_pos();
+            for &(cidx, shortcut, url) in &char_emotes {
+                let r0 = galley.pos_from_cursor(egui::text::CCursor::new(cidx));
+                let r1 = galley.pos_from_cursor(egui::text::CCursor::new(cidx + 1));
+                let same_line = (r1.top() - r0.top()).abs() < 2.0 && r1.left() > r0.left() + 2.0;
+                let cell_w = if same_line {
+                    (r1.left() - r0.left()).max(icon_sz)
                 } else {
-                    None
+                    icon_sz + 2.0
+                };
+                let cx = rect.left() + r0.left() + cell_w * 0.5;
+                let cy = rect.top() + r0.center().y;
+                let icon_rect = Rect::from_center_size(pos2(cx, cy), vec2(icon_sz, icon_sz));
+                if ui.is_rect_visible(icon_rect) {
+                    egui::Image::new(url)
+                        .show_loading_spinner(false)
+                        .fit_to_exact_size(vec2(icon_sz, icon_sz))
+                        .paint_at(ui, icon_rect);
                 }
-            })
-            .and_then(|ptr| {
-                let rel = ptr - rect.min;
-                let cidx = galley.cursor_from_pos(rel).index.0;
-                char_spans.iter().find_map(|(cs, ce, action)| {
-                    // Fast single-line rect check first for exact bounding & underline
-                    let r0 = galley.pos_from_cursor(egui::text::CCursor::new(*cs));
-                    let r1 = galley.pos_from_cursor(egui::text::CCursor::new(*ce));
-                    if (r0.top() - r1.top()).abs() < 2.0 {
-                        let hit = Rect::from_min_max(
-                            pos2(rect.left() + r0.left() - 2.0, rect.top() + r0.top()),
-                            pos2(rect.left() + r1.left() + 2.0, rect.top() + r0.bottom()),
-                        );
-                        hit.contains(ptr).then(|| (Some(hit), action.clone()))
-                    } else if cidx >= *cs && cidx < *ce {
-                        // Multi-line wrapped URL/span hit-test
-                        let cur_r = galley.pos_from_cursor(egui::text::CCursor::new(cidx));
-                        let line_y_ok = rel.y >= cur_r.top() - 2.0 && rel.y <= cur_r.bottom() + 2.0;
-                        line_y_ok.then(|| (None, action.clone()))
-                    } else {
-                        None
-                    }
-                })
-            })
-    };
-
-    ui.painter().galley(rect.min, galley.clone(), base_color);
-
-    let mut hovered_emote: Option<&str> = None;
-    let ptr_opt = resp.hover_pos();
-    for (cidx, shortcut, url) in char_emotes {
-        let r0 = galley.pos_from_cursor(egui::text::CCursor::new(cidx));
-        let r1 = galley.pos_from_cursor(egui::text::CCursor::new(cidx + 1));
-        let same_line = (r1.top() - r0.top()).abs() < 2.0 && r1.left() > r0.left() + 2.0;
-        let cell_w = if same_line {
-            (r1.left() - r0.left()).max(icon_sz)
-        } else {
-            icon_sz + 2.0
-        };
-        let cx = rect.left() + r0.left() + cell_w * 0.5;
-        let cy = rect.top() + r0.center().y;
-        let icon_rect = Rect::from_center_size(pos2(cx, cy), vec2(icon_sz, icon_sz));
-        if ui.is_rect_visible(icon_rect) {
-            egui::Image::new(url)
-                .show_loading_spinner(false)
-                .fit_to_exact_size(vec2(icon_sz, icon_sz))
-                .paint_at(ui, icon_rect);
-        }
-        if hovered_emote.is_none() && ptr_opt.is_some_and(|p| icon_rect.contains(p)) {
-            hovered_emote = Some(shortcut);
-        }
-    }
-
-    if let Some((hit_rect_opt, action)) = hovered_span {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        if let Some(hit_rect) = hit_rect_opt {
-            ui.painter().line_segment(
-                [
-                    pos2(hit_rect.left() + 2.0, hit_rect.bottom() - 1.5),
-                    pos2(hit_rect.right() - 2.0, hit_rect.bottom() - 1.5),
-                ],
-                Stroke::new(1.0, theme::yt_blue()),
-            );
-        }
-        let tip = match &action {
-            RichTextAction::Seek(secs) => format!("Jump to {}", format_duration(*secs)),
-            RichTextAction::OpenUrl(url) => {
-                if crate::innertube::extract_video_id(url).is_some() {
-                    format!("Open video in yt-rust\n{url}")
-                } else {
-                    format!("Open link in browser\n{url}")
+                if hovered_emote.is_none() && ptr_opt.is_some_and(|p| icon_rect.contains(p)) {
+                    hovered_emote = Some(shortcut);
                 }
             }
-            RichTextAction::SearchHashtag(tag) => format!("Search {tag}"),
-        };
-        let clicked = resp.on_hover_text(tip).clicked();
-        if clicked {
-            return Some(action);
-        }
-    } else if let Some(shortcut) = hovered_emote {
-        resp.on_hover_text(shortcut);
-    }
-    None
+
+            let hovered_span = if selection_dragging || char_spans.is_empty() {
+                None
+            } else {
+                resp.hover_pos()
+                    .or_else(|| {
+                        resp.clicked_by(egui::PointerButton::Primary)
+                            .then(|| resp.interact_pointer_pos())
+                            .flatten()
+                    })
+                    .and_then(|ptr| {
+                        let rel = ptr - rect.min;
+                        let cidx = galley.cursor_from_pos(rel).index.0;
+                        char_spans.iter().find_map(|(cs, ce, action)| {
+                            let r0 = galley.pos_from_cursor(egui::text::CCursor::new(*cs));
+                            let r1 = galley.pos_from_cursor(egui::text::CCursor::new(*ce));
+                            if (r0.top() - r1.top()).abs() < 2.0 {
+                                let hit = Rect::from_min_max(
+                                    pos2(rect.left() + r0.left() - 2.0, rect.top() + r0.top()),
+                                    pos2(rect.left() + r1.left() + 2.0, rect.top() + r0.bottom()),
+                                );
+                                hit.contains(ptr).then(|| (Some(hit), action.clone()))
+                            } else if cidx >= *cs && cidx < *ce {
+                                let cur_r = galley.pos_from_cursor(egui::text::CCursor::new(cidx));
+                                let line_y_ok =
+                                    rel.y >= cur_r.top() - 2.0 && rel.y <= cur_r.bottom() + 2.0;
+                                line_y_ok.then(|| (None, action.clone()))
+                            } else {
+                                None
+                            }
+                        })
+                    })
+            };
+
+            if let Some((hit_rect_opt, action)) = hovered_span {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if let Some(hit_rect) = hit_rect_opt {
+                    ui.painter().line_segment(
+                        [
+                            pos2(hit_rect.left() + 2.0, hit_rect.bottom() - 1.5),
+                            pos2(hit_rect.right() - 2.0, hit_rect.bottom() - 1.5),
+                        ],
+                        Stroke::new(1.0, theme::yt_blue()),
+                    );
+                }
+                let tip = match &action {
+                    RichTextAction::Seek(secs) => format!("Jump to {}", format_duration(*secs)),
+                    RichTextAction::OpenUrl(url) => {
+                        if crate::innertube::extract_video_id(url).is_some() {
+                            format!("Open video in yt-rust\n{url}")
+                        } else {
+                            format!("Open link in browser\n{url}")
+                        }
+                    }
+                    RichTextAction::SearchHashtag(tag) => format!("Search {tag}"),
+                };
+                resp.clone().on_hover_text(tip);
+                if resp.clicked_by(egui::PointerButton::Primary) {
+                    clicked_action = Some(action);
+                }
+            } else if let Some(shortcut) = hovered_emote {
+                resp.clone().on_hover_text(shortcut);
+            }
+        },
+    );
+    clicked_action
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4032,6 +4080,7 @@ fn draw_comments_thread_ui(
                 });
                 if let Some(act) = draw_rich_text_with_emotes(
                     ui,
+                    ("comment", &c.id),
                     &c.text,
                     13.0,
                     theme::text(),
@@ -4148,6 +4197,7 @@ fn draw_comments_thread_ui(
                                 });
                                 if let Some(act) = draw_rich_text_with_emotes(
                                     ui,
+                                    ("reply", &c.id, &r.id),
                                     &r.text,
                                     12.5,
                                     theme::text(),

@@ -546,6 +546,7 @@ pub fn sync_active_theme(ctx: &egui::Context, mode: crate::model::ThemeMode) -> 
 
 fn build_style(dark: bool, oled: bool, accent_rgb: [u8; 3]) -> egui::Style {
     let mut style = egui::Style::default();
+    style.interaction.selectable_labels = false;
     let accent_col = Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     let (
         panel_bg,
