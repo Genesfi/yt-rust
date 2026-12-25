@@ -923,12 +923,18 @@ impl YtApp {
                         );
                     }
                     ui.add_space(8.0);
+                    let drag_id = shelf_id.with("drag_x");
+                    if target_x.is_none() {
+                        target_x = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
+                    }
                     let mut sa = ScrollArea::horizontal()
                         .id_salt(shelf_id)
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
                     if let Some(tx) = target_x {
                         sa = sa.horizontal_scroll_offset(tx);
                     }
+                    let mut card_drag_dx = 0.0_f32;
+                    let mut card_dragging = false;
                     let out = sa.show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
@@ -948,12 +954,16 @@ impl YtApp {
                                     let r = ui.interact(
                                         trect,
                                         ui.scope_id().with(("ch_hv", channel_key, sec_idx, i)),
-                                        Sense::click(),
+                                        Sense::click_and_drag(),
                                     );
-                                    if r.hovered() {
+                                    if r.dragged() {
+                                        card_dragging = true;
+                                        card_drag_dx += r.drag_delta().x;
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    } else if r.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
-                                    if r.clicked() {
+                                    if r.clicked() && !card_dragging {
                                         *open_video = Some(vid.clone());
                                     }
                                     ui.add_space(6.0);
@@ -964,9 +974,16 @@ impl YtApp {
                                                 .color(theme::text()),
                                         )
                                         .truncate()
-                                        .sense(Sense::click()),
+                                        .sense(Sense::click_and_drag()),
                                     );
-                                    if title_r.clicked() {
+                                    if title_r.dragged() {
+                                        card_dragging = true;
+                                        card_drag_dx += title_r.drag_delta().x;
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    } else if title_r.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if title_r.clicked() && !card_dragging {
                                         *open_video = Some(vid.clone());
                                     }
                                     let mut meta = Vec::new();
@@ -990,6 +1007,12 @@ impl YtApp {
                             }
                         });
                     });
+                    if card_dragging && card_drag_dx != 0.0 {
+                        let max_x = (out.content_size.x - out.inner_rect.width()).max(0.0);
+                        let next_x = (out.state.clamped_offset().x - card_drag_dx).clamp(0.0, max_x);
+                        ui.ctx().data_mut(|d| d.insert_temp(drag_id, next_x));
+                        ui.ctx().request_repaint();
+                    }
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(shelf_id, out.state.clamped_offset().x));
                 }
@@ -1033,12 +1056,18 @@ impl YtApp {
                         });
                     });
                     ui.add_space(8.0);
+                    let drag_id = shelf_id.with("drag_x");
+                    if target_x.is_none() {
+                        target_x = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
+                    }
                     let mut sa = ScrollArea::horizontal()
                         .id_salt(shelf_id)
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
                     if let Some(tx) = target_x {
                         sa = sa.horizontal_scroll_offset(tx);
                     }
+                    let mut card_drag_dx = 0.0_f32;
+                    let mut card_dragging = false;
                     let out = sa.show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
@@ -1058,23 +1087,38 @@ impl YtApp {
                                     let r = ui.interact(
                                         trect,
                                         ui.scope_id().with(("ch_hs", channel_key, sec_idx, i)),
-                                        Sense::click(),
+                                        Sense::click_and_drag(),
                                     );
-                                    if r.hovered() {
+                                    if r.dragged() {
+                                        card_dragging = true;
+                                        card_drag_dx += r.drag_delta().x;
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    } else if r.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
-                                    if r.clicked() {
+                                    if r.clicked() && !card_dragging {
                                         *open_short = Some((vid.clone(), items.clone()));
                                     }
                                     ui.add_space(6.0);
-                                    ui.add(
+                                    let title_r = ui.add(
                                         egui::Label::new(
                                             RichText::new(&vid.title)
                                                 .font(theme::medium(12.5))
                                                 .color(theme::text()),
                                         )
-                                        .truncate(),
+                                        .truncate()
+                                        .sense(Sense::click_and_drag()),
                                     );
+                                    if title_r.dragged() {
+                                        card_dragging = true;
+                                        card_drag_dx += title_r.drag_delta().x;
+                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                    } else if title_r.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if title_r.clicked() && !card_dragging {
+                                        *open_short = Some((vid.clone(), items.clone()));
+                                    }
                                     if !vid.views_text.is_empty() {
                                         ui.add(
                                             egui::Label::new(
@@ -1089,6 +1133,12 @@ impl YtApp {
                             }
                         });
                     });
+                    if card_dragging && card_drag_dx != 0.0 {
+                        let max_x = (out.content_size.x - out.inner_rect.width()).max(0.0);
+                        let next_x = (out.state.clamped_offset().x - card_drag_dx).clamp(0.0, max_x);
+                        ui.ctx().data_mut(|d| d.insert_temp(drag_id, next_x));
+                        ui.ctx().request_repaint();
+                    }
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(shelf_id, out.state.clamped_offset().x));
                 }
