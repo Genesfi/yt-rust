@@ -4480,7 +4480,7 @@ fn draw_comments_thread_ui(
 /// Reorders an item in the unified queue `[history..., CURRENT, queue...]`.
 /// `CURRENT` is never removed or restarted; moving it shifts neighboring items
 /// between `history` (above current) and `queue` (below current).
-fn reorder_combined_queue<T>(
+pub(super) fn reorder_combined_queue<T>(
     history: &mut Vec<T>,
     queue: &mut Vec<T>,
     from_combined: usize,
