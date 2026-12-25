@@ -19,8 +19,8 @@
 - Filter **sponsored and ad Shorts** out of feeds and reel sequences
 - Limit **members-only** videos shown on the Desktop Home feed
 
-**Android (`v1.0.0` — Official Release)**
-- Promoted from Early Preview to official **`v1.0.0`** release (`arm64-v8a` / `x86_64`, Android 8.0+)
+**Android (`v0.1.0` — Official Release)**
+- Promoted from Early Preview to official **`v0.1.0`** release (`arm64-v8a` / `x86_64`, Android 8.0+)
 - **History**: pull-to-refresh and reload button
 - **Comments**: inline YouTube custom emoji rendering
 - **Playback**: resume partially watched videos from `watchedPercent`
