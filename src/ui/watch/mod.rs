@@ -219,8 +219,84 @@ fn tab_bar_scroll_button(ui: &mut egui::Ui, ico: char, enabled: bool, tooltip: &
 impl YtApp {
     pub(super) fn draw_watch_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.fullscreen {
-            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchVideoSurface);
             let avail = ui.available_size();
+            if self.fullscreen_live_chat_open && self.has_live_chat() {
+                if let Some((video_w, splitter_w, chat_w)) =
+                    fullscreen_live_chat_layout(avail.x, self.watch_right_panel_w)
+                {
+                    let max_chat_w = (avail.x - 420.0 - splitter_w).clamp(280.0, 560.0);
+                    let saved_spacing = ui.spacing().item_spacing;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(video_w, avail.y),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = saved_spacing;
+                                crate::diag::set_ui_subphase(
+                                    crate::diag::UiSubPhase::WatchVideoSurface,
+                                );
+                                self.draw_video_surface(
+                                    ui,
+                                    ctx,
+                                    Vec2::new(video_w, avail.y),
+                                    true,
+                                    false,
+                                );
+                            },
+                        );
+                        let (sp_rect, sp_resp) = ui.allocate_exact_size(
+                            Vec2::new(splitter_w, avail.y),
+                            Sense::click_and_drag(),
+                        );
+                        ui.painter()
+                            .rect_filled(sp_rect, 0.0, Color32::from_rgb(10, 10, 12));
+                        ui.painter().line_segment(
+                            [
+                                pos2(sp_rect.right() - 0.5, sp_rect.top()),
+                                pos2(sp_rect.right() - 0.5, sp_rect.bottom()),
+                            ],
+                            Stroke::new(1.0, theme::border()),
+                        );
+                        let sp_hot = sp_resp.hovered() || sp_resp.dragged();
+                        if sp_hot {
+                            ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        }
+                        let sp_t = ctx.animate_bool_with_time(
+                            egui::Id::unique("fullscreen_chat_splitter_anim"),
+                            sp_hot,
+                            0.12,
+                        );
+                        if sp_t > 0.01 {
+                            let pill_h = 56.0_f32.min(avail.y * 0.4);
+                            let handle = Rect::from_center_size(sp_rect.center(), vec2(3.0, pill_h));
+                            ui.painter().rect_filled(
+                                handle,
+                                1.5,
+                                Color32::from_white_alpha((125.0 * sp_t).round() as u8),
+                            );
+                        }
+                        if sp_resp.dragged() {
+                            let next_w =
+                                (chat_w - sp_resp.drag_delta().x).clamp(280.0, max_chat_w);
+                            self.watch_right_panel_w = Some(next_w);
+                        } else if sp_resp.double_clicked() {
+                            self.watch_right_panel_w = None;
+                        }
+                        let _ = sp_resp.on_hover_text(i18n::t("watch.resize_panel_tip"));
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(chat_w, avail.y),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing = saved_spacing;
+                                self.draw_live_chat_panel(ui, ctx, true, true);
+                            },
+                        );
+                    });
+                    return;
+                }
+            }
+            crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchVideoSurface);
             self.draw_video_surface(ui, ctx, avail, true, false);
             return;
         }
@@ -2142,6 +2218,26 @@ impl YtApp {
     }
 }
 
+pub(super) const FULLSCREEN_CHAT_MIN_VIEWPORT_W: f32 = 680.0;
+const FULLSCREEN_CHAT_SPLITTER_W: f32 = 6.0;
+
+pub(super) fn fullscreen_live_chat_layout(
+    total_w: f32,
+    saved_panel_w: Option<f32>,
+) -> Option<(f32, f32, f32)> {
+    if total_w < FULLSCREEN_CHAT_MIN_VIEWPORT_W {
+        return None;
+    }
+    let splitter_w = FULLSCREEN_CHAT_SPLITTER_W;
+    let default_chat_w = (total_w * 0.24).clamp(320.0, 420.0);
+    let max_chat_w = (total_w - 420.0 - splitter_w).clamp(280.0, 560.0);
+    let chat_w = saved_panel_w
+        .unwrap_or(default_chat_w)
+        .clamp(280.0, max_chat_w);
+    let video_w = (total_w - chat_w - splitter_w).max(360.0);
+    Some((video_w, splitter_w, chat_w))
+}
+
 #[cfg(test)]
 mod watch_timestamp_tests {
     use super::panels::{RichTextAction, collapse_typed_emotes_to_pua, expand_pua_draft_for_send, extract_rich_spans, extract_timestamp_spans};
@@ -2332,5 +2428,23 @@ mod watch_timestamp_tests {
         // Dragging Tab 1 right past Tab 2's midpoint (382.0) swaps right
         assert_eq!(super::compute_tab_reorder_target(1, 380.0, &rects), None);
         assert_eq!(super::compute_tab_reorder_target(1, 385.0, &rects), Some(2));
+    }
+
+    #[test]
+    fn fullscreen_live_chat_layout_clamps_and_fills_viewport() {
+        assert_eq!(super::fullscreen_live_chat_layout(600.0, None), None);
+
+        let (v1080, s1080, c1080) = super::fullscreen_live_chat_layout(1920.0, None).unwrap();
+        assert_eq!((v1080, s1080, c1080), (1494.0, 6.0, 420.0));
+        assert_eq!(v1080 + s1080 + c1080, 1920.0);
+
+        let (v720, s720, c720) = super::fullscreen_live_chat_layout(1280.0, None).unwrap();
+        assert_eq!(c720, 320.0);
+        assert_eq!(v720 + s720 + c720, 1280.0);
+
+        let (_, _, c_max) = super::fullscreen_live_chat_layout(1920.0, Some(900.0)).unwrap();
+        assert_eq!(c_max, 560.0);
+        let (_, _, c_min) = super::fullscreen_live_chat_layout(1920.0, Some(100.0)).unwrap();
+        assert_eq!(c_min, 280.0);
     }
 }
