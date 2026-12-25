@@ -861,33 +861,48 @@ pub fn draw_share_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Co
     painter.add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
 }
 
-/// Crisp YouTube-style comment speech bubble centered at `c`.
+/// Crisp YouTube-style rounded comment / live chat speech bubble centered at `c`.
 pub fn draw_comment_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
-    let stroke = Stroke::new((s * 0.11).max(1.4), color);
-    let bubble = vec![
-        egui::pos2(c.x - s * 0.40, c.y - s * 0.34),
-        egui::pos2(c.x + s * 0.40, c.y - s * 0.34),
-        egui::pos2(c.x + s * 0.40, c.y + s * 0.18),
-        egui::pos2(c.x - s * 0.08, c.y + s * 0.18),
-        egui::pos2(c.x - s * 0.36, c.y + s * 0.40),
-        egui::pos2(c.x - s * 0.30, c.y + s * 0.18),
-        egui::pos2(c.x - s * 0.40, c.y + s * 0.18),
-    ];
+    let w = (s * 0.09).max(1.5);
+    let stroke = Stroke::new(w, color);
+    let left = c.x - s * 0.41;
+    let right = c.x + s * 0.41;
+    let top = c.y - s * 0.36;
+    let bottom = c.y + s * 0.20;
+    let tail_y = c.y + s * 0.39;
+    let r = (s * 0.14).min((bottom - top) * 0.45);
+    let steps = 5;
+
+    let push_arc = |pts: &mut Vec<egui::Pos2>, cx: f32, cy: f32, a0: f32, a1: f32| {
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let a = a0 + (a1 - a0) * t;
+            pts.push(egui::pos2(cx + a.cos() * r, cy + a.sin() * r));
+        }
+    };
+
+    let mut bubble = Vec::with_capacity((steps + 1) * 3 + 4);
+    let pi = std::f32::consts::PI;
+    push_arc(&mut bubble, left + r, top + r, pi, 1.5 * pi);
+    push_arc(&mut bubble, right - r, top + r, 1.5 * pi, 2.0 * pi);
+    push_arc(&mut bubble, right - r, bottom - r, 0.0, 0.5 * pi);
+    bubble.push(egui::pos2(left + s * 0.26, bottom));
+    // Softly rounded bottom-left tail tip
+    bubble.push(egui::pos2(left + s * 0.05, tail_y - s * 0.02));
+    bubble.push(egui::pos2(left + s * 0.015, tail_y - s * 0.01));
+    bubble.push(egui::pos2(left, tail_y - s * 0.04));
     painter.add(egui::Shape::closed_line(bubble, stroke));
-    painter.line_segment(
-        [
-            egui::pos2(c.x - s * 0.22, c.y - s * 0.14),
-            egui::pos2(c.x + s * 0.22, c.y - s * 0.14),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(c.x - s * 0.22, c.y + s * 0.01),
-            egui::pos2(c.x + s * 0.10, c.y + s * 0.01),
-        ],
-        stroke,
-    );
+
+    let draw_round_line = |x0: f32, x1: f32, y: f32| {
+        let p0 = egui::pos2(x0, y);
+        let p1 = egui::pos2(x1, y);
+        painter.line_segment([p0, p1], stroke);
+        let cap_r = w * 0.5;
+        painter.circle_filled(p0, cap_r, color);
+        painter.circle_filled(p1, cap_r, color);
+    };
+    draw_round_line(c.x - s * 0.20, c.x + s * 0.20, c.y - s * 0.14);
+    draw_round_line(c.x - s * 0.20, c.x + s * 0.08, c.y + s * 0.01);
 }
 
 /// YouTube-style Next track (`|>|`) icon centered at `c`.
