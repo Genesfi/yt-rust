@@ -1754,12 +1754,21 @@ impl YtApp {
                             )
                             .is_none()
                         });
-                    let hard_limit = if abr_exhausted {
+                    let after_network_switch = self
+                        .network_switched_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(20));
+                    if self.network_switched_at.is_some() && !after_network_switch {
+                        self.network_switched_at = None;
+                    }
+                    let hard_limit = if after_network_switch {
+                        Duration::from_millis(2000)
+                    } else if abr_exhausted {
                         Duration::from_secs(9)
                     } else {
                         Duration::from_secs(14)
                     };
                     if stalled_for >= hard_limit {
+                        self.network_switched_at = None;
                         if !self.trigger_stream_recovery(
                             i18n::t("playback.buffering_refresh"),
                             false,

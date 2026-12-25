@@ -58,64 +58,138 @@ pub fn extract_clen_from_url(url: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn shared_v4_client() -> Option<&'static reqwest::Client> {
-    static V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    V4.get_or_init(|| {
-        reqwest::Client::builder()
-            .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-            .connect_timeout(Duration::from_secs(8))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .tcp_keepalive(Duration::from_secs(30))
-            .build()
-            .ok()
-    })
-    .as_ref()
+fn build_v4_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .connect_timeout(Duration::from_secs(8))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .ok()
 }
 
-fn shared_v6_client() -> Option<&'static reqwest::Client> {
-    static V6: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    V6.get_or_init(|| {
-        reqwest::Client::builder()
-            .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
-            .connect_timeout(Duration::from_secs(8))
-            .pool_idle_timeout(Duration::from_secs(30))
-            .tcp_keepalive(Duration::from_secs(30))
-            .build()
-            .ok()
-    })
-    .as_ref()
+fn build_v6_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED))
+        .connect_timeout(Duration::from_secs(8))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .ok()
 }
 
-#[derive(Clone)]
-struct HttpPool {
+fn build_yt_v4_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .connect_timeout(Duration::from_secs(6))
+        .pool_idle_timeout(Duration::from_secs(12))
+        .pool_max_idle_per_host(2)
+        .tcp_keepalive(Duration::from_secs(20))
+        .build()
+        .ok()
+}
+
+fn build_any_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .connect_timeout(Duration::from_secs(8))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_keepalive(Duration::from_secs(30))
+        .build()
+        .ok()
+}
+
+fn v4_slot() -> &'static std::sync::RwLock<Option<reqwest::Client>> {
+    static V4: std::sync::OnceLock<std::sync::RwLock<Option<reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    V4.get_or_init(|| std::sync::RwLock::new(build_v4_client()))
+}
+
+fn v6_slot() -> &'static std::sync::RwLock<Option<reqwest::Client>> {
+    static V6: std::sync::OnceLock<std::sync::RwLock<Option<reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    V6.get_or_init(|| std::sync::RwLock::new(build_v6_client()))
+}
+
+fn yt_v4_slot() -> &'static std::sync::RwLock<Option<reqwest::Client>> {
+    static YT_V4: std::sync::OnceLock<std::sync::RwLock<Option<reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    YT_V4.get_or_init(|| std::sync::RwLock::new(build_yt_v4_client()))
+}
+
+fn shared_v4_client() -> Option<reqwest::Client> {
+    v4_slot().read().ok().and_then(|g| g.clone())
+}
+
+fn shared_v6_client() -> Option<reqwest::Client> {
+    v6_slot().read().ok().and_then(|g| g.clone())
+}
+
+/// Drops all pooled HTTP sockets from shared IPv4/IPv6/InnerTube clients and clears the IPv4
+/// failure cooldown so subsequent requests open fresh connections on the active network interface.
+pub fn reset_http_clients() {
+    clear_ipv4_cooldown();
+    if let Ok(mut g) = v4_slot().write() {
+        *g = build_v4_client();
+    }
+    if let Ok(mut g) = v6_slot().write() {
+        *g = build_v6_client();
+    }
+    if let Ok(mut g) = yt_v4_slot().write() {
+        *g = build_yt_v4_client();
+    }
+}
+
+struct HttpPoolInner {
     any: reqwest::Client,
     v4: reqwest::Client,
     v6: reqwest::Client,
 }
 
+#[derive(Clone)]
+struct HttpPool {
+    inner: Arc<std::sync::RwLock<HttpPoolInner>>,
+}
+
 impl HttpPool {
     fn new(base: reqwest::Client) -> Self {
-        let v4 = shared_v4_client().cloned().unwrap_or_else(|| base.clone());
-        let v6 = shared_v6_client().cloned().unwrap_or_else(|| base.clone());
-        Self { any: base, v4, v6 }
+        let v4 = shared_v4_client().unwrap_or_else(|| base.clone());
+        let v6 = shared_v6_client().unwrap_or_else(|| base.clone());
+        Self {
+            inner: Arc::new(std::sync::RwLock::new(HttpPoolInner { any: base, v4, v6 })),
+        }
     }
 
-    fn client_for(&self, url: &str) -> &reqwest::Client {
+    fn client_for(&self, url: &str) -> reqwest::Client {
+        let g = self.inner.read().expect("http pool lock poisoned");
         match ip_family_of_url(url) {
-            Some(IpFamily::V4) => &self.v4,
-            Some(IpFamily::V6) => &self.v6,
-            None => &self.any,
+            Some(IpFamily::V4) => g.v4.clone(),
+            Some(IpFamily::V6) => g.v6.clone(),
+            None => g.any.clone(),
+        }
+    }
+
+    fn reset(&self) {
+        reset_http_clients();
+        let fresh_any = build_any_client();
+        if let Ok(mut g) = self.inner.write() {
+            if let Some(any) = fresh_any {
+                g.any = any;
+            }
+            g.v4 = shared_v4_client().unwrap_or_else(|| g.any.clone());
+            g.v6 = shared_v6_client().unwrap_or_else(|| g.any.clone());
         }
     }
 }
 
 /// Returns a `reqwest::Client` bound to the same IP family (`IPv4` or `IPv6`) encoded in a
 /// `googlevideo.com` URL (`?ip=...` or `/ip/.../`), avoiding HTTP 403 on dual-stack ISPs.
-pub fn client_for_url<'a>(fallback: &'a reqwest::Client, url: &str) -> &'a reqwest::Client {
+pub fn client_for_url(fallback: &reqwest::Client, url: &str) -> reqwest::Client {
     match ip_family_of_url(url) {
-        Some(IpFamily::V4) => shared_v4_client().unwrap_or(fallback),
-        Some(IpFamily::V6) => shared_v6_client().unwrap_or(fallback),
-        None => fallback,
+        Some(IpFamily::V4) => shared_v4_client().unwrap_or_else(|| fallback.clone()),
+        Some(IpFamily::V6) => shared_v6_client().unwrap_or_else(|| fallback.clone()),
+        None => fallback.clone(),
     }
 }
 
@@ -150,25 +224,15 @@ pub fn clear_ipv4_cooldown() {
 /// Returns an IPv4-bound `reqwest::Client` for YouTube InnerTube player requests so dual-stack
 /// ISPs whose IPv6 `/64` ranges are bot-flagged / 403-rejected by YouTube resolve cleanly over
 /// IPv4 (automatically falling back to `fallback` on IPv6-only networks).
-pub fn youtube_player_client<'a>(fallback: &'a reqwest::Client) -> &'a reqwest::Client {
+pub fn youtube_player_client(fallback: &reqwest::Client) -> reqwest::Client {
     if ipv4_disabled() {
-        return fallback;
+        return fallback.clone();
     }
-    static YT_V4: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    YT_V4
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-                .connect_timeout(Duration::from_secs(6))
-                .pool_idle_timeout(Duration::from_secs(12))
-                .pool_max_idle_per_host(2)
-                .tcp_keepalive(Duration::from_secs(20))
-                .build()
-                .ok()
-        })
-        .as_ref()
-        .unwrap_or(fallback)
+    yt_v4_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_else(|| fallback.clone())
 }
 
 struct BandwidthMeter {
@@ -749,6 +813,12 @@ impl StreamProxy {
 
     pub fn estimated_bps(&self) -> Option<(u64, Duration)> {
         self.bandwidth.estimate()
+    }
+
+    /// Evicts idle TCP/TLS sockets across all proxy HTTP pools and shared IPv4/IPv6 clients so
+    /// requests after a network switch connect immediately on the new interface.
+    pub fn reset_connection_pools(&self) {
+        self.http.reset();
     }
 
     fn session_id_from_url(&self, url: &str) -> Option<u64> {

@@ -2479,6 +2479,23 @@ impl YtApp {
                         }
                     });
                 }
+                Response::NetworkChanged => {
+                    self.net_auto_reloaded = false;
+                    self.stream_recovery_attempts = 0;
+                    self.network_switched_at = Some(Instant::now());
+                    // If playback is already paused on a stream error or buffering, recover
+                    // quickly once the new route settles.
+                    if !self.watch_loading
+                        && self.watch.is_some()
+                        && self.stream_recovering.is_none()
+                        && self.is_stream_error_active()
+                    {
+                        self.trigger_stream_recovery(
+                            i18n::t("playback.buffering_refresh"),
+                            false,
+                        );
+                    }
+                }
                 Response::Error(msg) => {
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
