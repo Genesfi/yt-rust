@@ -797,7 +797,7 @@ fun YtRustRoot(
                 if (apkFile != null && !isDownloadingStartupUpdate) {
                     TextButton(
                         onClick = {
-                            when (AndroidUpdater.installApk(context, apkFile)) {
+                            when (AndroidUpdater.installApk(context, apkFile, info.htmlUrl)) {
                                 InstallApkResult.LAUNCHED -> pendingUpdateDialog = null
                                 InstallApkResult.PERMISSION_REQUESTED -> Toast.makeText(
                                     context,
@@ -834,7 +834,7 @@ fun YtRustRoot(
                                         startupDownloadBytes = got to total
                                     }
                                     startupDownloadedApk = file
-                                    when (AndroidUpdater.installApk(context, file)) {
+                                    when (AndroidUpdater.installApk(context, file, info.htmlUrl)) {
                                         InstallApkResult.LAUNCHED -> pendingUpdateDialog = null
                                         InstallApkResult.PERMISSION_REQUESTED -> Toast.makeText(
                                             context,

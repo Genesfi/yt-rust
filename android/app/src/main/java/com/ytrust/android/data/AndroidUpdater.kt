@@ -244,7 +244,11 @@ object AndroidUpdater {
         targetFile
     }
 
-    fun installApk(context: Context, apkFile: File): InstallApkResult {
+    fun installApk(
+        context: Context,
+        apkFile: File,
+        originatingUrl: String? = null,
+    ): InstallApkResult {
         if (!apkFile.exists()) return InstallApkResult.FAILED
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             return runCatching {
@@ -266,6 +270,11 @@ object AndroidUpdater {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (!originatingUrl.isNullOrBlank()) {
+                    val parsed = Uri.parse(originatingUrl)
+                    putExtra(Intent.EXTRA_ORIGINATING_URI, parsed)
+                    putExtra(Intent.EXTRA_REFERRER, parsed)
+                }
             }
             context.startActivity(installIntent)
             InstallApkResult.LAUNCHED

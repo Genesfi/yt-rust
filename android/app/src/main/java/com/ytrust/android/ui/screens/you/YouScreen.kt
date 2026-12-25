@@ -1244,8 +1244,8 @@ private fun YouSettingsModalSheet(
         }
     }
 
-    fun launchApkInstall(file: File) {
-        when (AndroidUpdater.installApk(context, file)) {
+    fun launchApkInstall(file: File, originatingUrl: String? = null) {
+        when (AndroidUpdater.installApk(context, file, originatingUrl)) {
             InstallApkResult.LAUNCHED -> Unit
             InstallApkResult.PERMISSION_REQUESTED -> {
                 Toast.makeText(
@@ -1278,7 +1278,7 @@ private fun YouSettingsModalSheet(
                     downloadProgressBytes = got to total
                 }
                 downloadedApkFile = file
-                launchApkInstall(file)
+                launchApkInstall(file, info.htmlUrl)
             } catch (e: Exception) {
                 updateError = e.message ?: "APK download failed"
             } finally {
@@ -2445,7 +2445,7 @@ private fun YouSettingsModalSheet(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (downloadedApkFile != null && !isDownloadingUpdate) {
                                                 Button(
-                                                    onClick = { launchApkInstall(downloadedApkFile!!) },
+                                                    onClick = { launchApkInstall(downloadedApkFile!!, info.htmlUrl) },
                                                     colors = ButtonDefaults.buttonColors(
                                                         containerColor = colors.ytRed,
                                                         contentColor = Color.White,
