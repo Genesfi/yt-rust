@@ -493,11 +493,25 @@ impl YtApp {
             ui.add_space(12.0);
         }
 
-        let items = self.filter_visible_videos(&self.home_items, true);
+        let members_chip_selected = self
+            .home_chips
+            .iter()
+            .any(|c| c.selected && is_members_only_chip_title(&c.title));
+        let visible_home = self.filter_visible_videos(&self.home_items, true);
+        let items = if members_chip_selected {
+            visible_home
+        } else {
+            limit_home_members_only(visible_home, MAX_HOME_MEMBERS_ONLY)
+        };
         let home_shorts = if self.hide_shorts {
             Vec::new()
         } else {
-            self.filter_visible_videos(&self.prioritized_home_shorts(), false)
+            let visible_shorts = self.filter_visible_videos(&self.prioritized_home_shorts(), false);
+            if members_chip_selected {
+                visible_shorts
+            } else {
+                limit_home_members_only(visible_shorts, MAX_HOME_MEMBERS_ONLY)
+            }
         };
         let loading = self.home_loading;
         let cont = self.home_continuation.clone();
@@ -1857,6 +1871,42 @@ fn filter_and_sort_subscribed_channels(
     indices
 }
 
+const MAX_HOME_MEMBERS_ONLY: usize = 3;
+
+fn is_members_only_chip_title(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    low.contains("members only")
+        || low.contains("members-only")
+        || low.contains("member-only")
+        || low.contains("khusus pelanggan")
+        || low.contains("khusus member")
+        || low.contains("khusus anggota")
+}
+
+pub(super) fn limit_home_members_only(items: Vec<VideoItem>, max_members: usize) -> Vec<VideoItem> {
+    let mut regular_members_seen = 0usize;
+    let mut short_members_seen = 0usize;
+    items
+        .into_iter()
+        .filter(|it| {
+            if !it.is_members_only {
+                return true;
+            }
+            let counter = if it.is_short() {
+                &mut short_members_seen
+            } else {
+                &mut regular_members_seen
+            };
+            if *counter < max_members {
+                *counter += 1;
+                true
+            } else {
+                false
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod settings_tests {
     use std::collections::HashSet;
@@ -1865,6 +1915,7 @@ mod settings_tests {
     use super::settings::settings_match;
     use super::{
         filter_and_sort_subscribed_channels, filter_playlist_history, filter_videos_by_query,
+        is_members_only_chip_title, limit_home_members_only,
     };
     use crate::model::{
         PlaylistHistoryEntry, PlaylistSortMode, PlaylistSummary, PlaylistsLibraryFilter,
@@ -2058,5 +2109,40 @@ mod settings_tests {
         assert_eq!(filter_playlist_history(&entries, "channel a").len(), 1);
         assert_eq!(filter_playlist_history(&entries, "tokio")[0].browse_id, "VLPL2");
         assert_eq!(filter_playlist_history(&entries, "horror")[0].browse_id, "VLPL1");
+    }
+
+    #[test]
+    fn limits_home_members_only_videos_preserving_order() {
+        let mk = |id: &str, members: bool, short: bool| VideoItem {
+            id: id.into(),
+            is_members_only: members,
+            duration_text: if short { "Short".into() } else { "10:00".into() },
+            ..Default::default()
+        };
+        let items = vec![
+            mk("m1", true, false),
+            mk("r1", false, false),
+            mk("ms1", true, true),
+            mk("m2", true, false),
+            mk("ms2", true, true),
+            mk("m3", true, false),
+            mk("m4", true, false),
+            mk("ms3", true, true),
+            mk("ms4", true, true),
+            mk("r2", false, false),
+            mk("rs1", false, true),
+            mk("m5", true, false),
+        ];
+        let out = limit_home_members_only(items, 3);
+        let ids: Vec<&str> = out.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["m1", "r1", "ms1", "m2", "ms2", "m3", "ms3", "r2", "rs1"]
+        );
+
+        assert!(is_members_only_chip_title("Members only"));
+        assert!(is_members_only_chip_title("Khusus pelanggan"));
+        assert!(!is_members_only_chip_title("All"));
+        assert!(!is_members_only_chip_title("Gaming"));
     }
 }
