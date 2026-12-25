@@ -110,23 +110,19 @@ impl YtApp {
                 d.insert_temp(pip_queue_hot_id, false);
                 v
             });
-        let forced_pos = ctx.data_mut(|d| {
-            let v = d.get_temp::<egui::Pos2>(pip_force_pos_id);
-            if v.is_some() {
-                d.remove_temp::<egui::Pos2>(pip_force_pos_id);
-            }
-            v
-        });
+        let forced_pos = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(pip_force_pos_id));
+        let mut is_forcing_pos = false;
         if let Some(p) = forced_pos {
             self.pip_pos = Some(p);
             self.pip_snap_target = None;
             snap_pos_this_frame = Some(p);
+            is_forcing_pos = true;
         }
 
         let mut area = egui::Area::new(egui::Id::unique("mini_player"))
             .default_pos(pos2(default_x, default_y))
             .movable(!pip_bar_hot && !pip_queue_hot && self.queue_drag_idx.is_none())
-            .constrain(true)
+            .constrain(!is_forcing_pos)
             .order(egui::Order::Foreground);
         if let Some(p) = snap_pos_this_frame {
             area = area.current_pos(p);
@@ -1108,6 +1104,10 @@ impl YtApp {
                         }
                     });
             });
+
+        if is_forcing_pos {
+            ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(pip_force_pos_id));
+        }
 
         if !self.pip_queue_open && !toggle_queue_open {
             ctx.data_mut(|d| d.insert_temp(pip_collapsed_h_id, area_resp.response.rect.height()));
