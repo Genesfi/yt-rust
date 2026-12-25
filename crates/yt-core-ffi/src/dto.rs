@@ -944,6 +944,7 @@ pub struct AndroidCommentPage {
     pub next_token: Option<String>,
     pub create_params: Option<String>,
     pub sort_options: Vec<AndroidCommentSortOption>,
+    pub custom_emojis: Vec<AndroidLiveChatEmote>,
 }
 
 impl From<CommentPage> for AndroidCommentPage {
@@ -957,6 +958,7 @@ impl From<CommentPage> for AndroidCommentPage {
                 .into_iter()
                 .map(|(label, token)| AndroidCommentSortOption { label, token })
                 .collect(),
+            custom_emojis: p.custom_emojis.into_iter().map(Into::into).collect(),
         }
     }
 }

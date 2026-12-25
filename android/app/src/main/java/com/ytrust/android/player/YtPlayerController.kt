@@ -36,6 +36,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.ytrust.android.data.AppNetwork
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.diag.AndroidDiagnostics
+import com.ytrust.android.ui.components.mergeCommentEmotes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -128,6 +129,7 @@ data class PlayerUiState(
     val isSubscribedLocal: Boolean = false,
     val notificationLevel: AndroidNotificationLevel = AndroidNotificationLevel.PERSONALIZED,
     val comments: List<AndroidCommentItem> = emptyList(),
+    val commentEmotes: List<AndroidLiveChatEmote> = emptyList(),
     val commentsNextToken: String? = null,
     val commentsCreateParams: String? = null,
     val commentSortOptions: List<AndroidCommentSortOption> = emptyList(),
@@ -945,6 +947,7 @@ class YtPlayerController(
                 isSubscribedLocal = data.isSubscribed,
                 notificationLevel = data.notifications.level,
                 comments = emptyList(),
+                commentEmotes = emptyList(),
                 commentsNextToken = data.commentsToken,
                 commentsCreateParams = null,
                 commentSortOptions = emptyList(),
@@ -2033,6 +2036,7 @@ class YtPlayerController(
                 queue = queue,
                 queueIndex = queueIndex,
                 comments = emptyList(),
+                commentEmotes = emptyList(),
                 commentsNextToken = null,
                 commentsCreateParams = null,
                 commentSortOptions = emptyList(),
@@ -3155,6 +3159,7 @@ class YtPlayerController(
                 _state.update {
                     it.copy(
                         comments = if (reset) page.comments else it.comments + page.comments,
+                        commentEmotes = if (reset) page.customEmojis else mergeCommentEmotes(it.commentEmotes, page.customEmojis),
                         commentsNextToken = page.nextToken,
                         commentsCreateParams = page.createParams ?: it.commentsCreateParams,
                         commentSortOptions = if (page.sortOptions.isNotEmpty()) page.sortOptions else it.commentSortOptions,
