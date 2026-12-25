@@ -941,19 +941,41 @@ impl YtApp {
                     i.pointer.interact_pos(),
                 )
             });
+            let scroll_vid_key = egui::Id::new("queue_panel_last_scroll_vid");
+            let last_scroll_vid = ui.ctx().data(|d| d.get_temp::<String>(scroll_vid_key));
+            let should_auto_scroll = !cur_drag_active
+                && !now_id.is_empty()
+                && last_scroll_vid.as_deref() != Some(now_id.as_str());
             let q_da = crate::ui::cards::read_dearrow_overlay(ctx);
             ScrollArea::vertical().id_salt("queue_scroll").show(ui, |ui| {
                 let q_history_len = self.queue_history.len();
                 for (hi, hitem) in self.queue_history.iter().enumerate() {
+                    let combined_idx = hi;
                     let (hrect, hresp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
-                        Sense::click(),
+                        Sense::click_and_drag(),
                     );
                     if !ui.is_rect_visible(hrect) {
                         ui.add_space(4.0);
                         continue;
                     }
-                    if hresp.hovered() {
+                    row_rects.push((combined_idx, hrect));
+                    if prim_pressed && ptr_pos.is_some_and(|p| hrect.contains(p)) {
+                        if let Some(p) = ptr_pos {
+                            drag_start = Some((combined_idx, p));
+                        }
+                    }
+                    let is_dragging = cur_drag_idx == Some(combined_idx) && cur_drag_active;
+                    if is_dragging {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        ui.painter().rect_filled(hrect, 8.0, theme::chip());
+                        ui.painter().rect_stroke(
+                            hrect,
+                            8.0,
+                            Stroke::new(1.5, theme::yt_blue()),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else if hresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         ui.painter().rect_filled(hrect, 8.0, theme::surface());
                     }
@@ -1004,28 +1026,56 @@ impl YtApp {
                         )
                         .truncate(),
                     );
-                    if hresp.clicked() {
+                    if hresp.clicked() && !cur_drag_active {
                         play_hist_idx = Some(hi);
                     }
                     ui.add_space(4.0);
                 }
 
-                // Currently playing row (same flat list style as PiP queue)
+                // Currently playing row (draggable across the full queue order)
                 {
-                    let (act_rect, _) = ui.allocate_exact_size(
+                    let combined_idx = q_history_len;
+                    let (act_rect, act_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
-                        Sense::hover(),
+                        Sense::click_and_drag(),
                     );
+                    if should_auto_scroll {
+                        ui.scroll_to_rect(act_rect, Some(Align::Center));
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(scroll_vid_key, now_id.clone()));
+                    }
                     if ui.is_rect_visible(act_rect) {
+                        row_rects.push((combined_idx, act_rect));
+                        if prim_pressed && ptr_pos.is_some_and(|p| act_rect.contains(p)) {
+                            if let Some(p) = ptr_pos {
+                                drag_start = Some((combined_idx, p));
+                            }
+                        }
+                        let is_dragging = cur_drag_idx == Some(combined_idx) && cur_drag_active;
+                        if is_dragging {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        } else if act_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                        }
                         ui.painter().rect_filled(
                             act_rect,
                             8.0,
-                            if theme::is_dark() {
+                            if is_dragging {
+                                theme::chip()
+                            } else if theme::is_dark() {
                                 Color32::from_rgba_unmultiplied(64, 52, 42, 160)
                             } else {
                                 theme::yt_blue().gamma_multiply(0.14)
                             },
                         );
+                        if is_dragging {
+                            ui.painter().rect_stroke(
+                                act_rect,
+                                8.0,
+                                Stroke::new(1.5, theme::yt_blue()),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         let (now_title_da, _) = q_da.title(&now_id, &now_title);
                         let now_thumb_da = q_da.thumbnail(&now_id, &now_thumb_url);
                         let inner = act_rect.shrink(6.0);
@@ -1082,6 +1132,7 @@ impl YtApp {
                 }
 
                 for (qi, item) in self.queue.iter().enumerate() {
+                    let combined_idx = q_history_len + 1 + qi;
                     let (row_rect, row_resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 82.0),
                         Sense::click_and_drag(),
@@ -1095,7 +1146,7 @@ impl YtApp {
                     }
                     let (q_title, _) = q_da.title(&item.id, &item.title);
                     let q_thumb = q_da.thumbnail(&item.id, &item.thumbnail_url);
-                    row_rects.push((qi, row_rect));
+                    row_rects.push((combined_idx, row_rect));
 
                     let inner = row_rect.shrink(6.0);
                     let num_w = 18.0;
@@ -1108,10 +1159,10 @@ impl YtApp {
                         && ptr_pos.is_some_and(|p| row_rect.contains(p) && !x_rect.contains(p))
                     {
                         if let Some(p) = ptr_pos {
-                            drag_start = Some((qi, p));
+                            drag_start = Some((combined_idx, p));
                         }
                     }
-                    let is_dragging = cur_drag_idx == Some(qi) && cur_drag_active;
+                    let is_dragging = cur_drag_idx == Some(combined_idx) && cur_drag_active;
                     let hover_t = ui
                         .ctx()
                         .animate_bool_with_time(row_resp.id, row_resp.hovered(), 0.12);
@@ -1271,13 +1322,13 @@ impl YtApp {
                     ui.add_space(4.0);
                 }
             });
-            if let Some((qi, p)) = drag_start {
-                self.queue_drag_idx = Some(qi);
+            if let Some((ci, p)) = drag_start {
+                self.queue_drag_idx = Some(ci);
                 self.queue_drag_origin = Some((p, Instant::now()));
                 self.queue_drag_active = false;
             }
 
-            // Live left-click hold & drag reordering across Queue items
+            // Live left-click hold & drag reordering across all Queue items (history, current, upcoming)
             if prim_down {
                 if let (Some(drag_i), Some(pos)) = (self.queue_drag_idx, ptr_pos) {
                     if !self.queue_drag_active {
@@ -1296,9 +1347,12 @@ impl YtApp {
                         if let Some(&(target_i, _)) = row_rects.iter().find(|&&(i, r)| {
                             i != drag_i && pos.y >= r.top() + 4.0 && pos.y <= r.bottom() - 4.0
                         }) {
-                            if drag_i < self.queue.len() && target_i < self.queue.len() {
-                                let moved = self.queue.remove(drag_i);
-                                self.queue.insert(target_i, moved);
+                            if reorder_combined_queue(
+                                &mut self.queue_history,
+                                &mut self.queue,
+                                drag_i,
+                                target_i,
+                            ) {
                                 self.queue_drag_idx = Some(target_i);
                                 queue_reordered = true;
                             }
@@ -4422,3 +4476,80 @@ fn draw_comments_thread_ui(
     }
     text_action
 }
+
+/// Reorders an item in the unified queue `[history..., CURRENT, queue...]`.
+/// `CURRENT` is never removed or restarted; moving it shifts neighboring items
+/// between `history` (above current) and `queue` (below current).
+fn reorder_combined_queue<T>(
+    history: &mut Vec<T>,
+    queue: &mut Vec<T>,
+    from_combined: usize,
+    to_combined: usize,
+) -> bool {
+    let total = history.len() + 1 + queue.len();
+    if from_combined >= total || to_combined >= total || from_combined == to_combined {
+        return false;
+    }
+    let mut slots: Vec<Option<T>> = Vec::with_capacity(total);
+    slots.extend(history.drain(..).map(Some));
+    slots.push(None);
+    slots.extend(queue.drain(..).map(Some));
+    let moved = slots.remove(from_combined);
+    slots.insert(to_combined, moved);
+    let cur_pos = slots
+        .iter()
+        .position(Option::is_none)
+        .expect("current playing slot missing");
+    let after = slots.split_off(cur_pos + 1);
+    slots.pop();
+    history.extend(slots.into_iter().flatten());
+    queue.extend(after.into_iter().flatten());
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reorder_combined_queue;
+
+    #[test]
+    fn reorders_history_and_upcoming_across_current() {
+        let mut h = vec!["h0", "h1"];
+        let mut q = vec!["q0", "q1"];
+        // Drag h0 (0) below current (to 3): [h1, C, q0, h0, q1]
+        assert!(reorder_combined_queue(&mut h, &mut q, 0, 3));
+        assert_eq!(h, vec!["h1"]);
+        assert_eq!(q, vec!["q0", "h0", "q1"]);
+
+        // Drag q1 (4) above current (to 0): [q1, h1, C, q0, h0]
+        assert!(reorder_combined_queue(&mut h, &mut q, 4, 0));
+        assert_eq!(h, vec!["q1", "h1"]);
+        assert_eq!(q, vec!["q0", "h0"]);
+    }
+
+    #[test]
+    fn reorders_currently_playing_slot_up_and_down() {
+        let mut h = vec!["h0", "h1"];
+        let mut q = vec!["q0", "q1"];
+        // Drag current (2) to top (0): [C, h0, h1, q0, q1]
+        assert!(reorder_combined_queue(&mut h, &mut q, 2, 0));
+        assert!(h.is_empty());
+        assert_eq!(q, vec!["h0", "h1", "q0", "q1"]);
+
+        // Drag current (0) down to index 3: [h0, h1, q0, C, q1]
+        assert!(reorder_combined_queue(&mut h, &mut q, 0, 3));
+        assert_eq!(h, vec!["h0", "h1", "q0"]);
+        assert_eq!(q, vec!["q1"]);
+    }
+
+    #[test]
+    fn ignores_noop_and_oob_moves() {
+        let mut h = vec!["h0"];
+        let mut q = vec!["q0"];
+        assert!(!reorder_combined_queue(&mut h, &mut q, 1, 1));
+        assert!(!reorder_combined_queue(&mut h, &mut q, 0, 3));
+        assert!(!reorder_combined_queue(&mut h, &mut q, 5, 0));
+        assert_eq!(h, vec!["h0"]);
+        assert_eq!(q, vec!["q0"]);
+    }
+}
+
