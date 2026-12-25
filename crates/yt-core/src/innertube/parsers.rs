@@ -339,6 +339,134 @@ pub(super) fn is_ad_container(map: &serde_json::Map<String, Value>) -> bool {
         || map.contains_key("promotedSparklesTextSearchRenderer")
         || map.contains_key("searchPyvRenderer")
         || map.contains_key("brandVideoSingletonRenderer")
+        || map.contains_key("inFeedAdLayoutRenderer")
+        || map.contains_key("promotedVideoRenderer")
+        || map.contains_key("compactPromotedVideoRenderer")
+        || map.contains_key("compactPromotedItemRenderer")
+        || map.contains_key("bannerPromoRenderer")
+        || map.contains_key("reelAdRenderer")
+        || map.contains_key("shortsAdsRenderer")
+        || map.contains_key("adVideoRenderer")
+        || map.contains_key("videoDisplayFullButtonedAdRenderer")
+        || map.contains_key("adDisplayViewModel")
+        || map.contains_key("shortsAdViewModel")
+}
+
+fn has_ad_style_token(s: &str) -> bool {
+    s.split('_').any(|seg| {
+        seg.eq_ignore_ascii_case("AD")
+            || seg.eq_ignore_ascii_case("ADS")
+            || seg.eq_ignore_ascii_case("SPONSORED")
+    })
+}
+
+fn is_ad_badge_label(s: &str) -> bool {
+    matches!(
+        s.trim().to_ascii_lowercase().as_str(),
+        "ad" | "sponsored" | "bersponsor" | "iklan"
+    )
+}
+
+pub(super) fn has_ad_marker(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => {
+            if is_ad_container(map) {
+                return true;
+            }
+            for key in [
+                "adBadgeRenderer",
+                "adBadgeViewModel",
+                "adInfoRenderer",
+                "adPlayerOverlayRenderer",
+                "shortsAdPlayerOverlayRenderer",
+                "reelAdOverlayRenderer",
+                "adCtaButtonRenderer",
+                "adAvatarLockupViewModel",
+                "adDurationRemainingRenderer",
+                "adSlotLoggingData",
+                "adLayoutLoggingData",
+                "adLayoutMetadata",
+                "sponsoredBadgeRenderer",
+            ] {
+                if map.contains_key(key) {
+                    return true;
+                }
+            }
+            for key in ["style", "badgeStyle"] {
+                if map
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(has_ad_style_token)
+                {
+                    return true;
+                }
+            }
+            for badge_key in ["metadataBadgeRenderer", "badgeViewModel"] {
+                if let Some(badge) = map.get(badge_key) {
+                    if ["label", "badgeText"].iter().any(|field| {
+                        badge
+                            .get(*field)
+                            .and_then(Value::as_str)
+                            .is_some_and(is_ad_badge_label)
+                    }) {
+                        return true;
+                    }
+                }
+            }
+            map.iter()
+                .any(|(k, val)| k != "playerResponse" && has_ad_marker(val))
+        }
+        Value::Array(arr) => arr.iter().any(has_ad_marker),
+        _ => false,
+    }
+}
+
+pub(super) fn is_shorts_ad_endpoint(ep: &Value) -> bool {
+    let Some(map) = ep.as_object() else {
+        return false;
+    };
+    if is_ad_container(map)
+        || map.contains_key("adSlotLoggingData")
+        || map.contains_key("adLayoutLoggingData")
+        || map.contains_key("adModule")
+        || map.contains_key("adBreakServiceRenderer")
+    {
+        return true;
+    }
+    if let Some(ad_params) = map.get("adClientParams").and_then(Value::as_object) {
+        let is_ad = ad_params.get("isAd").and_then(Value::as_bool);
+        if is_ad == Some(true) {
+            return true;
+        }
+        if is_ad != Some(false)
+            && [
+                "adParams",
+                "adSlotLoggingData",
+                "adLayoutLoggingData",
+                "adTag",
+                "adBreakParams",
+            ]
+            .iter()
+            .any(|k| ad_params.contains_key(*k))
+        {
+            return true;
+        }
+    }
+    if let Some(overlay) = map.get("overlay") {
+        if has_ad_marker(overlay) {
+            return true;
+        }
+    }
+    if let Some(prefetch_overlay) = map
+        .get("unserializedPrefetchData")
+        .and_then(|d| d.get("reelItemWatchResponse"))
+        .and_then(|r| r.get("overlay"))
+    {
+        if has_ad_marker(prefetch_overlay) {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn parse_shorts_entry(
@@ -348,6 +476,9 @@ pub(super) fn parse_shorts_entry(
 ) -> Option<VideoItem> {
     if let Some(sl) = map.get("shortsLockupViewModel") {
         let ep = &sl["onTap"]["innertubeCommand"]["reelWatchEndpoint"];
+        if is_shorts_ad_endpoint(ep) || has_ad_marker(sl) {
+            return None;
+        }
         let vid = ep["videoId"]
             .as_str()
             .or_else(|| {
@@ -403,6 +534,11 @@ pub(super) fn parse_shorts_entry(
         });
     }
     if let Some(ri) = map.get("reelItemRenderer") {
+        if is_shorts_ad_endpoint(&ri["navigationEndpoint"]["reelWatchEndpoint"])
+            || has_ad_marker(ri)
+        {
+            return None;
+        }
         let vid = ri["videoId"]
             .as_str()
             .or_else(|| ri["navigationEndpoint"]["reelWatchEndpoint"]["videoId"].as_str())?;
@@ -1241,6 +1377,9 @@ pub(super) fn apply_upcoming_published_text(published_text: &mut String, upcomin
 }
 
 pub(super) fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
+    if is_shorts_ad_endpoint(&vr["navigationEndpoint"]["reelWatchEndpoint"]) || has_ad_marker(vr) {
+        return None;
+    }
     let id = vr["videoId"].as_str()?.to_owned();
     let title = text(&vr["title"])?;
     let channel_run = vr["ownerText"]["runs"]
@@ -1471,6 +1610,12 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     }
     let id = lm["contentId"].as_str()?.to_owned();
     if id.len() != 11 {
+        return None;
+    }
+    if is_shorts_ad_endpoint(
+        &lm["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["reelWatchEndpoint"],
+    ) || has_ad_marker(lm)
+    {
         return None;
     }
     let meta = &lm["metadata"]["lockupMetadataViewModel"];

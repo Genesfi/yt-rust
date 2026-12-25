@@ -311,6 +311,9 @@ pub(super) fn collect_videos_with_channel_items(
     ) {
         match v {
             Value::Object(map) => {
+                if is_ad_container(map) {
+                    return;
+                }
                 if let Some(rr) = map
                     .get("compactRadioRenderer")
                     .or_else(|| map.get("radioRenderer"))
