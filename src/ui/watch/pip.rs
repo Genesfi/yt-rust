@@ -1103,13 +1103,18 @@ impl YtApp {
                 let margin = 18.0;
                 let collapsed_h = (r.height() - drawer_total_h).clamp(240.0, 270.0);
                 let bottom_y = (screen.bottom() - collapsed_h - margin).max(screen.top() + 70.0);
-                let target_y = if let Some(prev) = pre_pos.take() {
+                let parked_near_bottom = r.bottom() >= screen.bottom() - 120.0;
+                let target_y = if parked_near_bottom {
+                    // Drawer was anchored near the bottom edge: always magnet-snap collapsed PiP down.
+                    pre_pos.take();
+                    bottom_y
+                } else if let Some(prev) = pre_pos.take() {
                     if prev.y >= screen.center().y - collapsed_h * 0.5 {
                         bottom_y
                     } else {
                         prev.y.clamp(screen.top() + 70.0, bottom_y)
                     }
-                } else if r.top() <= screen.top() + 95.0 && r.bottom() <= screen.bottom() - 120.0 {
+                } else if r.top() <= screen.top() + 95.0 {
                     // User explicitly parked the mini-player near the top edge: keep it anchored top.
                     r.top()
                 } else {
@@ -1118,6 +1123,7 @@ impl YtApp {
                 if (r.top() - target_y).abs() > 1.0 {
                     *pip_pos = Some(r.min);
                     *snap_target = Some(pos2(r.left(), target_y));
+                    ctx.request_repaint();
                 }
             };
 
@@ -1133,6 +1139,7 @@ impl YtApp {
                     let target_y = (screen.bottom() - est_h - margin).max(screen.top() + 70.0);
                     self.pip_pos = Some(r.min);
                     self.pip_snap_target = Some(pos2(r.left(), target_y));
+                    ctx.request_repaint();
                 } else {
                     self.pip_pre_queue_pos = None;
                 }
@@ -1156,6 +1163,7 @@ impl YtApp {
             if (r.top() - target_y).abs() > 2.0 {
                 self.pip_pos = Some(r.min);
                 self.pip_snap_target = Some(pos2(r.left(), target_y));
+                ctx.request_repaint();
             }
         }
         if clear_queue_now {
@@ -1242,6 +1250,7 @@ impl YtApp {
             };
                 if (r.left() - snap_x).abs() < 90.0 || (r.top() - snap_y).abs() < 90.0 {
                     self.pip_snap_target = Some(pos2(snap_x, snap_y));
+                    ctx.request_repaint();
                 }
             }
         }
