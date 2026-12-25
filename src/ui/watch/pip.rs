@@ -97,14 +97,32 @@ impl YtApp {
 
         let pip_seek_hot_id = egui::Id::unique("mini_pip_bar_hot");
         let pip_seek_emit_id = egui::Id::unique("mini_pip_bar_emit");
+        let pip_queue_hot_id = egui::Id::unique("mini_pip_queue_hot");
+        let pip_force_pos_id = egui::Id::unique("mini_pip_force_pos");
+        let pip_collapsed_h_id = egui::Id::unique("mini_pip_collapsed_h");
+        let pip_anchor_bottom_id = egui::Id::unique("mini_pip_anchor_bottom");
         let pip_bar_hot = ctx
             .data_mut(|d| d.get_temp::<bool>(pip_seek_hot_id))
             .unwrap_or(false);
+        let pip_queue_hot = ctx
+            .data_mut(|d| {
+                let v = d.get_temp::<bool>(pip_queue_hot_id).unwrap_or(false);
+                d.insert_temp(pip_queue_hot_id, false);
+                v
+            });
+        let forced_pos = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(pip_force_pos_id));
+        let mut is_forcing_pos = false;
+        if let Some(p) = forced_pos {
+            self.pip_pos = Some(p);
+            self.pip_snap_target = None;
+            snap_pos_this_frame = Some(p);
+            is_forcing_pos = true;
+        }
 
         let mut area = egui::Area::new(egui::Id::unique("mini_player"))
             .default_pos(pos2(default_x, default_y))
-            .movable(!pip_bar_hot)
-            .constrain(true)
+            .movable(!pip_bar_hot && !pip_queue_hot && self.queue_drag_idx.is_none())
+            .constrain(!is_forcing_pos)
             .order(egui::Order::Foreground);
         if let Some(p) = snap_pos_this_frame {
             area = area.current_pos(p);
@@ -711,23 +729,54 @@ impl YtApp {
                                         .min_scrolled_height(queue_scroll_h)
                                         .max_height(queue_scroll_h)
                                         .show(ui, |ui| {
-                                            // Previously played queue items (click to go back)
+                                            let hist_len = self.queue_history.len();
+                                            let (ptr_pos, prim_down) = ui.ctx().input(|inp| {
+                                                (inp.pointer.interact_pos(), inp.pointer.primary_down())
+                                            });
+                                            let cur_drag_idx = self.queue_drag_idx;
+                                            let cur_drag_active = self.queue_drag_active;
+                                            let mut drag_start: Option<(usize, egui::Pos2)> = None;
+                                            let mut row_rects: Vec<(usize, egui::Rect)> = Vec::new();
+                                            let mut queue_reordered = false;
+                                            let mut any_queue_row_hot = cur_drag_idx.is_some();
+
+                                            // Previously played queue items (click to go back, drag to reorder)
                                             let row_w = (ui.available_width() - 12.0).max(160.0);
                                             let text_col_w = (row_w - 134.0).max(70.0);
                                             for (hi, hitem) in self.queue_history.iter().enumerate() {
+                                                let ci = hi;
+                                                let is_dragged = cur_drag_active && cur_drag_idx == Some(ci);
                                                 let (hrect, hresp) = ui.allocate_exact_size(
                                                     Vec2::new(row_w, 46.0),
-                                                    Sense::click(),
+                                                    Sense::click_and_drag(),
                                                 );
                                                 if !ui.is_rect_visible(hrect) {
                                                     ui.add_space(3.0);
                                                     continue;
                                                 }
+                                                row_rects.push((ci, hrect));
                                                 let h_hov = hresp.hovered()
                                                     || ui.rect_contains_pointer(hrect);
                                                 if h_hov {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(CursorIcon::PointingHand);
+                                                    any_queue_row_hot = true;
+                                                }
+                                                if hresp.drag_started() && cur_drag_idx.is_none() {
+                                                    if let Some(p) = ptr_pos.or_else(|| hresp.interact_pointer_pos()) {
+                                                        drag_start = Some((ci, p));
+                                                    }
+                                                }
+                                                if is_dragged {
+                                                    ui.painter().rect_filled(
+                                                        hrect,
+                                                        6.0,
+                                                        Color32::from_white_alpha(28),
+                                                    );
+                                                } else if h_hov {
+                                                    ui.ctx().set_cursor_icon(if cur_drag_active {
+                                                        CursorIcon::Grabbing
+                                                    } else {
+                                                        CursorIcon::PointingHand
+                                                    });
                                                     ui.painter()
                                                         .rect_filled(hrect, 6.0, theme::chip());
                                                 }
@@ -789,21 +838,41 @@ impl YtApp {
                                                         },
                                                     );
                                                 });
-                                                if hresp.clicked() {
+                                                if hresp.clicked() && !cur_drag_active {
                                                     play_hist_idx = Some(hi);
                                                 }
                                                 ui.add_space(3.0);
                                             }
 
-                                            // Active playing row
-                                            let (act_rect, _) = ui.allocate_exact_size(
+                                            // Active playing row (drag to reorder without restarting playback)
+                                            let act_ci = hist_len;
+                                            let act_dragged = cur_drag_active && cur_drag_idx == Some(act_ci);
+                                            let (act_rect, act_resp) = ui.allocate_exact_size(
                                                 Vec2::new(row_w, 46.0),
-                                                Sense::hover(),
+                                                Sense::click_and_drag(),
                                             );
+                                            row_rects.push((act_ci, act_rect));
+                                            let act_hov = act_resp.hovered()
+                                                || ui.rect_contains_pointer(act_rect);
+                                            if act_hov {
+                                                any_queue_row_hot = true;
+                                            }
+                                            if act_resp.drag_started() && cur_drag_idx.is_none() {
+                                                if let Some(p) = ptr_pos.or_else(|| act_resp.interact_pointer_pos()) {
+                                                    drag_start = Some((act_ci, p));
+                                                }
+                                            }
+                                            if act_hov && !cur_drag_active {
+                                                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                                            }
                                             ui.painter().rect_filled(
                                                 act_rect,
                                                 6.0,
-                                                Color32::from_rgba_unmultiplied(64, 52, 42, 160),
+                                                if act_dragged {
+                                                    Color32::from_rgba_unmultiplied(84, 68, 54, 210)
+                                                } else {
+                                                    Color32::from_rgba_unmultiplied(64, 52, 42, 160)
+                                                },
                                             );
                                             let mut aui = ui.new_child(
                                                 egui::UiBuilder::new().max_rect(act_rect.shrink(4.0)),
@@ -865,19 +934,39 @@ impl YtApp {
                                                 if qitem.id == cur_id {
                                                     continue;
                                                 }
+                                                let ci = hist_len + 1 + qi;
+                                                let is_dragged = cur_drag_active && cur_drag_idx == Some(ci);
                                                 let (qrect, qresp) = ui.allocate_exact_size(
                                                     Vec2::new(row_w, 46.0),
-                                                    Sense::click(),
+                                                    Sense::click_and_drag(),
                                                 );
                                                 if !ui.is_rect_visible(qrect) {
                                                     ui.add_space(2.0);
                                                     continue;
                                                 }
+                                                row_rects.push((ci, qrect));
                                                 let hovered = qresp.hovered()
                                                     || ui.rect_contains_pointer(qrect);
                                                 if hovered {
-                                                    ui.ctx()
-                                                        .set_cursor_icon(CursorIcon::PointingHand);
+                                                    any_queue_row_hot = true;
+                                                }
+                                                if qresp.drag_started() && cur_drag_idx.is_none() {
+                                                    if let Some(p) = ptr_pos.or_else(|| qresp.interact_pointer_pos()) {
+                                                        drag_start = Some((ci, p));
+                                                    }
+                                                }
+                                                if is_dragged {
+                                                    ui.painter().rect_filled(
+                                                        qrect,
+                                                        6.0,
+                                                        Color32::from_white_alpha(28),
+                                                    );
+                                                } else if hovered {
+                                                    ui.ctx().set_cursor_icon(if cur_drag_active {
+                                                        CursorIcon::Grabbing
+                                                    } else {
+                                                        CursorIcon::PointingHand
+                                                    });
                                                     ui.painter().rect_filled(
                                                         qrect,
                                                         6.0,
@@ -935,7 +1024,7 @@ impl YtApp {
                                                             );
                                                         },
                                                     );
-                                                    if hovered {
+                                                    if hovered && !cur_drag_active {
                                                         ui.with_layout(
                                                             Layout::right_to_left(Align::Center),
                                                             |ui| {
@@ -953,16 +1042,81 @@ impl YtApp {
                                                 });
                                                 if rm_clicked {
                                                     remove_queue_idx = Some(qi);
-                                                } else if qresp.clicked() {
+                                                } else if qresp.clicked() && !cur_drag_active {
                                                     play_queue_idx = Some(qi);
                                                 }
                                                 ui.add_space(2.0);
                                             }
+
+                                            if let Some((ci, p)) = drag_start {
+                                                self.queue_drag_idx = Some(ci);
+                                                self.queue_drag_origin = Some((p, std::time::Instant::now()));
+                                                self.queue_drag_active = false;
+                                                any_queue_row_hot = true;
+                                            }
+
+                                            // Live left-click hold & drag reordering across all PiP Queue items
+                                            if prim_down {
+                                                if let (Some(drag_i), Some(pos)) = (self.queue_drag_idx, ptr_pos) {
+                                                    if !self.queue_drag_active {
+                                                        if let Some((orig, started_at)) = self.queue_drag_origin {
+                                                            if orig.distance(pos) >= 6.0
+                                                                || started_at.elapsed() >= std::time::Duration::from_millis(180)
+                                                            {
+                                                                self.queue_drag_active = true;
+                                                            } else {
+                                                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                                                            }
+                                                        }
+                                                    }
+                                                    if self.queue_drag_active {
+                                                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                                                        if let Some(&(target_i, _)) = row_rects.iter().find(|&&(i, r)| {
+                                                            i != drag_i && pos.y >= r.top() + 4.0 && pos.y <= r.bottom() - 4.0
+                                                        }) {
+                                                            if super::panels::reorder_combined_queue(
+                                                                &mut self.queue_history,
+                                                                &mut self.queue,
+                                                                drag_i,
+                                                                target_i,
+                                                            ) {
+                                                                self.queue_drag_idx = Some(target_i);
+                                                                queue_reordered = true;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else if self.queue_drag_idx.is_some() || self.queue_drag_active {
+                                                self.queue_drag_idx = None;
+                                                self.queue_drag_origin = None;
+                                                self.queue_drag_active = false;
+                                            }
+
+                                            if queue_reordered {
+                                                self.persist_queue();
+                                            }
+
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(pip_queue_hot_id, any_queue_row_hot);
+                                            });
                                         });
                                 });
                         }
                     });
             });
+
+        if is_forcing_pos {
+            ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(pip_force_pos_id));
+        }
+
+        if !self.pip_queue_open && !toggle_queue_open {
+            ctx.data_mut(|d| d.insert_temp(pip_collapsed_h_id, area_resp.response.rect.height()));
+            ctx.data_mut(|d| d.remove_temp::<f32>(pip_anchor_bottom_id));
+        }
+
+        let cached_collapsed_h = ctx
+            .data_mut(|d| d.get_temp::<f32>(pip_collapsed_h_id))
+            .filter(|h| *h > 100.0 && *h < 400.0);
 
         let snap_after_queue_close =
             |pre_pos: &mut Option<egui::Pos2>,
@@ -971,24 +1125,37 @@ impl YtApp {
              r: egui::Rect,
              drawer_total_h: f32| {
                 let margin = 18.0;
-                let collapsed_h = (r.height() - drawer_total_h).clamp(240.0, 270.0);
+                let collapsed_h = cached_collapsed_h
+                    .unwrap_or_else(|| (r.height() - drawer_total_h).clamp(240.0, 270.0));
                 let bottom_y = (screen.bottom() - collapsed_h - margin).max(screen.top() + 70.0);
-                let target_y = if let Some(prev) = pre_pos.take() {
+                let anchored_bottom = ctx
+                    .data_mut(|d| {
+                        let v = d.get_temp::<f32>(pip_anchor_bottom_id);
+                        d.remove_temp::<f32>(pip_anchor_bottom_id);
+                        v
+                    })
+                    .filter(|b| *b >= screen.bottom() - 140.0);
+                let parked_near_bottom =
+                    anchored_bottom.is_some() || r.bottom() >= screen.bottom() - 140.0;
+                let target_y = if parked_near_bottom {
+                    pre_pos.take();
+                    bottom_y
+                } else if let Some(prev) = pre_pos.take() {
                     if prev.y >= screen.center().y - collapsed_h * 0.5 {
                         bottom_y
                     } else {
                         prev.y.clamp(screen.top() + 70.0, bottom_y)
                     }
-                } else if r.top() <= screen.top() + 95.0 && r.bottom() <= screen.bottom() - 120.0 {
-                    // User explicitly parked the mini-player near the top edge: keep it anchored top.
+                } else if r.top() <= screen.top() + 95.0 {
                     r.top()
                 } else {
                     bottom_y
                 };
-                if (r.top() - target_y).abs() > 1.0 {
-                    *pip_pos = Some(r.min);
-                    *snap_target = Some(pos2(r.left(), target_y));
-                }
+                let target = pos2(r.left(), target_y);
+                *pip_pos = Some(target);
+                *snap_target = None;
+                ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                ctx.request_repaint();
             };
 
         let drawer_total_h = 46.0 + queue_scroll_h;
@@ -997,14 +1164,21 @@ impl YtApp {
             let r = area_resp.response.rect;
             let margin = 18.0;
             if self.pip_queue_open {
+                ctx.data_mut(|d| d.insert_temp(pip_collapsed_h_id, r.height()));
                 let est_h = r.height() + drawer_total_h;
                 if r.center().y >= screen.center().y || r.top() + est_h + margin > screen.bottom() {
                     self.pip_pre_queue_pos = Some(r.min);
-                    let target_y = (screen.bottom() - est_h - margin).max(screen.top() + 70.0);
-                    self.pip_pos = Some(r.min);
-                    self.pip_snap_target = Some(pos2(r.left(), target_y));
+                    let anchor_b = r.bottom().min(screen.bottom() - margin);
+                    ctx.data_mut(|d| d.insert_temp(pip_anchor_bottom_id, anchor_b));
+                    let target_y = (anchor_b - est_h).max(screen.top() + 70.0);
+                    let target = pos2(r.left(), target_y);
+                    self.pip_pos = Some(target);
+                    self.pip_snap_target = None;
+                    ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                    ctx.request_repaint();
                 } else {
                     self.pip_pre_queue_pos = None;
+                    ctx.data_mut(|d| d.remove_temp::<f32>(pip_anchor_bottom_id));
                 }
             } else {
                 snap_after_queue_close(
@@ -1015,17 +1189,28 @@ impl YtApp {
                     drawer_total_h,
                 );
             }
-        } else if self.pip_queue_open
-            && self.pip_snap_target.is_none()
-            && !area_resp.response.dragged()
-            && area_resp.response.rect.bottom() + 10.0 > screen.bottom()
-        {
+        } else if self.pip_queue_open && !area_resp.response.dragged() {
             let r = area_resp.response.rect;
             let margin = 18.0;
-            let target_y = (screen.bottom() - r.height() - margin).max(screen.top() + 70.0);
-            if (r.top() - target_y).abs() > 2.0 {
-                self.pip_pos = Some(r.min);
-                self.pip_snap_target = Some(pos2(r.left(), target_y));
+            let anchor_b = ctx.data_mut(|d| d.get_temp::<f32>(pip_anchor_bottom_id));
+            if let Some(target_b) = anchor_b {
+                let target_y = (target_b - r.height()).max(screen.top() + 70.0);
+                if (r.top() - target_y).abs() > 1.5 {
+                    let target = pos2(r.left(), target_y);
+                    self.pip_pos = Some(target);
+                    self.pip_snap_target = None;
+                    ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                    ctx.request_repaint();
+                }
+            } else if r.bottom() + 10.0 > screen.bottom() {
+                let target_y = (screen.bottom() - r.height() - margin).max(screen.top() + 70.0);
+                if (r.top() - target_y).abs() > 1.5 {
+                    let target = pos2(r.left(), target_y);
+                    self.pip_pos = Some(target);
+                    self.pip_snap_target = None;
+                    ctx.data_mut(|d| d.insert_temp(pip_force_pos_id, target));
+                    ctx.request_repaint();
+                }
             }
         }
         if clear_queue_now {
@@ -1091,11 +1276,13 @@ impl YtApp {
         }
 
         // Snap PiP gently to nearest screen corner when released near edges
-        if area_resp.response.dragged() {
-            self.pip_snap_target = None;
-            self.pip_pre_queue_pos = None;
-            self.pip_pos = Some(area_resp.response.rect.min);
-        } else if area_resp.response.drag_stopped() {
+        if !self.queue_drag_active && self.queue_drag_idx.is_none() {
+            if area_resp.response.dragged() {
+                self.pip_snap_target = None;
+                self.pip_pre_queue_pos = None;
+                self.pip_pos = Some(area_resp.response.rect.min);
+                ctx.data_mut(|d| d.remove_temp::<f32>(pip_anchor_bottom_id));
+            } else if area_resp.response.drag_stopped() {
             let r = area_resp.response.rect;
             self.pip_pos = Some(r.min);
             let margin = 18.0;
@@ -1109,8 +1296,10 @@ impl YtApp {
             } else {
                 (screen.bottom() - r.height() - margin).max(screen.top() + 70.0)
             };
-            if (r.left() - snap_x).abs() < 90.0 || (r.top() - snap_y).abs() < 90.0 {
-                self.pip_snap_target = Some(pos2(snap_x, snap_y));
+                if (r.left() - snap_x).abs() < 90.0 || (r.top() - snap_y).abs() < 90.0 {
+                    self.pip_snap_target = Some(pos2(snap_x, snap_y));
+                    ctx.request_repaint();
+                }
             }
         }
         mini_action
