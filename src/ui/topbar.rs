@@ -1,5 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use egui::{
     Align, Align2, Color32, CornerRadius, Frame, Key, Layout, Margin, Rect, RichText, Sense,
     Stroke, Vec2, pos2,
@@ -8,7 +10,7 @@ use egui::{
 use crate::backend::Request;
 use crate::i18n;
 use crate::innertube;
-use crate::model::{NotificationMenuItem, VideoItem};
+use crate::model::{NotificationMenuItem, SearchSuggestion, VideoItem};
 use crate::theme::{self, icon};
 
 use super::cards::{
@@ -242,6 +244,96 @@ impl YtApp {
                     );
                     let mut input_ui =
                         ui.new_child(egui::UiBuilder::new().max_rect(input_rect));
+                    let nav_query = if self.search_suggest_idx.is_some() {
+                        self.search_typed_draft.as_str()
+                    } else {
+                        self.search_input.as_str()
+                    };
+                    let mut popup_items = build_search_popup_items(
+                        nav_query,
+                        self.incognito_mode,
+                        &self.remote_search_history,
+                        &self.search_history,
+                        &self.search_suggestions,
+                        &self.search_history_delete_urls,
+                        &self.removed_search_history,
+                    );
+                    if self
+                        .search_suggest_idx
+                        .is_some_and(|i| i >= popup_items.len())
+                    {
+                        self.search_suggest_idx = None;
+                    }
+                    let mut navigated_with_arrows = false;
+                    if search_focused {
+                        if !popup_items.is_empty()
+                            && ui
+                                .ctx()
+                                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown))
+                        {
+                            self.search_popup_open = true;
+                            if self.search_suggest_idx.is_none() {
+                                self.search_typed_draft = self.search_input.clone();
+                            }
+                            let next = match self.search_suggest_idx {
+                                None => Some(0),
+                                Some(i) if i + 1 < popup_items.len() => Some(i + 1),
+                                Some(_) => None,
+                            };
+                            self.search_suggest_idx = next;
+                            self.search_input = match next {
+                                Some(i) => popup_items[i].query.clone(),
+                                None => self.search_typed_draft.clone(),
+                            };
+                            move_search_cursor_to_end(
+                                ui.ctx(),
+                                search_id,
+                                self.search_input.chars().count(),
+                            );
+                            navigated_with_arrows = true;
+                        } else if self.search_popup_open
+                            && !popup_items.is_empty()
+                            && ui
+                                .ctx()
+                                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp))
+                        {
+                            if self.search_suggest_idx.is_none() {
+                                self.search_typed_draft = self.search_input.clone();
+                            }
+                            let next = match self.search_suggest_idx {
+                                None => Some(popup_items.len() - 1),
+                                Some(0) => None,
+                                Some(i) => Some(i - 1),
+                            };
+                            self.search_suggest_idx = next;
+                            self.search_input = match next {
+                                Some(i) => popup_items[i].query.clone(),
+                                None => self.search_typed_draft.clone(),
+                            };
+                            move_search_cursor_to_end(
+                                ui.ctx(),
+                                search_id,
+                                self.search_input.chars().count(),
+                            );
+                            navigated_with_arrows = true;
+                        } else if self.search_popup_open
+                            && ui
+                                .ctx()
+                                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+                        {
+                            if self.search_suggest_idx.is_some() {
+                                self.search_input = self.search_typed_draft.clone();
+                                move_search_cursor_to_end(
+                                    ui.ctx(),
+                                    search_id,
+                                    self.search_input.chars().count(),
+                                );
+                                self.search_suggest_idx = None;
+                            }
+                            self.search_popup_open = false;
+                        }
+                    }
+
                     let edit_resp = input_ui.add_sized(
                         input_rect.size(),
                         egui::TextEdit::singleline(&mut self.search_input)
@@ -253,17 +345,53 @@ impl YtApp {
                                     .color(theme::text_faint()),
                             ),
                     );
-                    if edit_resp.gained_focus()
-                        && (!self.search_input.trim().is_empty() || !self.search_history.is_empty())
-                    {
-                        self.search_popup_open = true;
+                    let mut popup_dirty = false;
+                    if edit_resp.gained_focus() {
+                        self.search_typed_draft = self.search_input.clone();
+                        self.search_suggest_idx = None;
+                        let q = self.search_input.trim().to_owned();
+                        if !q.is_empty() {
+                            if innertube::extract_video_id(&q).is_none() {
+                                self.search_popup_open = true;
+                                if q != self.last_suggest_query {
+                                    self.last_suggest_query = q.clone();
+                                    let _ = self.backend.tx.send(Request::SearchSuggest {
+                                        query: q,
+                                        incognito: self.incognito_mode,
+                                    });
+                                }
+                            }
+                        } else {
+                            if self.signed_in
+                                && !self.incognito_mode
+                                && self
+                                    .search_history_synced_at
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+                            {
+                                let _ = self.backend.tx.send(Request::SearchSuggest {
+                                    query: String::new(),
+                                    incognito: false,
+                                });
+                            }
+                            self.search_popup_open = !self.incognito_mode
+                                && (self.signed_in
+                                    || !self.search_history.is_empty()
+                                    || !self.remote_search_history.is_empty());
+                        }
+                        popup_dirty = true;
                     }
-                    if edit_resp.changed() {
+                    if edit_resp.changed() && !navigated_with_arrows {
+                        self.search_typed_draft = self.search_input.clone();
+                        self.search_suggest_idx = None;
                         let q = self.search_input.trim().to_owned();
                         if q.is_empty() {
                             self.search_suggestions.clear();
+                            self.last_suggest_query.clear();
                             self.last_suggest_edit = None;
-                            self.search_popup_open = !self.search_history.is_empty();
+                            self.search_popup_open = !self.incognito_mode
+                                && (!self.search_history.is_empty()
+                                    || !self.remote_search_history.is_empty()
+                                    || self.signed_in);
                         } else if innertube::extract_video_id(&q).is_some() {
                             self.search_suggestions.clear();
                             self.search_popup_open = false;
@@ -272,17 +400,21 @@ impl YtApp {
                             self.search_popup_open = true;
                             self.last_suggest_edit = Some(Instant::now());
                         }
+                        popup_dirty = true;
                     }
                     if let Some(edited_at) = self.last_suggest_edit {
-                        if edited_at.elapsed() >= Duration::from_millis(180) {
+                        if edited_at.elapsed() >= Duration::from_millis(120) {
                             self.last_suggest_edit = None;
                             let q = self.search_input.trim().to_owned();
                             if !q.is_empty() && q != self.last_suggest_query {
                                 self.last_suggest_query = q.clone();
-                                let _ = self.backend.tx.send(Request::SearchSuggest { query: q });
+                                let _ = self.backend.tx.send(Request::SearchSuggest {
+                                    query: q,
+                                    incognito: self.incognito_mode,
+                                });
                             }
                         } else {
-                            ui.ctx().request_repaint_after(Duration::from_millis(60));
+                            ui.ctx().request_repaint_after(Duration::from_millis(45));
                         }
                     }
                     if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -294,6 +426,7 @@ impl YtApp {
                         && ui.input(|i| i.key_pressed(Key::Escape))
                     {
                         self.search_popup_open = false;
+                        self.search_suggest_idx = None;
                     }
                     if !self.search_input.is_empty() {
                         let clear_rect = Rect::from_min_max(
@@ -318,30 +451,41 @@ impl YtApp {
                         );
                         if clr.clicked() {
                             self.search_input.clear();
+                            self.search_typed_draft.clear();
                             self.search_suggestions.clear();
-                            self.search_popup_open = !self.search_history.is_empty();
+                            self.last_suggest_query.clear();
+                            self.last_suggest_edit = None;
+                            self.search_suggest_idx = None;
+                            self.search_popup_open = !self.incognito_mode
+                                && (self.signed_in
+                                    || !self.search_history.is_empty()
+                                    || !self.remote_search_history.is_empty());
+                            popup_dirty = true;
                         }
                     }
 
-                    let show_history_mode = self.search_input.trim().is_empty();
-                    let popup_items: Vec<String> = if show_history_mode {
-                        self.search_history.iter().take(12).cloned().collect()
-                    } else if !self.search_suggestions.is_empty() {
-                        self.search_suggestions.clone()
+                    let active_typed = if self.search_suggest_idx.is_some() {
+                        self.search_typed_draft.as_str()
                     } else {
-                        let ql = self.search_input.trim().to_ascii_lowercase();
-                        self.search_history
-                            .iter()
-                            .filter(|h| h.to_ascii_lowercase().contains(&ql))
-                            .take(8)
-                            .cloned()
-                            .collect()
+                        self.search_input.as_str()
                     };
-                    let showing_history = show_history_mode || self.search_suggestions.is_empty();
+                    if popup_dirty {
+                        popup_items = build_search_popup_items(
+                            active_typed,
+                            self.incognito_mode,
+                            &self.remote_search_history,
+                            &self.search_history,
+                            &self.search_suggestions,
+                            &self.search_history_delete_urls,
+                            &self.removed_search_history,
+                        );
+                    }
+                    let typed_prefix = active_typed.trim();
+                    let kbd_selected = self.search_suggest_idx;
 
                     if self.search_popup_open && !popup_items.is_empty() {
-                        let mut picked_suggestion = None;
-                        let mut remove_history_entry: Option<String> = None;
+                        let mut picked_suggestion: Option<String> = None;
+                        let mut remove_history_entry: Option<SearchSuggestion> = None;
                         let popup_pos = pos2(pill_rect.left() + 6.0, pill_rect.bottom() + 6.0);
                         let popup_w = (pill_rect.width() - 12.0).max(200.0);
                         let area_resp = egui::Area::new(egui::Id::unique("search_suggest_popup"))
@@ -361,47 +505,95 @@ impl YtApp {
                                     .inner_margin(Margin::symmetric(6, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(popup_w - 12.0);
-                                        let row_ico = if showing_history {
-                                            icon::HISTORY
-                                        } else {
-                                            icon::SEARCH
-                                        };
                                         for (idx, s) in popup_items.iter().enumerate() {
                                             let row_w = ui.available_width();
                                             let (r, resp) = ui.allocate_exact_size(
                                                 Vec2::new(row_w, 36.0),
                                                 Sense::click(),
                                             );
-                                            let row_hov = resp.hovered() || ui.rect_contains_pointer(r);
+                                            let is_kbd_selected = kbd_selected == Some(idx);
+                                            let row_hov =
+                                                resp.hovered() || ui.rect_contains_pointer(r);
                                             if row_hov {
-                                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                ui.ctx()
+                                                    .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            if is_kbd_selected {
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    8.0,
+                                                    theme::hover_overlay(28),
+                                                );
+                                            } else if row_hov {
                                                 ui.painter().rect_filled(
                                                     r,
                                                     8.0,
                                                     theme::hover_overlay(18),
                                                 );
                                             }
+                                            let row_ico = if s.is_history {
+                                                icon::HISTORY
+                                            } else {
+                                                icon::SEARCH
+                                            };
                                             theme::draw_icon_centered(
                                                 ui.painter(),
                                                 pos2(r.left() + 18.0, r.center().y),
                                                 row_ico,
                                                 14.0,
-                                                theme::text_dim(),
+                                                if is_kbd_selected {
+                                                    theme::text()
+                                                } else {
+                                                    theme::text_dim()
+                                                },
                                             );
-                                            let text_right_pad = if showing_history { 42.0 } else { 14.0 };
+                                            let text_right_pad =
+                                                if s.is_history { 42.0 } else { 14.0 };
                                             let text_rect = Rect::from_min_max(
                                                 pos2(r.left() + 38.0, r.top()),
-                                                pos2((r.right() - text_right_pad).max(r.left() + 60.0), r.bottom()),
+                                                pos2(
+                                                    (r.right() - text_right_pad)
+                                                        .max(r.left() + 60.0),
+                                                    r.bottom(),
+                                                ),
                                             );
-                                            ui.painter().with_clip_rect(text_rect).text(
-                                                pos2(text_rect.left(), r.center().y),
-                                                egui::Align2::LEFT_CENTER,
-                                                s,
-                                                theme::regular(13.0),
+                                            let (prefix, rest) =
+                                                split_suggestion_prefix(&s.query, typed_prefix);
+                                            let mut job = LayoutJob::default();
+                                            job.wrap.max_rows = 1;
+                                            if !prefix.is_empty() {
+                                                job.append(
+                                                    prefix,
+                                                    0.0,
+                                                    TextFormat {
+                                                        font_id: theme::regular(13.2),
+                                                        color: theme::text(),
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            }
+                                            if !rest.is_empty() {
+                                                job.append(
+                                                    rest,
+                                                    0.0,
+                                                    TextFormat {
+                                                        font_id: theme::semibold(13.2),
+                                                        color: theme::text(),
+                                                        ..Default::default()
+                                                    },
+                                                );
+                                            }
+                                            let galley = ui.painter().layout_job(job);
+                                            ui.painter().with_clip_rect(text_rect).galley(
+                                                pos2(
+                                                    text_rect.left(),
+                                                    r.center().y - galley.size().y * 0.5,
+                                                ),
+                                                galley,
                                                 theme::text(),
                                             );
                                             let mut rm_clicked = false;
-                                            if showing_history {
+                                            if s.is_history {
                                                 let x_rect = Rect::from_center_size(
                                                     pos2(r.right() - 20.0, r.center().y),
                                                     Vec2::splat(26.0),
@@ -409,11 +601,19 @@ impl YtApp {
                                                 let x_resp = ui
                                                     .interact(
                                                         x_rect,
-                                                        ui.scope_id().with(("rm_search_hist", idx, s.as_str())),
+                                                        ui.scope_id().with((
+                                                            "rm_search_hist",
+                                                            idx,
+                                                            s.query.as_str(),
+                                                        )),
                                                         Sense::click(),
                                                     )
-                                                    .on_hover_text(i18n::t("topbar.remove_search_history"))
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                                    .on_hover_text(i18n::t(
+                                                        "topbar.remove_search_history",
+                                                    ))
+                                                    .on_hover_cursor(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
                                                 if x_resp.hovered() {
                                                     ui.painter().circle_filled(
                                                         x_rect.center(),
@@ -439,18 +639,40 @@ impl YtApp {
                                             if rm_clicked {
                                                 remove_history_entry = Some(s.clone());
                                             } else if resp.clicked() {
-                                                picked_suggestion = Some(s.clone());
+                                                picked_suggestion = Some(s.query.clone());
                                             }
                                         }
                                     });
                             });
                         if let Some(rem) = remove_history_entry {
-                            self.search_history.retain(|h| h != &rem);
-                            if self.search_history.is_empty() && show_history_mode {
+                            let key = rem.query.to_lowercase();
+                            self.search_history
+                                .retain(|h| !h.eq_ignore_ascii_case(&rem.query));
+                            self.remote_search_history
+                                .retain(|h| !h.query.eq_ignore_ascii_case(&rem.query));
+                            self.search_suggestions
+                                .retain(|h| !h.query.eq_ignore_ascii_case(&rem.query));
+                            self.removed_search_history.insert(key.clone());
+                            self.search_suggest_idx = None;
+                            if let Some(du) = rem
+                                .delete_url
+                                .or_else(|| self.search_history_delete_urls.remove(&key))
+                            {
+                                if self.signed_in && !self.incognito_mode {
+                                    let _ = self.backend.tx.send(
+                                        Request::DeleteSearchHistoryItem { delete_url: du },
+                                    );
+                                }
+                            }
+                            if self.search_input.trim().is_empty()
+                                && self.search_history.is_empty()
+                                && self.remote_search_history.is_empty()
+                            {
                                 self.search_popup_open = false;
                             }
                         } else if let Some(s) = picked_suggestion {
                             self.search_input = s;
+                            self.search_suggest_idx = None;
                             self.search_popup_open = false;
                             self.submit_search();
                         } else if ui.ctx().input(|i| i.pointer.any_pressed())
@@ -459,6 +681,7 @@ impl YtApp {
                             })
                         {
                             self.search_popup_open = false;
+                            self.search_suggest_idx = None;
                         }
                     }
 
@@ -1718,5 +1941,271 @@ fn notification_to_video_item(item: &NotificationMenuItem, video_id: &str) -> Vi
             .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")),
         is_live: item.is_live,
         ..Default::default()
+    }
+}
+
+fn move_search_cursor_to_end(ctx: &egui::Context, search_id: egui::Id, char_len: usize) {
+    let mut state = egui::TextEdit::load_state(ctx, search_id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(CCursorRange::one(CCursor::new(char_len))));
+    egui::TextEdit::store_state(ctx, search_id, state);
+}
+
+fn build_search_popup_items(
+    nav_query: &str,
+    incognito: bool,
+    remote_history: &[SearchSuggestion],
+    local_history: &[String],
+    live_suggestions: &[SearchSuggestion],
+    delete_urls: &HashMap<String, String>,
+    removed: &HashSet<String>,
+) -> Vec<SearchSuggestion> {
+    let typed = nav_query.trim();
+    let mut out: Vec<SearchSuggestion> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if typed.is_empty() {
+        if incognito {
+            return out;
+        }
+        for h in remote_history {
+            let q = h.query.trim();
+            if q.is_empty() {
+                continue;
+            }
+            let key = q.to_lowercase();
+            if removed.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            out.push(SearchSuggestion {
+                query: q.to_owned(),
+                is_history: true,
+                delete_url: h.delete_url.clone().or_else(|| delete_urls.get(&key).cloned()),
+            });
+            if out.len() >= 12 {
+                return out;
+            }
+        }
+        for h in local_history {
+            let q = h.trim();
+            if q.is_empty() {
+                continue;
+            }
+            let key = q.to_lowercase();
+            if removed.contains(&key) || !seen.insert(key.clone()) {
+                continue;
+            }
+            out.push(SearchSuggestion {
+                query: q.to_owned(),
+                is_history: true,
+                delete_url: delete_urls.get(&key).cloned(),
+            });
+            if out.len() >= 12 {
+                return out;
+            }
+        }
+        return out;
+    }
+
+    let has_general = live_suggestions.iter().any(|s| !s.is_history);
+    let hist_cap = if has_general { 4 } else { 8 };
+    let typed_lower = typed.to_lowercase();
+
+    if !incognito {
+        let mut push_history = |q: &str, du: Option<&str>| {
+            if out.len() >= hist_cap {
+                return;
+            }
+            let trimmed = q.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let key = trimmed.to_lowercase();
+            if removed.contains(&key) || !seen.insert(key.clone()) {
+                return;
+            }
+            out.push(SearchSuggestion {
+                query: trimmed.to_owned(),
+                is_history: true,
+                delete_url: du
+                    .map(str::to_owned)
+                    .or_else(|| delete_urls.get(&key).cloned()),
+            });
+        };
+
+        for s in live_suggestions.iter().filter(|s| s.is_history) {
+            push_history(&s.query, s.delete_url.as_deref());
+        }
+        // Prefix matches first (remote, then local)
+        for h in remote_history {
+            if h.query.to_lowercase().starts_with(&typed_lower) {
+                push_history(&h.query, h.delete_url.as_deref());
+            }
+        }
+        for h in local_history {
+            if h.to_lowercase().starts_with(&typed_lower) {
+                push_history(h, None);
+            }
+        }
+        // Substring matches next (remote, then local)
+        for h in remote_history {
+            if h.query.to_lowercase().contains(&typed_lower) {
+                push_history(&h.query, h.delete_url.as_deref());
+            }
+        }
+        for h in local_history {
+            if h.to_lowercase().contains(&typed_lower) {
+                push_history(h, None);
+            }
+        }
+    }
+
+    for s in live_suggestions.iter().filter(|s| !s.is_history) {
+        if out.len() >= 12 {
+            break;
+        }
+        let q = s.query.trim();
+        if q.is_empty() {
+            continue;
+        }
+        let key = q.to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(SearchSuggestion {
+            query: q.to_owned(),
+            is_history: false,
+            delete_url: None,
+        });
+    }
+
+    out
+}
+
+/// Splits `suggestion` into `(matched_prefix, predicted_suffix)` using Unicode-safe
+/// case-insensitive character matching so slicing never splits a UTF-8 codepoint.
+fn split_suggestion_prefix<'a>(suggestion: &'a str, typed: &str) -> (&'a str, &'a str) {
+    let t = typed.trim();
+    if t.is_empty() {
+        return (suggestion, "");
+    }
+    let mut s_chars = suggestion.char_indices();
+    let mut t_chars = t.chars();
+    let mut end_byte = 0;
+
+    loop {
+        let Some(tc) = t_chars.next() else {
+            return (&suggestion[..end_byte], &suggestion[end_byte..]);
+        };
+        let Some((idx, sc)) = s_chars.next() else {
+            return (suggestion, "");
+        };
+        if !sc.to_lowercase().eq(tc.to_lowercase()) {
+            return (suggestion, "");
+        }
+        end_byte = idx + sc.len_utf8();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{build_search_popup_items, split_suggestion_prefix};
+    use crate::model::SearchSuggestion;
+
+    fn h(q: &str, du: Option<&str>) -> SearchSuggestion {
+        SearchSuggestion {
+            query: q.to_owned(),
+            is_history: true,
+            delete_url: du.map(str::to_owned),
+        }
+    }
+
+    fn s(q: &str) -> SearchSuggestion {
+        SearchSuggestion {
+            query: q.to_owned(),
+            is_history: false,
+            delete_url: None,
+        }
+    }
+
+    #[test]
+    fn merges_remote_and_local_history_when_empty() {
+        let remote = vec![h("radwimps", Some("/complete/deleteitems?delq=radwimps")), h("lofi", None)];
+        let local = vec!["Radwimps".to_owned(), "rust egui".to_owned(), "removed item".to_owned()];
+        let mut del_urls = HashMap::new();
+        del_urls.insert("lofi".to_owned(), "/complete/deleteitems?delq=lofi".to_owned());
+        let mut removed = HashSet::new();
+        removed.insert("removed item".to_owned());
+
+        let items = build_search_popup_items("", false, &remote, &local, &[], &del_urls, &removed);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].query, "radwimps");
+        assert_eq!(items[1].query, "lofi");
+        assert_eq!(items[1].delete_url.as_deref(), Some("/complete/deleteitems?delq=lofi"));
+        assert_eq!(items[2].query, "rust egui");
+        assert!(items.iter().all(|i| i.is_history));
+
+        assert!(
+            build_search_popup_items("", true, &remote, &local, &[], &del_urls, &removed).is_empty()
+        );
+    }
+
+    #[test]
+    fn mixes_matching_history_and_live_predictions_with_dedup() {
+        let remote = vec![h("ambitious japan cover", None), h("my ambitious list", None)];
+        let local = vec!["ambitious cover".to_owned(), "unrelated".to_owned()];
+        let live = vec![
+            h("ambitious server hist", Some("/du1")),
+            s("ambitious japan cover"),
+            s("ambitious japan ai cover"),
+        ];
+        let items = build_search_popup_items(
+            "ambitious",
+            false,
+            &remote,
+            &local,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+        );
+        let queries: Vec<&str> = items.iter().map(|i| i.query.as_str()).collect();
+        assert_eq!(
+            queries,
+            vec![
+                "ambitious server hist",
+                "ambitious japan cover",
+                "ambitious cover",
+                "my ambitious list",
+                "ambitious japan ai cover",
+            ]
+        );
+        assert!(items[0].is_history);
+        assert!(items[1].is_history);
+        assert!(items[2].is_history);
+        assert!(items[3].is_history);
+        assert!(!items[4].is_history);
+    }
+
+    #[test]
+    fn splits_prefix_unicode_safely() {
+        assert_eq!(
+            split_suggestion_prefix("Ambitious Japan cover", "ambitious"),
+            ("Ambitious", " Japan cover")
+        );
+        assert_eq!(
+            split_suggestion_prefix("らっだぁ gta", "らっ"),
+            ("らっ", "だぁ gta")
+        );
+        assert_eq!(
+            split_suggestion_prefix("radiohead", "xyz"),
+            ("radiohead", "")
+        );
+        assert_eq!(
+            split_suggestion_prefix("radiohead", ""),
+            ("radiohead", "")
+        );
     }
 }

@@ -600,6 +600,7 @@ impl YtApp {
                     query: app.active_query.clone(),
                     params: innertube::encode_search_params(app.search_filter),
                     continuation: cont,
+                    incognito: app.incognito_mode,
                 });
             });
         }

@@ -15,7 +15,8 @@ use yt_core::model::{
     LiveChatPoll, LiveChatPollAction, LiveChatPollChoice, LiveChatRun, LiveChatViewOption,
     NotificationLevel, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
     SearchChannelResult, SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy,
-    SearchTypeFilter, ShortsFeedMode, SidebarChannel, SponsorCategory, SponsorSegment,
+    SearchSuggestion, SearchTypeFilter, ShortsFeedMode, SidebarChannel, SponsorCategory,
+    SponsorSegment,
     SubscribedChannel, TranscriptCue, UpNextChip, UpNextFilterMode, VideoFormat, VideoItem,
     WatchData, build_up_next_chips,
 };
@@ -362,6 +363,23 @@ impl From<SearchChannelResult> for AndroidSearchChannel {
             description_snippet: c.description_snippet,
             avatar_url: c.avatar_url,
             is_subscribed: c.is_subscribed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidSearchSuggestion {
+    pub query: String,
+    pub is_history: bool,
+    pub delete_url: Option<String>,
+}
+
+impl From<SearchSuggestion> for AndroidSearchSuggestion {
+    fn from(s: SearchSuggestion) -> Self {
+        Self {
+            query: s.query,
+            is_history: s.is_history,
+            delete_url: s.delete_url,
         }
     }
 }
