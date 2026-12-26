@@ -3318,52 +3318,173 @@ class YtPlayerController(
             val seenIds = HashSet<String>().apply {
                 if (!reset) _state.value.liveChatMessages.forEach { add(it.id) }
             }
-            while (isActive && _state.value.liveChatOpen && _state.value.activeVideo?.id == videoId) {
-                val curTok = token ?: break
-                try {
-                    val isLive = _state.value.watchData?.isLive == true
-                    val offsetMs = if (!isLive) exoPlayer.currentPosition.coerceAtLeast(0L) else null
-                    val page = repository.fetchLiveChat(curTok, offsetMs)
+            val pendingReplay = mutableListOf<AndroidLiveChatMessage>()
+            var lastReplayPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            var nextFetchAtMs = 0L
 
-                    val freshMsgs = page.messages.filter { seenIds.add(it.id) }
-                    _state.update { st ->
-                        val combined = if (freshMsgs.isEmpty()) {
-                            st.liveChatMessages
-                        } else {
-                            (st.liveChatMessages + freshMsgs).takeLast(250)
+            while (isActive && _state.value.liveChatOpen && _state.value.activeVideo?.id == videoId) {
+                val isLive = _state.value.watchData?.isLive == true
+                if (!isLive) {
+                    val curPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (kotlin.math.abs(curPosMs - lastReplayPosMs) > 8_000L) {
+                        // User seeked significantly: restart replay chat cleanly from the new position.
+                        pendingReplay.clear()
+                        seenIds.clear()
+                        token = initialContinuation
+                        lastReplayPosMs = curPosMs
+                        nextFetchAtMs = 0L
+                        _state.update {
+                            it.copy(
+                                liveChatMessages = emptyList(),
+                                liveChatNextToken = initialContinuation,
+                                isLoadingLiveChat = true,
+                                liveChatError = null,
+                            )
                         }
-                        val updatedPoll = when (val pa = page.pollAction) {
-                            is AndroidLiveChatPollAction.Show -> pa.poll
-                            is AndroidLiveChatPollAction.Update -> pa.poll
-                            is AndroidLiveChatPollAction.Close -> null
-                            null -> st.liveChatPoll
+                    } else {
+                        lastReplayPosMs = curPosMs
+                    }
+
+                    // Drain any buffered replay messages whose timestamp has been reached.
+                    if (pendingReplay.isNotEmpty()) {
+                        val cutoffMs = curPosMs + 500L
+                        var dueCount = 0
+                        while (dueCount < pendingReplay.size) {
+                            val msgOff = pendingReplay[dueCount].offsetMs?.toLong() ?: 0L
+                            if (msgOff <= cutoffMs) dueCount++ else break
                         }
-                        st.copy(
-                            liveChatMessages = combined,
-                            liveChatNextToken = page.nextToken,
-                            liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
-                            liveChatRestrictedMessage = page.restrictedMessage,
-                            liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
-                            liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
-                            liveChatIsReplay = page.isReplay,
-                            liveChatPoll = updatedPoll,
-                            liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
-                            isLoadingLiveChat = false,
-                            liveChatError = null,
-                        )
+                        if (dueCount > 0) {
+                            val dueMsgs = pendingReplay.subList(0, dueCount).toList()
+                            pendingReplay.subList(0, dueCount).clear()
+                            _state.update { st ->
+                                st.copy(
+                                    liveChatMessages = (st.liveChatMessages + dueMsgs).takeLast(250),
+                                    isLoadingLiveChat = false,
+                                )
+                            }
+                        }
                     }
-                    token = page.nextToken
-                    val waitMs = page.pollIntervalMs.toLong().coerceIn(1000L, 4000L)
-                    delay(waitMs)
-                } catch (e: Exception) {
-                    val msg = e.message ?: "Live chat unavailable"
-                    _state.update {
-                        it.copy(
-                            isLoadingLiveChat = false,
-                            liveChatError = if (it.liveChatMessages.isEmpty()) msg else null,
-                        )
+
+                    val furthestPendingMs = pendingReplay.lastOrNull()?.offsetMs?.toLong()
+                    val bufferLow = furthestPendingMs == null || curPosMs + 8_000L >= furthestPendingMs
+                    val nowWallMs = System.currentTimeMillis()
+                    val curTok = token
+
+                    if (curTok != null && bufferLow && nowWallMs >= nextFetchAtMs && (exoPlayer.isPlaying || _state.value.liveChatMessages.isEmpty())) {
+                        val reqPosMs = curPosMs
+                        try {
+                            val page = repository.fetchLiveChat(curTok, reqPosMs)
+                            val postPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            if (kotlin.math.abs(postPosMs - reqPosMs) > 8_000L) {
+                                // Seek happened while request was in flight; discard stale response and resync.
+                                continue
+                            }
+                            val immCutoffMs = postPosMs + 1_500L
+                            val dueNow = mutableListOf<AndroidLiveChatMessage>()
+                            var addedPending = false
+                            for (m in page.messages) {
+                                if (!seenIds.add(m.id)) continue
+                                val off = m.offsetMs?.toLong()
+                                if (off == null || off <= immCutoffMs) {
+                                    dueNow += m
+                                } else {
+                                    pendingReplay += m
+                                    addedPending = true
+                                }
+                            }
+                            if (addedPending) {
+                                pendingReplay.sortBy { it.offsetMs?.toLong() ?: 0L }
+                                if (pendingReplay.size > 2000) {
+                                    pendingReplay.subList(2000, pendingReplay.size).clear()
+                                }
+                            }
+                            _state.update { st ->
+                                val combined = if (dueNow.isEmpty()) {
+                                    st.liveChatMessages
+                                } else {
+                                    (st.liveChatMessages + dueNow).takeLast(250)
+                                }
+                                val updatedPoll = when (val pa = page.pollAction) {
+                                    is AndroidLiveChatPollAction.Show -> pa.poll
+                                    is AndroidLiveChatPollAction.Update -> pa.poll
+                                    is AndroidLiveChatPollAction.Close -> null
+                                    null -> st.liveChatPoll
+                                }
+                                st.copy(
+                                    liveChatMessages = combined,
+                                    liveChatNextToken = page.nextToken,
+                                    liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
+                                    liveChatRestrictedMessage = page.restrictedMessage,
+                                    liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
+                                    liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
+                                    liveChatIsReplay = true,
+                                    liveChatPoll = updatedPoll,
+                                    liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
+                                    isLoadingLiveChat = false,
+                                    liveChatError = null,
+                                )
+                            }
+                            token = page.nextToken
+                            val waitMs = page.pollIntervalMs.toLong().coerceIn(1500L, 4000L)
+                            nextFetchAtMs = System.currentTimeMillis() + waitMs
+                        } catch (e: Exception) {
+                            val msg = e.message ?: "Live chat unavailable"
+                            _state.update {
+                                it.copy(
+                                    isLoadingLiveChat = false,
+                                    liveChatError = if (it.liveChatMessages.isEmpty() && pendingReplay.isEmpty()) msg else null,
+                                )
+                            }
+                            nextFetchAtMs = System.currentTimeMillis() + 3_000L
+                        }
+                    } else if (curTok == null && pendingReplay.isEmpty() && _state.value.isLoadingLiveChat) {
+                        _state.update { it.copy(isLoadingLiveChat = false) }
                     }
-                    delay(3000L)
+                    delay(500L)
+                } else {
+                    val curTok = token ?: break
+                    try {
+                        val page = repository.fetchLiveChat(curTok, null)
+                        val freshMsgs = page.messages.filter { seenIds.add(it.id) }
+                        _state.update { st ->
+                            val combined = if (freshMsgs.isEmpty()) {
+                                st.liveChatMessages
+                            } else {
+                                (st.liveChatMessages + freshMsgs).takeLast(250)
+                            }
+                            val updatedPoll = when (val pa = page.pollAction) {
+                                is AndroidLiveChatPollAction.Show -> pa.poll
+                                is AndroidLiveChatPollAction.Update -> pa.poll
+                                is AndroidLiveChatPollAction.Close -> null
+                                null -> st.liveChatPoll
+                            }
+                            st.copy(
+                                liveChatMessages = combined,
+                                liveChatNextToken = page.nextToken,
+                                liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
+                                liveChatRestrictedMessage = page.restrictedMessage,
+                                liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
+                                liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
+                                liveChatIsReplay = page.isReplay,
+                                liveChatPoll = updatedPoll,
+                                liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
+                                isLoadingLiveChat = false,
+                                liveChatError = null,
+                            )
+                        }
+                        token = page.nextToken
+                        val waitMs = page.pollIntervalMs.toLong().coerceIn(1000L, 4000L)
+                        delay(waitMs)
+                    } catch (e: Exception) {
+                        val msg = e.message ?: "Live chat unavailable"
+                        _state.update {
+                            it.copy(
+                                isLoadingLiveChat = false,
+                                liveChatError = if (it.liveChatMessages.isEmpty()) msg else null,
+                            )
+                        }
+                        delay(3000L)
+                    }
                 }
             }
         }

@@ -1361,6 +1361,7 @@ impl Backend {
                                 video_id,
                                 continuation,
                                 replay_offset_ms,
+                                generation,
                             } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
@@ -1387,6 +1388,7 @@ impl Backend {
                                             poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
                                             poll_action: page.poll_action,
+                                            generation,
                                         });
                                         wake();
                                     }
@@ -1417,6 +1419,7 @@ impl Backend {
                                             poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
                                             poll_action: page.poll_action,
+                                            generation: 0,
                                         });
                                         wake();
                                     }

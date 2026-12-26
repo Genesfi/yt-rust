@@ -744,9 +744,17 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         .as_array()
         .and_then(|arr| {
             arr.iter().find_map(|c| {
-                if let Some(tok) = c["liveChatReplayContinuationData"]["continuation"].as_str() {
+                if let Some(d) = c
+                    .get("liveChatReplayContinuationData")
+                    .filter(|x| x.is_object())
+                {
                     is_replay = true;
-                    return Some(tok);
+                    if let Some(ms) = d["timeUntilLastMessageMsec"].as_u64() {
+                        poll_interval_ms = ms.clamp(1000, 5000);
+                    }
+                    if let Some(tok) = d["continuation"].as_str() {
+                        return Some(tok);
+                    }
                 }
                 if let Some(d) = c.get("invalidationContinuationData").filter(|x| x.is_object()) {
                     if let Some(ms) = d["timeoutMs"].as_u64() {

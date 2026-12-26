@@ -9,8 +9,8 @@ use crate::backend::Request;
 use crate::i18n;
 use crate::innertube;
 use crate::model::{
-    HwdecMode, PreferredQuality, SponsorAction, SponsorSegment, UpNextFilterMode, VideoItem,
-    WatchData,
+    HwdecMode, LiveChatMessage, PreferredQuality, SponsorAction, SponsorSegment, UpNextFilterMode,
+    VideoItem, WatchData,
 };
 use crate::mpv::{MpvPlayer, PlaybackState};
 use crate::ui::state::{
@@ -2381,35 +2381,70 @@ impl YtApp {
             if let Some(w) = &self.watch {
                 if self.live_chat_is_replay {
                     let pos = self.playback.time_pos.max(0.0);
-                    let jumped = (pos - self.live_chat_last_replay_pos).abs() > 10.0;
+                    let pos_ms = (pos * 1000.0) as u64;
+                    let seek_settled = self.seeking_pos.is_none() && self.watch_started_at.is_some();
+                    let jumped =
+                        seek_settled && (pos - self.live_chat_last_replay_pos).abs() > 8.0;
                     if jumped {
                         if let Some(init_tok) = self.live_chat_replay_initial_token.clone() {
                             self.live_chat.clear();
+                            self.live_chat_replay_pending.clear();
                             self.live_chat_token = Some(init_tok.clone());
                             self.live_chat_last_replay_pos = pos;
+                            self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+                            self.live_chat_in_flight = true;
                             self.live_chat_next_poll =
-                                Some(Instant::now() + Duration::from_secs(3));
+                                Some(Instant::now() + Duration::from_secs(10));
                             let _ = self.backend.tx.send(Request::LoadLiveChat {
                                 video_id: w.id.clone(),
                                 continuation: init_tok,
-                                replay_offset_ms: Some((pos * 1000.0) as u64),
+                                replay_offset_ms: Some(pos_ms),
+                                generation: self.live_chat_generation,
                             });
                         }
-                    } else if !self.playback.paused {
-                        if let (Some(tok), Some(due)) =
-                            (&self.live_chat_token, self.live_chat_next_poll)
-                        {
-                            if Instant::now() >= due {
-                                self.live_chat_last_replay_pos = pos;
-                                self.live_chat_next_poll =
-                                    Some(Instant::now() + Duration::from_secs(3));
-                                let _ = self.backend.tx.send(Request::LoadLiveChat {
-                                    video_id: w.id.clone(),
-                                    continuation: tok.clone(),
-                                    replay_offset_ms: Some((pos * 1000.0) as u64),
-                                });
-                            } else {
-                                ctx.request_repaint_after(Duration::from_secs(1));
+                    } else if seek_settled {
+                        self.live_chat_last_replay_pos = pos;
+                        if !self.playback.paused {
+                            drain_due_replay_messages(
+                                &mut self.live_chat,
+                                &mut self.live_chat_replay_pending,
+                                pos_ms,
+                                500,
+                            );
+                            let furthest_pending_ms = self
+                                .live_chat_replay_pending
+                                .iter()
+                                .filter_map(|m| m.offset_ms)
+                                .max();
+                            let buffer_low = furthest_pending_ms
+                                .is_none_or(|max_ms| pos_ms.saturating_add(8_000) >= max_ms);
+                            if let (Some(tok), Some(due)) =
+                                (&self.live_chat_token, self.live_chat_next_poll)
+                            {
+                                let now = Instant::now();
+                                let can_send =
+                                    (!self.live_chat_in_flight && buffer_low && now >= due)
+                                        || (self.live_chat_in_flight && now >= due);
+                                if can_send {
+                                    self.live_chat_in_flight = true;
+                                    self.live_chat_next_poll =
+                                        Some(now + Duration::from_secs(10));
+                                    let _ = self.backend.tx.send(Request::LoadLiveChat {
+                                        video_id: w.id.clone(),
+                                        continuation: tok.clone(),
+                                        replay_offset_ms: Some(pos_ms),
+                                        generation: self.live_chat_generation,
+                                    });
+                                } else {
+                                    let wake_ms = if !self.live_chat_replay_pending.is_empty() {
+                                        500
+                                    } else {
+                                        1000
+                                    };
+                                    ctx.request_repaint_after(Duration::from_millis(wake_ms));
+                                }
+                            } else if !self.live_chat_replay_pending.is_empty() {
+                                ctx.request_repaint_after(Duration::from_millis(500));
                             }
                         }
                     }
@@ -2417,12 +2452,14 @@ impl YtApp {
                     (&self.live_chat_token, self.live_chat_next_poll)
                 {
                     if Instant::now() >= due {
+                        self.live_chat_in_flight = true;
                         self.live_chat_next_poll =
                             Some(Instant::now() + Duration::from_millis(1800));
                         let _ = self.backend.tx.send(Request::LoadLiveChat {
                             video_id: w.id.clone(),
                             continuation: tok.clone(),
                             replay_offset_ms: None,
+                            generation: self.live_chat_generation,
                         });
                     } else {
                         ctx.request_repaint_after(Duration::from_millis(350));
@@ -2963,5 +3000,134 @@ mod queue_tests {
         assert!(advance_queue_in_place(&mut history, &mut queue, Some(vid("B")), 3).is_none());
         assert_eq!(ids(&history), vec!["A"]);
         assert_eq!(ids(&queue), vec!["C"]);
+    }
+}
+
+/// Splits newly fetched replay chat messages into immediately visible messages (within
+/// `pos_ms + immediate_window_ms`) and future pending messages buffered until playback reaches them.
+pub(super) fn ingest_replay_messages(
+    live_chat: &mut Vec<LiveChatMessage>,
+    pending: &mut Vec<LiveChatMessage>,
+    incoming: Vec<LiveChatMessage>,
+    pos_ms: u64,
+    immediate_window_ms: u64,
+) {
+    let cutoff = pos_ms.saturating_add(immediate_window_ms);
+    let mut added_pending = false;
+    for m in incoming {
+        if live_chat.iter().any(|x| x.id == m.id) || pending.iter().any(|x| x.id == m.id) {
+            continue;
+        }
+        if m.offset_ms.is_none_or(|ms| ms <= cutoff) {
+            live_chat.push(m);
+        } else {
+            pending.push(m);
+            added_pending = true;
+        }
+    }
+    if added_pending {
+        pending.sort_by_key(|m| m.offset_ms.unwrap_or(0));
+        if pending.len() > 2000 {
+            pending.truncate(2000);
+        }
+    }
+    if live_chat.len() > 250 {
+        let drop_n = live_chat.len() - 250;
+        live_chat.drain(..drop_n);
+    }
+}
+
+/// Releases buffered replay chat messages whose `offset_ms <= pos_ms + grace_ms` into `live_chat`.
+pub(super) fn drain_due_replay_messages(
+    live_chat: &mut Vec<LiveChatMessage>,
+    pending: &mut Vec<LiveChatMessage>,
+    pos_ms: u64,
+    grace_ms: u64,
+) -> usize {
+    if pending.is_empty() {
+        return 0;
+    }
+    let cutoff = pos_ms.saturating_add(grace_ms);
+    let mut due_count = 0usize;
+    while due_count < pending.len() {
+        if pending[due_count].offset_ms.is_none_or(|ms| ms <= cutoff) {
+            due_count += 1;
+        } else {
+            break;
+        }
+    }
+    if due_count == 0 {
+        return 0;
+    }
+    let drained: Vec<LiveChatMessage> = pending.drain(..due_count).collect();
+    let mut pushed = 0usize;
+    for m in drained {
+        if !live_chat.iter().any(|x| x.id == m.id) {
+            live_chat.push(m);
+            pushed += 1;
+        }
+    }
+    if live_chat.len() > 250 {
+        let drop_n = live_chat.len() - 250;
+        live_chat.drain(..drop_n);
+    }
+    pushed
+}
+
+#[cfg(test)]
+mod replay_chat_tests {
+    use super::{drain_due_replay_messages, ingest_replay_messages};
+    use crate::model::{LiveChatKind, LiveChatMessage};
+
+    fn msg(id: &str, offset_ms: Option<u64>) -> LiveChatMessage {
+        LiveChatMessage {
+            id: id.to_owned(),
+            author: "u".to_owned(),
+            avatar_url: None,
+            text: id.to_owned(),
+            runs: Vec::new(),
+            is_owner: false,
+            is_mod: false,
+            is_member: false,
+            is_verified: false,
+            badge_url: None,
+            badge_tooltip: None,
+            kind: LiveChatKind::Normal,
+            offset_ms,
+        }
+    }
+
+    fn ids(list: &[LiveChatMessage]) -> Vec<&str> {
+        list.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn buffers_future_replay_messages_and_drains_in_sync() {
+        let mut live = Vec::new();
+        let mut pending = Vec::new();
+        ingest_replay_messages(
+            &mut live,
+            &mut pending,
+            vec![
+                msg("m_none", None),
+                msg("m_10s", Some(10_000)),
+                msg("m_60s", Some(60_000)),
+                msg("m_25s", Some(25_000)),
+                msg("m_10s", Some(10_000)),
+            ],
+            12_000,
+            1_500,
+        );
+        assert_eq!(ids(&live), vec!["m_none", "m_10s"]);
+        assert_eq!(ids(&pending), vec!["m_25s", "m_60s"]);
+
+        assert_eq!(drain_due_replay_messages(&mut live, &mut pending, 20_000, 500), 0);
+        assert_eq!(drain_due_replay_messages(&mut live, &mut pending, 24_800, 500), 1);
+        assert_eq!(ids(&live), vec!["m_none", "m_10s", "m_25s"]);
+        assert_eq!(ids(&pending), vec!["m_60s"]);
+
+        assert_eq!(drain_due_replay_messages(&mut live, &mut pending, 60_000, 500), 1);
+        assert_eq!(ids(&live), vec!["m_none", "m_10s", "m_25s", "m_60s"]);
+        assert!(pending.is_empty());
     }
 }

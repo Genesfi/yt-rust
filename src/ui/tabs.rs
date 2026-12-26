@@ -153,6 +153,18 @@ impl YtApp {
             &mut slot.live_chat_last_replay_pos,
         );
         std::mem::swap(
+            &mut self.live_chat_replay_pending,
+            &mut slot.live_chat_replay_pending,
+        );
+        std::mem::swap(
+            &mut self.live_chat_generation,
+            &mut slot.live_chat_generation,
+        );
+        std::mem::swap(
+            &mut self.live_chat_in_flight,
+            &mut slot.live_chat_in_flight,
+        );
+        std::mem::swap(
             &mut self.live_chat_emote_picker_open,
             &mut slot.live_chat_emote_picker_open,
         );
@@ -679,6 +691,12 @@ impl YtApp {
             self.live_chat_token = None;
             self.live_chat_next_poll = None;
             self.live_chat_send_params = None;
+            self.live_chat_is_replay = false;
+            self.live_chat_replay_initial_token = None;
+            self.live_chat_last_replay_pos = 0.0;
+            self.live_chat_replay_pending.clear();
+            self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+            self.live_chat_in_flight = false;
             self.live_chat_draft.clear();
             self.live_chat_emotes.clear();
             self.live_chat_view_options.clear();
@@ -1503,7 +1521,10 @@ impl YtApp {
                 self.live_chat_replay_initial_token = Some(chat_tok.clone());
                 self.live_chat_is_replay = !data.is_live;
                 self.live_chat_last_replay_pos = start_at.unwrap_or(0.0);
-                self.live_chat_next_poll = Some(Instant::now() + Duration::from_secs(3));
+                self.live_chat_replay_pending.clear();
+                self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+                self.live_chat_in_flight = true;
+                self.live_chat_next_poll = Some(Instant::now() + Duration::from_secs(10));
                 if data.is_live {
                     self.right_tab = RightTab::LiveChat;
                 }
@@ -1513,6 +1534,7 @@ impl YtApp {
                     video_id: data.id.clone(),
                     continuation: chat_tok,
                     replay_offset_ms,
+                    generation: self.live_chat_generation,
                 });
             }
         }
@@ -1666,6 +1688,9 @@ impl YtApp {
         self.live_chat_is_replay = false;
         self.live_chat_replay_initial_token = None;
         self.live_chat_last_replay_pos = 0.0;
+        self.live_chat_replay_pending.clear();
+        self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+        self.live_chat_in_flight = false;
         self.live_chat_emote_picker_open = false;
         self.live_chat_view_options.clear();
         self.live_chat_view_menu_open = false;
@@ -1836,6 +1861,9 @@ impl YtApp {
         self.live_chat_is_replay = false;
         self.live_chat_replay_initial_token = None;
         self.live_chat_last_replay_pos = 0.0;
+        self.live_chat_replay_pending.clear();
+        self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+        self.live_chat_in_flight = false;
         self.live_chat_emote_picker_open = false;
         self.live_chat_view_options.clear();
         self.live_chat_view_menu_open = false;

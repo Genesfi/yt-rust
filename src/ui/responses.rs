@@ -1127,6 +1127,7 @@ impl YtApp {
                     poll_interval_ms,
                     is_replay,
                     poll_action,
+                    generation,
                 } => {
                     for em in &emotes {
                         if em.category == crate::model::LiveChatEmoteCategory::YouTube
@@ -1136,6 +1137,14 @@ impl YtApp {
                         }
                     }
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        // Drop late responses from before a seek, tab reset, or view switch.
+                        if generation != 0 && generation != app.live_chat_generation {
+                            return;
+                        }
+                        if app.live_chat_is_replay && generation == 0 {
+                            return;
+                        }
+                        app.live_chat_in_flight = false;
                         if send_params.is_some() {
                             app.live_chat_send_params = send_params;
                             app.live_chat_restricted_msg = None;
@@ -1197,18 +1206,29 @@ impl YtApp {
                         if let Some(p) = poll_to_record {
                             app.record_live_poll_vote(&video_id, &p);
                         }
-                        for m in messages {
-                            if !app.live_chat.iter().any(|x| x.id == m.id) {
-                                app.live_chat.push(m);
+                        if app.live_chat_is_replay {
+                            let pos_ms = (app.playback.time_pos.max(0.0) * 1000.0) as u64;
+                            crate::ui::playback::ingest_replay_messages(
+                                &mut app.live_chat,
+                                &mut app.live_chat_replay_pending,
+                                messages,
+                                pos_ms,
+                                1500,
+                            );
+                        } else {
+                            for m in messages {
+                                if !app.live_chat.iter().any(|x| x.id == m.id) {
+                                    app.live_chat.push(m);
+                                }
                             }
-                        }
-                        if app.live_chat.len() > 250 {
-                            let drop_n = app.live_chat.len() - 250;
-                            app.live_chat.drain(..drop_n);
+                            if app.live_chat.len() > 250 {
+                                let drop_n = app.live_chat.len() - 250;
+                                app.live_chat.drain(..drop_n);
+                            }
                         }
                         app.live_chat_token = next_token;
                         let wait_ms = if app.live_chat_is_replay {
-                            2500
+                            poll_interval_ms.clamp(1500, 4000)
                         } else {
                             poll_interval_ms.clamp(1000, 1800)
                         };

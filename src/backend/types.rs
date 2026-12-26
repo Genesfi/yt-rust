@@ -169,6 +169,7 @@ pub enum Request {
         video_id: String,
         continuation: String,
         replay_offset_ms: Option<u64>,
+        generation: u64,
     },
     RefreshLiveChat {
         video_id: String,
@@ -596,6 +597,7 @@ pub enum Response {
         poll_interval_ms: u64,
         is_replay: bool,
         poll_action: Option<LiveChatPollAction>,
+        generation: u64,
     },
     LiveChatSent {
         video_id: String,

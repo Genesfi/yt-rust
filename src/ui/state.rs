@@ -402,6 +402,9 @@ pub(crate) struct PlayerSlot {
     pub live_chat_is_replay: bool,
     pub live_chat_replay_initial_token: Option<String>,
     pub live_chat_last_replay_pos: f64,
+    pub live_chat_replay_pending: Vec<LiveChatMessage>,
+    pub live_chat_generation: u64,
+    pub live_chat_in_flight: bool,
     pub live_chat_emote_picker_open: bool,
     pub live_chat_view_options: Vec<LiveChatViewOption>,
     pub live_chat_view_menu_open: bool,
@@ -519,6 +522,9 @@ impl PlayerSlot {
             live_chat_is_replay: false,
             live_chat_replay_initial_token: None,
             live_chat_last_replay_pos: 0.0,
+            live_chat_replay_pending: Vec::new(),
+            live_chat_generation: 0,
+            live_chat_in_flight: false,
             live_chat_emote_picker_open: false,
             live_chat_view_options: Vec::new(),
             live_chat_view_menu_open: false,
@@ -634,6 +640,9 @@ impl PlayerSlot {
         self.live_chat_is_replay = false;
         self.live_chat_replay_initial_token = None;
         self.live_chat_last_replay_pos = 0.0;
+        self.live_chat_replay_pending.clear();
+        self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+        self.live_chat_in_flight = false;
         self.live_chat_emote_picker_open = false;
         self.live_chat_view_options.clear();
         self.live_chat_view_menu_open = false;

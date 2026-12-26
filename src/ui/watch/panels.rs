@@ -2890,13 +2890,24 @@ impl YtApp {
                     o.selected = i == idx;
                 }
                 self.live_chat.clear();
+                self.live_chat_replay_pending.clear();
                 self.live_chat_token = Some(opt.continuation.clone());
-                self.live_chat_next_poll =
-                    Some(Instant::now() + Duration::from_millis(1800));
+                self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+                self.live_chat_in_flight = true;
+                self.live_chat_next_poll = Some(Instant::now() + Duration::from_secs(10));
+                let replay_offset_ms = if self.live_chat_is_replay {
+                    let pos = self.playback.time_pos.max(0.0);
+                    self.live_chat_replay_initial_token = Some(opt.continuation.clone());
+                    self.live_chat_last_replay_pos = pos;
+                    Some((pos * 1000.0) as u64)
+                } else {
+                    None
+                };
                 let _ = self.backend.tx.send(Request::LoadLiveChat {
                     video_id: chat_vid,
                     continuation: opt.continuation,
-                    replay_offset_ms: None,
+                    replay_offset_ms,
+                    generation: self.live_chat_generation,
                 });
             }
         }
