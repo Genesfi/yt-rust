@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Installation guide · yt-rust</title>
+    <link rel="icon" href="media/logo.png" />
+    <link rel="stylesheet" href="css/site.css" />
+    <script defer src="js/install.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="index.html"
+        ><img src="media/logo.png" alt="" />yt-rust</a
+      ><a href="index.html#download" class="pill small">← Downloads</a>
+    </header>
+    <main class="install">
+      <small>GETTING STARTED</small>
+      <h1>First <em>launch.</em></h1>
+      <p>
+        Choose your device to see how to install yt-rust and start watching.
+      </p>
+      <details id="windows" open>
+        <summary>Windows</summary>
+        <ol>
+          <li>
+            Download the Windows x64 EXE or extract the ZIP into a writable
+            folder.
+          </li>
+          <li>
+            For portable mode, create a folder called <code>data</code> beside
+            the EXE before opening it.
+          </li>
+          <li>
+            Start yt-rust. Go to <b>Settings → Downloads &amp; Engine</b> and
+            choose <b>Download libmpv-2.dll</b> if needed.
+          </li>
+        </ol>
+      </details>
+      <details id="macos">
+        <summary>macOS</summary>
+        <ol>
+          <li>
+            Look in <b>About This Mac</b> to choose Apple silicon or Intel.
+          </li>
+          <li>
+            Install the player engine with Homebrew.
+            <pre><code>brew install mpv</code></pre>
+          </li>
+          <li>
+            Open the matching DMG, move yt-rust into Applications and launch it.
+          </li>
+        </ol>
+      </details>
+      <details id="linux">
+        <summary>Linux</summary>
+        <ol>
+          <li>
+            Download the x64 AppImage and allow it to run as a program in file
+            properties.
+          </li>
+          <li>
+            For the tar.gz package, install the runtime dependencies first. On
+            recent Ubuntu and Debian releases, use
+            <pre><code>sudo apt install libmpv2 yt-dlp</code></pre>
+          </li>
+          <li>
+            Open the AppImage or run <code>./yt-rust</code> from the extracted
+            archive.
+          </li>
+        </ol>
+      </details>
+      <details id="android">
+        <summary>Android</summary>
+        <ol>
+          <li>
+            Check that you have Android 8.0 or newer and an arm64-v8a or x86_64
+            device.
+          </li>
+          <li>
+            Download the APK from the Genesfi/yt-rust release, open the file and
+            review the Android installation prompt.
+          </li>
+          <li>
+            Open yt-rust and browse as a guest or sign in for subscriptions.
+          </li>
+        </ol>
+      </details>
+      <p>
+        Still stuck?
+        <a href="https://github.com/Genesfi/yt-rust/issues"
+          >Check known issues ↗</a
+        >
+      </p>
+    </main>
+  </body>
+</html>
