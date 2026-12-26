@@ -942,7 +942,7 @@ impl YtApp {
                     i.pointer.interact_pos(),
                 )
             });
-            let scroll_vid_key = egui::Id::new("queue_panel_last_scroll_vid");
+            let scroll_vid_key = egui::Id::unique("queue_panel_last_scroll_vid");
             let last_scroll_vid = ui.ctx().data(|d| d.get_temp::<String>(scroll_vid_key));
             let should_auto_scroll = !cur_drag_active
                 && !now_id.is_empty()

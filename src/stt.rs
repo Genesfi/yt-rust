@@ -395,6 +395,7 @@ async fn download_to_file(
     Ok(())
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dest_dir)?;
     #[cfg(windows)]
@@ -436,6 +437,7 @@ fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn find_file_recursive(dir: &Path, file_name: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
@@ -455,6 +457,7 @@ fn find_file_recursive(dir: &Path, file_name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn collect_bin_and_dlls(src_dir: &Path, dest_dir: &Path) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(src_dir)?;
     for entry in entries.flatten() {

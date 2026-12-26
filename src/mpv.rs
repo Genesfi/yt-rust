@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::sync::{OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use eframe::glow::{self, HasContext};
@@ -429,19 +431,25 @@ impl ObservedState {
 }
 
 struct AudioReloadHook {
+    #[cfg(windows)]
     vt: Arc<MpvVtable>,
     live_handle: Mutex<Option<usize>>,
     auto_follow: AtomicBool,
+    #[cfg(windows)]
     observed: Arc<Mutex<ObservedState>>,
+    #[cfg(windows)]
     bg_ops: Arc<Mutex<std::collections::VecDeque<MpvBgOp>>>,
 }
 
+#[cfg(windows)]
 static AUDIO_RELOAD_HOOKS: OnceLock<Mutex<Vec<Weak<AudioReloadHook>>>> = OnceLock::new();
 
+#[cfg(windows)]
 fn audio_reload_hooks() -> &'static Mutex<Vec<Weak<AudioReloadHook>>> {
     AUDIO_RELOAD_HOOKS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+#[cfg(windows)]
 fn register_audio_reload_hook(hook: &Arc<AudioReloadHook>) {
     if let Ok(mut list) = audio_reload_hooks().lock() {
         list.retain(|w| w.strong_count() > 0);
@@ -449,6 +457,7 @@ fn register_audio_reload_hook(hook: &Arc<AudioReloadHook>) {
     }
 }
 
+#[cfg(windows)]
 fn live_audio_reload_hooks() -> Vec<Arc<AudioReloadHook>> {
     let Ok(mut list) = audio_reload_hooks().lock() else {
         return Vec::new();
@@ -460,6 +469,7 @@ fn live_audio_reload_hooks() -> Vec<Arc<AudioReloadHook>> {
 /// Reloads audio output ONLY on `libmpv` instances that have actually fallen back to
 /// `"null"` AO, so healthy WASAPI/Bluetooth streams are never interrupted by a spurious
 /// `ao-reload` (which adds 1–5s of reconnect + `delaying audio start` silence).
+#[cfg(windows)]
 pub fn reload_null_audio_outputs_now(reason: &str) {
     reload_audio_outputs_inner(reason, false, true);
 }
@@ -467,6 +477,7 @@ pub fn reload_null_audio_outputs_now(reason: &str) {
 /// Immediately reloads WASAPI/audio output on active `libmpv` instances, bypassing the egui
 /// UI frame loop so switching Windows output or waking from sleep recovers in <50ms even when
 /// the window is unfocused, minimized, or hidden in the system tray.
+#[cfg(windows)]
 pub fn reload_auto_audio_outputs_now(reason: &str) {
     reload_audio_outputs_inner(reason, true, false);
 }
@@ -474,10 +485,12 @@ pub fn reload_auto_audio_outputs_now(reason: &str) {
 /// Reloads audio output on ALL active `libmpv` instances (both `"auto"` and user-pinned
 /// output devices) without overwriting pinned device selection. Used on system resume
 /// and explicit `ao=null` recovery.
+#[cfg(windows)]
 pub fn reload_all_audio_outputs_now(reason: &str) {
     reload_audio_outputs_inner(reason, false, false);
 }
 
+#[cfg(windows)]
 fn reload_audio_outputs_inner(reason: &str, auto_only: bool, only_if_null_ao: bool) {
     let hooks = live_audio_reload_hooks();
     let mut reloaded = 0usize;
@@ -539,6 +552,7 @@ fn reload_audio_outputs_inner(reason: &str, auto_only: bool, only_if_null_ao: bo
 
 /// Refreshes the cached `audio-device-list` on active players when devices are plugged/unplugged
 /// without interrupting playback if the default output didn't change.
+#[cfg(windows)]
 pub fn refresh_all_audio_device_lists() {
     for hook in live_audio_reload_hooks() {
         if let Ok(guard) = hook.live_handle.lock() {
@@ -970,12 +984,16 @@ impl MpvPlayer {
             );
 
             let audio_hook = Arc::new(AudioReloadHook {
+                #[cfg(windows)]
                 vt: vt.clone(),
                 live_handle: Mutex::new(Some(handle as usize)),
                 auto_follow: AtomicBool::new(true),
+                #[cfg(windows)]
                 observed: observed.clone(),
+                #[cfg(windows)]
                 bg_ops: bg_ops.clone(),
             });
+            #[cfg(windows)]
             if !is_preview {
                 register_audio_reload_hook(&audio_hook);
             }
