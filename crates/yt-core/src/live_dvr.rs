@@ -691,19 +691,39 @@ pub fn compute_dvr_window(
 
 /// Resolves the absolute DVR display position (in `[0, total_dvr_secs]`) from `mpv`'s `time-pos`.
 /// Works identically whether FFmpeg's `mov` demuxer zeroes PTS at the first segment of `/lcat/` or
-/// preserves YouTube's absolute `tfdt` timestamp.
-pub fn resolve_dvr_display_pos(mpv_time_pos: f64, seek_base_secs: f64, total_dvr_secs: f64) -> f64 {
+/// preserves YouTube's absolute `tfdt` timestamp (which can exceed 11M seconds on 24/7 streams).
+pub fn resolve_dvr_display_pos_with_origin(
+    mpv_time_pos: f64,
+    seek_base_secs: f64,
+    total_dvr_secs: f64,
+    start_time_secs: f64,
+    anchor_mpv_pos: Option<f64>,
+) -> f64 {
     let pos = mpv_time_pos.max(0.0);
-    let raw = if seek_base_secs > 60.0 && pos + 60.0 < seek_base_secs {
+    // 1. If `mpv.time_pos` is a raw YouTube `tfdt` timestamp inside a long-running stream whose
+    //    `start_time_secs` exceeds the DVR window length, subtract `start_time_secs` directly.
+    let raw = if start_time_secs > total_dvr_secs + 60.0 && pos + 60.0 >= start_time_secs {
+        (pos - start_time_secs).max(0.0)
+    } else if let Some(anchor) = anchor_mpv_pos {
+        // 2. Otherwise use the recorded anchor captured right after `/lcat/` opened so both
+        //    zeroed-PTS and arbitrary-offset demuxers track elapsed playback exactly.
+        seek_base_secs + (pos - anchor).max(0.0)
+    } else if seek_base_secs > 60.0 && pos + 60.0 < seek_base_secs {
         seek_base_secs + pos
+    } else if pos <= 0.01 {
+        seek_base_secs
     } else {
         pos
     };
     if total_dvr_secs > 0.0 {
-        raw.min(total_dvr_secs)
+        raw.clamp(0.0, total_dvr_secs)
     } else {
-        raw
+        raw.max(0.0)
     }
+}
+
+pub fn resolve_dvr_display_pos(mpv_time_pos: f64, seek_base_secs: f64, total_dvr_secs: f64) -> f64 {
+    resolve_dvr_display_pos_with_origin(mpv_time_pos, seek_base_secs, total_dvr_secs, 0.0, None)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -1147,5 +1167,21 @@ mod tests {
         assert_eq!(resolve_dvr_display_pos(20_000.0, 10_800.0, 14_400.0), 14_400.0);
         // Near start (sq = 0)
         assert_eq!(resolve_dvr_display_pos(45.0, 0.0, 14_400.0), 45.0);
+        // 24/7 lofi stream: start_time_secs = 11_133_870, total_dvr = 43_200 (12h)
+        // Rewound to 6h in (tfdt = 11_155_470.5) must NOT clamp to 43_200 (Live badge!)
+        assert_eq!(
+            resolve_dvr_display_pos_with_origin(11_155_470.5, 21_600.0, 43_200.0, 11_133_870.0, None),
+            21_600.5
+        );
+        // Rewound to 0:00 (start of 12h window, tfdt = 11_133_870.0)
+        assert_eq!(
+            resolve_dvr_display_pos_with_origin(11_133_870.0, 0.0, 43_200.0, 11_133_870.0, None),
+            0.0
+        );
+        // Anchored relative PTS when FFmpeg uses an arbitrary offset
+        assert_eq!(
+            resolve_dvr_display_pos_with_origin(1015.0, 3_600.0, 43_200.0, 0.0, Some(1000.0)),
+            3_615.0
+        );
     }
 }

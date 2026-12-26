@@ -892,6 +892,8 @@ impl YtApp {
                                         audio_track_id,
                                         start_sq,
                                         seek_base_secs,
+                                        anchor_mpv_pos: None,
+                                        seek_load_at: Instant::now(),
                                     }
                                 });
                             let is_lcat_dvr = next_live_dvr.is_some();

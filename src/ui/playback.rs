@@ -1716,6 +1716,17 @@ impl YtApp {
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollMpvState);
         if let Some(mpv) = &self.mpv {
             self.playback = mpv.poll_state();
+            if let Some(dvr) = self.active_live_dvr.as_mut() {
+                if dvr.anchor_mpv_pos.is_none()
+                    && !self.playback.idle
+                    && dvr.seek_load_at.elapsed() >= Duration::from_millis(250)
+                    && (self.playback.time_pos > 0.01
+                        || self.playback.video_h > 0
+                        || self.audio_only_mode)
+                {
+                    dvr.anchor_mpv_pos = Some(self.playback.time_pos.max(0.0));
+                }
+            }
             if self.playing_hls_master {
                 if let Some(target_h) = self.pending_hls_target_height {
                     let tracks = mpv.video_tracks();

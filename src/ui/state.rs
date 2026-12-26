@@ -323,6 +323,8 @@ pub(crate) struct ActiveLiveDvr {
     pub audio_track_id: Option<String>,
     pub start_sq: u64,
     pub seek_base_secs: f64,
+    pub anchor_mpv_pos: Option<f64>,
+    pub seek_load_at: Instant,
 }
 
 pub(crate) fn parse_lcat_url(url: &str) -> Option<(u64, String, u64)> {
