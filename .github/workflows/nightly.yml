@@ -28,7 +28,7 @@ jobs:
       tag: ${{ steps.gate.outputs.tag }}
       short_sha: ${{ steps.gate.outputs.short_sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -89,7 +89,7 @@ jobs:
             asset_suffix: linux-x86_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
@@ -143,7 +143,7 @@ jobs:
           APPIMAGE_FILE="yt-rust-${{ needs.check.outputs.tag }}-${{ matrix.asset_suffix }}.AppImage"
           appimage/build.sh "target/${{ matrix.target }}/release/yt-rust" "$APPIMAGE_FILE"
           echo "file=$APPIMAGE_FILE" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: beta-${{ matrix.asset_suffix }}
           path: |
@@ -158,12 +158,12 @@ jobs:
     if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -246,7 +246,7 @@ jobs:
           APK_NAME="yt-rust-${{ needs.check.outputs.tag }}-android.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           echo "apk=$APK_NAME" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: beta-android-apk
           path: ${{ steps.pkg_android.outputs.apk }}
@@ -259,10 +259,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 30
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: artifacts
           merge-multiple: true

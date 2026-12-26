@@ -16,7 +16,7 @@ jobs:
     name: Test (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
@@ -26,7 +26,7 @@ jobs:
     name: Test (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -65,7 +65,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -133,7 +133,7 @@ jobs:
           APPIMAGE_FILE="yt-rust-${{ steps.ver.outputs.version }}-${{ matrix.asset_suffix }}.AppImage"
           appimage/build.sh "target/${{ matrix.target }}/release/yt-rust" "$APPIMAGE_FILE"
           echo "file=$APPIMAGE_FILE" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: yt-rust-${{ matrix.asset_suffix }}
           path: |
@@ -262,12 +262,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -355,7 +355,7 @@ jobs:
           APK_NAME="yt-rust-android-v${{ steps.android_ver.outputs.version }}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           echo "apk=$APK_NAME" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: yt-rust-android-apk
           path: ${{ steps.pkg_android.outputs.apk }}
