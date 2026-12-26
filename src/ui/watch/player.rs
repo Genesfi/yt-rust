@@ -46,7 +46,7 @@ impl YtApp {
         } else if is_shorts {
             14.0
         } else {
-            super::PLAYER_CORNER_RADIUS
+            12.0
         };
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let use_video_ambilight = self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
@@ -162,7 +162,13 @@ impl YtApp {
             if self.watch.is_some() && !self.watch_loading && !self.audio_only_mode {
                 // Always run the GL callback so mpv decodes & uploads frame #1 immediately
                 // (render_into_egui clears the FBO on every load and suppresses blitting until fresh_frame_ready).
-                ui.painter().add(mpv.paint_callback_rounded(rect, radius, radius));
+                // Only remove the corner where the first tab actually meets the video.
+                let joined = !is_fullscreen && !is_shorts && ctx.data(|d| {
+                    d.get_temp::<super::TabBarScrollState>(egui::Id::unique("player_tabs_scroll_state"))
+                        .and_then(|state| state.joined_corner)
+                        .is_some_and(|corner| corner.distance(rect.min) < 1.5)
+                });
+                ui.painter().add(mpv.render_handle().paint_video(rect, radius, radius, joined));
                 // Subtle dip-to-dark fade during Transcript Auto-Cut / AI Cut seeks so jump-cuts feel smooth
                 if !is_shorts
                     && self.autocut.is_active()
@@ -3581,14 +3587,6 @@ fn sample_perimeter_ambilight(grid: &[[u8; 3]; AMB_GRID_W * AMB_GRID_H], angle: 
     let scale = 1.0 / c.abs().max(s.abs()).max(1e-4);
     let u = (0.5 + 0.45 * c * scale).clamp(0.0, 1.0);
     let v = (0.5 + 0.45 * s * scale).clamp(0.0, 1.0);
-    sample_ambient_grid(grid, u, v)
-}
-
-pub(super) fn sample_ambient_grid(
-    grid: &[[u8; 3]; AMB_GRID_W * AMB_GRID_H],
-    u: f32,
-    v: f32,
-) -> Color32 {
     let fx = u * (AMB_GRID_W - 1) as f32;
     let fy = v * (AMB_GRID_H - 1) as f32;
     let x0 = (fx.floor() as usize).min(AMB_GRID_W - 1);

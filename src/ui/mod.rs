@@ -4749,7 +4749,7 @@ impl eframe::App for YtApp {
                     && !matches!(self.page, Page::Watch | Page::Shorts)
                     && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
                 {
-                    self.draw_player_tab_bar(ui, None);
+                    self.draw_player_tab_bar(ui, false);
                 }
 
                 self.begin_dearrow_card_frame(&ctx);

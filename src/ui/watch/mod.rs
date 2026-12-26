@@ -25,6 +25,7 @@ use pip::draw_pip_dock_placeholder;
 
 #[derive(Clone, Copy, Default)]
 struct TabBarScrollState {
+    joined_corner: Option<egui::Pos2>,
     scroll_x: f32,
     scroll_target: f32,
     last_content_w: f32,
@@ -48,73 +49,12 @@ struct DraggedTabGhost {
     rect: Rect,
 }
 
-const PLAYER_CORNER_RADIUS: f32 = 12.0;
 const TAB_BAR_ROW_H: f32 = 32.0;
 const TAB_BAR_BTN_SIZE: f32 = 28.0;
 
 // Size against the full strip so overflow arrows cannot change the tab widths.
 fn player_tab_width(available: f32, count: usize, spacing: f32) -> f32 {
     ((available + spacing) / count.max(1) as f32 - spacing).clamp(158.0, 264.0)
-}
-
-// Reflect the smoothed top edge of the live video. Beyond the player (e.g. above
-// the related panel), fold the coordinate back instead of stretching the last pixel.
-fn reflected_u(x: f32) -> f32 {
-    1.0 - (x.rem_euclid(2.0) - 1.0).abs()
-}
-
-struct TabReflection {
-    left: f32,
-    width: f32,
-    snapshot: Option<crate::mpv::LiveAmbientSnapshot>,
-    opacity: f32,
-}
-
-impl TabReflection {
-    fn color(&self, x: f32, height: f32) -> Color32 {
-        let base = theme::chip_hover();
-        let Some(frame) = &self.snapshot else { return base };
-        let u = reflected_u((x - self.left) / self.width);
-        let reflected = player::sample_ambient_grid(&frame.grid, u, height * 0.15);
-        // Limit contrast behind text while preserving stronger color at the seam.
-        let body = (self.opacity * 1.6).clamp(0.0, 0.52) * (1.0 - 0.48 * height);
-        let edge = (self.opacity * 3.5).clamp(0.0, 1.0);
-        let strength = egui::lerp(edge..=body, (height * 5.0).clamp(0.0, 1.0));
-        theme::lerp_color(base, reflected, strength)
-    }
-
-    fn shape(&self, rect: Rect) -> egui::Mesh {
-        let mut mesh = egui::Mesh::default();
-        // Horizontal rows describe rounded top corners and outward bottom shoulders.
-        let mut previous: Option<u32> = None;
-        for y in (0..=10).map(|i| rect.top() + i as f32)
-            .chain((0..=6).map(|i| rect.bottom() - 6.0 + i as f32))
-        {
-            let top = (10.0 - (y - rect.top())).max(0.0);
-            let bottom = (6.0 - (rect.bottom() - y)).max(0.0);
-            let inset = 10.0 - (100.0 - top * top).max(0.0).sqrt()
-                - (6.0 - (36.0 - bottom * bottom).max(0.0).sqrt());
-            let left = if (rect.left() - self.left).abs() < 1.0 {
-                rect.left() + inset.max(0.0)
-            } else {
-                rect.left() + inset
-            };
-            let right = rect.right() - inset;
-            let start = mesh.vertices.len() as u32;
-            for i in 0..=12 {
-                let x = egui::lerp(left..=right, i as f32 / 12.0);
-                mesh.colored_vertex(pos2(x, y), self.color(x, (rect.bottom()-y)/rect.height()));
-                if let Some(prev) = previous {
-                    if i > 0 {
-                        mesh.add_triangle(prev+i-1, prev+i, start+i-1);
-                        mesh.add_triangle(start+i-1, prev+i, start+i);
-                    }
-                }
-            }
-            previous = Some(start);
-        }
-        mesh
-    }
 }
 
 /// Computes whether overflow arrows should appear and the maximum viewport width for the tab strip.
@@ -368,6 +308,7 @@ impl YtApp {
 
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchTabBar);
 
+        self.draw_player_tab_bar(ui, true);
         let wide = ui.available_width() >= 920.0 && !self.theater_mode;
         if wide {
             let total_w = ui.available_width();
@@ -379,7 +320,6 @@ impl YtApp {
                 .unwrap_or(default_right_w)
                 .clamp(290.0, max_right_w);
             let left_w = (total_w - right_w - splitter_w).max(460.0);
-            self.draw_player_tab_bar(ui, Some((left_w - 4.0).max(420.0)));
             let avail_h = ui.available_height();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -486,7 +426,6 @@ impl YtApp {
                 );
             });
         } else {
-            self.draw_player_tab_bar(ui, Some((ui.available_width() - 16.0).max(320.0)));
             let auto_theater = super::cards::begin_middle_autoscroll(ctx, "watch_theater_scroll");
             let mut sa = auto_theater.apply_to(
                 ScrollArea::vertical()
@@ -590,25 +529,20 @@ impl YtApp {
         }
     }
 
-    pub(super) fn draw_player_tab_bar(&mut self, ui: &mut egui::Ui, player_width: Option<f32>) {
+    pub(super) fn draw_player_tab_bar(&mut self, ui: &mut egui::Ui, connected: bool) {
         let has_active = self.watch.is_some() || self.watch_loading;
         let has_bg = !self.bg_player_tabs.is_empty();
         if !has_active && !has_bg {
             return;
         }
         let total_tabs = self.total_player_tabs();
-        let connected = player_width.is_some();
-        let reflection = TabReflection {
-            left: ui.cursor().left(),
-            width: player_width.unwrap_or(1.0),
-            snapshot: if connected && self.ambient_glow && !self.audio_only_mode
-                && self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
-            {
-                self.mpv.as_ref().and_then(|m| m.live_ambient_snapshot())
-            } else {
-                None
-            },
-            opacity: self.ambient_opacity,
+        let player_left = ui.cursor().left();
+        let mirror = if connected && self.ambient_glow && !self.audio_only_mode
+            && self.watch.is_some() && !self.watch_loading && !self.watch_scrolled_into_pip
+        {
+            self.mpv.as_ref().filter(|mpv| mpv.has_fresh_frame()).map(|mpv| mpv.render_handle())
+        } else {
+            None
         };
         let mut switch_to_tab: Option<usize> = None;
         let mut add_new_tab = false;
@@ -965,7 +899,16 @@ impl YtApp {
                                         if let Some(idx) = backdrop {
                                             let mut bounds = p_rect;
                                             bounds.max.y = p_rect.center().y + TAB_BAR_ROW_H * 0.5;
-                                            ui.painter().set(idx, reflection.shape(bounds));
+                                            let base = egui::Shape::rect_filled(bounds, radius, theme::chip_hover());
+                                            let shape = if let Some(handle) = &mirror {
+                                                let image = handle.tab_mirror(
+                                                    bounds, player_left, theme::is_dark(),
+                                                );
+                                                egui::Shape::Vec(vec![base, egui::Shape::Callback(image)])
+                                            } else {
+                                                base
+                                            };
+                                            ui.painter().set(idx, shape);
                                         } else if !is_active && tab_idx > 0 && tab_idx - 1 != self.active_player_tab {
                                             let x = p_rect.left() - spacing / 2.0;
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
@@ -1310,21 +1253,13 @@ impl YtApp {
             self.flush_last_watched_now();
         }
 
+        let bottom = row.response.rect.bottom();
+        state.joined_corner = (connected && !show_arrows && self.active_player_tab == 0
+            && !state.reorder_active
+            && pill_rects.first().is_some_and(|(_, rect)| (rect.left() - player_left).abs() < 1.0))
+            .then_some(pos2(player_left, bottom));
         ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
         if connected {
-            let bottom = row.response.rect.bottom();
-            // Only bridge the corner under a flush first tab. Keep the video mask,
-            // overflow arrows and detached drag preview independent of this backing.
-            if !self.theater_mode && !show_arrows && self.active_player_tab == 0
-                && !state.reorder_active
-                && pill_rects.first().is_some_and(|(_, rect)| (rect.left() - reflection.left).abs() < 1.0)
-            {
-                let corner = Rect::from_min_size(
-                    pos2(reflection.left, bottom - 1.0),
-                    vec2(PLAYER_CORNER_RADIUS, PLAYER_CORNER_RADIUS + 1.0),
-                );
-                ui.painter().rect_filled(corner, 0.0, reflection.color(reflection.left, 0.0));
-            }
             ui.add_space(bottom - ui.cursor().top());
         } else {
             ui.add_space(6.0);
@@ -2438,13 +2373,6 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
-    }
-
-    #[test]
-    fn reflection_follows_video_then_mirrors_at_the_edge() {
-        for (x, expected) in [(0.0, 0.0), (0.25, 0.25), (1.0, 1.0), (1.25, 0.75), (2.0, 0.0)] {
-            assert_eq!(super::reflected_u(x), expected);
-        }
     }
 
     #[test]
