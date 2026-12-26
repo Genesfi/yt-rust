@@ -290,7 +290,7 @@ impl YtApp {
                 } => {
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
-                    let videos: Vec<VideoItem> = items
+                    let mut videos: Vec<VideoItem> = items
                         .into_iter()
                         .filter(|it| it.playlist_browse_id.is_none())
                         .collect();
@@ -298,6 +298,22 @@ impl YtApp {
                         self.toast(i18n::t("pages.history.playlist_empty_toast"));
                         continue;
                     }
+                    let (saved_sort, saved_desc) = self
+                        .playlist_sort_prefs
+                        .get(&browse_id)
+                        .copied()
+                        .unwrap_or((crate::model::PlaylistSortMode::Manual, false));
+                    let is_custom_sort =
+                        saved_sort != crate::model::PlaylistSortMode::Manual || saved_desc;
+                    if is_custom_sort {
+                        let order = crate::ui::pages::playlists::sort_playlist_indices(
+                            &videos,
+                            saved_sort,
+                            saved_desc,
+                        );
+                        videos = order.into_iter().map(|i| videos[i].clone()).collect();
+                    }
+                    let effective_cont = if is_custom_sort { None } else { continuation };
                     let fallback_thumb = cover_thumbnail_url
                         .clone()
                         .or_else(|| videos.first().map(|v| v.thumbnail_url.clone()));
@@ -307,12 +323,18 @@ impl YtApp {
                         .and_then(|vid| videos.iter().position(|v| v.id == vid))
                     {
                         let first = videos[pos].clone();
+                        let mut head = videos[..pos].to_vec();
+                        if head.len() > 40 {
+                            let drop_n = head.len() - 40;
+                            head.drain(0..drop_n);
+                        }
+                        self.queue_history = head;
                         self.queue = videos[pos + 1..].to_vec();
                         self.persist_queue();
                         self.right_tab = RightTab::Queue;
                         self.opening_from_playlist = true;
                         self.open_video(first.clone());
-                        if let Some(cont) = continuation {
+                        if let Some(cont) = effective_cont {
                             let _ = self.backend.tx.send(Request::LoadFullPlaylistForQueue {
                                 browse_id: browse_id.clone(),
                                 continuation: cont,
@@ -325,7 +347,7 @@ impl YtApp {
                         ));
                         Some(first)
                     } else {
-                        let cont_pair = continuation.map(|c| (browse_id.clone(), c));
+                        let cont_pair = effective_cont.map(|c| (browse_id.clone(), c));
                         self.play_all(&videos, shuffle, cont_pair)
                     };
                     self.active_playing_playlist_id = Some(browse_id.clone());

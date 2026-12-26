@@ -1516,6 +1516,12 @@ impl YtApp {
                                 app.playlist_sort = mode;
                                 app.playlist_sort_desc = false;
                             }
+                            if !browse_id.is_empty() {
+                                app.playlist_sort_prefs.insert(
+                                    browse_id.clone(),
+                                    (app.playlist_sort, app.playlist_sort_desc),
+                                );
+                            }
                             ui.close();
                         }
                     }
@@ -1545,6 +1551,12 @@ impl YtApp {
                     .on_hover_text(crate::i18n::t("pages.playlists.toggle_sort_tip"));
                 if dir_btn.clicked() {
                     app.playlist_sort_desc = !app.playlist_sort_desc;
+                    if !browse_id.is_empty() {
+                        app.playlist_sort_prefs.insert(
+                            browse_id.clone(),
+                            (app.playlist_sort, app.playlist_sort_desc),
+                        );
+                    }
                 }
 
                 if !items.is_empty() {
@@ -2290,16 +2302,26 @@ impl YtApp {
         if let Some(act) = row_action {
             match act {
                 PlaylistRowAction::Open(it) => {
-                    // Play clicked video and queue remaining playlist items after it
+                    // Play clicked video and keep the full sorted playlist order in queue_history + queue
                     if let Some(pos) = visible_items.iter().position(|v| v.id == it.id) {
+                        let mut head: Vec<VideoItem> = visible_items[..pos]
+                            .iter()
+                            .filter(|v| v.playlist_browse_id.is_none())
+                            .cloned()
+                            .collect();
+                        if head.len() > 40 {
+                            let drop_n = head.len() - 40;
+                            head.drain(0..drop_n);
+                        }
                         let tail: Vec<VideoItem> = visible_items[pos + 1..]
                             .iter()
                             .filter(|v| v.playlist_browse_id.is_none())
                             .cloned()
                             .collect();
-                        if !tail.is_empty() {
-                            self.queue = tail;
-                            self.persist_queue();
+                        self.queue_history = head;
+                        self.queue = tail;
+                        self.persist_queue();
+                        if !self.queue.is_empty() || !self.queue_history.is_empty() {
                             self.right_tab = crate::ui::RightTab::Queue;
                         }
                     }
@@ -2499,7 +2521,7 @@ pub(super) fn parse_compact_views(views: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn sort_playlist_indices(
+pub(in crate::ui) fn sort_playlist_indices(
     items: &[VideoItem],
     sort: PlaylistSortMode,
     desc: bool,
