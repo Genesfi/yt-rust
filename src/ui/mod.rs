@@ -164,6 +164,7 @@ pub struct YtApp {
     pub(super) playlist_is_editable: bool,
     pub(super) playlist_sort: PlaylistSortMode,
     pub(super) playlist_sort_desc: bool,
+    pub(super) playlist_sort_prefs: HashMap<String, (PlaylistSortMode, bool)>,
     pub(super) playlist_search_query: String,
     pub(super) playlist_meta_edit_open: bool,
     pub(super) playlist_edit_title: String,
@@ -1203,6 +1204,7 @@ impl YtApp {
             playlist_is_editable: false,
             playlist_sort: PlaylistSortMode::Manual,
             playlist_sort_desc: false,
+            playlist_sort_prefs: HashMap::new(),
             playlist_search_query: String::new(),
             playlist_meta_edit_open: false,
             playlist_edit_title: String::new(),
@@ -2515,8 +2517,13 @@ impl YtApp {
         self.playlist_continuation = None;
         self.playlist_loading = true;
         self.playlist_is_editable = false;
-        self.playlist_sort = PlaylistSortMode::Manual;
-        self.playlist_sort_desc = false;
+        let (saved_sort, saved_desc) = self
+            .playlist_sort_prefs
+            .get(&browse_id)
+            .copied()
+            .unwrap_or((PlaylistSortMode::Manual, false));
+        self.playlist_sort = saved_sort;
+        self.playlist_sort_desc = saved_desc;
         self.playlist_search_query.clear();
         self.playlist_meta_edit_open = false;
         self.playlist_edit_title.clear();
@@ -2555,6 +2562,7 @@ impl YtApp {
         }
         let total_loaded = list.len();
         let first = list.remove(0);
+        self.queue_history.clear();
         self.queue = list;
         self.persist_queue();
         self.right_tab = RightTab::Queue;

@@ -1,6 +1,6 @@
 mod channel;
 mod downloads;
-mod playlists;
+pub(super) mod playlists;
 mod search;
 mod settings;
 mod settings_about;
