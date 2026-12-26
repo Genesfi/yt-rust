@@ -21,16 +21,19 @@ vec3 tabColor(vec2 uv, vec2 texSize) {
     // Mirror blur keeps the vertical reflection and only softens nearby pixels.
     bool soft = u_tab_blur == 2;
     if (soft) uv.y = 0.94;
-    vec2 stepUV = soft ? vec2(0.025, 0.03) : vec2(1.45 * u_mirror.y) / texSize;
+    // Pair adjacent texels via linear filtering for a 9x9 binomial kernel.
+    // Fixed texel spacing avoids skipping rows at fractional display scales.
+    const float offsets[5] = float[5](-28.0/9.0, -4.0/3.0, 0.0, 4.0/3.0, 28.0/9.0);
     vec3 result = vec3(0.0);
-    const float weights[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);
+    const float weights[5] = float[5](9.0, 84.0, 70.0, 84.0, 9.0);
     for (int j = 0; j < 5; ++j) {
         for (int i = 0; i < 5; ++i) {
-            vec2 delta = (vec2(i, j) - 2.0) * stepUV;
-            result += tabSample(uv + delta) * weights[i] * weights[j];
+            vec2 delta = soft ? (vec2(i, j) - 2.0) * vec2(0.025, 0.03)
+                              : vec2(offsets[i], offsets[j]) / texSize;
+            result += tabSample(uv + delta) * (weights[i] / 256.0) * (weights[j] / 256.0);
         }
     }
-    return result / 256.0;
+    return result;
 }
 
 void main() {
