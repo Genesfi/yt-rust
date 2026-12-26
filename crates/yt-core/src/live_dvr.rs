@@ -235,6 +235,7 @@ pub struct LiveDvrSession {
     pub created_at: Instant,
     pub cancelled: AtomicBool,
     pub forbidden: AtomicBool,
+    pub consec_forbidden: std::sync::atomic::AtomicU32,
 }
 
 mod parking_lot_or_std {
@@ -259,6 +260,7 @@ impl LiveDvrSession {
             created_at: Instant::now(),
             cancelled: AtomicBool::new(false),
             forbidden: AtomicBool::new(false),
+            consec_forbidden: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -729,15 +731,28 @@ pub fn build_live_dash_mpd(
     audio_formats: &[LiveDvrFormat],
 ) -> String {
     let seg_dur_secs = (window.seg_dur_secs().round() as u64).max(1);
-    let delay_secs = (seg_dur_secs * 3).clamp(6, 20);
-    let tsb_secs = (window.total_secs.ceil() as u64).max(seg_dur_secs);
-    let repeat_count = window.head_sq.saturating_sub(window.start_sq);
+    let edge_margin_segs: u64 = if seg_dur_secs <= 1 {
+        4
+    } else if seg_dur_secs <= 3 {
+        2
+    } else {
+        1
+    };
+    let safe_head_sq = window
+        .head_sq
+        .saturating_sub(edge_margin_segs)
+        .max(window.start_sq);
+    let repeat_count = safe_head_sq.saturating_sub(window.start_sq);
+    let update_secs: u64 = if seg_dur_secs <= 2 { 4 } else { 10 };
+    let delay_secs = (seg_dur_secs * 3).clamp(10, 20);
+    let safe_total_secs = (repeat_count.saturating_add(1) as f64) * window.seg_dur_secs();
+    let tsb_secs = (safe_total_secs.ceil() as u64).max(seg_dur_secs);
 
     let mut xml = String::with_capacity(2048);
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let _ = writeln!(
         xml,
-        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"dynamic\" availabilityStartTime=\"1970-01-01T00:00:00Z\" minimumUpdatePeriod=\"PT15S\" minBufferTime=\"PT4S\" timeShiftBufferDepth=\"PT{tsb_secs}S\" suggestedPresentationDelay=\"PT{delay_secs}S\">"
+        "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"dynamic\" availabilityStartTime=\"1970-01-01T00:00:00Z\" minimumUpdatePeriod=\"PT{update_secs}S\" minBufferTime=\"PT4S\" timeShiftBufferDepth=\"PT{tsb_secs}S\" suggestedPresentationDelay=\"PT{delay_secs}S\">"
     );
     xml.push_str("  <Period id=\"0\" start=\"PT0S\">\n");
 
@@ -1113,11 +1128,13 @@ mod tests {
         .unwrap();
         let xml = build_live_dash_mpd(54321, 7, &w, &info.video_formats, &info.audio_formats);
         assert!(xml.contains("type=\"dynamic\""));
-        assert!(xml.contains("timeShiftBufferDepth=\"PT14400S\""));
+        assert!(xml.contains("minimumUpdatePeriod=\"PT4S\""));
+        assert!(xml.contains("suggestedPresentationDelay=\"PT10S\""));
+        assert!(xml.contains("timeShiftBufferDepth=\"PT14398S\""));
         assert!(xml.contains("http://127.0.0.1:54321/ls/7/v_137/$Number$"));
         assert!(xml.contains("http://127.0.0.1:54321/ls/7/a_140_id_4/$Number$"));
         assert!(xml.contains("Indonesian &amp; EN"));
-        assert!(xml.contains("r=\"7200\""));
+        assert!(xml.contains("r=\"7198\""));
     }
 
     #[test]

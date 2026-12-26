@@ -904,7 +904,9 @@ impl StreamProxy {
             );
             id
         };
-        let initial_start_sq = window.head_sq.saturating_sub(2).max(window.start_sq);
+        let seg_secs = window.seg_dur_secs().round() as u64;
+        let edge_margin = if seg_secs <= 1 { 4 } else { 2 };
+        let initial_start_sq = window.head_sq.saturating_sub(edge_margin).max(window.start_sq);
         let mpd_url = format!("http://127.0.0.1:{}/ld/{id}.mpd", self.port);
         let selected_video_lcat_url = selected_video_track_id
             .as_deref()
@@ -2212,14 +2214,23 @@ async fn handle_conn(
             return Ok(());
         };
         let status = resp.status();
-        if status.as_u16() == 401 || status.as_u16() == 403 {
-            sess.forbidden.store(true, Ordering::Release);
-        }
         if let Some(head) = crate::live_dvr::parse_live_head_headers(resp.headers()) {
             sess.update_observed_head(Some(head.head_sq), Some(head.head_time_ms));
         }
-        if !status.is_success() {
+        if status.is_success() {
+            sess.consec_forbidden.store(0, Ordering::Release);
+        } else {
             let code = status.as_u16();
+            let obs_sq = sess.observed_head_sq.load(Ordering::Acquire);
+            log::warn!(
+                "Live DVR /ls/ sid={sid} track={track_id} sq={sq} -> HTTP {code} (obs_head={obs_sq})"
+            );
+            if code == 401 || code == 403 {
+                let n = sess.consec_forbidden.fetch_add(1, Ordering::AcqRel) + 1;
+                if n >= 3 {
+                    sess.forbidden.store(true, Ordering::Release);
+                }
+            }
             let reason = status.canonical_reason().unwrap_or("Error");
             let hdr = format!(
                 "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

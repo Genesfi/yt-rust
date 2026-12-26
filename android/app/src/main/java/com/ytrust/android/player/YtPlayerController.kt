@@ -483,6 +483,12 @@ class YtPlayerController(
                     _state.value.audioOnlyMode ||
                     playingBackgroundAudioOnlySource
                 if (playingLiveDvrDash && data?.hlsUrl != null && vid != null) {
+                    val causeMsg = error.cause?.message ?: error.message.orEmpty()
+                    AndroidDiagnostics.recordRebuffer(
+                        repository,
+                        vid,
+                        "LiveDvr DASH->HLS fallback: code=${error.errorCodeName} cause=$causeMsg",
+                    )
                     liveDvrFallbackIds.add(vid)
                     playingLiveDvrDash = false
                     selectQuality("auto_hls", isAutoStepDown = true)
@@ -1983,6 +1989,9 @@ class YtPlayerController(
         behindLiveWindowRetriesForVideo = 0
         playingTrimmedHlsProxy = false
         playingLiveDvrDash = false
+        if (_state.value.activeVideo?.id != video.id) {
+            liveDvrFallbackIds.remove(video.id)
+        }
         bufferingStartedElapsedMs = 0L
         lastSeekAtElapsedMs = 0L
         seekGraceUntilElapsedMs = 0L

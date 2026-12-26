@@ -1861,6 +1861,62 @@ pub(super) async fn resolve_watch_inner(
                 };
 
                 if use_hls_master {
+                    if data.is_live {
+                        if let (Some(p), Some(dvr)) =
+                            (proxy, data.live_dvr.as_ref().filter(|d| d.is_dvr_enabled))
+                        {
+                            if let Some(probe_url) = dvr.probe_url() {
+                                let probe_http = yt_core::proxy::client_for_url(http, probe_url);
+                                let eff_ua = if dvr.user_agent.is_empty() {
+                                    innertube::VISIONOS_UA
+                                } else {
+                                    dvr.user_agent.as_str()
+                                };
+                                if let Some(head) = yt_core::live_dvr::probe_live_dvr_head(
+                                    &probe_http,
+                                    probe_url,
+                                    eff_ua,
+                                )
+                                .await
+                                {
+                                    let mut dvr_info = dvr.clone();
+                                    if dvr_info.user_agent.is_empty() {
+                                        dvr_info.user_agent = eff_ua.to_owned();
+                                    }
+                                    if let Some(urls) =
+                                        p.register_live_dvr(dvr_info, head, target_h, None)
+                                    {
+                                        if let Some(v_lcat) = urls.selected_video_lcat_url {
+                                            let hint_idx = if quality != PreferredQuality::Best4K {
+                                                pick_format_index(&data.video_formats, target_h)
+                                            } else {
+                                                None
+                                            };
+                                            log::info!(
+                                                "Live DVR enabled for {video_id} ({}): head_sq={} start_sq={} window={:.0}s ({}h)",
+                                                client.label(),
+                                                urls.window.head_sq,
+                                                urls.window.start_sq,
+                                                urls.window.total_secs,
+                                                (urls.window.total_secs / 3600.0).round()
+                                            );
+                                            if po_mode == PoTokenMode::Auto {
+                                                potoken.close_if_running();
+                                            }
+                                            return Ok(Response::WatchReady {
+                                                selected_video_url: v_lcat,
+                                                selected_audio_url: urls.selected_audio_lcat_url,
+                                                selected_format_idx: hint_idx,
+                                                data: Box::new(data),
+                                                used_ytdlp: false,
+                                                stream_source: format!("{} DVR", client.label()),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Some(hls) = data.hls_url.clone() {
                         let hls_alive = upgraded_from_hls
                             || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await;
