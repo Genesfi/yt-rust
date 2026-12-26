@@ -56,29 +56,57 @@ fn player_tab_width(available: f32, count: usize, spacing: f32) -> f32 {
     ((available + spacing) / count.max(1) as f32 - spacing).clamp(158.0, 264.0)
 }
 
-// Fill the small concave shoulders between the selected tab and the player rail.
-fn paint_tab_shoulders(ui: &egui::Ui, tab: Rect, strip: Rect) {
-    let fill = theme::chip_hover();
-    let painter = ui.painter().with_clip_rect(strip);
-    let bottom = strip.bottom();
-    painter.rect_filled(
-        Rect::from_min_max(pos2(tab.left(), tab.bottom() - 1.0), pos2(tab.right(), bottom)),
-        0.0,
-        fill,
-    );
-    for (x, direction) in [(tab.left(), -1.0), (tab.right(), 1.0)] {
-        let mut mesh = egui::epaint::Mesh::default();
-        mesh.colored_vertex(pos2(x, bottom), fill);
-        for i in 0..=8 {
-            let angle = std::f32::consts::FRAC_PI_2 * i as f32 / 8.0;
-            let dx = 6.0 * (1.0 - angle.cos());
-            let dy = 6.0 * (1.0 - angle.sin());
-            mesh.colored_vertex(pos2(x + direction * dx, bottom - dy), fill);
-            if i > 0 {
-                mesh.add_triangle(0, i, i + 1);
+// Reflect the smoothed top edge of the live video. Beyond the player (e.g. above
+// the related panel), fold the coordinate back instead of stretching the last pixel.
+fn reflected_u(x: f32) -> f32 {
+    1.0 - (x.rem_euclid(2.0) - 1.0).abs()
+}
+
+struct TabReflection {
+    left: f32,
+    width: f32,
+    snapshot: Option<crate::mpv::LiveAmbientSnapshot>,
+    opacity: f32,
+}
+
+impl TabReflection {
+    fn color(&self, x: f32, height: f32) -> Color32 {
+        let base = theme::chip_hover();
+        let Some(frame) = &self.snapshot else { return base };
+        let u = reflected_u((x - self.left) / self.width);
+        let reflected = player::sample_ambient_grid(&frame.grid, u, 0.04 + height * 0.15);
+        // Limit contrast behind text while preserving stronger color at the seam.
+        let strength = (self.opacity * 1.6).clamp(0.0, 0.52) * (1.0 - 0.48 * height);
+        theme::lerp_color(base, reflected, strength)
+    }
+
+    fn shape(&self, rect: Rect) -> egui::Mesh {
+        let mut mesh = egui::Mesh::default();
+        // Horizontal rows describe rounded top corners and outward bottom shoulders.
+        let mut previous: Option<u32> = None;
+        for y in (0..=10).map(|i| rect.top() + i as f32)
+            .chain((0..=6).map(|i| rect.bottom() - 6.0 + i as f32))
+        {
+            let top = (10.0 - (y - rect.top())).max(0.0);
+            let bottom = (6.0 - (rect.bottom() - y)).max(0.0);
+            let inset = 10.0 - (100.0 - top * top).max(0.0).sqrt()
+                - (6.0 - (36.0 - bottom * bottom).max(0.0).sqrt());
+            let left = rect.left() + inset;
+            let right = rect.right() - inset;
+            let start = mesh.vertices.len() as u32;
+            for i in 0..=12 {
+                let x = egui::lerp(left..=right, i as f32 / 12.0);
+                mesh.colored_vertex(pos2(x, y), self.color(x, (rect.bottom()-y)/rect.height()));
+                if let Some(prev) = previous {
+                    if i > 0 {
+                        mesh.add_triangle(prev+i-1, prev+i, start+i-1);
+                        mesh.add_triangle(start+i-1, prev+i, start+i);
+                    }
+                }
             }
+            previous = Some(start);
         }
-        painter.add(mesh);
+        mesh
     }
 }
 
@@ -332,7 +360,6 @@ impl YtApp {
         }
 
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::WatchTabBar);
-        self.draw_player_tab_bar(ui);
 
         let wide = ui.available_width() >= 920.0 && !self.theater_mode;
         if wide {
@@ -345,6 +372,7 @@ impl YtApp {
                 .unwrap_or(default_right_w)
                 .clamp(290.0, max_right_w);
             let left_w = (total_w - right_w - splitter_w).max(460.0);
+            self.draw_player_tab_bar(ui, Some((left_w - 4.0).max(420.0)));
             let avail_h = ui.available_height();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -451,6 +479,7 @@ impl YtApp {
                 );
             });
         } else {
+            self.draw_player_tab_bar(ui, Some((ui.available_width() - 16.0).max(320.0)));
             let auto_theater = super::cards::begin_middle_autoscroll(ctx, "watch_theater_scroll");
             let mut sa = auto_theater.apply_to(
                 ScrollArea::vertical()
@@ -554,14 +583,26 @@ impl YtApp {
         }
     }
 
-    pub(super) fn draw_player_tab_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_player_tab_bar(&mut self, ui: &mut egui::Ui, player_width: Option<f32>) {
         let has_active = self.watch.is_some() || self.watch_loading;
         let has_bg = !self.bg_player_tabs.is_empty();
         if !has_active && !has_bg {
             return;
         }
         let total_tabs = self.total_player_tabs();
-        let connected = matches!(self.page, Page::Watch);
+        let connected = player_width.is_some();
+        let reflection = TabReflection {
+            left: ui.cursor().left(),
+            width: player_width.unwrap_or(1.0),
+            snapshot: if connected && self.ambient_glow && !self.audio_only_mode
+                && self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
+            {
+                self.mpv.as_ref().and_then(|m| m.live_ambient_snapshot())
+            } else {
+                None
+            },
+            opacity: self.ambient_opacity,
+        };
         let mut switch_to_tab: Option<usize> = None;
         let mut add_new_tab = false;
         let mut close_idx: Option<usize> = None;
@@ -732,6 +773,8 @@ impl YtApp {
                                         let mut action_btn_rects: [Option<Rect>; 3] = [None; 3];
                                         let mut ghost_bg_icons: Option<(char, char, bool)> = None;
                                         let ghost_label = label_text.clone();
+                                        let backdrop = (is_active && connected && !is_dragged)
+                                            .then(|| ui.painter().add(egui::Shape::Noop));
                                         let pill = ui.scope(|ui| {
                                             if is_dragged {
                                                 // Reserve exact layout space while the real tab floats above.
@@ -757,7 +800,7 @@ impl YtApp {
                                                 }
                                             }
                                             Frame::new()
-                                                .fill(if is_active { theme::chip_hover() } else { Color32::TRANSPARENT })
+                                                .fill(if is_active && !connected { theme::chip_hover() } else { Color32::TRANSPARENT })
                                                 .corner_radius(radius)
                                                 .inner_margin(Margin::symmetric(10, 4))
                                                 .show(ui, |ui| {
@@ -912,11 +955,10 @@ impl YtApp {
                                                 })
                                         });
                                         let p_rect = pill.response.rect;
-                                        if is_active && connected && !is_dragged {
-                                            let mut strip = strip_clip;
-                                            strip.max.y = ui.max_rect().bottom();
-                                            strip.min.x = strip.left().max(row_origin_x);
-                                            paint_tab_shoulders(ui, p_rect, strip);
+                                        if let Some(idx) = backdrop {
+                                            let mut bounds = p_rect;
+                                            bounds.max.y = p_rect.center().y + TAB_BAR_ROW_H * 0.5;
+                                            ui.painter().set(idx, reflection.shape(bounds));
                                         } else if !is_active && tab_idx > 0 && tab_idx - 1 != self.active_player_tab {
                                             let x = p_rect.left() - spacing / 2.0;
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
@@ -1139,7 +1181,7 @@ impl YtApp {
                                 Frame::new()
                                     .fill(theme::chip_hover())
                                     .stroke(Stroke::new(1.25, theme::hover_overlay(125)))
-                                    .corner_radius(14)
+                                    .corner_radius(9)
                                     .inner_margin(Margin::symmetric(10, 4))
                                     .shadow(egui::Shadow {
                                         offset: [0, (4.0 * lift_t).round() as i8],
@@ -1263,14 +1305,7 @@ impl YtApp {
 
         ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
         if connected {
-            let rail = row.response.rect;
-            let bottom = rail.bottom() + 4.0;
-            ui.painter().rect_filled(
-                Rect::from_min_max(rail.left_bottom(), pos2(rail.right(), bottom)),
-                0.0,
-                theme::chip_hover(),
-            );
-            ui.add_space(bottom - ui.cursor().top());
+            ui.add_space(row.response.rect.bottom() - ui.cursor().top());
         } else {
             ui.add_space(6.0);
         }
@@ -2383,6 +2418,13 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
+    }
+
+    #[test]
+    fn reflection_follows_video_then_mirrors_at_the_edge() {
+        for (x, expected) in [(0.0, 0.0), (0.25, 0.25), (1.0, 1.0), (1.25, 0.75), (2.0, 0.0)] {
+            assert_eq!(super::reflected_u(x), expected);
+        }
     }
 
     #[test]

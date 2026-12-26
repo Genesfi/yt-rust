@@ -87,14 +87,6 @@ impl YtApp {
                 );
             }
         }
-        // Continue the tab rail behind the two rounded top corners of the video.
-        if !is_fullscreen && !is_shorts && radius > 0.0 {
-            ui.painter().rect_filled(
-                Rect::from_min_size(rect.min, vec2(rect.width(), radius)),
-                0.0,
-                theme::chip_hover(),
-            );
-        }
         ui.painter().rect_filled(rect, radius, Color32::BLACK);
 
         let mut audio_overlay_hit = false;
@@ -3589,6 +3581,14 @@ fn sample_perimeter_ambilight(grid: &[[u8; 3]; AMB_GRID_W * AMB_GRID_H], angle: 
     let scale = 1.0 / c.abs().max(s.abs()).max(1e-4);
     let u = (0.5 + 0.45 * c * scale).clamp(0.0, 1.0);
     let v = (0.5 + 0.45 * s * scale).clamp(0.0, 1.0);
+    sample_ambient_grid(grid, u, v)
+}
+
+pub(super) fn sample_ambient_grid(
+    grid: &[[u8; 3]; AMB_GRID_W * AMB_GRID_H],
+    u: f32,
+    v: f32,
+) -> Color32 {
     let fx = u * (AMB_GRID_W - 1) as f32;
     let fy = v * (AMB_GRID_H - 1) as f32;
     let x0 = (fx.floor() as usize).min(AMB_GRID_W - 1);
