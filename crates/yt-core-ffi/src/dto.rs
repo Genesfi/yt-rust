@@ -820,6 +820,7 @@ pub struct AndroidWatchData {
     pub up_next_chips: Vec<AndroidUpNextChip>,
     pub related_continuation: Option<String>,
     pub is_live: bool,
+    pub live_dvr_mpd_url: Option<String>,
     pub player_client_label: String,
 }
 
@@ -876,6 +877,7 @@ impl AndroidWatchData {
             up_next_chips,
             related_continuation: w.related_continuation,
             is_live: w.is_live,
+            live_dvr_mpd_url: None,
             player_client_label,
         }
     }

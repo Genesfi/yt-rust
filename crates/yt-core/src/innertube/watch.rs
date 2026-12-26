@@ -365,6 +365,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         related_chips,
         related_continuation,
         is_live: is_next_live(&next),
+        live_dvr: None,
         upcoming_waiting_message: None,
         is_members_only,
         resume_secs,
@@ -475,9 +476,12 @@ pub async fn watch_tv_solved(
     .await?;
     jsc.solve_streaming_data(&js_player, &mut player["streamingData"], None)
         .await?;
-    let data = build_watch_data(video_id, player, next);
+    let mut data = build_watch_data(video_id, player, next);
+    if let Some(dvr) = data.live_dvr.as_mut() {
+        dvr.user_agent = TV_UA.to_owned();
+    }
     anyhow::ensure!(
-        !data.video_formats.is_empty() || data.hls_url.is_some(),
+        !data.video_formats.is_empty() || data.hls_url.is_some() || data.live_dvr.is_some(),
         "TVHTML5 player returned no playable video formats"
     );
     Ok(data)
@@ -514,9 +518,12 @@ pub async fn watch_web_safari_solved(
         po_tokens.map(|p| p.stream.as_str()),
     )
     .await?;
-    let data = build_watch_data(video_id, player, next);
+    let mut data = build_watch_data(video_id, player, next);
+    if let Some(dvr) = data.live_dvr.as_mut() {
+        dvr.user_agent = WEB_SAFARI_UA.to_owned();
+    }
     anyhow::ensure!(
-        !data.video_formats.is_empty() || data.hls_url.is_some(),
+        !data.video_formats.is_empty() || data.hls_url.is_some() || data.live_dvr.is_some(),
         "WEB_SAFARI player returned no playable video formats"
     );
     Ok(data)
@@ -553,9 +560,12 @@ pub async fn watch_web_solved(
         po_tokens.map(|p| p.stream.as_str()),
     )
     .await?;
-    let data = build_watch_data(video_id, player, next);
+    let mut data = build_watch_data(video_id, player, next);
+    if let Some(dvr) = data.live_dvr.as_mut() {
+        dvr.user_agent = WEB_UA.to_owned();
+    }
     anyhow::ensure!(
-        !data.video_formats.is_empty() || data.hls_url.is_some(),
+        !data.video_formats.is_empty() || data.hls_url.is_some() || data.live_dvr.is_some(),
         "WEB player returned no playable video formats"
     );
     Ok(data)
@@ -727,6 +737,12 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
         .as_f64()
         .filter(|db| db.is_finite());
 
+    let live_dvr = if is_live {
+        crate::live_dvr::parse_live_dvr_info(&player, "")
+    } else {
+        None
+    };
+
     WatchData {
         id: video_id.to_owned(),
         title,
@@ -762,6 +778,7 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
         related_chips,
         related_continuation,
         is_live,
+        live_dvr,
         upcoming_waiting_message: None,
         is_members_only,
         resume_secs,

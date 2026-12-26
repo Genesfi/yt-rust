@@ -20,6 +20,114 @@ use crate::ui::state::{
 use crate::ui::{YtApp, format_duration};
 
 impl YtApp {
+    pub(super) fn live_dvr_timeline(&self) -> Option<(f64, f64)> {
+        let dvr = self.active_live_dvr.as_ref()?;
+        let win = self.backend.live_dvr_window(dvr.session_id)?;
+        let pos = yt_core::live_dvr::resolve_dvr_display_pos(
+            self.playback.time_pos,
+            dvr.seek_base_secs,
+            win.total_secs,
+        );
+        Some((pos, win.total_secs))
+    }
+
+    pub(super) fn current_live_dvr_sq(&self) -> Option<u64> {
+        let dvr = self.active_live_dvr.as_ref()?;
+        let win = self.backend.live_dvr_window(dvr.session_id)?;
+        let pos = yt_core::live_dvr::resolve_dvr_display_pos(
+            self.playback.time_pos,
+            dvr.seek_base_secs,
+            win.total_secs,
+        );
+        Some(win.sq_for_offset_secs(pos))
+    }
+
+    pub(super) fn seek_live_dvr_to_sq(&mut self, target_sq: u64) -> bool {
+        let Some(mut dvr) = self.active_live_dvr.clone() else {
+            return false;
+        };
+        let Some(win) = self.backend.live_dvr_window(dvr.session_id) else {
+            return false;
+        };
+        let clamped_sq = target_sq.clamp(win.start_sq, win.head_sq);
+        let Some(vid_url) =
+            self.backend
+                .live_dvr_lcat_url(dvr.session_id, &dvr.video_track_id, clamped_sq)
+        else {
+            return false;
+        };
+        let aud_url = if self.audio_only_mode {
+            None
+        } else {
+            dvr.audio_track_id
+                .as_deref()
+                .and_then(|aid| self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq))
+        };
+        let load_v = if self.audio_only_mode {
+            dvr.audio_track_id
+                .as_deref()
+                .and_then(|aid| self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq))
+                .unwrap_or(vid_url)
+        } else {
+            vid_url
+        };
+        dvr.start_sq = clamped_sq;
+        dvr.seek_base_secs = win.offset_secs_for_sq(clamped_sq);
+        self.active_live_dvr = Some(dvr);
+        self.active_stream_urls = (load_v.clone(), aud_url.clone());
+        self.watch_started_at = Some(Instant::now());
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.live_seek_edge_pending = false;
+        if let Some(mpv) = &self.mpv {
+            mpv.set_live_stream_tuning(false);
+            mpv.load_stream(&load_v, aud_url.as_deref(), None);
+            mpv.set_video_enabled(!self.audio_only_mode);
+            mpv.set_speed(self.speed);
+            if self.playback.paused {
+                mpv.set_paused(false);
+            }
+            self.apply_active_subtitles();
+        }
+        self.playback.time_pos = 0.0;
+        true
+    }
+
+    pub(super) fn fallback_live_dvr_to_hls(&mut self) -> bool {
+        let Some(old_dvr) = self.active_live_dvr.take() else {
+            return false;
+        };
+        self.backend.cancel_live_dvr(old_dvr.session_id);
+        let Some(hls) = self.watch.as_ref().and_then(|w| w.hls_url.clone()) else {
+            return false;
+        };
+        let max_h = self
+            .selected_format_idx
+            .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
+            .map(|f| f.height)
+            .unwrap_or_else(|| self.preferred_quality.max_height());
+        let proxied = self.backend.proxy_hls_url(&hls, max_h, true);
+        self.cancel_stream_pair(&self.active_stream_urls);
+        self.ensure_active_mpv(self.audio_only_mode);
+        if let Some(mpv) = &self.mpv {
+            mpv.set_live_stream_tuning(true);
+            mpv.set_hls_bitrate(None);
+            mpv.load_stream(&proxied, None, None);
+            mpv.set_video_enabled(!self.audio_only_mode);
+            mpv.set_speed(self.speed);
+            self.apply_active_subtitles();
+        }
+        self.playing_hls_master = true;
+        self.pending_hls_target_height = Some(max_h);
+        self.active_stream_urls = (proxied, None);
+        self.watch_started_at = Some(Instant::now());
+        self.buffering_since = None;
+        self.stall_since = None;
+        self.last_error = None;
+        log::info!("Live DVR fell back to HLS for {:?}", self.active_watch_id);
+        true
+    }
+
     pub(super) fn switch_quality(&mut self, idx: usize) {
         self.switch_quality_inner(idx, true, true);
     }
@@ -37,6 +145,11 @@ impl YtApp {
         let fmt_is_hls = fmt_url.contains(".m3u8") || fmt_url.contains("/manifest/hls");
         let is_live = w.is_live;
         let hls_url = w.hls_url.clone();
+        let dvr_match_track = w
+            .live_dvr
+            .as_ref()
+            .and_then(|d| d.pick_video_track(target_h))
+            .map(|f| f.track_id.clone());
 
         if is_manual {
             if self.quality_mode == crate::model::QualitySelectionMode::RememberLast {
@@ -52,6 +165,21 @@ impl YtApp {
             self.stall_since = None;
             self.stable_playback_since = None;
             self.last_error = None;
+        }
+        if let Some(track_id) = dvr_match_track {
+            if self.active_live_dvr.is_some() {
+                let cur_sq = self.current_live_dvr_sq();
+                if let (Some(dvr), Some(sq)) = (self.active_live_dvr.as_mut(), cur_sq) {
+                    dvr.video_track_id = track_id;
+                    if self.seek_live_dvr_to_sq(sq) {
+                        self.selected_format_idx = Some(idx);
+                        if notify_toast {
+                            self.toast(i18n::tf("playback.quality_toast", &[("label", &label)]));
+                        }
+                        return;
+                    }
+                }
+            }
         }
         // Capture current playback position before `ensure_active_mpv(false)` resets `self.playback`
         // when transitioning back from headless Audio-Only mode.
@@ -82,6 +210,9 @@ impl YtApp {
             || fmt_is_hls
             || (is_live && hls_url.is_some())
         {
+            if let Some(old_dvr) = self.active_live_dvr.take() {
+                self.backend.cancel_live_dvr(old_dvr.session_id);
+            }
             let hls_src = hls_url.as_deref().unwrap_or(&fmt_url);
             let proxied = self.backend.proxy_hls_url(hls_src, target_h, is_live);
             self.cancel_stream_pair(&self.active_stream_urls);
@@ -158,6 +289,9 @@ impl YtApp {
         // Capture playback position before `ensure_active_mpv(false)` resets `self.playback`.
         let pos = self.playback.time_pos.max(0.0);
         self.ensure_active_mpv(false);
+        if let Some(old_dvr) = self.active_live_dvr.take() {
+            self.backend.cancel_live_dvr(old_dvr.session_id);
+        }
         let proxied_hls = self
             .backend
             .proxy_hls_url(&hls, self.preferred_quality.max_height(), is_live);
@@ -1681,6 +1815,12 @@ impl YtApp {
             && !self.is_stream_error_active()
             && ((!self.playback.paused && proxy_failed) || start_stalled || mid_eof_drop || live_eof_drop)
         {
+            if self.active_live_dvr.is_some()
+                && (proxy_403 || start_stalled)
+                && self.fallback_live_dvr_to_hls()
+            {
+                return;
+            }
             if live_eof_drop {
                 self.live_rejoin_attempts += 1;
                 self.stream_recovery_attempts = 0;

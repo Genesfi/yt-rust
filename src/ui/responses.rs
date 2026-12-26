@@ -873,13 +873,36 @@ impl YtApp {
                                 None
                             };
                             app.pending_hls_target_height = target_fmt_meta.map(|(h, _)| h);
+                            if let Some(old_dvr) = app.active_live_dvr.take() {
+                                app.backend.cancel_live_dvr(old_dvr.session_id);
+                            }
+                            let next_live_dvr = crate::ui::state::parse_lcat_url(&vid_url)
+                                .map(|(sid, v_tid, start_sq)| {
+                                    let seek_base_secs = app
+                                        .backend
+                                        .live_dvr_window(sid)
+                                        .map_or(0.0, |win| win.offset_secs_for_sq(start_sq));
+                                    let audio_track_id = aud_url
+                                        .as_deref()
+                                        .and_then(crate::ui::state::parse_lcat_url)
+                                        .map(|(_, a_tid, _)| a_tid);
+                                    crate::ui::state::ActiveLiveDvr {
+                                        session_id: sid,
+                                        video_track_id: v_tid,
+                                        audio_track_id,
+                                        start_sq,
+                                        seek_base_secs,
+                                    }
+                                });
+                            let is_lcat_dvr = next_live_dvr.is_some();
+                            app.active_live_dvr = next_live_dvr;
                             app.cancel_stream_pair(&app.active_stream_urls);
                             if !is_shorts {
                                 app.ensure_active_mpv(app.audio_only_mode);
                             }
                             if let Some(mpv) = &app.mpv {
                                 app.configure_mpv_player(mpv);
-                                mpv.set_live_stream_tuning(recovered_is_live);
+                                mpv.set_live_stream_tuning(recovered_is_live && !is_lcat_dvr);
                                 mpv.set_hls_bitrate(target_fmt_meta.map(|(_, bps)| bps));
                                 mpv.load_stream(&vid_url, aud_url.as_deref(), start_at);
                                 if app.start_paused {

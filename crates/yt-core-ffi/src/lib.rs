@@ -1047,8 +1047,14 @@ impl YtAndroidClient {
             &sig_solved,
             entry.stream_pot.as_deref(),
         );
-        let data = innertube::build_watch_data(&entry.video_id, entry.player_json, entry.next_json);
-        if data.video_formats.is_empty() && data.hls_url.is_none() {
+        let mut data = innertube::build_watch_data(&entry.video_id, entry.player_json, entry.next_json);
+        if let Some(dvr) = data.live_dvr.as_mut() {
+            dvr.user_agent = entry.user_agent.clone();
+            if let Some(pot) = entry.stream_pot.as_deref() {
+                dvr.append_pot_param(pot);
+            }
+        }
+        if data.video_formats.is_empty() && data.hls_url.is_none() && data.live_dvr.is_none() {
             return Err(YtError::Api {
                 detail: format!("{} returned no playable streams after challenge solve", entry.label),
             });
@@ -1535,7 +1541,13 @@ impl YtAndroidClient {
                     *u = append_pot_param(u, pot);
                 }
             }
-            if data.video_formats.is_empty() && data.hls_url.is_none() {
+            if let Some(dvr) = data.live_dvr.as_mut() {
+                dvr.user_agent = ua.clone();
+                if let Some(pot) = stream_pot.as_deref() {
+                    dvr.append_pot_param(pot);
+                }
+            }
+            if data.video_formats.is_empty() && data.hls_url.is_none() && data.live_dvr.is_none() {
                 return Err(YtError::Api {
                     detail: format!("{label} returned no playable streams"),
                 });
@@ -1675,7 +1687,45 @@ impl YtAndroidClient {
             cache.insert(video_id.to_owned(), data.related.clone());
         }
 
-        AndroidWatchData::from_watch(data, ua, label)
+        let mut live_dvr_mpd_url: Option<String> = None;
+        if data.is_live {
+            if let Some(dvr) = data.live_dvr.as_ref().filter(|d| d.is_dvr_enabled) {
+                if let Some(probe_url) = dvr.probe_url() {
+                    let probe_http = yt_core::proxy::client_for_url(&self.http, probe_url);
+                    let eff_ua = if dvr.user_agent.is_empty() {
+                        ua.as_str()
+                    } else {
+                        dvr.user_agent.as_str()
+                    };
+                    if let Some(head) =
+                        yt_core::live_dvr::probe_live_dvr_head(&probe_http, probe_url, eff_ua).await
+                    {
+                        if let Some(proxy) = self.ensure_proxy().await {
+                            let mut info = dvr.clone();
+                            if info.user_agent.is_empty() {
+                                info.user_agent = ua.clone();
+                            }
+                            if let Some(urls) =
+                                proxy.register_live_dvr(info, head, 1080, None)
+                            {
+                                log::info!(
+                                    "Android Live DVR MPD ready for {}: head_sq={} start_sq={} window={:.0}s",
+                                    data.id,
+                                    urls.window.head_sq,
+                                    urls.window.start_sq,
+                                    urls.window.total_secs
+                                );
+                                live_dvr_mpd_url = Some(urls.mpd_url);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut wrapped = AndroidWatchData::from_watch(data, ua, label);
+        wrapped.live_dvr_mpd_url = live_dvr_mpd_url;
+        wrapped
     }
 
     async fn ensure_proxy(&self) -> Option<StreamProxy> {

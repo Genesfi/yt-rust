@@ -316,6 +316,28 @@ pub(crate) struct LastSponsorSkip {
     pub at: Instant,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ActiveLiveDvr {
+    pub session_id: u64,
+    pub video_track_id: String,
+    pub audio_track_id: Option<String>,
+    pub start_sq: u64,
+    pub seek_base_secs: f64,
+}
+
+pub(crate) fn parse_lcat_url(url: &str) -> Option<(u64, String, u64)> {
+    let (_, after) = url.split_once("/lcat/")?;
+    let (path, query) = after.split_once('?').unwrap_or((after, ""));
+    let (sid_str, track_id) = path.split_once('/')?;
+    let session_id = sid_str.parse::<u64>().ok()?;
+    let start_sq = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("start_sq="))
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    Some((session_id, track_id.to_owned(), start_sq))
+}
+
 pub(crate) struct PlayerSlot {
     pub mpv: Option<MpvPlayer>,
     pub watch: Option<WatchData>,
@@ -325,6 +347,7 @@ pub(crate) struct PlayerSlot {
     pub playback: PlaybackState,
     pub watch_started_at: Option<Instant>,
     pub active_stream_urls: (String, Option<String>),
+    pub active_live_dvr: Option<ActiveLiveDvr>,
     pub playing_hls_master: bool,
     pub pending_hls_target_height: Option<u32>,
     pub stream_recovery_attempts: u8,
@@ -445,6 +468,7 @@ impl PlayerSlot {
             playback: PlaybackState::default(),
             watch_started_at: None,
             active_stream_urls: (String::new(), None),
+            active_live_dvr: None,
             playing_hls_master: false,
             pending_hls_target_height: None,
             stream_recovery_attempts: 0,
@@ -574,6 +598,7 @@ impl PlayerSlot {
         self.hibernated_pos = None;
         self.watch_started_at = None;
         self.active_stream_urls = (String::new(), None);
+        self.active_live_dvr = None;
         self.playing_hls_master = false;
         self.pending_hls_target_height = None;
         self.stream_recovery_attempts = 0;

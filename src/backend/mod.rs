@@ -101,6 +101,22 @@ impl Backend {
         }
     }
 
+    pub fn live_dvr_lcat_url(&self, session_id: u64, track_id: &str, start_sq: u64) -> Option<String> {
+        self.proxy
+            .as_ref()
+            .map(|p| p.live_dvr_lcat_url(session_id, track_id, start_sq))
+    }
+
+    pub fn live_dvr_window(&self, session_id: u64) -> Option<yt_core::live_dvr::LiveDvrWindow> {
+        self.proxy.as_ref()?.live_dvr_window(session_id)
+    }
+
+    pub fn cancel_live_dvr(&self, session_id: u64) {
+        if let Some(p) = &self.proxy {
+            p.cancel_live_dvr(session_id);
+        }
+    }
+
     pub fn cancel_proxy_url(&self, url: &str) {
         if let Some(p) = &self.proxy {
             p.cancel_url(url);

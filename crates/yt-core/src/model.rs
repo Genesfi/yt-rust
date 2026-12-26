@@ -1002,6 +1002,7 @@ pub struct WatchData {
     pub related_chips: Vec<FeedChip>,
     pub related_continuation: Option<String>,
     pub is_live: bool,
+    pub live_dvr: Option<crate::live_dvr::LiveDvrInfo>,
     pub upcoming_waiting_message: Option<String>,
     pub is_members_only: bool,
     pub resume_secs: Option<f64>,

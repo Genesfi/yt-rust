@@ -412,6 +412,7 @@ pub(super) async fn build_waiting_room_response(
             related_chips: Vec::new(),
             related_continuation: None,
             is_live: true,
+            live_dvr: None,
             upcoming_waiting_message: None,
             is_members_only: false,
             resume_secs: None,
@@ -738,6 +739,40 @@ pub(super) async fn probe_and_wrap_solved_watch(
     ua: &str,
     prefetch_blocks: usize,
 ) -> Option<(String, Option<String>, Option<usize>)> {
+    if data.is_live {
+        if let (Some(p), Some(dvr)) = (proxy, data.live_dvr.as_ref().filter(|d| d.is_dvr_enabled)) {
+            if let Some(probe_url) = dvr.probe_url() {
+                let probe_http = yt_core::proxy::client_for_url(http, probe_url);
+                let eff_ua = if dvr.user_agent.is_empty() { ua } else { dvr.user_agent.as_str() };
+                if let Some(head) =
+                    yt_core::live_dvr::probe_live_dvr_head(&probe_http, probe_url, eff_ua).await
+                {
+                    let mut dvr_info = dvr.clone();
+                    if dvr_info.user_agent.is_empty() {
+                        dvr_info.user_agent = ua.to_owned();
+                    }
+                    if let Some(urls) =
+                        p.register_live_dvr(dvr_info, head, quality.max_height(), None)
+                    {
+                        if let Some(v_lcat) = urls.selected_video_lcat_url {
+                            let idx = (quality != PreferredQuality::Best4K)
+                                .then(|| pick_format_index(&data.video_formats, quality.max_height()))
+                                .flatten();
+                            log::info!(
+                                "Live DVR enabled for {}: head_sq={} start_sq={} window={:.0}s ({}h)",
+                                data.id,
+                                urls.window.head_sq,
+                                urls.window.start_sq,
+                                urls.window.total_secs,
+                                (urls.window.total_secs / 3600.0).round()
+                            );
+                            return Some((v_lcat, urls.selected_audio_lcat_url, idx));
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Select unproxied raw URLs first so preflight HTTP 403s do not trigger speculative proxy prefetches.
     if let Some((_, _, _, raw_v, raw_a)) =
         select_and_wrap_watch(data, quality, None, Some(ua), 0)
@@ -2079,6 +2114,7 @@ pub(super) async fn resolve_watch_inner(
         related_chips: Vec::new(),
         related_continuation: None,
         is_live: false,
+        live_dvr: None,
         upcoming_waiting_message: None,
         is_members_only: false,
         resume_secs: None,

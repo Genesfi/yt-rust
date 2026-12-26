@@ -327,6 +327,7 @@ struct ProxyState {
     hls_variants: HashMap<u64, PreloadedVariant>,
     hls_blobs: HashMap<u64, PreloadedBlob>,
     hls_preloaded_shorts: VecDeque<PreloadedShort>,
+    live_dvr_sessions: HashMap<u64, Arc<crate::live_dvr::LiveDvrSession>>,
 }
 
 impl ProxyState {
@@ -622,6 +623,7 @@ impl StreamProxy {
             hls_variants: HashMap::new(),
             hls_blobs: HashMap::new(),
             hls_preloaded_shorts: VecDeque::new(),
+            live_dvr_sessions: HashMap::new(),
         }));
         let http_pool = HttpPool::new(http);
         let proxy = Self {
@@ -830,19 +832,141 @@ impl StreamProxy {
         after_port.split('?').next()?.parse::<u64>().ok()
     }
 
+    fn live_dvr_id_from_url(&self, url: &str) -> Option<u64> {
+        let rest = url.strip_prefix("http://127.0.0.1:")?;
+        let (port_str, after_port) = rest
+            .split_once("/lcat/")
+            .or_else(|| rest.split_once("/ls/"))
+            .or_else(|| rest.split_once("/ld/"))?;
+        if port_str.parse::<u16>().ok()? != self.port {
+            return None;
+        }
+        let seg = after_port.split(&['/', '?', '.'][..]).next()?;
+        seg.parse::<u64>().ok()
+    }
+
     pub fn has_url(&self, url: &str) -> bool {
-        let Some(id) = self.session_id_from_url(url) else {
-            return true;
-        };
-        self.state.lock().unwrap().sessions.contains_key(&id)
+        if let Some(id) = self.session_id_from_url(url) {
+            return self.state.lock().unwrap().sessions.contains_key(&id);
+        }
+        if let Some(id) = self.live_dvr_id_from_url(url) {
+            return self.state.lock().unwrap().live_dvr_sessions.contains_key(&id);
+        }
+        true
     }
 
     pub fn cancel_url(&self, url: &str) {
-        let Some(id) = self.session_id_from_url(url) else {
-            return;
+        if let Some(id) = self.session_id_from_url(url) {
+            if let Some(old) = self.state.lock().unwrap().sessions.remove(&id) {
+                old.cancel();
+            }
+        }
+    }
+
+    /// Registers a live DVR session returning both the dynamic DASH MPD URL (for Android ExoPlayer)
+    /// and continuous fragmented-MP4 `/lcat/` URLs (for Desktop libmpv).
+    pub fn register_live_dvr(
+        &self,
+        info: crate::live_dvr::LiveDvrInfo,
+        head: crate::live_dvr::LiveDvrHead,
+        max_height: u32,
+        preferred_audio_id: Option<&str>,
+    ) -> Option<crate::live_dvr::LiveDvrUrls> {
+        let window = crate::live_dvr::compute_dvr_window(
+            &head,
+            info.target_duration_sec,
+            info.max_dvr_secs,
+        )?;
+        let selected_video_track_id = info.pick_video_track(max_height).map(|f| f.track_id.clone());
+        let selected_audio_track_id = info
+            .pick_audio_track(preferred_audio_id)
+            .map(|f| f.track_id.clone());
+        let id = {
+            let mut st = self.state.lock().unwrap();
+            if st.live_dvr_sessions.len() > 16 {
+                let min_keep = st.next_id.saturating_sub(12);
+                let stale: Vec<u64> = st
+                    .live_dvr_sessions
+                    .keys()
+                    .copied()
+                    .filter(|&k| k < min_keep)
+                    .collect();
+                for k in stale {
+                    if let Some(s) = st.live_dvr_sessions.remove(&k) {
+                        s.cancel();
+                    }
+                }
+            }
+            let id = st.alloc_id();
+            st.live_dvr_sessions.insert(
+                id,
+                Arc::new(crate::live_dvr::LiveDvrSession::new(id, info, head)),
+            );
+            id
         };
-        if let Some(old) = self.state.lock().unwrap().sessions.remove(&id) {
+        let initial_start_sq = window.head_sq.saturating_sub(2).max(window.start_sq);
+        let mpd_url = format!("http://127.0.0.1:{}/ld/{id}.mpd", self.port);
+        let selected_video_lcat_url = selected_video_track_id
+            .as_deref()
+            .map(|tid| self.live_dvr_lcat_url(id, tid, initial_start_sq));
+        let selected_audio_lcat_url = selected_audio_track_id
+            .as_deref()
+            .map(|tid| self.live_dvr_lcat_url(id, tid, initial_start_sq));
+        Some(crate::live_dvr::LiveDvrUrls {
+            session_id: id,
+            mpd_url,
+            window,
+            selected_video_track_id,
+            selected_audio_track_id,
+            selected_video_lcat_url,
+            selected_audio_lcat_url,
+            initial_start_sq,
+        })
+    }
+
+    pub fn live_dvr_lcat_url(&self, session_id: u64, track_id: &str, start_sq: u64) -> String {
+        format!(
+            "http://127.0.0.1:{}/lcat/{session_id}/{track_id}?start_sq={start_sq}",
+            self.port
+        )
+    }
+
+    pub fn live_dvr_window(&self, session_id: u64) -> Option<crate::live_dvr::LiveDvrWindow> {
+        let sess = self
+            .state
+            .try_lock()
+            .ok()?
+            .live_dvr_sessions
+            .get(&session_id)
+            .cloned()?;
+        Some(sess.current_window())
+    }
+
+    pub fn is_live_dvr_forbidden(&self, session_id: u64) -> bool {
+        let Ok(st) = self.state.try_lock() else {
+            return false;
+        };
+        st.live_dvr_sessions
+            .get(&session_id)
+            .is_some_and(|s| s.forbidden.load(Ordering::Acquire))
+    }
+
+    pub fn cancel_live_dvr(&self, session_id: u64) {
+        if let Some(old) = self.state.lock().unwrap().live_dvr_sessions.remove(&session_id) {
             old.cancel();
+        }
+    }
+
+    pub fn update_live_dvr_info(&self, session_id: u64, info: crate::live_dvr::LiveDvrInfo) {
+        if let Some(sess) = self
+            .state
+            .lock()
+            .unwrap()
+            .live_dvr_sessions
+            .get(&session_id)
+            .cloned()
+        {
+            sess.update_info(info);
         }
     }
 
@@ -882,15 +1006,19 @@ impl StreamProxy {
     }
 
     pub fn is_session_forbidden(&self, url: &str) -> bool {
-        let Some(id) = self.session_id_from_url(url) else {
-            return false;
-        };
-        let Ok(st) = self.state.try_lock() else {
-            return false;
-        };
-        st.sessions
-            .get(&id)
-            .is_some_and(|s| s.forbidden.load(Ordering::Acquire))
+        if let Some(id) = self.session_id_from_url(url) {
+            let Ok(st) = self.state.try_lock() else {
+                return false;
+            };
+            return st
+                .sessions
+                .get(&id)
+                .is_some_and(|s| s.forbidden.load(Ordering::Acquire));
+        }
+        if let Some(id) = self.live_dvr_id_from_url(url) {
+            return self.is_live_dvr_forbidden(id);
+        }
+        false
     }
 
     pub fn is_session_failed(&self, url: &str) -> bool {
@@ -2001,6 +2129,288 @@ async fn handle_conn(
         }
     }
 
+    if let Some(rest) = path.strip_prefix("/ld/") {
+        let id_part = rest.split('?').next().unwrap_or(rest);
+        let sid: u64 = id_part
+            .strip_suffix(".mpd")
+            .unwrap_or(id_part)
+            .parse()
+            .unwrap_or(0);
+        let sess = state.lock().unwrap().live_dvr_sessions.get(&sid).cloned();
+        let Some(sess) = sess else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        if sess.cancelled.load(Ordering::Acquire) || sess.forbidden.load(Ordering::Acquire) {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        }
+        let window = sess.current_window();
+        let videos = sess
+            .video_formats
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let audios = sess
+            .audio_formats
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let xml = crate::live_dvr::build_live_dash_mpd(port, sid, &window, &videos, &audios);
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/dash+xml\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            xml.len()
+        );
+        let _ = write_half.write_all(hdr.as_bytes()).await;
+        if !method.eq_ignore_ascii_case("HEAD") {
+            let _ = write_half.write_all(xml.as_bytes()).await;
+        }
+        return Ok(());
+    }
+
+    if let Some(rest) = path.strip_prefix("/ls/") {
+        let clean = rest.split('?').next().unwrap_or(rest);
+        let mut segs = clean.split('/');
+        let sid: u64 = segs.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let track_id = segs.next().unwrap_or("");
+        let sq_opt = segs.next().and_then(|s| s.parse::<u64>().ok());
+        let sess = state.lock().unwrap().live_dvr_sessions.get(&sid).cloned();
+        let (Some(sess), Some(sq)) = (sess, sq_opt) else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let Some((base_url, ua)) = sess.track_url_and_ua(track_id) else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let seg_url = format!(
+            "{base_url}{}sq={sq}",
+            if base_url.contains('?') { '&' } else { '?' }
+        );
+        let client = http.client_for(&seg_url);
+        let mut req = if method.eq_ignore_ascii_case("HEAD") {
+            client.head(&seg_url)
+        } else {
+            client.get(&seg_url)
+        }
+        .timeout(Duration::from_secs(12));
+        if !ua.is_empty() {
+            req = req.header("User-Agent", &ua);
+        }
+        let Ok(resp) = req.send().await else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let status = resp.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            sess.forbidden.store(true, Ordering::Release);
+        }
+        if let Some(head) = crate::live_dvr::parse_live_head_headers(resp.headers()) {
+            sess.update_observed_head(Some(head.head_sq), Some(head.head_time_ms));
+        }
+        if !status.is_success() {
+            let code = status.as_u16();
+            let reason = status.canonical_reason().unwrap_or("Error");
+            let hdr = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = write_half.write_all(hdr.as_bytes()).await;
+            return Ok(());
+        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("video/mp4")
+            .to_owned();
+        if method.eq_ignore_ascii_case("HEAD") {
+            let len = resp.content_length().unwrap_or(0);
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = write_half.write_all(hdr.as_bytes()).await;
+            return Ok(());
+        }
+        let Ok(bytes) = resp.bytes().await else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = write_half.write_all(hdr.as_bytes()).await;
+        let _ = write_half.write_all(&bytes).await;
+        return Ok(());
+    }
+
+    if let Some(rest) = path.strip_prefix("/lcat/") {
+        let (clean, query_part) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut segs = clean.split('/');
+        let sid: u64 = segs.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let track_id = segs.next().unwrap_or("");
+        let sess = state.lock().unwrap().live_dvr_sessions.get(&sid).cloned();
+        let Some(sess) = sess else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let Some((base_url, ua)) = sess.track_url_and_ua(track_id) else {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        };
+        let start_sq = query_part
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("start_sq="))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or_else(|| sess.current_window().head_sq.saturating_sub(2));
+        if method.eq_ignore_ascii_case("HEAD") {
+            let _ = write_half
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                .await;
+            return Ok(());
+        }
+        let mut sent_headers = false;
+        let mut cur_sq = start_sq;
+        let mut first_seg = true;
+        let mut consec_404 = 0u32;
+        let mut stepped_back = 0u32;
+        let mut consec_err = 0u32;
+
+        loop {
+            if sess.cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let (cur_base, cur_ua) = sess
+                .track_url_and_ua(track_id)
+                .unwrap_or_else(|| (base_url.clone(), ua.clone()));
+            let seg_url = format!(
+                "{cur_base}{}sq={cur_sq}",
+                if cur_base.contains('?') { '&' } else { '?' }
+            );
+            let client = http.client_for(&seg_url);
+            let mut req = client.get(&seg_url).timeout(Duration::from_secs(12));
+            if !cur_ua.is_empty() {
+                req = req.header("User-Agent", &cur_ua);
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(_) => {
+                    consec_err += 1;
+                    if consec_err >= 5 {
+                        if !sent_headers {
+                            let _ = write_half
+                                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+            };
+            let status = resp.status();
+            if let Some(head) = crate::live_dvr::parse_live_head_headers(resp.headers()) {
+                sess.update_observed_head(Some(head.head_sq), Some(head.head_time_ms));
+            }
+            let code = status.as_u16();
+            if code == 401 || code == 403 {
+                sess.forbidden.store(true, Ordering::Release);
+                if !sent_headers {
+                    let _ = write_half
+                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+                break;
+            }
+            if code == 404 || code == 400 || code == 500 || code == 503 {
+                if first_seg && stepped_back < 2 && cur_sq > 0 {
+                    cur_sq -= 1;
+                    stepped_back += 1;
+                    continue;
+                }
+                consec_404 += 1;
+                if consec_404 >= 20 {
+                    if !sent_headers {
+                        let _ = write_half
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                    break;
+                }
+                let wait_ms = (sess.target_duration_sec as u64 * 450).clamp(400, 1500);
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+            if !status.is_success() {
+                consec_err += 1;
+                if consec_err >= 4 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            let Ok(bytes) = resp.bytes().await else {
+                consec_err += 1;
+                if consec_err >= 5 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                continue;
+            };
+            consec_404 = 0;
+            consec_err = 0;
+
+            let owned_stripped;
+            let payload: &[u8] = if first_seg {
+                bytes.as_ref()
+            } else {
+                owned_stripped = crate::live_dvr::strip_fmp4_init_boxes(bytes.as_ref());
+                if owned_stripped.is_empty() {
+                    cur_sq = cur_sq.saturating_add(1);
+                    continue;
+                }
+                &owned_stripped
+            };
+
+            if !sent_headers {
+                let hdr = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                if write_half.write_all(hdr.as_bytes()).await.is_err() {
+                    break;
+                }
+                sent_headers = true;
+            }
+            let chunk_hdr = format!("{:x}\r\n", payload.len());
+            if write_half.write_all(chunk_hdr.as_bytes()).await.is_err()
+                || write_half.write_all(payload).await.is_err()
+                || write_half.write_all(b"\r\n").await.is_err()
+            {
+                break;
+            }
+            first_seg = false;
+            cur_sq = cur_sq.saturating_add(1);
+        }
+        if sent_headers {
+            let _ = write_half.write_all(b"0\r\n\r\n").await;
+        }
+        return Ok(());
+    }
+
     if let Some(rest) = path.strip_prefix("/hb/") {
         let bid: u64 = rest
             .split('?')
@@ -2684,5 +3094,164 @@ https://cdn.example/v360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
         assert!(out.contains("v720_avc.m3u8"), "{out}");
         assert!(out.contains("v480_avc.m3u8"), "{out}");
         assert!(!out.contains("v360_dub.m3u8"), "{out}");
+    }
+
+    #[test]
+    fn live_dvr_proxy_serves_mpd_segments_and_lcat() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        fn box_bytes(fourcc: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let len = (8 + body.len()) as u32;
+            let mut out = Vec::with_capacity(len as usize);
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(fourcc);
+            out.extend_from_slice(body);
+            out
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let ftyp = box_bytes(b"ftyp", b"dash");
+            let moov = box_bytes(b"moov", b"init");
+            let moof1 = box_bytes(b"moof", b"s1");
+            let mdat1 = box_bytes(b"mdat", b"v1");
+            let moof2 = box_bytes(b"moof", b"s2");
+            let mdat2 = box_bytes(b"mdat", b"v2");
+
+            let mut seg1 = Vec::new();
+            seg1.extend_from_slice(&ftyp);
+            seg1.extend_from_slice(&moov);
+            seg1.extend_from_slice(&moof1);
+            seg1.extend_from_slice(&mdat1);
+
+            let mut seg2 = Vec::new();
+            seg2.extend_from_slice(&ftyp);
+            seg2.extend_from_slice(&moov);
+            seg2.extend_from_slice(&moof2);
+            seg2.extend_from_slice(&mdat2);
+
+            let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mock_port = mock.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut s, _)) = mock.accept().await else { break };
+                    let s1 = seg1.clone();
+                    let s2 = seg2.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 2048];
+                        let n = s.read(&mut buf).await.unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first = req.lines().next().unwrap_or("");
+                        if first.contains("sq=10") {
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nX-Head-Seqnum: 11\r\nX-Head-Time-Millis: 24000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                s1.len()
+                            );
+                            let _ = s.write_all(hdr.as_bytes()).await;
+                            let _ = s.write_all(&s1).await;
+                        } else if first.contains("sq=11") {
+                            let hdr = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nX-Head-Seqnum: 11\r\nX-Head-Time-Millis: 24000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                s2.len()
+                            );
+                            let _ = s.write_all(hdr.as_bytes()).await;
+                            let _ = s.write_all(&s2).await;
+                        } else if first.starts_with("HEAD ") {
+                            let _ = s
+                                .write_all(b"HTTP/1.1 200 OK\r\nX-Head-Seqnum: 11\r\nX-Head-Time-Millis: 24000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        } else {
+                            let _ = s
+                                .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            let client = reqwest::Client::new();
+            let base = format!("http://127.0.0.1:{mock_port}/v?live=1");
+            let head = crate::live_dvr::probe_live_dvr_head(&client, &base, "TestUA")
+                .await
+                .expect("head probe should succeed");
+            assert_eq!(head.head_sq, 11);
+            assert_eq!(head.head_time_ms, 24_000);
+
+            let info = crate::live_dvr::LiveDvrInfo {
+                is_dvr_enabled: true,
+                max_dvr_secs: 43_200,
+                target_duration_sec: 2,
+                video_formats: vec![crate::live_dvr::LiveDvrFormat {
+                    itag: 137,
+                    track_id: "v_137".to_owned(),
+                    url: base.clone(),
+                    mime: "video/mp4; codecs=\"avc1.640028\"".to_owned(),
+                    base_mime: "video/mp4".to_owned(),
+                    codecs: "avc1.640028".to_owned(),
+                    width: 1920,
+                    height: 1080,
+                    fps: 30,
+                    bitrate: 4_000_000,
+                    target_duration_sec: 2,
+                    max_dvr_duration_sec: 43_200,
+                    audio_track_id: None,
+                    audio_label: None,
+                    is_default: false,
+                    audio_sample_rate: 0,
+                    is_drc: false,
+                    is_vb: false,
+                }],
+                audio_formats: vec![crate::live_dvr::LiveDvrFormat {
+                    itag: 140,
+                    track_id: "a_140".to_owned(),
+                    url: base,
+                    mime: "audio/mp4; codecs=\"mp4a.40.2\"".to_owned(),
+                    base_mime: "audio/mp4".to_owned(),
+                    codecs: "mp4a.40.2".to_owned(),
+                    width: 0,
+                    height: 0,
+                    fps: 0,
+                    bitrate: 128_000,
+                    target_duration_sec: 2,
+                    max_dvr_duration_sec: 43_200,
+                    audio_track_id: Some("en.4".to_owned()),
+                    audio_label: Some("English".to_owned()),
+                    is_default: true,
+                    audio_sample_rate: 44_100,
+                    is_drc: false,
+                    is_vb: false,
+                }],
+                user_agent: "TestUA".to_owned(),
+            };
+
+            let proxy = StreamProxy::start(client.clone()).await.unwrap();
+            let urls = proxy
+                .register_live_dvr(info, head, 1080, None)
+                .expect("register_live_dvr");
+
+            // 1. MPD serves valid dynamic XML referencing /ls/{id}/{track}/$Number$
+            let mpd = client.get(&urls.mpd_url).send().await.unwrap().text().await.unwrap();
+            assert!(mpd.contains("type=\"dynamic\""));
+            assert!(mpd.contains(&format!("/ls/{}/v_137/$Number$", urls.session_id)));
+            assert!(mpd.contains(&format!("/ls/{}/a_140/$Number$", urls.session_id)));
+
+            // 2. /ls/ serves full segment verbatim
+            let ls_url = format!("http://127.0.0.1:{}/ls/{}/v_137/10", proxy.port, urls.session_id);
+            let ls_bytes = client.get(&ls_url).send().await.unwrap().bytes().await.unwrap();
+            assert!(ls_bytes.starts_with(&box_bytes(b"ftyp", b"dash")));
+
+            // 3. /lcat/ sends seg 10 verbatim (with ftyp+moov) and seg 11 stripped (only moof+mdat),
+            // then stops with 403 on seg 12!
+            let lcat_url = proxy.live_dvr_lcat_url(urls.session_id, "v_137", 10);
+            let lcat_bytes = client.get(&lcat_url).send().await.unwrap().bytes().await.unwrap();
+            let mut expected = Vec::new();
+            expected.extend_from_slice(&box_bytes(b"ftyp", b"dash"));
+            expected.extend_from_slice(&box_bytes(b"moov", b"init"));
+            expected.extend_from_slice(&box_bytes(b"moof", b"s1"));
+            expected.extend_from_slice(&box_bytes(b"mdat", b"v1"));
+            expected.extend_from_slice(&box_bytes(b"moof", b"s2"));
+            expected.extend_from_slice(&box_bytes(b"mdat", b"v2"));
+            assert_eq!(lcat_bytes.as_ref(), expected.as_slice());
+            assert!(proxy.is_live_dvr_forbidden(urls.session_id));
+        });
     }
 }

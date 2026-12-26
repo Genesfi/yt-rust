@@ -403,6 +403,22 @@ impl YtApp {
             ctx.request_repaint_after(Duration::from_millis(60));
         }
         if watch_seek_delta != 0.0 {
+            if let (Some(dvr), Some((dvr_pos, dvr_dur))) =
+                (self.active_live_dvr.as_ref(), self.live_dvr_timeline())
+            {
+                if let Some(win) = self.backend.live_dvr_window(dvr.session_id) {
+                    let target = (dvr_pos + watch_seek_delta).clamp(0.0, dvr_dur);
+                    let target_sq = if target + 8.0 >= dvr_dur {
+                        win.head_sq.saturating_sub(2).max(win.start_sq)
+                    } else {
+                        win.sq_for_offset_secs(target)
+                    };
+                    self.pending_key_seek = None;
+                    if self.seek_live_dvr_to_sq(target_sq) {
+                        seek_badge_delta += watch_seek_badge;
+                    }
+                }
+            } else {
             let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
             let watch_id = self.watch.as_ref().map(|w| w.id.clone());
             let dur = self.playback.duration;
@@ -449,6 +465,7 @@ impl YtApp {
                     m.seek_rel(watch_seek_delta);
                     seek_badge_delta += watch_seek_badge;
                 }
+            }
             }
         }
         if seek_badge_delta != 0 {

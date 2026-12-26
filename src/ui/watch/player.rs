@@ -1053,7 +1053,10 @@ impl YtApp {
     ) -> (bool, bool) {
         let mut any_interacted = false;
         let mut toggled_menu = false;
-        let dur = if self.playback.duration > 0.0 {
+        let live_dvr_tl = self.live_dvr_timeline();
+        let dur = if let Some((_, dvr_dur)) = live_dvr_tl {
+            dvr_dur
+        } else if self.playback.duration > 0.0 {
             self.playback.duration
         } else {
             self.watch.as_ref().map_or(0.0, |w| w.duration_secs)
@@ -1061,7 +1064,7 @@ impl YtApp {
         let mut pos = self
             .seeking_pos
             .or_else(|| self.pending_key_seek.as_ref().map(|(_, t, _)| *t))
-            .unwrap_or(self.playback.time_pos);
+            .unwrap_or_else(|| live_dvr_tl.map_or(self.playback.time_pos, |(p, _)| p));
         let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
         let live_behind = (dur - pos).max(0.0);
         // YouTube HLS live playback with `live_start_index=-3` naturally trails the manifest
@@ -1532,7 +1535,16 @@ impl YtApp {
                     } else {
                         target
                     };
-                    if let Some(mpv) = &self.mpv {
+                    if let Some(dvr) = self.active_live_dvr.as_ref() {
+                        if let Some(win) = self.backend.live_dvr_window(dvr.session_id) {
+                            let target_sq = if is_live && dur > 10.0 && seek_to >= (dur - 12.0) {
+                                win.head_sq.saturating_sub(2).max(win.start_sq)
+                            } else {
+                                win.sq_for_offset_secs(seek_to)
+                            };
+                            self.seek_live_dvr_to_sq(target_sq);
+                        }
+                    } else if let Some(mpv) = &self.mpv {
                         if is_live && dur > 10.0 && seek_to >= (dur - 12.0) {
                             mpv.seek_live_edge(seek_to);
                         } else if is_live {
@@ -1809,7 +1821,12 @@ impl YtApp {
                             .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
 
                     let is_hlive = self.active_stream_urls.0.contains("/hlive/");
-                    if recent_soft_reload {
+                    if let Some(dvr) = self.active_live_dvr.as_ref() {
+                        if let Some(win) = self.backend.live_dvr_window(dvr.session_id) {
+                            let edge_sq = win.head_sq.saturating_sub(2).max(win.start_sq);
+                            self.seek_live_dvr_to_sq(edge_sq);
+                        }
+                    } else if recent_soft_reload {
                         ui.ctx().data_mut(|d| {
                             d.remove::<Instant>(jump_id);
                             d.remove::<Instant>(soft_reload_id);

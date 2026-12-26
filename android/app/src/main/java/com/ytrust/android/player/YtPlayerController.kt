@@ -26,6 +26,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -273,6 +274,8 @@ class YtPlayerController(
     private var autoStepDownCountForVideo: Int = 0
     private var behindLiveWindowRetriesForVideo: Int = 0
     private var playingTrimmedHlsProxy: Boolean = false
+    private var playingLiveDvrDash: Boolean = false
+    private val liveDvrFallbackIds = mutableSetOf<String>()
     private var activeProxyUrls: List<String> = emptyList()
     private var dislikesJob: Job? = null
     private var transitionWakeLock: PowerManager.WakeLock? = null
@@ -289,6 +292,7 @@ class YtPlayerController(
         val source: MediaSource,
         val proxyUrls: List<String>,
         val usedTrimmedHlsProxy: Boolean,
+        val usedLiveDvrDash: Boolean = false,
         val isBackgroundAudioOnly: Boolean,
     )
 
@@ -478,7 +482,11 @@ class YtPlayerController(
                     playingTrimmedHlsProxy ||
                     _state.value.audioOnlyMode ||
                     playingBackgroundAudioOnlySource
-                if (data?.hlsUrl != null && !alreadyOnHls) {
+                if (playingLiveDvrDash && data?.hlsUrl != null && vid != null) {
+                    liveDvrFallbackIds.add(vid)
+                    playingLiveDvrDash = false
+                    selectQuality("auto_hls", isAutoStepDown = true)
+                } else if (data?.hlsUrl != null && !alreadyOnHls) {
                     selectQuality("auto_hls", isAutoStepDown = true)
                 } else if (canRecoverFresh && looksExpiredOrHttp && vid != null) {
                     recoverExpiredOrStalledStream(vid, forceFallback = true)
@@ -902,6 +910,7 @@ class YtPlayerController(
             repeat(40) { if (iter.hasNext()) { iter.next(); iter.remove() } }
         }
         playingTrimmedHlsProxy = entry.usedTrimmedHlsProxy
+        playingLiveDvrDash = false
         playingBackgroundAudioOnlySource = entry.isBackgroundAudioOnly && !current.audioOnlyMode
         activeProxyUrls = entry.proxyUrls
         scope.launch { repository.cancelIdleProxySessions(activeProxyUrls) }
@@ -1973,6 +1982,7 @@ class YtPlayerController(
         autoStepDownCountForVideo = 0
         behindLiveWindowRetriesForVideo = 0
         playingTrimmedHlsProxy = false
+        playingLiveDvrDash = false
         bufferingStartedElapsedMs = 0L
         lastSeekAtElapsedMs = 0L
         seekGraceUntilElapsedMs = 0L
@@ -2483,23 +2493,29 @@ class YtPlayerController(
         fun isHlsUrl(url: String): Boolean =
             url.contains(".m3u8", ignoreCase = true) || url.contains("/manifest/hls", ignoreCase = true)
 
+        fun isDashUrl(url: String): Boolean =
+            url.contains(".mpd", ignoreCase = true) || url.contains("/ld/", ignoreCase = true)
+
         fun createSource(url: String, withSubtitles: Boolean = true, allowChunkless: Boolean = true): MediaSource {
             val isLocalProxy = url.startsWith("http://127.0.0.1:")
             val hls = isHlsUrl(url)
-            // StreamProxy already buffers in bounded RAM and HLS segments rotate signed URLs;
-            // bypass SimpleCache for both to avoid disk lock contention and 120MB LRU churn.
+            val dash = isDashUrl(url)
+            // StreamProxy already buffers in bounded RAM and live/HLS/DASH segments rotate signed URLs;
+            // bypass SimpleCache for all of them to avoid disk lock contention and LRU churn.
             val dsFactory = AppNetwork.buildCachedDataSourceFactory(
                 context = appContext,
                 userAgent = ua,
-                useCache = !isLocalProxy && !hls && !data.isLive && data.durationSecs <= 600.0,
+                useCache = !isLocalProxy && !hls && !dash && !data.isLive && data.durationSecs <= 600.0,
             )
-            return if (hls) {
-                HlsMediaSource.Factory(dsFactory)
+            return when {
+                dash -> DashMediaSource.Factory(dsFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                    .createMediaSource(buildMediaItem(url, withSubtitles))
+                hls -> HlsMediaSource.Factory(dsFactory)
                     .setLoadErrorHandlingPolicy(loadErrorPolicy)
                     .setAllowChunklessPreparation(allowChunkless)
                     .createMediaSource(buildMediaItem(url, withSubtitles))
-            } else {
-                ProgressiveMediaSource.Factory(dsFactory)
+                else -> ProgressiveMediaSource.Factory(dsFactory)
                     .setLoadErrorHandlingPolicy(loadErrorPolicy)
                     .createMediaSource(buildMediaItem(url, withSubtitles))
             }
@@ -2507,6 +2523,7 @@ class YtPlayerController(
 
         val newProxyUrls = mutableListOf<String>()
         var usedTrimmedHlsProxy = false
+        var usedLiveDvrDash = false
         var usedAudioOnly = false
 
         suspend fun buildVideoAudioSource(
@@ -2531,6 +2548,9 @@ class YtPlayerController(
             return MergingMediaSource(true, videoSrc, audioSrc)
         }
 
+        val liveDvrMpd = data.liveDvrMpdUrl?.takeIf {
+            data.isLive && it.isNotBlank() && data.id !in liveDvrFallbackIds
+        }
         val preferHlsClient = data.playerClientLabel.contains("VisionOS", ignoreCase = true) ||
             data.playerClientLabel.contains("iOS", ignoreCase = true)
         val finalSource: MediaSource = if (audioOnly && !activeAudioUrl.isNullOrBlank()) {
@@ -2546,6 +2566,10 @@ class YtPlayerController(
                 else -> repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
             }
             createSource(resolvedAudio)
+        } else if (liveDvrMpd != null && audioTrackIdx == 0) {
+            usedLiveDvrDash = true
+            newProxyUrls.add(liveDvrMpd)
+            createSource(liveDvrMpd)
         } else if (option.isAutoHls && !hlsUrl.isNullOrBlank()) {
             val hasMultiAudio = data.audioTracks.size > 1
             if (hasMultiAudio && audioTrackIdx == 0) {
@@ -2607,6 +2631,7 @@ class YtPlayerController(
             source = finalSource,
             proxyUrls = newProxyUrls,
             usedTrimmedHlsProxy = usedTrimmedHlsProxy,
+            usedLiveDvrDash = usedLiveDvrDash,
             isBackgroundAudioOnly = usedAudioOnly,
         )
     }
@@ -2635,6 +2660,7 @@ class YtPlayerController(
 
             if (_state.value.activeVideo?.id != data.id) return@launch
             playingTrimmedHlsProxy = built.usedTrimmedHlsProxy
+            playingLiveDvrDash = built.usedLiveDvrDash
             playingBackgroundAudioOnlySource = built.isBackgroundAudioOnly && !st.audioOnlyMode
             activeProxyUrls = built.proxyUrls
             val keepProxies = (activeProxyUrls + queuedNextEntry?.proxyUrls.orEmpty()).distinct()

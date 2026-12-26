@@ -21,6 +21,7 @@ impl YtApp {
         std::mem::swap(&mut self.playback, &mut slot.playback);
         std::mem::swap(&mut self.watch_started_at, &mut slot.watch_started_at);
         std::mem::swap(&mut self.active_stream_urls, &mut slot.active_stream_urls);
+        std::mem::swap(&mut self.active_live_dvr, &mut slot.active_live_dvr);
         std::mem::swap(&mut self.playing_hls_master, &mut slot.playing_hls_master);
         std::mem::swap(
             &mut self.pending_hls_target_height,
@@ -1413,6 +1414,32 @@ impl YtApp {
             self.watch_started_at = Some(Instant::now());
             return;
         }
+        if let Some(old_dvr) = self.active_live_dvr.take() {
+            self.backend.cancel_live_dvr(old_dvr.session_id);
+        }
+        let next_live_dvr = if !is_waiting_room {
+            crate::ui::state::parse_lcat_url(&initial_video_url).map(|(sid, v_tid, start_sq)| {
+                let seek_base_secs = self
+                    .backend
+                    .live_dvr_window(sid)
+                    .map_or(0.0, |win| win.offset_secs_for_sq(start_sq));
+                let audio_track_id = initial_audio_url
+                    .as_deref()
+                    .and_then(crate::ui::state::parse_lcat_url)
+                    .map(|(_, a_tid, _)| a_tid);
+                crate::ui::state::ActiveLiveDvr {
+                    session_id: sid,
+                    video_track_id: v_tid,
+                    audio_track_id,
+                    start_sq,
+                    seek_base_secs,
+                }
+            })
+        } else {
+            None
+        };
+        let is_lcat_dvr = next_live_dvr.is_some();
+        self.active_live_dvr = next_live_dvr;
         if let Some(mpv) = &self.mpv {
             if is_waiting_room {
                 mpv.stop();
@@ -1424,7 +1451,9 @@ impl YtApp {
                     self.eq_preset,
                     data.loudness_db,
                 );
-                mpv.set_live_stream_tuning(data.is_live);
+                // Continuous fMP4 (`/lcat/`) uses the `mov` demuxer rather than HLS, so clear
+                // `live_start_index=-2` to avoid HLS-only lavf options.
+                mpv.set_live_stream_tuning(data.is_live && !is_lcat_dvr);
                 mpv.set_ab_loop(None, None);
                 mpv.set_cache_pause_wait(if is_shorts {
                     0.3
@@ -1455,7 +1484,7 @@ impl YtApp {
                     self.live_seek_edge_pending = false;
                 } else {
                     self.live_needs_resync = false;
-                    self.live_seek_edge_pending = data.is_live && keep_audio;
+                    self.live_seek_edge_pending = data.is_live && keep_audio && !is_lcat_dvr;
                 }
             }
             self.start_paused = false;
@@ -1745,6 +1774,7 @@ impl YtApp {
             related_chips: Vec::new(),
             related_continuation: None,
             is_live: false,
+            live_dvr: None,
             upcoming_waiting_message: None,
             is_members_only: false,
             resume_secs: None,

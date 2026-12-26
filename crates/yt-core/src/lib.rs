@@ -6,6 +6,7 @@ pub mod i18n;
 pub mod innertube;
 #[cfg(feature = "jsc")]
 pub mod jsc;
+pub mod live_dvr;
 pub mod model;
 pub mod proxy;
 pub mod region;
