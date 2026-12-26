@@ -23,10 +23,13 @@ impl YtApp {
     pub(super) fn live_dvr_timeline(&self) -> Option<(f64, f64)> {
         let dvr = self.active_live_dvr.as_ref()?;
         let win = self.backend.live_dvr_window(dvr.session_id)?;
-        let pos = yt_core::live_dvr::resolve_dvr_display_pos(
+        let start_time_secs = (win.start_time_us as f64) / 1_000_000.0;
+        let pos = yt_core::live_dvr::resolve_dvr_display_pos_with_origin(
             self.playback.time_pos,
             dvr.seek_base_secs,
             win.total_secs,
+            start_time_secs,
+            dvr.anchor_mpv_pos,
         );
         Some((pos, win.total_secs))
     }
@@ -34,10 +37,13 @@ impl YtApp {
     pub(super) fn current_live_dvr_sq(&self) -> Option<u64> {
         let dvr = self.active_live_dvr.as_ref()?;
         let win = self.backend.live_dvr_window(dvr.session_id)?;
-        let pos = yt_core::live_dvr::resolve_dvr_display_pos(
+        let start_time_secs = (win.start_time_us as f64) / 1_000_000.0;
+        let pos = yt_core::live_dvr::resolve_dvr_display_pos_with_origin(
             self.playback.time_pos,
             dvr.seek_base_secs,
             win.total_secs,
+            start_time_secs,
+            dvr.anchor_mpv_pos,
         );
         Some(win.sq_for_offset_secs(pos))
     }
