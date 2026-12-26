@@ -1,3 +1,3 @@
 version: 1
 appendOnly: true
-labels: [{label: bug, title: '(?i).*bug.*'}]
+labels: [{label: bug, title: '(?i).*bug.*'}, {label: enhancement, title: '(?i)^(feature|improvement)\b.*'}]
