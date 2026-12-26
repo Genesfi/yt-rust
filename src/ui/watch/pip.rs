@@ -137,6 +137,7 @@ impl YtApp {
         let visible_q_rows = hist_q_count + 1 + remaining_q_count;
         let queue_scroll_h = ((visible_q_rows as f32) * 50.0 + 8.0).clamp(54.0, 210.0);
         let mut play_hist_idx: Option<usize> = None;
+        let mut remove_hist_idx: Option<usize> = None;
         let mut play_queue_idx: Option<usize> = None;
         let mut remove_queue_idx: Option<usize> = None;
         let mut clear_queue_now = false;
@@ -793,6 +794,7 @@ impl YtApp {
                                                     egui::UiBuilder::new()
                                                         .max_rect(hrect.shrink(4.0)),
                                                 );
+                                                let mut rm_hist_clicked = false;
                                                 hui.horizontal_centered(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 6.0;
                                                     let (num_slot, _) = ui.allocate_exact_size(
@@ -837,8 +839,25 @@ impl YtApp {
                                                             );
                                                         },
                                                     );
+                                                    if h_hov && !cur_drag_active {
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(Align::Center),
+                                                            |ui| {
+                                                                if icon_circle_button(
+                                                                    ui,
+                                                                    icon::X,
+                                                                    12.0,
+                                                                    i18n::t("watch.panels.remove_from_queue"),
+                                                                ) {
+                                                                    rm_hist_clicked = true;
+                                                                }
+                                                            },
+                                                        );
+                                                    }
                                                 });
-                                                if hresp.clicked() && !cur_drag_active {
+                                                if rm_hist_clicked {
+                                                    remove_hist_idx = Some(hi);
+                                                } else if hresp.clicked() && !cur_drag_active {
                                                     play_hist_idx = Some(hi);
                                                 }
                                                 ui.add_space(3.0);
@@ -1232,11 +1251,29 @@ impl YtApp {
                     drawer_total_h,
                 );
             }
+        } else if let Some(hi) = remove_hist_idx {
+            if hi < self.queue_history.len() {
+                let was_open = self.pip_queue_open;
+                self.queue_history.remove(hi);
+                if self.queue.is_empty() && self.queue_history.is_empty() {
+                    self.pip_queue_open = false;
+                    if was_open {
+                        snap_after_queue_close(
+                            &mut self.pip_pre_queue_pos,
+                            &mut self.pip_pos,
+                            &mut self.pip_snap_target,
+                            area_resp.response.rect,
+                            drawer_total_h,
+                        );
+                    }
+                }
+                self.persist_queue();
+            }
         } else if let Some(ri) = remove_queue_idx {
             if ri < self.queue.len() {
                 let was_open = self.pip_queue_open;
                 self.queue.remove(ri);
-                if self.queue.is_empty() {
+                if self.queue.is_empty() && self.queue_history.is_empty() {
                     self.pip_queue_open = false;
                     if was_open {
                         snap_after_queue_close(

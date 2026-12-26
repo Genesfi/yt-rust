@@ -926,6 +926,7 @@ impl YtApp {
             };
 
             let mut play_hist_idx = None;
+            let mut remove_hist_idx = None;
             let mut play_idx = None;
             let mut remove_idx = None;
             let mut move_top_idx = None;
@@ -1026,7 +1027,48 @@ impl YtApp {
                         )
                         .truncate(),
                     );
-                    if hresp.clicked() && !cur_drag_active {
+                    let hx_rect = Rect::from_center_size(
+                        pos2(inner.right() - remove_w * 0.5, inner.center().y),
+                        Vec2::splat(26.0),
+                    );
+                    let hx_resp = ui.interact(
+                        hx_rect,
+                        ui.make_persistent_id(("queue_hist_rm", &hitem.id, hi)),
+                        Sense::click(),
+                    );
+                    let hx_hov = ui.ctx().animate_bool_responsive(
+                        ui.make_persistent_id(("queue_hist_rm_h", &hitem.id, hi)),
+                        hx_resp.hovered(),
+                    );
+                    if hx_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if hx_hov > 0.01 {
+                        ui.painter().circle_filled(
+                            hx_rect.center(),
+                            13.0,
+                            theme::hover_overlay((26.0 * hx_hov) as u8),
+                        );
+                    }
+                    theme::draw_icon_centered(
+                        ui.painter(),
+                        hx_rect.center(),
+                        icon::X,
+                        13.5,
+                        if hx_resp.hovered() {
+                            theme::text()
+                        } else {
+                            theme::text_dim()
+                        },
+                    );
+                    let hx_hovered = hx_resp.hovered();
+                    if hx_resp
+                        .on_hover_text(i18n::t("watch.panels.remove_from_queue"))
+                        .clicked()
+                    {
+                        remove_hist_idx = Some(hi);
+                    }
+                    if hresp.clicked() && !hx_hovered && !cur_drag_active {
                         play_hist_idx = Some(hi);
                     }
                     ui.add_space(4.0);
@@ -1375,7 +1417,18 @@ impl YtApp {
                     self.persist_queue();
                 }
             }
-            if let Some(hi) = play_hist_idx {
+            if let Some(hi) = remove_hist_idx {
+                if hi < self.queue_history.len() {
+                    self.queue_history.remove(hi);
+                    self.queue_drag_idx = None;
+                    self.queue_drag_origin = None;
+                    self.queue_drag_active = false;
+                    self.persist_queue();
+                    if self.queue.is_empty() && self.queue_history.is_empty() {
+                        self.right_tab = RightTab::UpNext;
+                    }
+                }
+            } else if let Some(hi) = play_hist_idx {
                 self.play_from_queue_history(hi);
             } else if let Some(i) = remove_idx {
                 self.queue.remove(i);
