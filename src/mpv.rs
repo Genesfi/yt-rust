@@ -296,6 +296,23 @@ struct GlSurface {
     h: i32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabEffect {
+    Off,
+    #[default]
+    Mirror,
+    MirrorBlur,
+    SoftBlur,
+}
+
+impl TabEffect {
+    // Before tab styling was configurable, the player glow toggle also controlled it.
+    pub fn from_legacy_glow(enabled: bool) -> Self {
+        if enabled { Self::Mirror } else { Self::Off }
+    }
+}
+
 struct RoundedBlitShader {
     program: glow::Program,
     vao: glow::VertexArray,
@@ -304,6 +321,7 @@ struct RoundedBlitShader {
     u_top_r: Option<glow::UniformLocation>,
     u_bot_r: Option<glow::UniformLocation>,
     u_mirror: Option<glow::UniformLocation>,
+    u_tab_blur: Option<glow::UniformLocation>,
     u_joined: Option<glow::UniformLocation>,
 }
 
@@ -356,11 +374,23 @@ impl MpvRenderHandle {
 
     /// The tab is painted before the player. Sample the most recently presented
     /// full-resolution FBO without asking mpv to render twice or reading pixels back.
-    pub fn tab_mirror(&self, tab: egui::Rect, player_left: f32, dark: bool) -> egui::PaintCallback {
+    pub fn tab_background(
+        &self,
+        tab: egui::Rect,
+        player_left: f32,
+        dark: bool,
+        effect: TabEffect,
+    ) -> egui::PaintCallback {
         let holder = self.0.clone();
         egui::PaintCallback {
             rect: tab.expand2(egui::vec2(6.0, 0.0)),
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
+                let blur = match effect {
+                    TabEffect::Mirror => 0,
+                    TabEffect::MirrorBlur => 1,
+                    TabEffect::SoftBlur => 2,
+                    TabEffect::Off => return,
+                };
                 let Ok(mut guard) = holder.try_lock() else { return };
                 let Some(ctx) = guard.as_mut() else { return };
                 if !ctx.fresh_frame_ready.load(Ordering::Acquire)
@@ -388,6 +418,7 @@ impl MpvRenderHandle {
                     gl.bind_texture(glow::TEXTURE_2D, Some(surf.tex));
                     gl.uniform_1_i32(sh.u_tex.as_ref(), 0);
                     gl.uniform_2_f32(sh.u_size.as_ref(), vp.width_px as f32, vp.height_px as f32);
+                    gl.uniform_1_i32(sh.u_tab_blur.as_ref(), blur);
                     gl.uniform_4_f32(sh.u_mirror.as_ref(), offset, scale,
                         if dark { 0.0 } else { 1.0 }, if (tab.left()-player_left).abs() < 1.0 { 1.0 } else { 0.0 });
                     gl.bind_vertex_array(Some(sh.vao));
@@ -2682,6 +2713,7 @@ unsafe fn compile_rounded_blit_shader(gl: &glow::Context) -> Option<RoundedBlitS
             u_top_r,
             u_bot_r,
             u_mirror: gl.get_uniform_location(program, "u_mirror"),
+            u_tab_blur: gl.get_uniform_location(program, "u_tab_blur"),
             u_joined: gl.get_uniform_location(program, "u_joined"),
         })
     }
@@ -2981,6 +3013,17 @@ mod tests {
         AMB_GRID_H, AMB_GRID_W, build_mpv_af_chain, format_mpv_sub_back_color,
         update_smooth_amb_grid,
     };
+
+    #[test]
+    fn tab_effect_preferences_round_trip() {
+        use super::TabEffect;
+        for mode in [TabEffect::Off, TabEffect::Mirror, TabEffect::MirrorBlur, TabEffect::SoftBlur] {
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<TabEffect>(&json).unwrap(), mode);
+        }
+        assert_eq!(TabEffect::from_legacy_glow(false), TabEffect::Off);
+        assert_eq!(TabEffect::from_legacy_glow(true), TabEffect::Mirror);
+    }
 
     #[test]
     fn formats_mpv_sub_back_color_hex() {

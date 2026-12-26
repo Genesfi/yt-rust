@@ -537,7 +537,8 @@ impl YtApp {
         }
         let total_tabs = self.total_player_tabs();
         let player_left = ui.cursor().left();
-        let mirror = if connected && self.ambient_glow && !self.audio_only_mode
+        let tab_effect = self.tab_effect;
+        let tab_video = if connected && tab_effect != crate::mpv::TabEffect::Off && !self.audio_only_mode
             && self.watch.is_some() && !self.watch_loading && !self.watch_scrolled_into_pip
         {
             self.mpv.as_ref().filter(|mpv| mpv.has_fresh_frame()).map(|mpv| mpv.render_handle())
@@ -900,9 +901,9 @@ impl YtApp {
                                             let mut bounds = p_rect;
                                             bounds.max.y = p_rect.center().y + TAB_BAR_ROW_H * 0.5;
                                             let base = egui::Shape::rect_filled(bounds, radius, theme::chip_hover());
-                                            let shape = if let Some(handle) = &mirror {
-                                                let image = handle.tab_mirror(
-                                                    bounds, player_left, theme::is_dark(),
+                                            let shape = if let Some(handle) = &tab_video {
+                                                let image = handle.tab_background(
+                                                    bounds, player_left, theme::is_dark(), tab_effect,
                                                 );
                                                 egui::Shape::Vec(vec![base, egui::Shape::Callback(image)])
                                             } else {

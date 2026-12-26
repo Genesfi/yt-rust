@@ -520,6 +520,7 @@ pub struct YtApp {
     pub(super) logo_icon_synced: bool,
     pub(super) show_topbar_brand_text: bool,
     pub(super) window_material: WindowMaterial,
+    pub(super) tab_effect: crate::mpv::TabEffect,
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
     pub(super) ambient_requested_key: Option<String>,
@@ -671,6 +672,7 @@ impl YtApp {
         let mut close_to_tray = false;
         let mut minimize_to_tray = false;
         let mut ambient_glow = true;
+        let mut tab_effect = crate::mpv::TabEffect::default();
         let mut audio_spectrum_enabled = true;
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
         let mut po_token_mode = PoTokenMode::Auto;
@@ -824,6 +826,9 @@ impl YtApp {
             if let Some(ag) = storage.get_string("ambient_glow") {
                 ambient_glow = ag != "0";
             }
+            tab_effect = storage.get_string("tab_effect")
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_else(|| crate::mpv::TabEffect::from_legacy_glow(ambient_glow));
             if let Some(sn) = storage.get_string("show_topbar_account_name") {
                 show_topbar_account_name = sn == "1";
             }
@@ -1558,6 +1563,7 @@ impl YtApp {
             logo_icon_synced: false,
             show_topbar_brand_text,
             window_material,
+            tab_effect,
             ambient_mode,
             ambient_opacity,
             ambient_requested_key: None,
@@ -4277,6 +4283,9 @@ impl eframe::App for YtApp {
             if self.show_topbar_brand_text { "1" } else { "0" }.into(),
         );
         storage.set_string("window_material", self.window_material.key().into());
+        if let Ok(json) = serde_json::to_string(&self.tab_effect) {
+            storage.set_string("tab_effect", json);
+        }
         storage.set_string("ambient_mode", self.ambient_mode.key().into());
         storage.set_string("ambient_opacity", format!("{:.2}", self.ambient_opacity));
         storage.set_string("sub_font_size", self.sub_font_size.to_string());

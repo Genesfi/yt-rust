@@ -1642,6 +1642,12 @@ impl YtApp {
         );
         let m_amb_op = self.ambient_mode != AmbientMode::Off
             && settings_match(words, group, "Ambient background strength opacity intensity");
+        let m_tab_effect = settings_match_keys(
+            words,
+            group,
+            &["settings.appearance.tab_effect", "settings.appearance.tab_effect_desc"],
+            "Player tab background mirror reflection soft blur efek tab cermin pantulan buram",
+        );
         let m_glow = settings_match(
             words,
             group,
@@ -1662,6 +1668,7 @@ impl YtApp {
             && !m_mat
             && !m_amb
             && !m_amb_op
+            && !m_tab_effect
             && !m_glow
             && !m_spec
             && !m_sub_sz
@@ -2174,6 +2181,33 @@ impl YtApp {
                     },
                 );
             }
+            if m_tab_effect {
+                use crate::mpv::TabEffect;
+                if count > 0 {
+                    settings_divider(ui);
+                }
+                count += 1;
+                settings_row(
+                    ui,
+                    i18n::t("settings.appearance.tab_effect"),
+                    Some(i18n::t("settings.appearance.tab_effect_desc")),
+                    |ui| {
+                        settings_dropdown(
+                            ui,
+                            "settings_tab_effect",
+                            176.0,
+                            &mut self.tab_effect,
+                            [TabEffect::Off, TabEffect::Mirror, TabEffect::MirrorBlur, TabEffect::SoftBlur],
+                            |mode| i18n::t(match mode {
+                                TabEffect::Off => "settings.appearance.tab_off",
+                                TabEffect::Mirror => "settings.appearance.tab_mirror",
+                                TabEffect::MirrorBlur => "settings.appearance.tab_mirror_blur",
+                                TabEffect::SoftBlur => "settings.appearance.tab_soft_blur",
+                            }),
+                        );
+                    },
+                );
+            }
             if m_glow {
                 if count > 0 {
                     settings_divider(ui);
@@ -2355,6 +2389,7 @@ impl YtApp {
             self.set_app_logo(&ctx, crate::model::AppLogo::default());
             self.show_topbar_brand_text = true;
             self.window_material = WindowMaterial::None;
+            self.tab_effect = crate::mpv::TabEffect::default();
             self.ambient_mode = AmbientMode::SoftBlur;
             self.ambient_opacity = 0.28;
             self.ambient_glow = true;
