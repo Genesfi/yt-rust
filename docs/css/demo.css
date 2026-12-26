@@ -65,19 +65,6 @@
   margin: auto;
   border-radius: 24px;
 }
-#homeDemo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
-#homeDemo img {
-  width: 28px;
-}
-#prefs {
-  font-size: 21px;
-  line-height: 1;
-}
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 310px;

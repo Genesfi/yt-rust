@@ -4,7 +4,7 @@ const stage = $("#stage"),
   canvas = $("canvas");
 const ctx = canvas.getContext("2d"),
   timeline = $("#timeline");
-const scenes = all(".scene");
+
 let position = 15,
   speed = 1,
   mode = 0,
@@ -22,6 +22,10 @@ function draw() {
   $("#screen img").style.transform = reduced.matches
     ? "none"
     : "scale(" + (1.04 + 0.04 * Math.sin(t)) + ")";
+  stage.style.setProperty(
+    "--demo-scale",
+    reduced.matches ? 1 : 1.04 + 0.04 * Math.sin(t),
+  );
   if (mode === 1) {
     drawSpectrum(w, h, t);
   } else {
@@ -35,7 +39,7 @@ function draw() {
     }
   }
   timeline.value = position;
-  $("output").textContent =
+  $(".controls output").textContent =
     (position >= 60
       ? "1:00"
       : "0:" + String(Math.floor(position)).padStart(2, "0")) + " / 1:00";
@@ -82,7 +86,7 @@ timeline.oninput = () => {
 };
 $("#speed").onclick = () => {
   speed = { 1: 1.5, 1.5: 2, 2: 0.5, 0.5: 1 }[speed];
-  $("#speed").textContent = speed + "×";
+  $("#speed span").textContent = speed + "× ›";
 };
 $("#ambient").onclick = () => {
   $("#ambient").setAttribute("aria-pressed", !stage.classList.toggle("off"));
@@ -103,7 +107,11 @@ function updateSound() {
   if (!audio) return;
   const audible =
     playing && $("#sound").getAttribute("aria-pressed") === "true";
-  volume.gain.setTargetAtTime(audible ? 0.18 : 0, audio.currentTime, 0.08);
+  volume.gain.setTargetAtTime(
+    audible ? (0.28 * $("#vol").value) / 100 : 0,
+    audio.currentTime,
+    0.08,
+  );
 }
 $("#sound").onclick = () => {
   if (!audio) {

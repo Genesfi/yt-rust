@@ -87,17 +87,17 @@ function panel(index) {
   $("#wide").setAttribute("aria-pressed", false);
   select(views, index);
   all(".panel").forEach((el, i) => (el.hidden = i !== index));
-  if (index === 0) $("#messages").scrollTop = $("#messages").scrollHeight;
+  if (index === 2) $("#messages").scrollTop = $("#messages").scrollHeight;
 }
 views.forEach((button, i) => (button.onclick = () => panel(i)));
 $("#wide").onclick = () =>
   $("#wide").setAttribute("aria-pressed", stage.classList.toggle("theater"));
-$("#prefs").onclick = () => panel(3);
+
 function updateActions() {
   const channel = library[activeVideo].channel;
   for (const [selector, set, key, yes, no] of [
-    ["#like", liked, activeVideo, "♥ Liked", "♡ Like"],
-    ["#save", savedVideos, activeVideo, "✓ Saved", "+ Save"],
+    ["#like", liked, activeVideo, "72K", "72K"],
+    ["#save", savedVideos, activeVideo, "Saved", "Save"],
     ["#subscribe", subscriptions, channel, "Subscribed", "Subscribe"],
   ]) {
     const el = $(selector);
@@ -152,8 +152,9 @@ function browse(saved) {
   if (!watch.classList.contains("browsing"))
     watch.style.minHeight = watch.offsetHeight + "px";
   watch.classList.add("browsing");
+  stage.classList.add("homeView");
   $("#browse").hidden = false;
-  $("#browse b").textContent = saved ? "Saved" : "Home";
+  $("#browse b").textContent = saved ? "Watch Later" : "Recommended & Trending";
   const feed = $("#feed");
   feed.replaceChildren();
   const term = $("#query").value.trim().toLowerCase();
@@ -181,6 +182,7 @@ $("#saved").onclick = () => {
 $("#query").oninput = () => browse(savedOnly);
 $("#dismiss").onclick = () => {
   $(".watch").classList.remove("browsing");
+  stage.classList.remove("homeView");
   $(".watch").style.minHeight = "";
   $("#browse").hidden = true;
   $("#query").value = "";
@@ -219,7 +221,7 @@ function openVideo(id) {
   activeVideo = id;
   const v = library[id];
   mode = v.scene;
-  select(scenes, mode);
+  syncDesktop(id);
   stage.dataset.tone = v.tone || "";
   screenBox.className = ["", "audio", "night"][mode];
   $("#now").textContent = v.title;
@@ -233,7 +235,7 @@ function openVideo(id) {
   draw();
   setPlaying(true);
 }
-scenes.forEach((button, i) => (button.onclick = () => openVideo(i)));
+
 function ended() {
   if ($("#repeat").checked) {
     position = 0;
@@ -284,7 +286,7 @@ stage.addEventListener("keydown", (e) => {
 });
 $("#try").onclick = () => {
   openVideo(0);
-  panel(0);
+  panel(2);
 };
 renderQueue();
 transcript();
