@@ -87,6 +87,14 @@ impl YtApp {
                 );
             }
         }
+        // Continue the tab rail behind the two rounded top corners of the video.
+        if !is_fullscreen && !is_shorts && radius > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_size(rect.min, vec2(rect.width(), radius)),
+                0.0,
+                theme::chip_hover(),
+            );
+        }
         ui.painter().rect_filled(rect, radius, Color32::BLACK);
 
         let mut audio_overlay_hit = false;

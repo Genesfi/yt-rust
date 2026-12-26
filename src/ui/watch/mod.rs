@@ -42,15 +42,45 @@ struct TabBarScrollState {
 }
 
 struct DraggedTabGhost {
-    label: String,
-    is_active: bool,
+    label: std::sync::Arc<egui::Galley>,
     bg_icons: Option<(char, char, bool)>,
     show_close: bool,
     rect: Rect,
 }
 
-const TAB_BAR_ROW_H: f32 = 30.0;
+const TAB_BAR_ROW_H: f32 = 32.0;
 const TAB_BAR_BTN_SIZE: f32 = 28.0;
+
+// Size against the full strip so overflow arrows cannot change the tab widths.
+fn player_tab_width(available: f32, count: usize, spacing: f32) -> f32 {
+    ((available + spacing) / count.max(1) as f32 - spacing).clamp(158.0, 264.0)
+}
+
+// Fill the small concave shoulders between the selected tab and the player rail.
+fn paint_tab_shoulders(ui: &egui::Ui, tab: Rect, strip: Rect) {
+    let fill = theme::chip_hover();
+    let painter = ui.painter().with_clip_rect(strip);
+    let bottom = strip.bottom();
+    painter.rect_filled(
+        Rect::from_min_max(pos2(tab.left(), tab.bottom() - 1.0), pos2(tab.right(), bottom)),
+        0.0,
+        fill,
+    );
+    for (x, direction) in [(tab.left(), -1.0), (tab.right(), 1.0)] {
+        let mut mesh = egui::epaint::Mesh::default();
+        mesh.colored_vertex(pos2(x, bottom), fill);
+        for i in 0..=8 {
+            let angle = std::f32::consts::FRAC_PI_2 * i as f32 / 8.0;
+            let dx = 6.0 * (1.0 - angle.cos());
+            let dy = 6.0 * (1.0 - angle.sin());
+            mesh.colored_vertex(pos2(x + direction * dx, bottom - dy), fill);
+            if i > 0 {
+                mesh.add_triangle(0, i, i + 1);
+            }
+        }
+        painter.add(mesh);
+    }
+}
 
 /// Computes whether overflow arrows should appear and the maximum viewport width for the tab strip.
 /// Compares `last_content_w` against the width without arrows so toggling arrows never oscillates.
@@ -531,11 +561,7 @@ impl YtApp {
             return;
         }
         let total_tabs = self.total_player_tabs();
-        let max_title_chars = match total_tabs {
-            1..=2 => 26,
-            3..=4 => 18,
-            _ => 13,
-        };
+        let connected = matches!(self.page, Page::Watch);
         let mut switch_to_tab: Option<usize> = None;
         let mut add_new_tab = false;
         let mut close_idx: Option<usize> = None;
@@ -591,23 +617,7 @@ impl YtApp {
 
         let drag_blocked_click = state.reorder_active;
         let show_plus = total_tabs < YtApp::MAX_PLAYER_TABS && (has_active || has_bg);
-        let plus_lbl = if total_tabs == 1 {
-            i18n::t("watch.tabs.new_tab")
-        } else {
-            "+"
-        };
-        let plus_w = if !show_plus {
-            0.0
-        } else if total_tabs == 1 {
-            let g = ui.painter().layout_no_wrap(
-                plus_lbl.to_owned(),
-                theme::medium(11.5),
-                theme::text_dim(),
-            );
-            g.size().x + 22.0
-        } else {
-            TAB_BAR_BTN_SIZE
-        };
+        let plus_w = TAB_BAR_BTN_SIZE;
         let spacing = 6.0_f32;
         let plus_reserve = if show_plus { plus_w + spacing } else { 0.0 };
         let total_avail_w = ui.available_width();
@@ -618,13 +628,14 @@ impl YtApp {
             TAB_BAR_BTN_SIZE,
             spacing,
         );
+        let tab_w = player_tab_width(total_avail_w - plus_reserve, total_tabs, spacing);
         let mut active_span: Option<(f32, f32)> = None;
         let mut pill_rects: Vec<(usize, Rect)> = Vec::with_capacity(total_tabs);
         let mut dragged_ghost: Option<DraggedTabGhost> = None;
         let mut move_tab_op: Option<(usize, usize)> = None;
         let mut flush_reorder_save = false;
 
-        ui.allocate_ui_with_layout(
+        let row = ui.allocate_ui_with_layout(
             Vec2::new(total_avail_w, TAB_BAR_ROW_H),
             Layout::left_to_right(Align::Center),
             |ui| {
@@ -700,35 +711,22 @@ impl YtApp {
                                         } else {
                                             continue;
                                         };
-                                        let full_title = tab_title.clone();
-                                        let short_title: String =
-                                            if tab_title.chars().count() > max_title_chars {
-                                                let s: String = tab_title
-                                                    .chars()
-                                                    .take(max_title_chars.saturating_sub(1))
-                                                    .collect();
-                                                format!("{s}…")
-                                            } else {
-                                                tab_title
-                                            };
-                                        let tab_num = (tab_idx + 1).to_string();
-                                        let label_text = i18n::tf(
-                                            "watch.tabs.label",
-                                            &[("num", &tab_num), ("title", &short_title)],
+                                        let has_media = bg_idx
+                                            .and_then(|i| self.bg_player_tabs.get(i))
+                                            .is_some_and(|bg| bg.watch.is_some());
+                                        let controls = usize::from(total_tabs > 1) + 2 * usize::from(has_media);
+                                        let title_w = tab_w - 20.0 - controls as f32 * 24.0;
+                                        let mut job = egui::text::LayoutJob::simple_singleline(
+                                            tab_title.clone(),
+                                            if is_active { theme::semibold(12.0) } else { theme::medium(12.0) },
+                                            if is_active { theme::text() } else { theme::text_dim() },
                                         );
-
-                                        let (fill, stroke, text_col) = if is_active {
-                                            (
-                                                theme::chip_hover(),
-                                                Stroke::new(1.0, theme::hover_overlay(45)),
-                                                theme::text(),
-                                            )
+                                        job.wrap = egui::text::TextWrapping::truncate_at_width(title_w - 8.0);
+                                        let label_text = ui.painter().layout_job(job);
+                                        let radius = if is_active && connected {
+                                            CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }
                                         } else {
-                                            (
-                                                theme::surface(),
-                                                Stroke::new(1.0, theme::border()),
-                                                theme::text_dim(),
-                                            )
+                                            CornerRadius::same(8)
                                         };
 
                                         let mut action_btn_rects: [Option<Rect>; 3] = [None; 3];
@@ -759,34 +757,26 @@ impl YtApp {
                                                 }
                                             }
                                             Frame::new()
-                                                .fill(fill)
-                                                .stroke(stroke)
-                                                .corner_radius(14)
+                                                .fill(if is_active { theme::chip_hover() } else { Color32::TRANSPARENT })
+                                                .corner_radius(radius)
                                                 .inner_margin(Margin::symmetric(10, 4))
                                                 .show(ui, |ui| {
                                                     ui.horizontal(|ui| {
                                                         ui.spacing_mut().item_spacing.x = 6.0;
+                                                        ui.spacing_mut().interact_size = vec2(18.0, 22.0);
+                                                        ui.spacing_mut().button_padding = vec2(2.0, 1.0);
                                                         let btn = ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new(label_text)
-                                                                        .font(if is_active {
-                                                                            theme::semibold(12.0)
-                                                                        } else {
-                                                                            theme::medium(12.0)
-                                                                        })
-                                                                        .color(text_col),
-                                                                )
-                                                                .fill(Color32::TRANSPARENT)
-                                                                .frame(false),
+                                                            .add_sized(
+                                                                vec2(title_w, 22.0),
+                                                                egui::Button::new(label_text).frame(false),
                                                             )
                                                             .on_hover_text(if total_tabs > 1 {
                                                                 i18n::tf(
                                                                     "watch.tabs.close_tip_mid",
-                                                                    &[("title", &full_title)],
+                                                                    &[("title", &tab_title)],
                                                                 )
                                                             } else {
-                                                                full_title
+                                                                tab_title
                                                             });
                                                         if btn.hovered()
                                                             && !state.reorder_active
@@ -922,6 +912,16 @@ impl YtApp {
                                                 })
                                         });
                                         let p_rect = pill.response.rect;
+                                        if is_active && connected && !is_dragged {
+                                            let mut strip = strip_clip;
+                                            strip.max.y = ui.max_rect().bottom();
+                                            strip.min.x = strip.left().max(row_origin_x);
+                                            paint_tab_shoulders(ui, p_rect, strip);
+                                        } else if !is_active && tab_idx > 0 && tab_idx - 1 != self.active_player_tab {
+                                            let x = p_rect.left() - spacing / 2.0;
+                                            ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
+                                                Stroke::new(1.0, theme::border()));
+                                        }
                                         if is_dragged {
                                             let slot_fill = if theme::is_dark() {
                                                 Color32::from_white_alpha(10)
@@ -937,7 +937,6 @@ impl YtApp {
                                             );
                                             *dragged_ghost = Some(DraggedTabGhost {
                                                 label: ghost_label,
-                                                is_active,
                                                 bg_icons: ghost_bg_icons,
                                                 show_close: total_tabs > 1,
                                                 rect: p_rect,
@@ -1153,15 +1152,7 @@ impl YtApp {
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
-                                            ui.label(
-                                                RichText::new(&ghost.label)
-                                                    .font(if ghost.is_active {
-                                                        theme::semibold(12.0)
-                                                    } else {
-                                                        theme::medium(12.0)
-                                                    })
-                                                    .color(theme::text()),
-                                            );
+                                            ui.label(ghost.label.clone());
                                             if let Some((p_ico, m_ico, muted)) = ghost.bg_icons {
                                                 ui.label(
                                                     RichText::new(p_ico.to_string())
@@ -1240,20 +1231,11 @@ impl YtApp {
                 }
 
                 if show_plus {
-                    let mut btn = egui::Button::new(
-                        RichText::new(plus_lbl)
-                            .font(theme::medium(11.5))
-                            .color(theme::text_dim()),
-                    )
-                    .fill(theme::surface())
-                    .stroke(Stroke::new(1.0, theme::border()))
-                    .corner_radius(14);
-                    if total_tabs > 1 {
-                        btn = btn.min_size(vec2(TAB_BAR_BTN_SIZE, TAB_BAR_BTN_SIZE));
-                    } else {
-                        btn = btn.min_size(vec2(0.0, TAB_BAR_BTN_SIZE));
-                    }
-                    let plus = ui.add(btn);
+                    let plus = ui.add_sized(
+                        Vec2::splat(TAB_BAR_BTN_SIZE),
+                        egui::Button::new(RichText::new("+").font(theme::medium(18.0)))
+                            .frame(false),
+                    );
                     if plus.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -1280,7 +1262,18 @@ impl YtApp {
         }
 
         ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
-        ui.add_space(6.0);
+        if connected {
+            let rail = row.response.rect;
+            let bottom = rail.bottom() + 4.0;
+            ui.painter().rect_filled(
+                Rect::from_min_max(rail.left_bottom(), pos2(rail.right(), bottom)),
+                0.0,
+                theme::chip_hover(),
+            );
+            ui.add_space(bottom - ui.cursor().top());
+        } else {
+            ui.add_space(6.0);
+        }
 
         if let Some(ci) = close_idx {
             self.close_player_tab_at(ci);
@@ -2390,6 +2383,13 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
+    }
+
+    #[test]
+    fn player_tabs_share_width_and_preserve_room_for_controls() {
+        assert_eq!(super::player_tab_width(1200.0, 1, 6.0), 264.0);
+        assert_eq!(super::player_tab_width(612.0, 3, 6.0), 200.0);
+        assert_eq!(super::player_tab_width(360.0, 8, 6.0), 158.0);
     }
 
     #[test]
