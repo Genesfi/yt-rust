@@ -936,7 +936,7 @@ impl StreamProxy {
     pub fn live_dvr_window(&self, session_id: u64) -> Option<crate::live_dvr::LiveDvrWindow> {
         let sess = self
             .state
-            .try_lock()
+            .lock()
             .ok()?
             .live_dvr_sessions
             .get(&session_id)
@@ -2341,15 +2341,28 @@ async fn handle_conn(
             }
             let code = status.as_u16();
             if code == 401 || code == 403 {
-                sess.forbidden.store(true, Ordering::Release);
-                if !sent_headers {
-                    let _ = write_half
-                        .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
+                let n = sess.consec_forbidden.fetch_add(1, Ordering::AcqRel) + 1;
+                let obs_sq = sess.observed_head_sq.load(Ordering::Acquire);
+                log::warn!(
+                    "Live DVR /lcat/ sid={sid} track={track_id} sq={cur_sq} -> HTTP {code} (strike={n}/3 obs_head={obs_sq})"
+                );
+                if n >= 3 {
+                    sess.forbidden.store(true, Ordering::Release);
+                    if !sent_headers {
+                        let _ = write_half
+                            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                    break;
                 }
-                break;
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                continue;
             }
             if code == 404 || code == 400 || code == 500 || code == 503 {
+                let obs_sq = sess.observed_head_sq.load(Ordering::Acquire);
+                log::warn!(
+                    "Live DVR /lcat/ sid={sid} track={track_id} sq={cur_sq} -> HTTP {code} (obs_head={obs_sq} first={first_seg})"
+                );
                 if first_seg && stepped_back < 2 && cur_sq > 0 {
                     cur_sq -= 1;
                     stepped_back += 1;
@@ -2386,6 +2399,7 @@ async fn handle_conn(
             };
             consec_404 = 0;
             consec_err = 0;
+            sess.consec_forbidden.store(0, Ordering::Release);
 
             let owned_stripped;
             let payload: &[u8] = if first_seg {

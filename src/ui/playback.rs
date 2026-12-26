@@ -73,6 +73,17 @@ impl YtApp {
         };
         dvr.start_sq = clamped_sq;
         dvr.seek_base_secs = win.offset_secs_for_sq(clamped_sq);
+        dvr.anchor_mpv_pos = None;
+        dvr.seek_load_at = Instant::now();
+        log::info!(
+            "Live DVR seek: sid={} target_sq={} range=[{}..={}] seek_base={:.1}s total={:.1}s",
+            dvr.session_id,
+            clamped_sq,
+            win.start_sq,
+            win.head_sq,
+            dvr.seek_base_secs,
+            win.total_secs
+        );
         self.active_live_dvr = Some(dvr);
         self.active_stream_urls = (load_v.clone(), aud_url.clone());
         self.watch_started_at = Some(Instant::now());
@@ -1813,11 +1824,16 @@ impl YtApp {
             .mpv
             .as_ref()
             .is_some_and(|m| m.recently_seeked(Duration::from_secs(3)));
+        let dvr_just_loaded = self
+            .active_live_dvr
+            .as_ref()
+            .is_some_and(|d| d.seek_load_at.elapsed() < Duration::from_secs(5));
         let live_eof_drop = is_live
             && self.playback.eof
             && !was_eof
             && !self.playback.paused
             && !recent_seek
+            && !dvr_just_loaded
             && self.live_rejoin_attempts < 3;
 
         if !self.watch_loading
@@ -1828,9 +1844,17 @@ impl YtApp {
         {
             if self.active_live_dvr.is_some()
                 && (proxy_403 || start_stalled)
-                && self.fallback_live_dvr_to_hls()
             {
-                return;
+                log::warn!(
+                    "Live DVR triggering HLS fallback: proxy_403={proxy_403} start_stalled={start_stalled} idle={} vh={} dur={:.1} pos={:.1}",
+                    self.playback.idle,
+                    self.playback.video_h,
+                    self.playback.duration,
+                    self.playback.time_pos
+                );
+                if self.fallback_live_dvr_to_hls() {
+                    return;
+                }
             }
             if live_eof_drop {
                 self.live_rejoin_attempts += 1;
