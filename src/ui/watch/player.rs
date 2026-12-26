@@ -46,7 +46,7 @@ impl YtApp {
         } else if is_shorts {
             14.0
         } else {
-            12.0
+            super::PLAYER_CORNER_RADIUS
         };
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let use_video_ambilight = self.ambient_mode == crate::model::AmbientMode::VideoAmbilight

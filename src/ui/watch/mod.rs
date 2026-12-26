@@ -48,6 +48,7 @@ struct DraggedTabGhost {
     rect: Rect,
 }
 
+const PLAYER_CORNER_RADIUS: f32 = 12.0;
 const TAB_BAR_ROW_H: f32 = 32.0;
 const TAB_BAR_BTN_SIZE: f32 = 28.0;
 
@@ -74,9 +75,11 @@ impl TabReflection {
         let base = theme::chip_hover();
         let Some(frame) = &self.snapshot else { return base };
         let u = reflected_u((x - self.left) / self.width);
-        let reflected = player::sample_ambient_grid(&frame.grid, u, 0.04 + height * 0.15);
+        let reflected = player::sample_ambient_grid(&frame.grid, u, height * 0.15);
         // Limit contrast behind text while preserving stronger color at the seam.
-        let strength = (self.opacity * 1.6).clamp(0.0, 0.52) * (1.0 - 0.48 * height);
+        let body = (self.opacity * 1.6).clamp(0.0, 0.52) * (1.0 - 0.48 * height);
+        let edge = (self.opacity * 3.5).clamp(0.0, 1.0);
+        let strength = egui::lerp(edge..=body, (height * 5.0).clamp(0.0, 1.0));
         theme::lerp_color(base, reflected, strength)
     }
 
@@ -91,7 +94,11 @@ impl TabReflection {
             let bottom = (6.0 - (rect.bottom() - y)).max(0.0);
             let inset = 10.0 - (100.0 - top * top).max(0.0).sqrt()
                 - (6.0 - (36.0 - bottom * bottom).max(0.0).sqrt());
-            let left = rect.left() + inset;
+            let left = if (rect.left() - self.left).abs() < 1.0 {
+                rect.left() + inset.max(0.0)
+            } else {
+                rect.left() + inset
+            };
             let right = rect.right() - inset;
             let start = mesh.vertices.len() as u32;
             for i in 0..=12 {
@@ -1305,7 +1312,20 @@ impl YtApp {
 
         ui.ctx().data_mut(|d| d.insert_temp(state_id, state));
         if connected {
-            ui.add_space(row.response.rect.bottom() - ui.cursor().top());
+            let bottom = row.response.rect.bottom();
+            // Only bridge the corner under a flush first tab. Keep the video mask,
+            // overflow arrows and detached drag preview independent of this backing.
+            if !self.theater_mode && !show_arrows && self.active_player_tab == 0
+                && !state.reorder_active
+                && pill_rects.first().is_some_and(|(_, rect)| (rect.left() - reflection.left).abs() < 1.0)
+            {
+                let corner = Rect::from_min_size(
+                    pos2(reflection.left, bottom - 1.0),
+                    vec2(PLAYER_CORNER_RADIUS, PLAYER_CORNER_RADIUS + 1.0),
+                );
+                ui.painter().rect_filled(corner, 0.0, reflection.color(reflection.left, 0.0));
+            }
+            ui.add_space(bottom - ui.cursor().top());
         } else {
             ui.add_space(6.0);
         }
