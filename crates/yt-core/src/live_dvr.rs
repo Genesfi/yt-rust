@@ -230,6 +230,7 @@ pub struct LiveDvrSession {
     pub max_dvr_secs: u64,
     pub initial_head_sq: u64,
     pub initial_head_time_ms: u64,
+    pub fixed_seg_dur_us: u64,
     pub observed_head_sq: AtomicU64,
     pub observed_head_time_ms: AtomicU64,
     pub created_at: Instant,
@@ -245,16 +246,22 @@ mod parking_lot_or_std {
 impl LiveDvrSession {
     pub fn new(id: u64, info: LiveDvrInfo, head: LiveDvrHead) -> Self {
         let tracks = info.track_map();
+        let target_sec = info.target_duration_sec.max(1);
+        let max_dvr = info.max_dvr_secs.max(3600);
+        let fixed_seg_dur_us = compute_dvr_window(&head, target_sec, max_dvr)
+            .map(|w| w.seg_dur_us)
+            .unwrap_or_else(|| (target_sec as u64) * 1_000_000);
         Self {
             id,
             tracks: parking_lot_or_std::RwLock::new(tracks),
             video_formats: parking_lot_or_std::RwLock::new(info.video_formats),
             audio_formats: parking_lot_or_std::RwLock::new(info.audio_formats),
             user_agent: parking_lot_or_std::RwLock::new(info.user_agent),
-            target_duration_sec: info.target_duration_sec.max(1),
-            max_dvr_secs: info.max_dvr_secs.max(3600),
+            target_duration_sec: target_sec,
+            max_dvr_secs: max_dvr,
             initial_head_sq: head.head_sq,
             initial_head_time_ms: head.head_time_ms,
+            fixed_seg_dur_us,
             observed_head_sq: AtomicU64::new(head.head_sq),
             observed_head_time_ms: AtomicU64::new(head.head_time_ms),
             created_at: Instant::now(),
@@ -274,41 +281,31 @@ impl LiveDvrSession {
     }
 
     pub fn current_window(&self) -> LiveDvrWindow {
-        let obs_sq = self.observed_head_sq.load(Ordering::Acquire);
-        let obs_tm = self.observed_head_time_ms.load(Ordering::Acquire);
-        let est_seg_secs = if obs_tm > 0 && obs_sq > 0 {
-            ((obs_tm as f64 / obs_sq as f64) / 1000.0).clamp(0.5, 30.0)
-        } else {
-            self.target_duration_sec.max(1) as f64
-        };
+        // Use fixed_seg_dur_us (computed once from initial head) so total_secs and live_behind
+        // advance strictly monotonically and never oscillate 76 <-> 75 on segment arrivals.
+        let seg_dur_us = self.fixed_seg_dur_us.clamp(MIN_SEG_DUR_US, MAX_SEG_DUR_US);
+        let est_seg_secs = (seg_dur_us as f64) / 1_000_000.0;
         let elapsed_secs = self.created_at.elapsed().as_secs_f64();
         let wall_est_sq = self
             .initial_head_sq
             .saturating_add((elapsed_secs / est_seg_secs).floor() as u64);
+        let obs_sq = self.observed_head_sq.load(Ordering::Acquire);
         let head_sq = obs_sq.max(wall_est_sq);
-        let head_time_ms = if obs_tm > 0 {
-            let wall_est_tm = self
-                .initial_head_time_ms
-                .saturating_add((elapsed_secs * 1000.0).floor() as u64);
-            obs_tm.max(wall_est_tm)
-        } else {
-            0
-        };
-        let head = LiveDvrHead {
+        let max_dvr_us = self.max_dvr_secs.max(3600).saturating_mul(1_000_000);
+        let max_segments = (max_dvr_us / seg_dur_us).max(1);
+        let start_sq = head_sq.saturating_sub(max_segments);
+        let span_segments = head_sq.saturating_sub(start_sq);
+        let stream_dur_us = head_sq.saturating_mul(seg_dur_us);
+        let start_time_us = stream_dur_us.saturating_sub(span_segments.saturating_mul(seg_dur_us));
+        let total_secs = (span_segments.saturating_mul(seg_dur_us) as f64) / 1_000_000.0;
+        LiveDvrWindow {
+            seg_dur_us,
+            start_sq,
             head_sq,
-            head_time_ms,
-            walltime_ms: 0,
-        };
-        compute_dvr_window(&head, self.target_duration_sec, self.max_dvr_secs).unwrap_or(
-            LiveDvrWindow {
-                seg_dur_us: (self.target_duration_sec.max(1) as u64) * 1_000_000,
-                start_sq: 0,
-                head_sq,
-                start_time_us: 0,
-                stream_dur_us: head_sq * (self.target_duration_sec.max(1) as u64) * 1_000_000,
-                total_secs: (head_sq * self.target_duration_sec.max(1) as u64) as f64,
-            },
-        )
+            start_time_us,
+            stream_dur_us,
+            total_secs,
+        }
     }
 
     pub fn update_info(&self, info: LiveDvrInfo) {
@@ -690,25 +687,30 @@ pub fn compute_dvr_window(
 }
 
 /// Resolves the absolute DVR display position (in `[0, total_dvr_secs]`) from `mpv`'s `time-pos`.
-/// Works identically whether FFmpeg's `mov` demuxer zeroes PTS at the first segment of `/lcat/` or
-/// preserves YouTube's absolute `tfdt` timestamp (which can exceed 11M seconds on 24/7 streams).
+/// Always measures elapsed playback relative to the recorded `anchor_mpv_pos` from the current
+/// `/lcat/` stream load so arbitrary or drifted raw `tfdt` timestamps (even hours off on 24/7
+/// streams) can never clamp to `total_dvr_secs` and falsely snap the UI back to `LIVE`.
 pub fn resolve_dvr_display_pos_with_origin(
     mpv_time_pos: f64,
     seek_base_secs: f64,
     total_dvr_secs: f64,
-    start_time_secs: f64,
+    _start_time_secs: f64,
     anchor_mpv_pos: Option<f64>,
 ) -> f64 {
+    let raw = match anchor_mpv_pos {
+        Some(anchor) => seek_base_secs + (mpv_time_pos.max(0.0) - anchor).max(0.0),
+        None => seek_base_secs,
+    };
+    if total_dvr_secs > 0.0 {
+        raw.clamp(0.0, total_dvr_secs)
+    } else {
+        raw.max(0.0)
+    }
+}
+
+pub fn resolve_dvr_display_pos(mpv_time_pos: f64, seek_base_secs: f64, total_dvr_secs: f64) -> f64 {
     let pos = mpv_time_pos.max(0.0);
-    // 1. If `mpv.time_pos` is a raw YouTube `tfdt` timestamp inside a long-running stream whose
-    //    `start_time_secs` exceeds the DVR window length, subtract `start_time_secs` directly.
-    let raw = if start_time_secs > total_dvr_secs + 60.0 && pos + 60.0 >= start_time_secs {
-        (pos - start_time_secs).max(0.0)
-    } else if let Some(anchor) = anchor_mpv_pos {
-        // 2. Otherwise use the recorded anchor captured right after `/lcat/` opened so both
-        //    zeroed-PTS and arbitrary-offset demuxers track elapsed playback exactly.
-        seek_base_secs + (pos - anchor).max(0.0)
-    } else if seek_base_secs > 60.0 && pos + 60.0 < seek_base_secs {
+    let raw = if seek_base_secs > 60.0 && pos + 60.0 < seek_base_secs {
         seek_base_secs + pos
     } else if pos <= 0.01 {
         seek_base_secs
@@ -720,10 +722,6 @@ pub fn resolve_dvr_display_pos_with_origin(
     } else {
         raw.max(0.0)
     }
-}
-
-pub fn resolve_dvr_display_pos(mpv_time_pos: f64, seek_base_secs: f64, total_dvr_secs: f64) -> f64 {
-    resolve_dvr_display_pos_with_origin(mpv_time_pos, seek_base_secs, total_dvr_secs, 0.0, None)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -1167,16 +1165,22 @@ mod tests {
         assert_eq!(resolve_dvr_display_pos(20_000.0, 10_800.0, 14_400.0), 14_400.0);
         // Near start (sq = 0)
         assert_eq!(resolve_dvr_display_pos(45.0, 0.0, 14_400.0), 45.0);
-        // 24/7 lofi stream: start_time_secs = 11_133_870, total_dvr = 43_200 (12h)
-        // Rewound to 6h in (tfdt = 11_155_470.5) must NOT clamp to 43_200 (Live badge!)
+        // 24/7 lofi stream with drifted raw tfdt (e.g. 50h drift on a 129-day-old stream!):
+        // Before anchor is captured, stays cleanly at seek_base_secs (never clamps to 43_200!).
         assert_eq!(
-            resolve_dvr_display_pos_with_origin(11_155_470.5, 21_600.0, 43_200.0, 11_133_870.0, None),
-            21_600.5
+            resolve_dvr_display_pos_with_origin(11_191_055.0, 445.0, 43_200.0, 11_136_055.0, None),
+            445.0
         );
-        // Rewound to 0:00 (start of 12h window, tfdt = 11_133_870.0)
+        // Once anchor is captured at 11_191_055.0, tracks exact elapsed playback (445 + 12.5).
         assert_eq!(
-            resolve_dvr_display_pos_with_origin(11_133_870.0, 0.0, 43_200.0, 11_133_870.0, None),
-            0.0
+            resolve_dvr_display_pos_with_origin(
+                11_191_067.5,
+                445.0,
+                43_200.0,
+                11_136_055.0,
+                Some(11_191_055.0)
+            ),
+            457.5
         );
         // Anchored relative PTS when FFmpeg uses an arbitrary offset
         assert_eq!(
