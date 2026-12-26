@@ -1728,14 +1728,20 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             self.playback = mpv.poll_state();
             if let Some(dvr) = self.active_live_dvr.as_mut() {
-                if dvr.anchor_mpv_pos.is_none()
-                    && !self.playback.idle
-                    && dvr.seek_load_at.elapsed() >= Duration::from_millis(250)
-                    && (self.playback.time_pos > 0.01
-                        || self.playback.video_h > 0
-                        || self.audio_only_mode)
-                {
-                    dvr.anchor_mpv_pos = Some(self.playback.time_pos.max(0.0));
+                if !self.playback.idle && self.playback.time_pos > 0.01 {
+                    match dvr.anchor_mpv_pos {
+                        None => {
+                            dvr.anchor_mpv_pos = Some(self.playback.time_pos);
+                        }
+                        Some(anchor)
+                            if (self.playback.time_pos - anchor).abs() > 60.0
+                                && dvr.seek_load_at.elapsed() < Duration::from_secs(5) =>
+                        {
+                            // First real raw `tfdt` timestamp arrived after an initial placeholder.
+                            dvr.anchor_mpv_pos = Some(self.playback.time_pos);
+                        }
+                        Some(_) => {}
+                    }
                 }
             }
             if self.playing_hls_master {

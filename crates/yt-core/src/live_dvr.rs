@@ -281,8 +281,8 @@ impl LiveDvrSession {
     }
 
     pub fn current_window(&self) -> LiveDvrWindow {
-        // Use fixed_seg_dur_us (computed once from initial head) so total_secs and live_behind
-        // advance strictly monotonically and never oscillate 76 <-> 75 on segment arrivals.
+        // Use fixed_seg_dur_us (computed once from initial head) and smooth wall-clock growth
+        // so live_behind = total_secs - pos stays rock steady instead of oscillating 76 <-> 75.
         let seg_dur_us = self.fixed_seg_dur_us.clamp(MIN_SEG_DUR_US, MAX_SEG_DUR_US);
         let est_seg_secs = (seg_dur_us as f64) / 1_000_000.0;
         let elapsed_secs = self.created_at.elapsed().as_secs_f64();
@@ -297,7 +297,13 @@ impl LiveDvrSession {
         let span_segments = head_sq.saturating_sub(start_sq);
         let stream_dur_us = head_sq.saturating_mul(seg_dur_us);
         let start_time_us = stream_dur_us.saturating_sub(span_segments.saturating_mul(seg_dur_us));
-        let total_secs = (span_segments.saturating_mul(seg_dur_us) as f64) / 1_000_000.0;
+        let base_total_secs = (self
+            .initial_head_sq
+            .saturating_sub(self.initial_head_sq.saturating_sub(max_segments))
+            .saturating_mul(seg_dur_us) as f64)
+            / 1_000_000.0;
+        let max_dvr_secs_f = self.max_dvr_secs.max(3600) as f64;
+        let total_secs = (base_total_secs + elapsed_secs).min(max_dvr_secs_f);
         LiveDvrWindow {
             seg_dur_us,
             start_sq,
