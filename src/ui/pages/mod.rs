@@ -504,7 +504,9 @@ impl YtApp {
         } else {
             limit_home_members_only(visible_home, MAX_HOME_MEMBERS_ONLY)
         };
-        let home_shorts = if self.hide_shorts {
+        let reloading =
+            self.home_loading && self.home_items.is_empty() && self.home_continuation.is_none();
+        let home_shorts = if self.hide_shorts || reloading {
             Vec::new()
         } else {
             let visible_shorts = self.filter_visible_videos(&self.prioritized_home_shorts(), false);
