@@ -137,7 +137,7 @@ impl YtApp {
                     let bw = (ui.available_width() - 8.0).max(200.0);
                     let bh = (bw * 0.145).clamp(72.0, 140.0);
                     let (brect, _) = ui.allocate_exact_size(Vec2::new(bw, bh), Sense::hover());
-                    theme::paint_image_rounded(ui, banner, brect, 12);
+                    theme::paint_image_cover_rounded(ui, banner, brect, 12);
                     ui.add_space(12.0);
                 }
 
