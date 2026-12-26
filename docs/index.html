@@ -14,6 +14,9 @@
     <link rel="preload" as="image" href="media/alpine.webp" />
     <script defer src="js/site.js"></script>
     <script defer src="js/player.js"></script>
+    <link rel="stylesheet" href="css/demo.css" />
+    <script defer src="js/demo.js"></script>
+    <script defer src="js/chat.js"></script>
     <script defer src="js/releases.js"></script>
   </head>
   <body id="top">
@@ -59,7 +62,7 @@
           <a href="#download" class="pill primary"
             ><i data-icon="download"></i>Get yt-rust</a
           ><a href="#demo" id="try" class="pill"
-            ><i data-icon="play"></i>Try the player</a
+            ><i data-icon="play"></i>Try live demo</a
           >
         </div>
         <div class="platforms">
@@ -69,63 +72,228 @@
       </section>
       <section id="demo" aria-label="Interactive player preview">
         <div id="stage">
-          <div class="bar">
-            <div class="lights"><b></b><b></b><b></b></div>
-            <button class="scene" aria-pressed="true">
-              <i data-icon="mountain"></i>Alpine Escape
+          <div class="toolbar">
+            <button id="homeDemo" title="Browse demo videos">
+              <img src="media/logo.png" alt="" />Home
             </button>
-            <button class="scene" aria-pressed="false">
-              <i data-icon="wave"></i>Audio mode
+            <input
+              id="query"
+              type="search"
+              placeholder="Search demo videos"
+              aria-label="Search demo videos"
+            />
+            <button id="saved">Saved</button>
+            <button
+              id="prefs"
+              aria-label="Player settings"
+              title="Player settings"
+            >
+              ⚙
             </button>
-            <button class="scene" aria-pressed="false">
-              <i data-icon="moon"></i>Nightfall
-            </button>
-            <button id="ambient" aria-pressed="true" title="Toggle Ambilight">
-              <i data-icon="sun"></i><span>Ambilight</span>
+            <button
+              id="wide"
+              aria-pressed="false"
+              title="Toggle side panel"
+              aria-label="Toggle side panel"
+            >
+              <i data-icon="window"></i>
             </button>
           </div>
-          <div id="screen">
-            <img
-              src="media/alpine.webp"
-              alt="A hiker overlooking a turquoise lake in the Alps"
-              fetchpriority="high"
-            />
-            <canvas aria-hidden="true"></canvas>
-            <button id="center" aria-label="Play animated preview">
-              <i data-icon="play"></i>
-            </button>
-            <div class="controls">
-              <input
-                type="range"
-                id="timeline"
-                aria-label="Preview position"
-                min="0"
-                max="60"
-                value="15"
-                step=".1"
-              />
-              <div class="row">
-                <button id="play" aria-label="Play preview">
-                  <i data-icon="play"></i>
+          <div class="workspace">
+            <div class="watch">
+              <div id="browse" hidden>
+                <div class="row between">
+                  <b>Home</b><button id="dismiss">Back to player ×</button>
+                </div>
+                <div id="feed"></div>
+              </div>
+              <div class="bar">
+                <div class="lights"><b></b><b></b><b></b></div>
+                <button class="scene" aria-pressed="true">
+                  <i data-icon="mountain"></i>Alpine Escape
+                </button>
+                <button class="scene" aria-pressed="false">
+                  <i data-icon="wave"></i>Audio mode
+                </button>
+                <button class="scene" aria-pressed="false">
+                  <i data-icon="moon"></i>Nightfall
                 </button>
                 <button
-                  id="sound"
-                  aria-label="Enable wind sound"
-                  aria-pressed="false"
+                  id="ambient"
+                  aria-pressed="true"
+                  title="Toggle Ambilight"
                 >
-                  <i data-icon="mute"></i>
-                </button>
-                <output>0:15 / 1:00</output>
-                <button id="speed" title="Change playback speed">1×</button>
-                <button id="expand" aria-label="Expand player">
-                  <i data-icon="expand"></i>
+                  <i data-icon="sun"></i><span>Ambilight</span>
                 </button>
               </div>
+              <div id="screen">
+                <img
+                  src="media/alpine.webp"
+                  alt="A hiker overlooking a turquoise lake in the Alps"
+                  fetchpriority="high"
+                />
+                <canvas aria-hidden="true"></canvas>
+                <button id="restore" aria-label="Restore player">↗</button>
+                <select id="spectrum" aria-label="Visualizer style">
+                  <option>Wave Bars</option>
+                  <option>Neon Bars</option>
+                  <option>Horizon Wave</option>
+                  <option>Aurora Wave</option>
+                  <option>Radial Ring</option>
+                  <option>Retro LED</option>
+                </select>
+                <button id="center" aria-label="Play animated preview">
+                  <i data-icon="play"></i>
+                </button>
+                <div id="bursts" aria-hidden="true"></div>
+                <span id="subtitles" hidden></span>
+                <div class="controls">
+                  <input
+                    type="range"
+                    id="timeline"
+                    aria-label="Preview position"
+                    min="0"
+                    max="60"
+                    value="15"
+                    step=".1"
+                  />
+                  <div class="row">
+                    <button id="play" aria-label="Play preview">
+                      <i data-icon="play"></i>
+                    </button>
+                    <button
+                      id="sound"
+                      aria-label="Enable wind sound"
+                      aria-pressed="false"
+                    >
+                      <i data-icon="mute"></i>
+                    </button>
+                    <output>0:15 / 1:00</output>
+                    <button id="cc" aria-label="Captions" aria-pressed="false">
+                      CC</button
+                    ><button id="speed" title="Change playback speed">
+                      1×
+                    </button>
+                    <button id="expand" aria-label="Expand player">
+                      <i data-icon="expand"></i>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="metadata">
+                <h3 id="now">Alpine Escape · Above the clouds</h3>
+                <div class="row">
+                  <span class="portrait">A</span><b id="channel">Atlas Films</b
+                  ><button id="subscribe" aria-pressed="false">Subscribe</button
+                  ><button
+                    id="like"
+                    aria-pressed="false"
+                    aria-label="Like video"
+                  >
+                    ♡ Like</button
+                  ><button id="save" aria-pressed="false">+ Save</button>
+                </div>
+              </div>
             </div>
+            <aside>
+              <div class="views">
+                <button aria-pressed="true">Live chat</button
+                ><button>Queue</button><button>Transcript</button
+                ><button>Settings</button>
+              </div>
+              <div id="chat" class="panel">
+                <div class="chatHead">
+                  <select aria-label="Chat filter">
+                    <option>Top chat</option>
+                    <option>Live chat</option>
+                    <option>My chat</option></select
+                  ><span>● LIVE</span
+                  ><button id="hold" aria-pressed="false">Pause</button>
+                </div>
+                <div
+                  id="messages"
+                  role="log"
+                  aria-label="Demo chat messages"
+                  aria-live="off"
+                ></div>
+                <div id="quick"></div>
+                <form id="compose">
+                  <div id="picker" hidden>
+                    <input
+                      type="search"
+                      id="findEmoji"
+                      placeholder="Search emojis…"
+                      aria-label="Search emojis"
+                    />
+                    <div class="categories">
+                      <button type="button">All</button
+                      ><button type="button">Channel</button
+                      ><button type="button">Emoji</button
+                      ><button type="button">Recent</button>
+                    </div>
+                    <div id="choices"></div>
+                  </div>
+                  <input
+                    id="message"
+                    placeholder="Say something…"
+                    maxlength="200"
+                    aria-label="Chat message"
+                    autocomplete="off"
+                  />
+                  <div class="row">
+                    <button
+                      type="button"
+                      id="smile"
+                      aria-expanded="false"
+                      title="Emoji picker"
+                      aria-label="Emoji picker"
+                    >
+                      ☺</button
+                    ><span id="count">0/200</span
+                    ><button id="send" disabled>Send</button>
+                  </div>
+                </form>
+              </div>
+              <div class="panel" id="queue" hidden></div>
+              <div class="panel" id="words" hidden>
+                <input
+                  type="search"
+                  placeholder="Find in transcript"
+                  aria-label="Search transcript"
+                />
+                <div></div>
+              </div>
+              <div class="panel" id="settings" hidden>
+                <h3>Appearance</h3>
+                <label
+                  >Ambilight<input type="checkbox" checked id="glow"
+                /></label>
+                <label
+                  >Glow intensity<input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value="56"
+                    id="strength"
+                /></label>
+                <label
+                  >Accent color<input type="color" id="accent" value="#76d9ff"
+                /></label>
+                <h3>Playback</h3>
+                <label
+                  >Autoplay queue<input type="checkbox" id="autoplay"
+                /></label>
+                <label>Captions<input type="checkbox" id="captions" /></label>
+                <label>Repeat scene<input type="checkbox" id="repeat" /></label>
+                <button id="reset">Reset settings</button>
+              </div>
+            </aside>
           </div>
         </div>
         <p class="caption">
-          Interactive preview · Switch tabs or play the animated scene
+          Interactive sandbox · Chat, reactions and saves stay in this page. No
+          account needed.
         </p>
       </section>
       <section id="features" class="block">

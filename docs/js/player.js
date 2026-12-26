@@ -23,16 +23,7 @@ function draw() {
     ? "none"
     : "scale(" + (1.04 + 0.04 * Math.sin(t)) + ")";
   if (mode === 1) {
-    const step = w / 92;
-    for (let i = 6; i < 86; i++) {
-      const amp =
-        0.12 +
-        0.48 * Math.abs(Math.sin(i * 0.18 + t * 4)) +
-        0.4 * Math.abs(Math.cos(i * 0.7 + t * 9));
-      const size = h * 0.43 * amp * Math.sin(((i - 5) * Math.PI) / 82);
-      ctx.fillStyle = "hsl(" + (176 + i * 0.8) + " 88% 75%)";
-      ctx.fillRect(i * step, h / 2 - size / 2, step * 0.56, size);
-    }
+    drawSpectrum(w, h, t);
   } else {
     ctx.fillStyle = "#fff9";
     for (let i = 1; i <= 100; i++) {
@@ -55,14 +46,19 @@ new ResizeObserver(() => {
   draw();
 }).observe(screenBox);
 function tick(now) {
+  const previousLine = Math.floor(position / 10);
   position = Math.min(60, position + ((now - last) * speed) / 1000);
+  if (previousLine !== Math.floor(position / 10)) syncTranscript();
   last = now;
   draw();
-  if (position >= 60) setPlaying(false);
-  else frame = requestAnimationFrame(tick);
+  if (position >= 60) {
+    setPlaying(false);
+    ended();
+  } else frame = requestAnimationFrame(tick);
 }
 function setPlaying(value) {
   playing = value;
+  stage.classList.toggle("playing", playing);
   cancelAnimationFrame(frame);
   if (playing) {
     if (position >= 60) position = 0;
@@ -77,26 +73,17 @@ function setPlaying(value) {
   );
   updateSound();
 }
-$("#try").onclick = () => setPlaying(true);
+
 $("#center").onclick = $("#play").onclick = () => setPlaying(!playing);
 timeline.oninput = () => {
   position = Number(timeline.value);
+  syncTranscript();
   draw();
 };
 $("#speed").onclick = () => {
   speed = { 1: 1.5, 1.5: 2, 2: 0.5, 0.5: 1 }[speed];
   $("#speed").textContent = speed + "×";
 };
-scenes.forEach(
-  (button, i) =>
-    (button.onclick = () => {
-      mode = i;
-      select(scenes, i);
-      screenBox.className = ["", "audio", "night"][i];
-      draw();
-      if (i === 1 && !reduced.matches) setPlaying(true);
-    }),
-);
 $("#ambient").onclick = () => {
   $("#ambient").setAttribute("aria-pressed", !stage.classList.toggle("off"));
 };
@@ -148,3 +135,61 @@ $("#sound").onclick = () => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) setPlaying(false);
 });
+
+// The demo contains no recorded track. Use the scene clock for a seekable spectrum.
+function drawSpectrum(w, h, t) {
+  const style = $("#spectrum").selectedIndex;
+  const step = w / 92;
+  ctx.save();
+  if (style === 1 || style === 3) {
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = "#8375ff";
+  }
+  if (style === 2 || style === 3) {
+    for (let layer = 0; layer < (style === 2 ? 1 : 6); layer++) {
+      ctx.beginPath();
+      for (let i = 0; i <= 200; i++) {
+        const u = i / 200;
+        const y =
+          Math.sin(18 * u + layer * 0.45 + 4 * t) *
+            Math.sin(Math.PI * u) *
+            0.16 +
+          Math.cos(30 * u - 5 * t + layer * 0.27) * 0.05;
+        ctx.lineTo(w * u, h * (0.5 + y));
+      }
+      ctx.strokeStyle = "hsl(" + (177 + layer * 16) + " 95% 68%)";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  } else {
+    for (let i = 0; i < 80; i++) {
+      const amp =
+        0.12 +
+        0.48 * Math.abs(Math.sin(i * 0.18 + t * 4)) +
+        0.4 * Math.abs(Math.cos(i * 0.7 + t * 9));
+      ctx.fillStyle =
+        "hsl(" + (style === 5 ? 20 + i : 176 + i * 0.8) + " 88% 70%)";
+      const size = h * 0.43 * amp * Math.sin(((i + 1) * Math.PI) / 81);
+      const x = (i + 6) * step;
+      if (style === 4) {
+        ctx.save();
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate((i * Math.PI) / 40 + t);
+        ctx.fillRect(0, h * 0.125, h * 0.007, h * 0.13 * amp);
+        ctx.restore();
+      } else if (style === 5) {
+        for (let y = 0; y < size; y += h * 0.025)
+          ctx.fillRect(x, h * 0.7 - y, step * 0.75, h * 0.018);
+      } else {
+        ctx.fillRect(
+          x,
+          style === 1 ? h * 0.7 - size : h / 2 - size / 2,
+          step * 0.56,
+          size,
+        );
+      }
+    }
+  }
+  ctx.restore();
+}
+$("#spectrum").onchange = draw;
