@@ -1371,18 +1371,8 @@ impl YtApp {
     }
 
     pub(super) fn advance_queue_at(&mut self, idx: usize) -> Option<VideoItem> {
-        if idx >= self.queue.len() {
-            return None;
-        }
-        if let Some(cur) = self.current_watch_as_queue_item() {
-            self.queue_history.retain(|x| x.id != cur.id);
-            self.queue_history.push(cur);
-            if self.queue_history.len() > 40 {
-                let drop_n = self.queue_history.len() - 40;
-                self.queue_history.drain(0..drop_n);
-            }
-        }
-        let next = self.queue.remove(idx);
+        let cur = self.current_watch_as_queue_item();
+        let next = advance_queue_in_place(&mut self.queue_history, &mut self.queue, cur, idx)?;
         self.persist_queue();
         if self.active_playing_playlist_id.is_some() {
             self.opening_from_playlist = true;
@@ -2894,4 +2884,84 @@ pub(super) fn sleep_fade_gain(rem_secs: f64, window_secs: f64) -> f64 {
     }
     let t = (rem_secs / window_secs).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Advances the Desktop queue to `queue[idx]` without moving the chosen item upward:
+/// `current` and any skipped items (`queue[0..idx]`) are appended to `history` in order,
+/// while items after `idx` stay at the front of `queue` so playback continues downward.
+fn advance_queue_in_place(
+    history: &mut Vec<VideoItem>,
+    queue: &mut Vec<VideoItem>,
+    current: Option<VideoItem>,
+    idx: usize,
+) -> Option<VideoItem> {
+    if idx >= queue.len() {
+        return None;
+    }
+    if let Some(cur) = current {
+        history.retain(|x| x.id != cur.id);
+        history.push(cur);
+    }
+    let skipped: Vec<VideoItem> = queue.drain(0..idx).collect();
+    for item in skipped {
+        history.retain(|x| x.id != item.id);
+        history.push(item);
+    }
+    let next = queue.remove(0);
+    history.retain(|x| x.id != next.id);
+    if history.len() > 40 {
+        let drop_n = history.len() - 40;
+        history.drain(0..drop_n);
+    }
+    Some(next)
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::advance_queue_in_place;
+    use crate::model::VideoItem;
+
+    fn vid(id: &str) -> VideoItem {
+        VideoItem {
+            id: id.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(list: &[VideoItem]) -> Vec<&str> {
+        list.iter().map(|v| v.id.as_str()).collect()
+    }
+
+    #[test]
+    fn selecting_middle_queue_item_keeps_order_and_continues_downward() {
+        let mut history = vec![vid("A")];
+        let current = Some(vid("B"));
+        let mut queue = vec![vid("C"), vid("D"), vid("E"), vid("F"), vid("G")];
+
+        let next = advance_queue_in_place(&mut history, &mut queue, current, 2).unwrap();
+        assert_eq!(next.id, "E");
+        assert_eq!(ids(&history), vec!["A", "B", "C", "D"]);
+        assert_eq!(ids(&queue), vec!["F", "G"]);
+    }
+
+    #[test]
+    fn selecting_first_queue_item_behaves_as_play_next() {
+        let mut history = vec![vid("A")];
+        let current = Some(vid("B"));
+        let mut queue = vec![vid("C"), vid("D")];
+
+        let next = advance_queue_in_place(&mut history, &mut queue, current, 0).unwrap();
+        assert_eq!(next.id, "C");
+        assert_eq!(ids(&history), vec!["A", "B"]);
+        assert_eq!(ids(&queue), vec!["D"]);
+    }
+
+    #[test]
+    fn out_of_bounds_index_leaves_queue_untouched() {
+        let mut history = vec![vid("A")];
+        let mut queue = vec![vid("C")];
+        assert!(advance_queue_in_place(&mut history, &mut queue, Some(vid("B")), 3).is_none());
+        assert_eq!(ids(&history), vec!["A"]);
+        assert_eq!(ids(&queue), vec!["C"]);
+    }
 }
