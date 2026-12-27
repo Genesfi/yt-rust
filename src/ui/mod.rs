@@ -520,6 +520,7 @@ pub struct YtApp {
     pub(super) logo_icon_synced: bool,
     pub(super) show_topbar_brand_text: bool,
     pub(super) window_material: WindowMaterial,
+    pub(super) playing_tab_glow: bool,
     pub(super) tab_effect: crate::mpv::TabEffect,
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
@@ -672,6 +673,7 @@ impl YtApp {
         let mut close_to_tray = false;
         let mut minimize_to_tray = false;
         let mut ambient_glow = true;
+        let mut playing_tab_glow = false;
         let mut tab_effect = crate::mpv::TabEffect::default();
         let mut audio_spectrum_enabled = true;
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
@@ -826,6 +828,7 @@ impl YtApp {
             if let Some(ag) = storage.get_string("ambient_glow") {
                 ambient_glow = ag != "0";
             }
+            playing_tab_glow = storage.get_string("playing_tab_glow").as_deref() == Some("1");
             tab_effect = storage.get_string("tab_effect")
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_else(|| crate::mpv::TabEffect::from_legacy_glow(ambient_glow));
@@ -1563,6 +1566,7 @@ impl YtApp {
             logo_icon_synced: false,
             show_topbar_brand_text,
             window_material,
+            playing_tab_glow,
             tab_effect,
             ambient_mode,
             ambient_opacity,
@@ -4283,6 +4287,7 @@ impl eframe::App for YtApp {
             if self.show_topbar_brand_text { "1" } else { "0" }.into(),
         );
         storage.set_string("window_material", self.window_material.key().into());
+        storage.set_string("playing_tab_glow", if self.playing_tab_glow { "1" } else { "0" });
         if let Ok(json) = serde_json::to_string(&self.tab_effect) {
             storage.set_string("tab_effect", json);
         }

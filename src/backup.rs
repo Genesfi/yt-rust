@@ -138,6 +138,8 @@ pub struct BackupSettings {
     pub custom_accent: String,
     pub accent_from_thumbnail: bool,
     pub window_material: WindowMaterial,
+    #[serde(default)]
+    pub playing_tab_glow: bool,
     pub tab_effect: Option<crate::mpv::TabEffect>,
     pub ambient_mode: AmbientMode,
     pub ambient_opacity: f32,
@@ -209,6 +211,7 @@ impl Default for BackupSettings {
             custom_accent: format_hex_rgb(AccentPreset::DEFAULT_CUSTOM_RGB),
             accent_from_thumbnail: false,
             window_material: WindowMaterial::default(),
+            playing_tab_glow: false,
             tab_effect: None,
             ambient_mode: AmbientMode::VideoAmbilight,
             ambient_opacity: 0.35,

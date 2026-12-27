@@ -52,6 +52,47 @@ struct DraggedTabGhost {
 const TAB_BAR_ROW_H: f32 = 32.0;
 const TAB_BAR_BTN_SIZE: f32 = 28.0;
 
+// Walk one half of a rounded rectangle, then reflect it for the other half.
+fn glow_point(rect: Rect, phase: f32) -> egui::Pos2 {
+    let r = 7.0_f32.min(rect.height() * 0.5).min(rect.width() * 0.5);
+    let w = rect.width() - 2.0 * r;
+    let h = rect.height() - 2.0 * r;
+    let arc = r * std::f32::consts::FRAC_PI_2;
+    let t = phase.rem_euclid(1.0) * 2.0;
+    let d = t.fract() * (w + h + arc * 2.0);
+    let p = if d < w {
+        rect.left_top() + vec2(r + d, 0.0)
+    } else if d < w + arc {
+        let a = (d - w) / r;
+        rect.right_top() + vec2(a.sin() - 1.0, 1.0 - a.cos()) * r
+    } else if d < w + arc + h {
+        rect.right_top() + vec2(0.0, r + d - w - arc)
+    } else {
+        let a = (d - w - arc - h) / r;
+        rect.right_bottom() + vec2(a.cos() - 1.0, a.sin() - 1.0) * r
+    };
+    if t < 1.0 { p } else { rect.center() + (rect.center() - p) }
+}
+
+fn paint_playing_tab(ui: &egui::Ui, rect: Rect) {
+    if !ui.is_rect_visible(rect) || rect.width().min(rect.height()) < 5.0 {
+        return;
+    }
+    let rect = rect.shrink(1.5);
+    let phase = ui.input(|i| (i.time / 5.0).fract() as f32);
+    let color = theme::yt_red_or_accent();
+    let mut prev = glow_point(rect, phase);
+    for i in 1..=24 {
+        let next = glow_point(rect, phase - i as f32 / 120.0);
+        let opacity = 1.0 - i as f32 / 25.0;
+        for (width, alpha) in [(3.0, 0.18), (1.2, 0.95)] {
+            ui.painter().line_segment([prev, next], Stroke::new(width, color.gamma_multiply(opacity * alpha)));
+        }
+        prev = next;
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(42));
+}
+
 // Size against the full strip so overflow arrows cannot change the tab widths.
 fn player_tab_width(available: f32, count: usize, spacing: f32) -> f32 {
     ((available + spacing) / count.max(1) as f32 - spacing).clamp(158.0, 264.0)
@@ -914,6 +955,17 @@ impl YtApp {
                                             let x = p_rect.left() - spacing / 2.0;
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
                                                 Stroke::new(1.0, theme::border()));
+                                        }
+                                        if self.playing_tab_glow && !connected && !is_dragged {
+                                            let playing = if is_active {
+                                                self.watch.is_some() && !self.playback.paused
+                                            } else {
+                                                bg_idx.and_then(|i| self.bg_player_tabs.get(i))
+                                                    .is_some_and(|bg| bg.watch.is_some() && !bg.playback.paused)
+                                            };
+                                            if playing {
+                                                paint_playing_tab(ui, p_rect);
+                                            }
                                         }
                                         if is_dragged {
                                             let slot_fill = if theme::is_dark() {
@@ -2374,6 +2426,17 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
+    }
+
+    #[test]
+    fn glow_wraps_around_the_tab() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 30.0));
+        for i in 0..=100 {
+            let phase = i as f32 / 100.0;
+            let point = super::glow_point(rect, phase);
+            assert!(rect.expand(0.01).contains(point));
+            assert!(point.distance(super::glow_point(rect, phase - 1.0)) < 0.01);
+        }
     }
 
     #[test]
