@@ -1,9 +1,55 @@
 name: Label PR by title
-on: {pull_request_target: {types: [opened, reopened, edited]}}
-permissions: {contents: read, pull-requests: write}
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions:
+  pull-requests: write
+
 jobs:
   label:
-      runs-on: ubuntu-latest
-      steps:
-        - uses: srvaroa/labeler@v1.14.0
-          env: {GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'}
+    runs-on: ubuntu-latest
+    steps:
+      # No checkout: only read the event as data, including for fork PRs.
+      - name: Add matching labels without replacing manual labels
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+
+          with open(os.environ["GITHUB_EVENT_PATH"]) as event:
+              pr = json.load(event)["pull_request"]
+
+          title = pr["title"].strip().lower()
+          rules = {
+              "bug": r"\b(?:bugs?|bugfix|fix|fixes|fixed|hotfix|regression)\b",
+              "documentation": r"^(?:docs?|documentation)\b",
+              "enhancement": r"^(?:feat|feature|improvement|enhancement)\b",
+              "desktop": r"^desktop\b",
+              "android": r"^android\b",
+          }
+          labels = {label for label, pattern in rules.items() if re.search(pattern, title)}
+          for platform in ("windows", "linux", "macos"):
+              if re.match(rf"^{platform}\b", title):
+                  labels.update(("desktop", platform))
+
+          # Area prefixes describe the subsystem. Explicit fixes take priority.
+          if re.match(r"^(?:ui|feed|playback|shorts|video|memory|search|channel|auth)\s*[:&]", title):
+              labels.add("bug" if re.search(r"\b(?:recover|repair|restore|prevent)\b", title)
+                         else "enhancement")
+          if "bug" in labels:
+              labels.discard("enhancement")
+
+          labels.difference_update(label["name"] for label in pr["labels"])
+          if labels:
+              endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{pr['number']}/labels"
+              subprocess.run(
+                  ["gh", "api", "--method", "POST", endpoint, "--input", "-", "--silent"],
+                  input=json.dumps({"labels": sorted(labels)}), text=True, check=True,
+              )
+          print("Added labels:", sorted(labels))
