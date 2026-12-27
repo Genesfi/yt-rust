@@ -682,15 +682,18 @@ pub(super) fn parse_search_playlist_renderer(pr: &Value) -> Option<VideoItem> {
                 .map(|c| format!("{c} videos"))
         })
         .unwrap_or_else(|| "Playlist".to_owned());
-    let thumb = pr["thumbnails"]
+    // Album playlists may list preview tracks first and supply artwork separately.
+    let artwork = find_first_thumb_url(&pr["thumbnailRenderer"]["playlistCustomThumbnailRenderer"])
+        .or_else(|| find_first_thumb_url(&pr["thumbnailRenderer"]))
+        .or_else(|| find_first_thumb_url(&pr["thumbnail"]))
+        .filter(|url| !url.is_empty());
+    let thumb = artwork.or_else(|| pr["thumbnails"]
         .as_array()
         .and_then(|arr| arr.first())
         .and_then(|t| t["thumbnails"].as_array())
         .and_then(|a| a.last())
         .and_then(|t| t["url"].as_str())
-        .map(normalize_url)
-        .or_else(|| find_first_thumb_url(&pr["thumbnailRenderer"]))
-        .or_else(|| find_first_thumb_url(&pr["thumbnail"]))
+        .map(normalize_url))
         .unwrap_or_default();
     Some(VideoItem {
         id: bid.clone(),

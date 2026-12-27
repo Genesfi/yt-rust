@@ -3302,7 +3302,18 @@ fn draw_thumbnail_with_hover(
             ui.painter().add(handle.paint_callback(rect));
         }
     } else {
-        theme::paint_image_cover_rounded(ui, url, rect, cur_radius.round() as u8);
+        let mut image_rect = rect;
+        if duration == "Playlist" && rect.width() > rect.height() {
+            if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                egui::Image::new(url).load_for_size(ui.ctx(), rect.size())
+            {
+                if (texture.size.x - texture.size.y).abs() <= 1.0 {
+                    ui.painter().rect_filled(rect, cur_radius, theme::hover_overlay(25));
+                    image_rect = Rect::from_center_size(rect.center(), Vec2::splat(rect.height()));
+                }
+            }
+        }
+        theme::paint_image_cover_rounded(ui, url, image_rect, cur_radius.round() as u8);
         if preview_loading {
             let pill = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 8.0), Vec2::splat(26.0));
             ui.painter()

@@ -3327,6 +3327,10 @@ https://cdn.example/v720.m3u8
         let data = json!([
             {"playlistRenderer": {
                 "playlistId": "OLAK1", "title": {"simpleText": "Album"},
+                "thumbnails": [{"thumbnails": [{"url": "https://example.org/track.jpg"}]}],
+                "thumbnailRenderer": {"playlistCustomThumbnailRenderer": {
+                    "thumbnail": {"thumbnails": [{"url": "https://example.org/album.jpg"}]}
+                }},
                 "videos": [{"videoRenderer": {"videoId": "preview1234", "title": {"simpleText": "Preview"}}}]
             }},
             {"musicTwoRowItemRenderer": {
@@ -3355,6 +3359,7 @@ https://cdn.example/v720.m3u8
         collect_videos_with_channel_items(&data, &mut items, &mut HashSet::new(), "Artist", "UCartist");
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].playlist_browse_id.as_deref(), Some("VLOLAK1"));
+        assert_eq!(items[0].thumbnail_url, "https://example.org/album.jpg");
         assert_eq!(items[0].channel, "Artist");
         assert_eq!(items[1].playlist_browse_id.as_deref(), Some("VLOLAK2"));
         assert_eq!(items[1].channel_id.as_deref(), Some("UCartist"));
