@@ -801,7 +801,7 @@ impl YtApp {
         self.transcript_error = None;
         self.transcript_last_active_idx = None;
         let _ = self.backend.tx.send(Request::LoadTranscript {
-            video_id: w.id,
+            video_id: w.id.clone(),
             transcript_params: params,
             fallback_vtt_url: fallback_vtt,
         });
@@ -851,8 +851,8 @@ impl YtApp {
         self.transcript_error = None;
         let req = crate::stt::SttRequest {
             job_id,
-            video_id: w.id,
-            video_title: w.title,
+            video_id: w.id.clone(),
+            video_title: w.title.clone(),
             video_duration: dur,
             audio_source,
             is_local_file: is_local,
@@ -1333,7 +1333,7 @@ impl YtApp {
                 bypass_anon
             );
             let _ = self.backend.tx.send(Request::RecoverStream {
-                video_id: w.id,
+                video_id: w.id.clone(),
                 quality: self.preferred_quality,
                 preferred_height,
                 preferred_audio_id,

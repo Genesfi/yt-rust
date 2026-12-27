@@ -79,6 +79,7 @@ impl YtApp {
                     ui.painter(),
                     ctx,
                     rect,
+                    radius,
                     self.ambient_palette,
                     self.ambient_prev_palette,
                     self.ambient_changed_at,
@@ -3481,6 +3482,7 @@ pub(super) fn paint_smooth_ambient_glow(
     painter: &egui::Painter,
     ctx: &egui::Context,
     rect: Rect,
+    radius: f32,
     palette: [[u8; 3]; 4],
     prev_palette: [[u8; 3]; 4],
     changed_at: Option<Instant>,
@@ -3502,6 +3504,37 @@ pub(super) fn paint_smooth_ambient_glow(
     let strength = (opacity_setting.clamp(0.05, 0.70) * 1.65).clamp(0.24, 1.0);
     let base_alpha = 112.0 * strength;
 
+    // The next paint is an opaque player background. Keep the rounded corners
+    // and two physical pixels for edge antialiasing. Never cull during fades.
+    let covered = if painter.opacity() == 1.0 {
+        rect.shrink(radius + 2.0 / painter.pixels_per_point())
+    } else {
+        Rect::NOTHING
+    };
+    let mesh = smooth_glow_mesh(rect, covered, palette, prev_palette, fade_t, time, base_alpha);
+    if mesh.indices.is_empty() {
+        return;
+    }
+    let scroll_clip = painter.clip_rect();
+    let glow_clip = Rect::from_min_max(
+        pos2(scroll_clip.left() - 140.0, scroll_clip.top() - 18.0),
+        pos2(scroll_clip.right() + 140.0, scroll_clip.bottom() + 140.0),
+    )
+    .intersect(ctx.content_rect());
+    painter
+        .with_clip_rect(glow_clip)
+        .add(egui::Shape::mesh(mesh));
+}
+
+fn smooth_glow_mesh(
+    rect: Rect,
+    covered: Rect,
+    palette: [[u8; 3]; 4],
+    prev_palette: [[u8; 3]; 4],
+    fade_t: f32,
+    time: f32,
+    base_alpha: f32,
+) -> egui::Mesh {
     let anchors = [
         pos2(rect.left() + rect.width() * 0.24, rect.top() + rect.height() * 0.26),
         pos2(rect.left() + rect.width() * 0.76, rect.top() + rect.height() * 0.24),
@@ -3515,6 +3548,15 @@ pub(super) fn paint_smooth_ambient_glow(
     let mut mesh = egui::Mesh::default();
     const RINGS: [f32; 4] = [0.28, 0.54, 0.78, 1.0];
     const SEGS: usize = 28;
+    const VERTICES: usize = 1 + RINGS.len() * SEGS;
+    static DIRECTIONS: std::sync::LazyLock<[(f32, f32); SEGS]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|s| {
+            let angle = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
+            (angle.cos(), angle.sin())
+        })
+    });
+    mesh.reserve_vertices(anchors.len() * VERTICES);
+    mesh.reserve_triangles(anchors.len() * SEGS * (2 * RINGS.len() - 1));
 
     for i in 0..4 {
         let col = lerp_rgb(prev_palette[i], palette[i], fade_t);
@@ -3544,41 +3586,66 @@ pub(super) fn paint_smooth_ambient_glow(
                 (peak_a * w * w).round() as u8
             };
             let ring_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
-            for s in 0..SEGS {
-                let ang = (s as f32 / SEGS as f32) * std::f32::consts::TAU;
-                let pos = pos2(center.x + ang.cos() * rx * t, center.y + ang.sin() * ry * t);
+            for &(cos, sin) in DIRECTIONS.iter() {
+                let pos = pos2(center.x + cos * rx * t, center.y + sin * ry * t);
                 mesh.colored_vertex(pos, ring_col);
             }
         }
 
+        // A rectangle is convex, so all three vertices must be inside it
+        // before the triangle can be omitted without changing visible pixels.
+        let mut hidden = [false; VERTICES];
+        for (flag, vertex) in hidden.iter_mut().zip(&mesh.vertices[base_idx as usize..]) {
+            *flag = covered.contains(vertex.pos);
+        }
+        let mut emit = |a: usize, b: usize, c: usize| {
+            if !(hidden[a] && hidden[b] && hidden[c]) {
+                mesh.add_triangle(base_idx + a as u32, base_idx + b as u32, base_idx + c as u32);
+            }
+        };
         for s in 0..SEGS {
-            let next = (s + 1) % SEGS;
-            mesh.add_triangle(base_idx, base_idx + 1 + s as u32, base_idx + 1 + next as u32);
+            emit(0, 1 + s, 1 + (s + 1) % SEGS);
         }
         for ring_i in 0..(RINGS.len() - 1) {
-            let r0 = base_idx + 1 + (ring_i * SEGS) as u32;
-            let r1 = r0 + SEGS as u32;
+            let r0 = 1 + ring_i * SEGS;
+            let r1 = r0 + SEGS;
             for s in 0..SEGS {
                 let next = (s + 1) % SEGS;
-                let a = r0 + s as u32;
-                let b = r0 + next as u32;
-                let c = r1 + s as u32;
-                let d = r1 + next as u32;
-                mesh.add_triangle(a, c, d);
-                mesh.add_triangle(a, d, b);
+                emit(r0 + s, r1 + s, r1 + next);
+                emit(r0 + s, r1 + next, r0 + next);
             }
         }
     }
+    mesh
+}
 
-    let scroll_clip = painter.clip_rect();
-    let glow_clip = Rect::from_min_max(
-        pos2(scroll_clip.left() - 140.0, scroll_clip.top() - 18.0),
-        pos2(scroll_clip.right() + 140.0, scroll_clip.bottom() + 140.0),
-    )
-    .intersect(ctx.content_rect());
-    painter
-        .with_clip_rect(glow_clip)
-        .add(egui::Shape::mesh(mesh));
+#[test]
+fn smooth_glow_only_skips_triangles_behind_the_player() {
+    let palette = [[70, 90, 130]; 4];
+    for (size, inset) in [
+        (vec2(1280.0, 720.0), 14.0),
+        (vec2(360.0, 640.0), 15.0),
+        (vec2(1920.0, 1080.0), 2.0),
+        (vec2(3840.0, 2160.0), 14.0),
+        (vec2(20.0, 12.0), 16.0),
+    ] {
+        let rect = Rect::from_min_size(pos2(35.5, 83.25), size);
+        let covered = rect.shrink(inset);
+        for time in [0.0, 3.5, 12.25] {
+            let build = |mask| smooth_glow_mesh(rect, mask, palette, [[0; 3]; 4], 0.5, time, 80.0);
+            let full = build(Rect::NOTHING);
+            let clipped = build(covered);
+            assert_eq!(full.indices.len(), 4 * 28 * 7 * 3);
+            assert_eq!(clipped.vertices, full.vertices);
+            let expected = full.indices.chunks_exact(3).filter(|tri| {
+                tri.iter().any(|&v| !covered.contains(full.vertices[v as usize].pos))
+            });
+            assert!(clipped.indices.chunks_exact(3).eq(expected));
+            if size.x >= 1280.0 {
+                assert!(clipped.indices.len() < full.indices.len());
+            }
+        }
+    }
 }
 
 fn sample_perimeter_ambilight(grid: &[[u8; 3]; AMB_GRID_W * AMB_GRID_H], angle: f32) -> Color32 {

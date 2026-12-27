@@ -140,8 +140,8 @@ impl YtApp {
             self.autocut.ai_panel_open = true;
         }
         let _ = self.backend.tx.send(Request::AnalyzeAiCut {
-            video_id: w.id,
-            video_title: w.title,
+            video_id: w.id.clone(),
+            video_title: w.title.clone(),
             video_duration: self.playback.duration,
             cues: self.transcript.clone(),
             config: self.ai_cut_config.clone(),
@@ -208,8 +208,8 @@ impl YtApp {
             self.autocut.ai_loading = true;
             self.autocut.ai_error = None;
             let _ = self.backend.tx.send(Request::AnalyzeAiCut {
-                video_id: w.id,
-                video_title: w.title,
+                video_id: w.id.clone(),
+                video_title: w.title.clone(),
                 video_duration: self.playback.duration,
                 cues: self.transcript.clone(),
                 config: ai_cfg.clone(),

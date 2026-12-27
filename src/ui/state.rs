@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
@@ -340,9 +341,54 @@ pub(crate) fn parse_lcat_url(url: &str) -> Option<(u64, String, u64)> {
     Some((session_id, track_id.to_owned(), start_sq))
 }
 
+/// Renderers keep a read snapshot while handling actions that can change the
+/// active tab. Only copy the payload if an edit overlaps a live snapshot.
+#[derive(Clone, Debug)]
+pub(crate) struct SharedWatch(Arc<WatchData>);
+
+impl From<WatchData> for SharedWatch {
+    fn from(data: WatchData) -> Self {
+        Self(Arc::new(data))
+    }
+}
+
+impl std::ops::Deref for SharedWatch {
+    type Target = WatchData;
+
+    fn deref(&self) -> &WatchData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedWatch {
+    fn deref_mut(&mut self) -> &mut WatchData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+#[test]
+fn watch_snapshots_share_reads_and_isolate_edits() {
+    let mut watch = SharedWatch::from(crate::innertube::build_watch_data(
+        "test",
+        serde_json::json!({}),
+        None,
+    ));
+    watch.related.push(VideoItem::default());
+    let snapshot = watch.clone();
+    assert!(Arc::ptr_eq(&watch.0, &snapshot.0));
+
+    watch.related.clear();
+    assert_eq!(snapshot.related.len(), 1);
+    assert!(watch.related.is_empty());
+    let unique = Arc::as_ptr(&watch.0);
+    watch.is_liked = true;
+    assert_eq!(Arc::as_ptr(&watch.0), unique);
+    assert!(!snapshot.is_liked);
+}
+
 pub(crate) struct PlayerSlot {
     pub mpv: Option<MpvPlayer>,
-    pub watch: Option<WatchData>,
+    pub watch: Option<SharedWatch>,
     pub active_watch_id: Option<String>,
     pub watch_loading: bool,
     pub watch_loading_since: Option<Instant>,

@@ -59,7 +59,7 @@ use playback::{
 use state::{
     ActiveDownload, BatchDownloadEntry, ChannelGroupModal, DownloadModalState, DownloadModalTarget,
     DownloadState, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
-    PlayerMenu, PlayerSlot, RightTab, SettingsTab, ShortsOutgoing, SleepTimer, SubsFilter,
+    PlayerMenu, PlayerSlot, RightTab, SettingsTab, SharedWatch, ShortsOutgoing, SleepTimer, SubsFilter,
     WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
 #[cfg(test)]
@@ -273,7 +273,7 @@ pub struct YtApp {
     pub(super) autoplay_played_ids: HashSet<String>,
 
     pub(super) watch_loading: bool,
-    pub(super) watch: Option<WatchData>,
+    pub(super) watch: Option<SharedWatch>,
     pub(super) selected_format_idx: Option<usize>,
     pub(super) selected_audio_idx: usize,
     pub(super) selected_caption_idx: Option<usize>,
@@ -2021,7 +2021,7 @@ impl YtApp {
                     let path_str = path.to_string_lossy().into_owned();
                     slot.active_watch_id = Some(format!("local:{title}"));
                     slot.active_stream_urls = (path_str.clone(), None);
-                    slot.watch = Some(WatchData {
+                    slot.watch = Some(SharedWatch::from(WatchData {
                         id: format!("local:{title}"),
                         title,
                         channel: "Offline Download".to_owned(),
@@ -2061,7 +2061,7 @@ impl YtApp {
                         is_members_only: false,
                         resume_secs: (bg_lw.position_secs > 2.0).then_some(bg_lw.position_secs),
                         loudness_db: None,
-                    });
+                    }));
                     if let Some(mpv) = &slot.mpv {
                         let start = (bg_lw.position_secs > 2.0).then_some(bg_lw.position_secs);
                         mpv.load_stream(&path_str, None, start);

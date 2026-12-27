@@ -8,7 +8,7 @@ use crate::model::{
     ChannelNotificationParams, PreferredQuality, ShortsFeedMode, UpNextFilterMode, VideoItem, WatchData,
 };
 use crate::mpv::{MpvPlayer, PlaybackState};
-use crate::ui::state::{Page, PlayerMenu, PlayerSlot, RightTab, ShortsOutgoing};
+use crate::ui::state::{Page, PlayerMenu, PlayerSlot, RightTab, SharedWatch, ShortsOutgoing};
 use crate::ui::{YtApp, format_duration};
 
 impl YtApp {
@@ -538,14 +538,14 @@ impl YtApp {
         }
 
         let mut keep: Vec<&str> = Vec::new();
-        push_slot_urls(&mut keep, &self.active_stream_urls, self.watch.as_ref());
+        push_slot_urls(&mut keep, &self.active_stream_urls, self.watch.as_deref());
         for bg in &self.bg_player_tabs {
-            push_slot_urls(&mut keep, &bg.active_stream_urls, bg.watch.as_ref());
+            push_slot_urls(&mut keep, &bg.active_stream_urls, bg.watch.as_deref());
         }
         push_slot_urls(
             &mut keep,
             &self.shorts_slot.active_stream_urls,
-            self.shorts_slot.watch.as_ref(),
+            self.shorts_slot.watch.as_deref(),
         );
         self.backend.cancel_idle_proxy_sessions(&keep);
     }
@@ -1617,7 +1617,7 @@ impl YtApp {
             }
         }
         let vid_for_meta = data.id.clone();
-        self.watch = Some(*data);
+        self.watch = Some((*data).into());
         self.request_community_meta(&vid_for_meta, false, false);
         if let Some(req) = auto_chip_req {
             self.up_next_loading = true;
@@ -1741,7 +1741,7 @@ impl YtApp {
         {
             self.right_tab = RightTab::UpNext;
         }
-        self.watch = Some(WatchData {
+        self.watch = Some(SharedWatch::from(WatchData {
             id: format!("local:{}", title),
             title,
             channel: i18n::t("playback.offline_download").to_owned(),
@@ -1781,7 +1781,7 @@ impl YtApp {
             is_members_only: false,
             resume_secs: None,
             loudness_db: None,
-        });
+        }));
         self.ensure_active_mpv(self.audio_only_mode);
         if let Some(mpv) = &self.mpv {
             self.configure_mpv_player(mpv);
