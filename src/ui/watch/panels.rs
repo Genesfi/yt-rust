@@ -1771,8 +1771,13 @@ impl YtApp {
             .live_chat_restricted_msg
             .as_deref()
             .is_some_and(|s| s.chars().count() > 36);
+        let suggestions = if can_send {
+            chat_suggestions(&self.live_chat_draft, self.live_chat.iter().rev().map(|m| m.author.as_str()))
+        } else {
+            Vec::new()
+        };
         let composer_h = if can_send {
-            86.0 + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
+            86.0 + if suggestions.is_empty() { 0.0 } else { 32.0 } + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
         } else if show_restricted_bar {
             if restricted_is_detailed { 84.0 } else { 50.0 }
         } else {
@@ -2543,6 +2548,22 @@ impl YtApp {
                         }
 
                         ui.add_space(6.0);
+                        let mut picked = false;
+                        if !suggestions.is_empty() {
+                            ScrollArea::horizontal().id_salt("chat_mentions").max_height(28.0).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    for name in &suggestions {
+                                        if ui.button(RichText::new(name).color(chat_word_color(name))).clicked() {
+                                            if let Some(start) = self.live_chat_draft.rfind('@') {
+                                                self.live_chat_draft.replace_range(start.., name);
+                                                self.live_chat_draft.push(' ');
+                                                picked = true;
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        }
                         let char_count = self.live_chat_draft.chars().count();
                         let over_limit = char_count > 200;
                         let enter_pressed_no_shift = ui.input(|i| {
@@ -2581,14 +2602,25 @@ impl YtApp {
                                         .id_salt("live_chat_composer_scroll")
                                         .max_height(74.0)
                                         .show(ui, |ui| {
-                                            let te_out = draw_inline_emote_text_edit(
+                                            let te_out = draw_emote_editor(
                                                 ui,
+                                                true,
                                                 &mut self.live_chat_draft,
                                                 &self.live_chat_emotes,
                                                 box_w,
                                                 i18n::t("watch.panels.say_something"),
                                             );
 
+                                            if picked {
+                                                use egui::text::{CCursor, CCursorRange};
+                                                let id = te_out.response.id;
+                                                let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                                                state.cursor.set_char_range(Some(CCursorRange::one(
+                                                    CCursor::new(self.live_chat_draft.chars().count()),
+                                                )));
+                                                egui::TextEdit::store_state(ui.ctx(), id, state);
+                                                te_out.response.request_focus();
+                                            }
                                             if te_out.response.changed() {
                                                 collapse_typed_emotes_to_pua(
                                                     &mut self.live_chat_draft,
@@ -3058,8 +3090,62 @@ fn apply_emoji_pick(draft: &mut String, pick: EmojiPick, use_pua: bool) {
 }
 
 /// Multiline text composer with uniform-width inline custom emote slots (no last-glyph shrinking).
+fn chat_suggestions<'a>(draft: &str, authors: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let token = draft.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let Some(prefix) = token.strip_prefix('@') else { return Vec::new() };
+    let prefix = prefix.to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    authors.filter_map(|author| {
+        let name = author.trim().trim_start_matches('@');
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return None;
+        }
+        let key = name.to_lowercase();
+        (key.starts_with(&prefix) && seen.insert(key)).then(|| format!("@{name}"))
+    }).take(6).collect()
+}
+
+fn chat_word_color(word: &str) -> Color32 {
+    if word.starts_with('@') && word.chars().nth(1).is_some_and(char::is_alphanumeric) {
+        if theme::is_dark() { Color32::from_rgb(84, 184, 255) } else { Color32::from_rgb(0, 94, 180) }
+    } else {
+        theme::text()
+    }
+}
+
+fn append_chat_text(job: &mut egui::text::LayoutJob, text: &str, fmt: egui::TextFormat) {
+    if !text.contains('@') {
+        job.append(text, 0.0, fmt);
+        return;
+    }
+    for word in text.split_inclusive(char::is_whitespace) {
+        let mut style = fmt.clone();
+        style.color = chat_word_color(word);
+        job.append(word, 0.0, style);
+    }
+}
+
+#[test]
+fn live_suggestions_match_the_final_token_only() {
+    let authors = ["@Alice", "alice", "Alfred", "Bob"];
+    assert_eq!(chat_suggestions("hi @al", authors.into_iter()), ["@Alice", "@Alfred"]);
+    assert!(chat_suggestions("user@al", authors.into_iter()).is_empty());
+    assert!(chat_suggestions("@Alice ", authors.into_iter()).is_empty());
+}
+
 fn draw_inline_emote_text_edit(
     ui: &mut egui::Ui,
+    draft: &mut String,
+    emotes: &[crate::model::LiveChatEmote],
+    box_w: f32,
+    hint: &str,
+) -> egui::text_edit::TextEditOutput {
+    draw_emote_editor(ui, false, draft, emotes, box_w, hint)
+}
+
+fn draw_emote_editor(
+    ui: &mut egui::Ui,
+    live: bool,
     draft: &mut String,
     emotes: &[crate::model::LiveChatEmote],
     box_w: f32,
@@ -3095,7 +3181,7 @@ fn draw_inline_emote_text_edit(
                 .is_some_and(|em| em.url.is_some());
             if is_img_emote {
                 if byte_idx > run_start {
-                    job.append(&text[run_start..byte_idx], 0.0, normal_fmt.clone());
+                    if live { append_chat_text(&mut job, &text[run_start..byte_idx], normal_fmt.clone()); } else { job.append(&text[run_start..byte_idx], 0.0, normal_fmt.clone()); }
                 }
                 let next = byte_idx + ch.len_utf8();
                 job.append(&text[byte_idx..next], 0.0, emote_fmt.clone());
@@ -3103,7 +3189,7 @@ fn draw_inline_emote_text_edit(
             }
         }
         if run_start < text.len() {
-            job.append(&text[run_start..], 0.0, normal_fmt);
+            if live { append_chat_text(&mut job, &text[run_start..], normal_fmt); } else { job.append(&text[run_start..], 0.0, normal_fmt); }
         }
         ui.fonts_mut(|f| f.layout_job(job))
     };
@@ -3227,9 +3313,9 @@ fn draw_live_chat_normal_message(ui: &mut egui::Ui, m: &crate::model::LiveChatMe
                     ..Default::default()
                 },
             );
-            job.append(
+            append_chat_text(
+                &mut job,
                 &m.text,
-                0.0,
                 egui::TextFormat {
                     font_id: theme::regular(12.5),
                     color: theme::text(),
@@ -3295,7 +3381,7 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
             ui.label(
                 RichText::new(word)
                     .font(theme::regular(12.5))
-                    .color(theme::text()),
+                    .color(chat_word_color(word)),
             );
         }
         return;
@@ -3307,7 +3393,7 @@ fn draw_live_chat_runs_word_wrapped(ui: &mut egui::Ui, m: &crate::model::LiveCha
                     ui.label(
                         RichText::new(word)
                             .font(theme::regular(12.5))
-                            .color(theme::text()),
+                            .color(chat_word_color(word)),
                     );
                 }
             }
