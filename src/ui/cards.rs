@@ -2011,6 +2011,91 @@ fn draw_shorts_shelf(
     ui.ctx().data_mut(|d| d.insert_temp(drag_id, drag_state));
 }
 
+#[derive(Clone, Copy, Default)]
+struct CoverAttempt {
+    source: usize,
+    pending_since: Option<f64>,
+}
+
+impl CoverAttempt {
+    fn wait(&mut self, now: f64) -> bool {
+        now - *self.pending_since.get_or_insert(now) < 2.0
+    }
+
+    fn advance(&mut self) {
+        self.source += 1;
+        self.pending_since = None;
+    }
+}
+
+#[test]
+fn stalled_cover_advances_once_and_gives_each_frame_its_own_timeout() {
+    let mut attempt = CoverAttempt::default();
+    assert!(attempt.wait(100.0));
+    assert!(!attempt.wait(102.1));
+    attempt.advance();
+    assert!(attempt.wait(102.1));
+    assert_eq!(attempt.source, 1);
+}
+
+// Keep a successful fallback selected instead of polling the failed URL every frame.
+fn card_cover<'a>(
+    ui: &egui::Ui,
+    item: &'a VideoItem,
+    primary: &'a str,
+    size: Vec2,
+) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    if item.id.len() != 11 || item.playlist_browse_id.is_some() || item.mix_playlist_id.is_some() {
+        return Cow::Borrowed(primary);
+    }
+    let key = egui::Id::new(("card_cover", &item.id, primary, &item.thumbnail_url));
+    let mut attempt = ui.ctx().data(|d| d.get_temp::<CoverAttempt>(key)).unwrap_or_default();
+    let now = ui.input(|i| i.time);
+    loop {
+        let url = match attempt.source {
+            0 => Cow::Borrowed(primary),
+            1 if primary != item.thumbnail_url => Cow::Borrowed(item.thumbnail_url.as_str()),
+            1 => { attempt.advance(); continue; }
+            2..=5 => {
+                let frame = ["hqdefault", "mqdefault", "hq2", "hq3"][attempt.source - 2];
+                Cow::Owned(format!("https://i.ytimg.com/vi/{}/{frame}.jpg", item.id))
+            }
+            _ => {
+                // Retry after a network outage, without cycling broken images every frame.
+                let start = *attempt.pending_since.get_or_insert(now);
+                if now - start > 30.0 {
+                    attempt = CoverAttempt::default();
+                    continue;
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(key, attempt));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
+                return Cow::Borrowed("");
+            }
+        };
+        if !url.is_empty() {
+            match egui::Image::new(url.as_ref()).load_for_size(ui.ctx(), size) {
+                Ok(egui::load::TexturePoll::Ready { .. })
+                    if !crate::images::thumbnail_is_blank(ui.ctx(), &url) =>
+                {
+                    if attempt.pending_since.is_some() || attempt.source != 0 {
+                        attempt.pending_since = None;
+                        ui.ctx().data_mut(|d| d.insert_temp(key, attempt));
+                    }
+                    return url;
+                }
+                Ok(egui::load::TexturePoll::Pending { .. }) if attempt.wait(now) => {
+                    ui.ctx().data_mut(|d| d.insert_temp(key, attempt));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+                    return Cow::Borrowed("");
+                }
+                _ => {}
+            }
+        }
+        attempt.advance();
+    }
+}
+
 fn draw_short_portrait_card(
     ui: &mut egui::Ui,
     item: &VideoItem,
@@ -2059,23 +2144,9 @@ fn draw_short_portrait_card(
             ui.allocate_exact_size(Vec2::new(card_w, thumb_h), Sense::hover());
         ui.painter().rect_filled(thumb_rect, 12.0, Color32::BLACK);
         if ui.is_rect_visible(thumb_rect) {
-            let painted = !crate::images::thumbnail_is_blank(ui.ctx(), card_thumb)
-                && theme::paint_image_cover_rounded_fallback(
-                    ui, Some(card_thumb), None, thumb_rect, 12,
-                );
-            if !painted {
-                // The default frame can be a black intro. Try the midpoint instead.
-                let middle = format!("https://i.ytimg.com/vi/{}/hq2.jpg", item.id);
-                if crate::images::thumbnail_is_blank(ui.ctx(), &middle)
-                    || !theme::paint_image_cover_rounded_fallback(
-                        ui, Some(&middle), None, thumb_rect, 12,
-                    )
-                {
-                    let later = format!("https://i.ytimg.com/vi/{}/hq3.jpg", item.id);
-                    theme::paint_image_cover_rounded_fallback(
-                        ui, Some(&later), Some(&item.thumbnail_url), thumb_rect, 12,
-                    );
-                }
+            let cover = card_cover(ui, item, card_thumb, thumb_rect.size());
+            if !cover.is_empty() {
+                theme::paint_image_cover_rounded(ui, &cover, thumb_rect, 12);
             }
         }
 
@@ -2303,9 +2374,14 @@ fn draw_video_card_row(
             card_ui.set_clip_rect(cclip);
             let mut child_clicked_override = false;
             card_ui.vertical(|ui| {
+                let cover = if ui.is_rect_visible(card_rect) && !(is_preview_active && hover_in.has_frame) {
+                    card_cover(ui, item, card_thumb, Vec2::new(card_w, thumb_h))
+                } else {
+                    std::borrow::Cow::Borrowed(card_thumb)
+                };
                 let thumb_rect = draw_thumbnail_with_hover(
                     ui,
-                    card_thumb,
+                    &cover,
                     &item.duration_text,
                     Vec2::new(card_w, thumb_h),
                     12.0,
