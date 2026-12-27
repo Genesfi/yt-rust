@@ -4287,7 +4287,7 @@ impl eframe::App for YtApp {
             if self.show_topbar_brand_text { "1" } else { "0" }.into(),
         );
         storage.set_string("window_material", self.window_material.key().into());
-        storage.set_string("playing_tab_glow", if self.playing_tab_glow { "1" } else { "0" });
+        storage.set_string("playing_tab_glow", u8::from(self.playing_tab_glow).to_string());
         if let Ok(json) = serde_json::to_string(&self.tab_effect) {
             storage.set_string("tab_effect", json);
         }
