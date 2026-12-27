@@ -4495,7 +4495,12 @@ fn draw_comments_thread_ui(
         reply_target_author.clear();
         reply_draft.clear();
     } else if let Some((cid, rtxt, rp, rtok)) = submit_reply {
+        let mention_text = comments.iter()
+            .find(|c| c.id == cid)
+            .and_then(|c| c.replies.iter().find(|r| Some(r.id.as_str()) == reply_target_id.as_deref()))
+            .and_then(|r| r.encode_reply_mention(&rtxt));
         let _ = backend_tx.send(Request::PostCommentReply {
+            mention_text,
             video_id: owner_id.to_owned(),
             comment_id: cid,
             text: rtxt,

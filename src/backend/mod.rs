@@ -1313,6 +1313,7 @@ impl Backend {
                                 });
                             }
                             Request::PostCommentReply {
+                                mention_text,
                                 video_id,
                                 comment_id,
                                 text,
@@ -1330,7 +1331,7 @@ impl Backend {
                                 tokio::spawn(async move {
                                     match innertube::create_comment_reply(
                                         &http,
-                                        &text,
+                                        mention_text.as_deref().unwrap_or(&text),
                                         &params,
                                         &cfg_clone,
                                         &s,

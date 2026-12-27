@@ -140,6 +140,7 @@ pub(super) fn parse_comment_entry(
             .unwrap_or(false);
         return Some(CommentItem {
             id,
+            author_channel_id: find_first_uc_browse_id(&cr["authorEndpoint"]),
             author_handle: comment_handle(&cr["authorEndpoint"], &author),
             author,
             avatar_url,
@@ -236,6 +237,11 @@ pub(super) fn parse_comment_entry(
             .as_str()
             .unwrap_or(key)
             .to_owned(),
+        author_channel_id: payload["author"]["channelId"]
+            .as_str()
+            .filter(|id| id.starts_with("UC"))
+            .map(str::to_owned)
+            .or_else(|| find_first_uc_browse_id(&payload["author"])),
         author_handle: comment_handle(&payload["author"], &author),
         author,
         avatar_url,
@@ -669,11 +675,18 @@ mod reply_tests {
     fn nested_reply_uses_author_endpoint_without_changing_display_name() {
         let entry = json!({"commentRenderer": {
             "authorText": {"simpleText": "Yan Gustian"},
-            "authorEndpoint": {"browseEndpoint": {"canonicalBaseUrl": "/@iyanwo7579"}},
+            "authorEndpoint": {"browseEndpoint": {"canonicalBaseUrl": "/@iyanwo7579", "browseId": "UC01234567890123456789ab"}},
             "contentText": {"simpleText": "Hello"}
         }});
         let comment = parse_comment_entry(&entry, &HashMap::new(), &HashMap::new()).unwrap();
         assert_eq!(comment.author, "Yan Gustian");
+        assert_eq!(
+            comment.encode_reply_mention("@iyanwo7579 hai\nbang").as_deref(),
+            Some("@UC01234567890123456789ab hai\nbang")
+        );
+        assert_eq!(comment.encode_reply_mention("@iyanwo75790 hi"), None);
+        assert_eq!(comment.encode_reply_mention("hi @iyanwo7579"), None);
+        assert_eq!(comment.encode_reply_mention("hi"), None);
         assert_eq!(comment.author_handle.as_deref(), Some("@iyanwo7579"));
     }
 
@@ -681,7 +694,7 @@ mod reply_tests {
     fn entity_reply_decodes_handle_and_ignores_display_names() {
         let entry = json!({"commentViewModel": {"commentKey": "k"}});
         let entity = json!({
-            "author": {"displayName": "User", "channelCommand": {
+            "author": {"displayName": "User", "channelId": "UC01234567890123456789ab", "channelCommand": {
                 "innertubeCommand": {"browseEndpoint": {"canonicalBaseUrl": "/@caf%C3%A9/videos"}}
             }},
             "properties": {"content": {"content": "Hello"}}
@@ -689,6 +702,7 @@ mod reply_tests {
         let entities = HashMap::from([("k".to_owned(), entity)]);
         let comment = parse_comment_entry(&entry, &entities, &HashMap::new()).unwrap();
         assert_eq!(comment.author_handle.as_deref(), Some("@café"));
+        assert_eq!(comment.encode_reply_mention("@café 👋").as_deref(), Some("@UC01234567890123456789ab 👋"));
         assert_eq!(comment_handle(&Value::Null, "Yan Gustian"), None);
         assert_eq!(comment_handle(&Value::Null, "@abc").as_deref(), Some("@abc"));
     }

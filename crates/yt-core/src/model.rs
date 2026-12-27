@@ -789,6 +789,7 @@ pub struct CommentItem {
     pub id: String,
     pub author: String,
     pub author_handle: Option<String>,
+    pub author_channel_id: Option<String>,
     pub avatar_url: Option<String>,
     pub published: String,
     pub likes: String,
@@ -2958,5 +2959,23 @@ mod tests {
         assert_eq!(list[0].owner_channel_id.as_deref(), Some("UC_LOFI"));
         assert_eq!(list[0].last_video_id.as_deref(), Some("vid_12"));
         assert_eq!(list[0].last_video_title.as_deref(), Some("Track 12"));
+    }
+}
+
+impl CommentItem {
+    /// YouTube renders the handle but expects @UC… in the posted commentText.
+    pub fn encode_reply_mention(&self, text: &str) -> Option<String> {
+        let handle = self.author_handle.as_deref()?;
+        let channel = self.author_channel_id.as_deref()?;
+        if !channel.starts_with("UC") || channel.len() != 24
+            || !channel.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return None;
+        }
+        let rest = text.strip_prefix(handle)?;
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        Some(format!("@{channel}{rest}"))
     }
 }

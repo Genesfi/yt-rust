@@ -196,6 +196,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.yt_core_ffi.AndroidAiCutPreset
 import uniffi.yt_core_ffi.AndroidChapter
+import com.ytrust.android.data.nestedTarget
 import uniffi.yt_core_ffi.AndroidCommentItem
 import uniffi.yt_core_ffi.AndroidCutSegment
 import uniffi.yt_core_ffi.AndroidHeatmapPoint
@@ -3656,7 +3657,11 @@ private fun CommentsPanel(
                     isLoadingReplies = state.loadingReplyIds.contains(c.id),
                     onLike = { onLikeComment(c) },
                     onReplyClick = {
-                        if (c.replyParams != null) replyTarget = c
+                        if (c.replyParams != null) replyTarget = c.copy(replyMention = null)
+                    },
+                    onNestedReply = { child ->
+                        replyTarget = c.nestedTarget(child)
+                        composerText = child.authorHandle?.let { "$it " }.orEmpty() + composerText
                     },
                     onViewReplies = { onLoadReplies(c) },
                 )
@@ -3784,6 +3789,7 @@ private fun CommentRow(
     isLoadingReplies: Boolean,
     onLike: () -> Unit,
     onReplyClick: () -> Unit,
+    onNestedReply: (AndroidCommentItem) -> Unit,
     onViewReplies: () -> Unit,
 ) {
     val colors = YtTheme.colors
@@ -3920,6 +3926,13 @@ private fun CommentRow(
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
                                 )
+                                if (comment.replyParams != null || rep.replyParams != null) {
+                                    Text("Reply", color = colors.linkBlue, fontSize = 12.sp,
+                                        modifier = Modifier.clickable {
+                                            onNestedReply(rep)
+                                        }.padding(vertical = 6.dp),
+                                    )
+                                }
                             }
                         }
                     }
