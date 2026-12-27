@@ -945,6 +945,7 @@
       "ambient_intensity_desc": "How subtly the blurred artwork blends into the app backdrop.",
       "tab_effect": "Player tab background",
       "playing_tab_glow": "Animate the border of playing tabs on Home",
+      "tab_glow_color": "Playing tab glow color",
       "tab_effect_desc": "Style the active video tab independently of the player glow. Soft blur blends colors without reflecting the image.",
       "tab_off": "Off",
       "tab_mirror": "Mirror",

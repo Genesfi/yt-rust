@@ -945,6 +945,7 @@
       "ambient_intensity_desc": "Seberapa halus artwork buram menyatu dengan latar aplikasi.",
       "tab_effect": "Latar tab pemutar",
       "playing_tab_glow": "Animasi tepi tab yang sedang diputar di Beranda",
+      "tab_glow_color": "Warna cahaya tab",
       "tab_effect_desc": "Atur tab video aktif secara terpisah dari cahaya pemutar. Blur lembut membaurkan warna tanpa memantulkan gambar.",
       "tab_off": "Nonaktif",
       "tab_mirror": "Cermin",

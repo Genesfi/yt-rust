@@ -74,13 +74,19 @@ fn glow_point(rect: Rect, phase: f32) -> egui::Pos2 {
     if t < 1.0 { p } else { rect.center() + (rect.center() - p) }
 }
 
-fn paint_playing_tab(ui: &egui::Ui, rect: Rect) {
+fn tab_glow_phase(seconds: f64, tab_index: usize) -> f32 {
+    // A golden-angle offset keeps neighboring tabs apart even as more tabs open.
+    (seconds / 5.0 + tab_index as f64 * 0.38196601125).fract() as f32
+}
+
+fn paint_playing_tab(ui: &egui::Ui, rect: Rect, tab_index: usize, rgb: Option<[u8; 3]>) {
     if !ui.is_rect_visible(rect) || rect.width().min(rect.height()) < 5.0 {
         return;
     }
     let rect = rect.shrink(1.5);
-    let phase = ui.input(|i| (i.time / 5.0).fract() as f32);
-    let color = theme::yt_red_or_accent();
+    let phase = ui.input(|i| tab_glow_phase(i.time, tab_index));
+    let color = rgb.map(|[r, g, b]| Color32::from_rgb(r, g, b))
+        .unwrap_or_else(theme::yt_red_or_accent);
     let mut prev = glow_point(rect, phase);
     for i in 1..=24 {
         let next = glow_point(rect, phase - i as f32 / 120.0);
@@ -964,7 +970,7 @@ impl YtApp {
                                                     .is_some_and(|bg| bg.watch.is_some() && !bg.playback.paused)
                                             };
                                             if playing {
-                                                paint_playing_tab(ui, p_rect);
+                                                paint_playing_tab(ui, p_rect, tab_idx, self.tab_glow_rgb);
                                             }
                                         }
                                         if is_dragged {
@@ -2426,6 +2432,16 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
+    }
+
+    #[test]
+    fn neighboring_tabs_keep_distinct_glow_positions() {
+        for index in 0..16 {
+            let a = super::tab_glow_phase(3.0, index);
+            let b = super::tab_glow_phase(3.0, index + 1);
+            assert!((a - b).abs() > 0.35);
+            assert!((a - super::tab_glow_phase(8.0, index)).abs() < 0.001);
+        }
     }
 
     #[test]
