@@ -1774,7 +1774,7 @@ fn home_scroll_reset_does_not_pin_subsequent_frames() {
     let ctx = egui::Context::default();
     let frame = |reset, offset: Option<f32>| {
         let mut y = 0.0;
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             let (auto, mut area) = feed_scroll_area(ui.ctx(), "home", reset);
             if let Some(value) = offset {
                 area = area.vertical_scroll_offset(value);
@@ -1783,6 +1783,7 @@ fn home_scroll_reset_does_not_pin_subsequent_frames() {
             y = out.state.clamped_offset().y;
             auto.finish(ui.ctx(), &out);
         });
+        output.textures_delta.clear(); // No renderer consumes the font atlas in this test.
         y
     };
     frame(false, Some(350.0));
