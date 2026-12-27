@@ -295,6 +295,38 @@ pub(super) fn parse_channel_tabs(v: &Value) -> Vec<ChannelTab> {
     tabs
 }
 
+fn parse_music_release(row: &Value) -> Option<VideoItem> {
+    let nav = &row["navigationEndpoint"];
+    let play = &row["thumbnailOverlay"]["musicItemThumbnailOverlayRenderer"]["content"]
+        ["musicPlayButtonRenderer"]["playNavigationEndpoint"];
+    // Prefer a playable playlist over a YouTube Music album browse ID.
+    let playlist = [nav, play].into_iter().find_map(|endpoint| {
+        ["watchPlaylistEndpoint", "watchEndpoint"].into_iter().find_map(|key| {
+            endpoint[key]["playlistId"].as_str().filter(|id| !id.is_empty())
+        })
+    });
+    let id = match playlist {
+        Some(pid) => format!("VL{}", pid.strip_prefix("VL").unwrap_or(pid)),
+        None => {
+            let bid = nav["browseEndpoint"]["browseId"].as_str()?;
+            if !bid.starts_with("VL") && !bid.starts_with("MPRE") {
+                return None;
+            }
+            bid.to_owned()
+        }
+    };
+    Some(VideoItem {
+        id: id.clone(),
+        playlist_browse_id: Some(id),
+        title: text(&row["title"])?,
+        views_text: text(&row["subtitle"]).unwrap_or_default(),
+        duration_text: "Playlist".to_owned(),
+        thumbnail_url: super::feeds::find_first_thumb_url(&row["thumbnailRenderer"])
+            .unwrap_or_default(),
+        ..Default::default()
+    })
+}
+
 pub(super) fn collect_videos_with_channel_items(
     v: &Value,
     out: &mut Vec<VideoItem>,
@@ -372,14 +404,22 @@ pub(super) fn collect_videos_with_channel_items(
                     if seen.insert(item.id.clone()) {
                         out.push(item);
                     }
-                } else if let Some(gp) = map.get("gridPlaylistRenderer") {
-                    if let Some(item) =
-                        parse_grid_playlist_renderer(gp, channel_name, Some(channel_id))
-                    {
-                        if seen.insert(item.id.clone()) {
-                            out.push(item);
-                        }
+                } else if let Some(mut item) = map.get("gridPlaylistRenderer")
+                    .and_then(|gp| parse_grid_playlist_renderer(gp, channel_name, Some(channel_id)))
+                    .or_else(|| map.get("playlistRenderer").and_then(parse_search_playlist_renderer))
+                    .or_else(|| map.get("musicTwoRowItemRenderer").and_then(parse_music_release))
+                {
+                    if item.channel.is_empty() {
+                        item.channel = channel_name.to_owned();
                     }
+                    if item.channel_id.is_none() {
+                        item.channel_id = Some(channel_id.to_owned());
+                    }
+                    if seen.insert(item.id.clone()) {
+                        out.push(item);
+                    }
+                    // Tracks shown in a playlist preview are not separate releases.
+                    return;
                 }
                 for val in map.values() {
                     walk(val, out, seen, channel_name, channel_id);

@@ -3322,3 +3322,42 @@ https://cdn.example/v720.m3u8
         assert_eq!(feed_items[0].title, "Genuine Short");
     }
 
+    #[test]
+    fn channel_releases_keep_playlist_targets_and_skip_duplicates() {
+        let data = json!([
+            {"playlistRenderer": {
+                "playlistId": "OLAK1", "title": {"simpleText": "Album"},
+                "videos": [{"videoRenderer": {"videoId": "preview1234", "title": {"simpleText": "Preview"}}}]
+            }},
+            {"musicTwoRowItemRenderer": {
+                "title": {"runs": [{"text": "Album"}]},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "VLOLAK1"}}
+            }},
+            {"musicTwoRowItemRenderer": {
+                "title": {"runs": [{"text": "Single"}]},
+                "subtitle": {"simpleText": "Single • 2026"},
+                "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {
+                    "thumbnails": [{"url": "https://example.org/cover.jpg"}]
+                }}},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "MPREabc"}},
+                "thumbnailOverlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+                    "musicPlayButtonRenderer": {"playNavigationEndpoint": {
+                        "watchPlaylistEndpoint": {"playlistId": "OLAK2"}
+                    }}
+                }}}
+            }},
+            {"musicTwoRowItemRenderer": {
+                "title": {"simpleText": "Artist"},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": "UCartist"}}
+            }}
+        ]);
+        let mut items = Vec::new();
+        collect_videos_with_channel_items(&data, &mut items, &mut HashSet::new(), "Artist", "UCartist");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].playlist_browse_id.as_deref(), Some("VLOLAK1"));
+        assert_eq!(items[0].channel, "Artist");
+        assert_eq!(items[1].playlist_browse_id.as_deref(), Some("VLOLAK2"));
+        assert_eq!(items[1].channel_id.as_deref(), Some("UCartist"));
+        assert_eq!(items[1].title, "Single");
+        assert_eq!(items[1].thumbnail_url, "https://example.org/cover.jpg");
+    }
