@@ -2066,9 +2066,16 @@ fn draw_short_portrait_card(
             if !painted {
                 // The default frame can be a black intro. Try the midpoint instead.
                 let middle = format!("https://i.ytimg.com/vi/{}/hq2.jpg", item.id);
-                theme::paint_image_cover_rounded_fallback(
-                    ui, Some(&middle), Some(&item.thumbnail_url), thumb_rect, 12,
-                );
+                if crate::images::thumbnail_is_blank(ui.ctx(), &middle)
+                    || !theme::paint_image_cover_rounded_fallback(
+                        ui, Some(&middle), None, thumb_rect, 12,
+                    )
+                {
+                    let later = format!("https://i.ytimg.com/vi/{}/hq3.jpg", item.id);
+                    theme::paint_image_cover_rounded_fallback(
+                        ui, Some(&later), Some(&item.thumbnail_url), thumb_rect, 12,
+                    );
+                }
             }
         }
 

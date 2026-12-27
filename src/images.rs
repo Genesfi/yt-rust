@@ -472,7 +472,13 @@ fn downscale_if_oversized(image: Arc<egui::ColorImage>) -> Arc<egui::ColorImage>
 }
 
 fn blank_thumbnail(image: &egui::ColorImage) -> bool {
-    !image.pixels.is_empty() && image.pixels.iter().all(|p| p.r().max(p.g()).max(p.b()) <= 4)
+    let Some(first) = image.pixels.first() else { return false };
+    // Flat grey placeholders and black frames, allowing a little JPEG noise.
+    // Stop on the first contrasting pixel so detailed dark shots survive.
+    let level = first.g();
+    level <= 220 && image.pixels.iter().all(|p| {
+        [p.r(), p.g(), p.b()].iter().all(|v| v.abs_diff(level) <= 4)
+    })
 }
 
 pub fn thumbnail_is_blank(ctx: &egui::Context, uri: &str) -> bool {
@@ -484,6 +490,10 @@ pub fn thumbnail_is_blank(ctx: &egui::Context, uri: &str) -> bool {
 fn black_thumbnail_detection_preserves_dark_images_with_detail() {
     let mut image = egui::ColorImage::filled([64, 64], egui::Color32::BLACK);
     assert!(blank_thumbnail(&image));
+    let grey = egui::ColorImage::filled([64, 64], egui::Color32::from_gray(120));
+    assert!(blank_thumbnail(&grey));
+    let color = egui::ColorImage::filled([64, 64], egui::Color32::RED);
+    assert!(!blank_thumbnail(&color));
     image.pixels[1024] = egui::Color32::from_gray(15);
     assert!(!blank_thumbnail(&image));
 }
