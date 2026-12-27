@@ -26,6 +26,11 @@ use super::{GUEST_TOPICS, Page, SubsFilter, YtApp, format_duration};
 use settings::settings_pill_btn;
 
 impl YtApp {
+    pub(super) fn navigate_home(&mut self) {
+        self.scroll_home_to_top = self.page == Page::Home;
+        self.page = Page::Home;
+    }
+
     pub(super) fn draw_home_page(&mut self, ui: &mut egui::Ui) {
         // Filter chips bar with smooth animated < / > scrolling, wheel scroll, and drag panning
         let drag_blocked_click = self.chips_drag_dist >= 6.0;
@@ -529,6 +534,7 @@ impl YtApp {
             title,
             &items,
             &home_shorts,
+            std::mem::take(&mut self.scroll_home_to_top),
             loading,
             cont.is_some(),
         ) {

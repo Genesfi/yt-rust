@@ -541,6 +541,7 @@ pub(super) fn draw_video_grid_with_flags(
         heading,
         items,
         None,
+        false,
         loading,
         has_more,
         show_remove_history,
@@ -556,6 +557,7 @@ pub(super) fn draw_home_mixed_grid(
     heading: &str,
     items: &[VideoItem],
     prioritized_shorts: &[VideoItem],
+    scroll_to_top: bool,
     loading: bool,
     has_more: bool,
 ) -> Option<GridAction> {
@@ -564,6 +566,7 @@ pub(super) fn draw_home_mixed_grid(
         heading,
         items,
         Some(prioritized_shorts),
+        scroll_to_top,
         loading,
         has_more,
         false,
@@ -1746,11 +1749,55 @@ fn draw_autoscroll_indicator(ctx: &egui::Context, anchor: egui::Pos2, dy: f32) {
     painter.add(egui::Shape::convex_polygon(dn_tri, dn_col, Stroke::NONE));
 }
 
+fn feed_scroll_area(
+    ctx: &egui::Context,
+    heading: &str,
+    scroll_to_top: bool,
+) -> (MiddleAutoScrollFrame, ScrollArea) {
+    let mut auto = begin_middle_autoscroll(ctx, ("feed_grid", heading));
+    let area = ScrollArea::vertical()
+        .id_salt(heading)
+        .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
+        .auto_shrink([false, false]);
+    let area = if scroll_to_top {
+        // Cancel middle-button motion so it cannot restore the old offset next frame.
+        auto.state = MiddleAutoScroll::default();
+        area.vertical_scroll_offset(0.0)
+    } else {
+        auto.apply_to(area)
+    };
+    (auto, area)
+}
+
+#[test]
+fn home_scroll_reset_does_not_pin_subsequent_frames() {
+    let ctx = egui::Context::default();
+    let frame = |reset, offset: Option<f32>| {
+        let mut y = 0.0;
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let (auto, mut area) = feed_scroll_area(ui.ctx(), "home", reset);
+            if let Some(value) = offset {
+                area = area.vertical_scroll_offset(value);
+            }
+            let out = area.max_height(100.0).show(ui, |ui| ui.set_min_height(1000.0));
+            y = out.state.clamped_offset().y;
+            auto.finish(ui.ctx(), &out);
+        });
+        y
+    };
+    frame(false, Some(350.0));
+    assert_eq!(frame(false, None), 350.0);
+    assert_eq!(frame(true, None), 0.0);
+    frame(false, Some(125.0));
+    assert_eq!(frame(false, None), 125.0);
+}
+
 fn draw_feed_grid_inner(
     ui: &mut egui::Ui,
     heading: &str,
     items: &[VideoItem],
     prioritized_shorts: Option<&[VideoItem]>,
+    scroll_to_top: bool,
     loading: bool,
     has_more: bool,
     show_remove_history: bool,
@@ -1772,13 +1819,7 @@ fn draw_feed_grid_inner(
         return None;
     }
 
-    let auto = begin_middle_autoscroll(ui.ctx(), ("feed_grid", heading));
-    let sa = auto.apply_to(
-        ScrollArea::vertical()
-            .id_salt(heading)
-            .wheel_scroll_multiplier(Vec2::new(1.0, 2.4))
-            .auto_shrink([false, false]),
-    );
+    let (auto, sa) = feed_scroll_area(ui.ctx(), heading, scroll_to_top);
     let scroll_out = sa.show(ui, |ui| {
         draw_feed_grid_body_inner(
             ui,

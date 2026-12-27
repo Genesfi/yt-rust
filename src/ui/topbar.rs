@@ -138,7 +138,7 @@ impl YtApp {
                         ui.painter().galley(rs_pos, rs_galley, theme::text_dim());
                     }
                     if logo_resp.clicked() {
-                        self.page = Page::Home;
+                        self.navigate_home();
                     }
 
                     // Centered pill Search bar

@@ -85,7 +85,7 @@ impl YtApp {
                             self.page == Page::Home,
                             expand_t,
                         ) {
-                            self.page = Page::Home;
+                            self.navigate_home();
                             if self.home_items.is_empty() && !self.home_loading {
                                 self.home_loading = true;
                                 let _ = self.backend.tx.send(Request::LoadHome {
