@@ -1340,6 +1340,7 @@ impl Backend {
                                     {
                                         Ok(()) => {
                                             let _ = resp_tx.send(Response::CommentReplyPosted {
+                                                has_reply_mention: mention_text.is_some(),
                                                 video_id: video_id.clone(),
                                                 comment_id: comment_id.clone(),
                                                 text,

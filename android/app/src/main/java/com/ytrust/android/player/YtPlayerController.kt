@@ -3138,8 +3138,10 @@ class YtPlayerController(
                 if (replyTarget != null) {
                     val rp = replyTarget.replyParams
                         ?: throw IllegalStateException("Reply unavailable")
-                    repository.createCommentReply(replyTarget.encodeMention(trimmed), rp)
+                    val encoded = replyTarget.encodeMention(trimmed)
+                    repository.createCommentReply(encoded, rp)
                     val newReply = AndroidCommentItem(
+                        hasReplyMention = encoded != trimmed,
                         authorHandle = null,
                         replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
@@ -3166,6 +3168,7 @@ class YtPlayerController(
                         ?: throw IllegalStateException("Sign in required to comment")
                     repository.createComment(trimmed, cp)
                     val newComment = AndroidCommentItem(
+                        hasReplyMention = false,
                         authorHandle = null,
                         replyMention = null,
                         id = "local_${System.currentTimeMillis()}",

@@ -3841,6 +3841,7 @@ private fun CommentRow(
             Spacer(modifier = Modifier.height(3.dp))
             CommentRichText(
                 text = comment.text,
+                hasReplyMention = comment.hasReplyMention,
                 emotes = commentEmotes,
                 color = colors.textPrimary,
                 fontSize = 14.sp,
@@ -3921,6 +3922,7 @@ private fun CommentRow(
                                 )
                                 CommentRichText(
                                     text = rep.text,
+                                    hasReplyMention = rep.hasReplyMention,
                                     emotes = commentEmotes,
                                     color = colors.textPrimary,
                                     fontSize = 13.sp,

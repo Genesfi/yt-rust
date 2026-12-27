@@ -1046,6 +1046,7 @@ impl YtApp {
                     }
                 }
                 Response::CommentReplyPosted {
+                    has_reply_mention,
                     video_id,
                     comment_id,
                     text,
@@ -1059,6 +1060,7 @@ impl YtApp {
                         if let Some(c) = self.post_comments.iter_mut().find(|c| c.id == comment_id) {
                             c.replies.push(CommentItem {
                                 id: format!("local-reply-{}", c.replies.len()),
+                                has_reply_mention,
                                 author_channel_id: None,
                                 author_handle: None,
                                 author,
@@ -1089,6 +1091,7 @@ impl YtApp {
                             if let Some(c) = app.comments.iter_mut().find(|c| c.id == comment_id) {
                                 c.replies.push(CommentItem {
                                     id: format!("local-reply-{}", c.replies.len()),
+                                    has_reply_mention,
                                     author_channel_id: None,
                                     author_handle: None,
                                     author,

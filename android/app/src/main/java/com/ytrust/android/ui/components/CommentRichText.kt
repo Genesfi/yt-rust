@@ -10,6 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.TextUnit
@@ -29,10 +31,22 @@ fun CommentRichText(
     fontSize: TextUnit,
     lineHeight: TextUnit,
     modifier: Modifier = Modifier,
+    hasReplyMention: Boolean = false,
 ) {
+    fun highlight(value: AnnotatedString): AnnotatedString {
+        if (!hasReplyMention) return value
+        val start = value.text.indexOf('@')
+        if (start < 0 || value.text.startsWith("@@", start)) return value
+        val end = value.text.indexOfAny(charArrayOf(' ', '\n', '\t', '\r', '\u00a0'), start)
+            .let { if (it < 0) value.length else it }
+        return buildAnnotatedString {
+            append(value)
+            addStyle(SpanStyle(color = Color(0xFF3EA6FF)), start, end)
+        }
+    }
     if (!text.contains(':') || emotes.isEmpty()) {
         Text(
-            text = text,
+            text = highlight(AnnotatedString(text)),
             color = color,
             fontSize = fontSize,
             lineHeight = lineHeight,
@@ -100,7 +114,7 @@ fun CommentRichText(
 
     if (annotated == null) {
         Text(
-            text = text,
+            text = highlight(AnnotatedString(text)),
             color = color,
             fontSize = fontSize,
             lineHeight = lineHeight,
@@ -108,7 +122,7 @@ fun CommentRichText(
         )
     } else {
         Text(
-            text = annotated,
+            text = highlight(annotated),
             inlineContent = inlineContent,
             color = color,
             fontSize = fontSize,

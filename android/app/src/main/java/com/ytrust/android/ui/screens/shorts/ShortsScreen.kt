@@ -773,8 +773,10 @@ class ShortsViewModel(
         viewModelScope.launch {
             try {
                 if (replyTo != null && replyParams != null) {
-                    repository.createCommentReply(replyTo.encodeMention(trimmed), replyParams)
+                    val encoded = replyTo.encodeMention(trimmed)
+                    repository.createCommentReply(encoded, replyParams)
                     val newReply = AndroidCommentItem(
+                        hasReplyMention = encoded != trimmed,
                         authorHandle = null,
                         replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
@@ -799,6 +801,7 @@ class ShortsViewModel(
                 } else if (createParams != null) {
                     repository.createComment(trimmed, createParams)
                     val newComment = AndroidCommentItem(
+                        hasReplyMention = false,
                         authorHandle = null,
                         replyMention = null,
                         id = "local_${System.currentTimeMillis()}",
@@ -2345,6 +2348,7 @@ private fun ShortsCommentsPanel(
                                         Spacer(modifier = Modifier.height(3.dp))
                                         CommentRichText(
                                             text = c.text,
+                                            hasReplyMention = c.hasReplyMention,
                                             emotes = state.commentEmotes,
                                             color = colors.textPrimary,
                                             fontSize = 14.sp,
@@ -2409,6 +2413,7 @@ private fun ShortsCommentsPanel(
                                                             )
                                                             CommentRichText(
                                                                 text = r.text,
+                                                                hasReplyMention = r.hasReplyMention,
                                                                 emotes = state.commentEmotes,
                                                                 color = colors.textPrimary,
                                                                 fontSize = 13.sp,

@@ -3612,7 +3612,7 @@ pub(super) fn draw_rich_text(
     base_color: Color32,
     max_secs: Option<f64>,
 ) -> Option<RichTextAction> {
-    draw_rich_text_with_emotes(ui, id_salt, text, font_size, base_color, max_secs, &[])
+    draw_rich_text_with_emotes(ui, id_salt, text, font_size, base_color, max_secs, &[], false)
 }
 
 fn find_emote_spans<'a>(
@@ -3672,6 +3672,7 @@ fn find_emote_spans<'a>(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_rich_text_with_emotes(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -3680,8 +3681,19 @@ pub(super) fn draw_rich_text_with_emotes(
     base_color: Color32,
     max_secs: Option<f64>,
     emotes: &[crate::model::LiveChatEmote],
+    has_reply_mention: bool,
 ) -> Option<RichTextAction> {
-    let spans = extract_rich_spans(text, max_secs);
+    let mut spans = extract_rich_spans(text, max_secs);
+    if has_reply_mention {
+        let clean = text.trim_start_matches([' ', '\u{200b}', '\u{feff}']);
+        if let Some(handle) = clean.split_whitespace().next().filter(|h| h.starts_with('@') && !h.starts_with("@@")) {
+            let start = text.len() - clean.len();
+            let end = start + handle.len();
+            if !spans.iter().any(|(s, e, _)| *s < end && *e > start) {
+                spans.insert(0, (start, end, RichTextAction::OpenUrl(format!("https://www.youtube.com/{handle}"))));
+            }
+        }
+    }
     let blocked: Vec<(usize, usize)> = spans.iter().map(|(s, e, _)| (*s, *e)).collect();
     let emote_spans = find_emote_spans(text, emotes, &blocked);
     let max_w = ui.available_width().max(60.0);
@@ -3754,7 +3766,11 @@ pub(super) fn draw_rich_text_with_emotes(
                 }
                 let tok = &text[s..e];
                 let tok_chars = tok.chars().count();
-                job.append(tok, 0.0, link_fmt.clone());
+                let mut fmt = link_fmt.clone();
+                if tok.starts_with('@') {
+                    fmt.color = if theme::is_dark() { Color32::from_rgb(62, 166, 255) } else { Color32::from_rgb(0, 95, 184) };
+                }
+                job.append(tok, 0.0, fmt);
                 char_spans.push((char_pos, char_pos + tok_chars, action));
                 char_pos += tok_chars;
                 cursor_byte = e;
@@ -4204,6 +4220,7 @@ fn draw_comments_thread_ui(
                     theme::text(),
                     max_seek,
                     comment_emotes,
+                    c.has_reply_mention,
                 ) {
                     text_action = Some(act);
                 }
@@ -4321,6 +4338,7 @@ fn draw_comments_thread_ui(
                                     theme::text(),
                                     max_seek,
                                     comment_emotes,
+                                    r.has_reply_mention,
                                 ) {
                                     text_action = Some(act);
                                 }

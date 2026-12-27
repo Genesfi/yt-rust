@@ -49,6 +49,25 @@ pub(super) fn find_nested_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     }
 }
 
+// Only mark a leading handle when YouTube attached a channel link to it.
+fn linked_reply(content: &Value, body: &str) -> bool {
+    let clean = body.trim_start_matches([' ', '\u{200b}', '\u{feff}']);
+    if !clean.starts_with('@') || clean.starts_with("@@") {
+        return false;
+    }
+    let offset = body[..body.len() - clean.len()].encode_utf16().count() as u64;
+    if let Some(runs) = content["commandRuns"].as_array() {
+        return runs.iter().any(|run| {
+            run["startIndex"].as_u64().unwrap_or(0) <= offset
+                && find_first_uc_browse_id(run).is_some()
+        });
+    }
+    content["runs"].as_array()
+        .and_then(|runs| runs.iter().find(|r| r["text"].as_str()
+            .is_some_and(|t| !t.trim_matches([' ', '\u{200b}', '\u{feff}']).is_empty())))
+        .is_some_and(|r| find_first_uc_browse_id(&r["navigationEndpoint"]).is_some())
+}
+
 fn comment_handle(endpoint: &Value, display: &str) -> Option<String> {
     let path = |key| find_nested_str(endpoint, key)
         .and_then(|url| url.strip_prefix('/').or_else(|| url.strip_prefix("https://www.youtube.com/")))
@@ -140,6 +159,7 @@ pub(super) fn parse_comment_entry(
             .unwrap_or(false);
         return Some(CommentItem {
             id,
+            has_reply_mention: linked_reply(&cr["contentText"], &body_txt),
             author_channel_id: find_first_uc_browse_id(&cr["authorEndpoint"]),
             author_handle: comment_handle(&cr["authorEndpoint"], &author),
             author,
@@ -237,6 +257,7 @@ pub(super) fn parse_comment_entry(
             .as_str()
             .unwrap_or(key)
             .to_owned(),
+        has_reply_mention: linked_reply(&payload["properties"]["content"], &body_txt),
         author_channel_id: payload["author"]["channelId"]
             .as_str()
             .filter(|id| id.starts_with("UC"))
@@ -670,6 +691,16 @@ pub async fn set_subscribe(
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    #[test]
+    fn only_linked_leading_handles_are_highlighted() {
+        let link = json!({"browseEndpoint": {"browseId": "UCexample"}});
+        let content = json!({"commandRuns": [{"startIndex": 0, "onTap": {"innertubeCommand": link}}]});
+        assert!(linked_reply(&content, "@migi.gustian noway"));
+        assert!(!linked_reply(&content, "@@migi.gustian noway"));
+        assert!(!linked_reply(&json!({}), "@migi.gustian noway"));
+        assert!(linked_reply(&json!({"runs": [{"text": "@abc", "navigationEndpoint": link}]}), "@abc hi"));
+    }
 
     #[test]
     fn nested_reply_uses_author_endpoint_without_changing_display_name() {

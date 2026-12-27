@@ -788,6 +788,7 @@ pub struct Chapter {
 pub struct CommentItem {
     pub id: String,
     pub author: String,
+    pub has_reply_mention: bool,
     pub author_handle: Option<String>,
     pub author_channel_id: Option<String>,
     pub avatar_url: Option<String>,
