@@ -2058,7 +2058,19 @@ fn draw_short_portrait_card(
         let (thumb_rect, _) =
             ui.allocate_exact_size(Vec2::new(card_w, thumb_h), Sense::hover());
         ui.painter().rect_filled(thumb_rect, 12.0, Color32::BLACK);
-        theme::paint_image_cover_rounded(ui, card_thumb, thumb_rect, 12);
+        if ui.is_rect_visible(thumb_rect) {
+            let painted = !crate::images::thumbnail_is_blank(ui.ctx(), card_thumb)
+                && theme::paint_image_cover_rounded_fallback(
+                    ui, Some(card_thumb), None, thumb_rect, 12,
+                );
+            if !painted {
+                // The default frame can be a black intro. Try the midpoint instead.
+                let middle = format!("https://i.ytimg.com/vi/{}/hq2.jpg", item.id);
+                theme::paint_image_cover_rounded_fallback(
+                    ui, Some(&middle), Some(&item.thumbnail_url), thumb_rect, 12,
+                );
+            }
+        }
 
         // Top-left badges ("New", "Members only") matching YouTube Shorts shelf
         let mut badge_y = thumb_rect.top() + 8.0;
