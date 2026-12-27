@@ -1451,6 +1451,21 @@ pub(super) async fn fetch_player_with_pot(
     }
 }
 
+/// Retry only the player request when a VisionOS VOD manifest has expired.
+/// The caller retains the original signed-in watch metadata and checks the new streams.
+pub async fn ios_vod_manifest(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+) -> Option<String> {
+    let gl = if cfg.gl.is_empty() { "US" } else { &cfg.gl };
+    let player = player_ios(http, video_id, cfg.visitor_data.as_deref(), gl, None)
+        .await.ok()?;
+    player["streamingData"]["hlsManifestUrl"].as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
 pub(super) async fn player_ios(
     http: &reqwest::Client,
     video_id: &str,

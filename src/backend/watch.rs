@@ -463,6 +463,62 @@ pub(super) fn summarize_probe_url(url: &str) -> String {
     )
 }
 
+// A valid player response can still point at a missing HLS master (#83).
+// Keep the old streams intact until the replacement has passed preflight.
+async fn recover_visionos_vod(
+    http: &reqwest::Client,
+    data: &mut WatchData,
+    target_h: u32,
+    manifest: impl std::future::Future<Output = Option<String>>,
+) -> Option<String> {
+    if data.is_live || data.is_members_only {
+        return None;
+    }
+    let attempt = async {
+        let url = manifest.await?;
+        if data.hls_url.as_deref() == Some(url.as_str()) {
+            return None;
+        }
+        let ua = innertube::VISIONOS_UA; // Match the desktop HLS proxy.
+        let (formats, tracks) = innertube::fetch_hls_variants_with_ua(
+            &crate::proxy::client_for_url(http, &url), &url, ua,
+        ).await;
+        let variant = &formats[pick_format_index(&formats, target_h)?];
+        let check_media = |playlist: String| async move {
+            let text = innertube::fetch_hls_master_text_with_ua(
+                &crate::proxy::client_for_url(http, &playlist), &playlist, ua,
+            ).await?;
+            let segment = text.lines().skip_while(|line| !line.starts_with("#EXTINF:"))
+                .map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))?;
+            let segment = reqwest::Url::parse(&playlist).ok()?.join(segment).ok()?;
+            crate::proxy::client_for_url(http, segment.as_str()).get(segment)
+                .header("User-Agent", ua).send().await.ok()?.status().is_success().then_some(())
+        };
+        if variant.has_audio {
+            check_media(variant.url.clone()).await?;
+        } else {
+            let (video, audio) = tokio::join!(
+                check_media(variant.url.clone()),
+                check_media(tracks.first()?.url.clone()),
+            );
+            video?;
+            audio?;
+        }
+        Some((url, formats, tracks))
+    };
+    let Ok(Some((url, formats, tracks))) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), attempt).await
+    else {
+        return None;
+    };
+    data.hls_url = Some(url.clone());
+    data.video_formats = formats;
+    data.audio_url = tracks.first().map(|t| t.url.clone());
+    data.audio_content_length = 0;
+    data.audio_tracks = tracks;
+    Some(url)
+}
+
 pub(super) async fn probe_url_ok(http: &reqwest::Client, url: &str, ua: &str) -> bool {
     if url.contains(".m3u8") || url.contains("/manifest/hls") {
         let Ok(resp) = crate::proxy::client_for_url(http, url)
@@ -1920,7 +1976,24 @@ pub(super) async fn resolve_watch_inner(
                     if let Some(hls) = data.hls_url.clone() {
                         let hls_alive = upgraded_from_hls
                             || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await;
-                        if hls_alive {
+                        let selected = if hls_alive {
+                            Some((hls, source_label.clone()))
+                        } else if client == innertube::PlayerClient::VisionOs
+                            && !cancel_check.is_some_and(|cancelled| cancelled())
+                        {
+                            recover_visionos_vod(
+                                http, &mut data, target_h,
+                                innertube::ios_vod_manifest(&yt_http, video_id, cfg),
+                            ).await.map(|url| {
+                                log::info!("iOS HLS recovered {video_id} after VisionOS preflight failed");
+                                (url, format!("{} HLS", innertube::PlayerClient::Ios.label()))
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some((hls, source_label)) = selected {
+                            let max_h = max_watch_height(&data);
+                            let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
                             let hint_idx = if quality != PreferredQuality::Best4K {
                                 pick_format_index(&data.video_formats, target_h)
                             } else {
@@ -2240,6 +2313,60 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[tokio::test]
+    async fn missing_vod_master_recovers_only_after_a_working_media_segment() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(7) {
+                let mut socket = stream.unwrap();
+                let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+                let request = lines.next().unwrap();
+                for line in lines {
+                    if line.is_empty() { break; }
+                }
+                let (status, body) = match request.split_whitespace().nth(1).unwrap() {
+                    "/bad/master.m3u8" | "/ok/master.m3u8" =>
+                        ("200 OK", "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nvideo.m3u8\n"),
+                    "/bad/video.m3u8" | "/ok/video.m3u8" =>
+                        ("200 OK", "#EXTM3U\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n"),
+                    "/bad/segment.ts" => ("403 Forbidden", ""),
+                    "/ok/segment.ts" => ("200 OK", "media"),
+                    _ => ("404 Not Found", ""),
+                };
+                write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let old = format!("{base}/expired.m3u8");
+        let mut data = crate::innertube::build_watch_data(
+            "F11k33TLfvU", serde_json::json!({"videoDetails": {"title": "Original"}}), None,
+        );
+        data.hls_url = Some(old.clone());
+        for (live, members) in [(true, false), (false, true)] {
+            data.is_live = live;
+            data.is_members_only = members;
+            assert!(super::recover_visionos_vod(&http, &mut data, 1080, async {
+                panic!("restricted or live streams must not request another manifest")
+            }).await.is_none());
+        }
+        data.is_live = false;
+        data.is_members_only = false;
+        assert!(!super::probe_url_ok(&http, &old, "test").await);
+        for path in ["bad", "ok"] {
+            let url = format!("{base}/{path}/master.m3u8");
+            let result = super::recover_visionos_vod(&http, &mut data, 1080, async {
+                Some(url.clone())
+            }).await;
+            assert_eq!(result.is_some(), path == "ok");
+            assert_eq!(data.hls_url.as_ref(), Some(if path == "ok" { &url } else { &old }));
+        }
+        assert_eq!(data.title, "Original");
+        assert_eq!(super::max_watch_height(&data), 1080);
+        server.join().unwrap();
+    }
 
     #[test]
     fn anon_ip_bot_block_ignores_per_video_restrictions() {
