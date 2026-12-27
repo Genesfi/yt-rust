@@ -7061,6 +7061,7 @@ dependencies = [
  "egui",
  "keyring",
  "log",
+ "percent-encoding",
  "reqwest",
  "rquickjs",
  "serde",

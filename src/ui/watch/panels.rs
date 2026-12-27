@@ -4404,7 +4404,7 @@ fn draw_comments_thread_ui(
                                             open_reply_for = Some((
                                                 r.id.clone(),
                                                 r.author.clone(),
-                                                Some(format!("@{} ", r.author)),
+                                                r.author_handle.as_ref().map(|handle| format!("{handle} ")),
                                             ));
                                         }
                                     }

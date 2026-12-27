@@ -1059,6 +1059,7 @@ impl YtApp {
                         if let Some(c) = self.post_comments.iter_mut().find(|c| c.id == comment_id) {
                             c.replies.push(CommentItem {
                                 id: format!("local-reply-{}", c.replies.len()),
+                                author_handle: None,
                                 author,
                                 avatar_url: avatar,
                                 published: i18n::t("playback.just_now").to_owned(),
@@ -1087,6 +1088,7 @@ impl YtApp {
                             if let Some(c) = app.comments.iter_mut().find(|c| c.id == comment_id) {
                                 c.replies.push(CommentItem {
                                     id: format!("local-reply-{}", c.replies.len()),
+                                    author_handle: None,
                                     author,
                                     avatar_url: avatar,
                                     published: i18n::t("playback.just_now").to_owned(),

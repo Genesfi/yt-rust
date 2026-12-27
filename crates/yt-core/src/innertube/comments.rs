@@ -49,6 +49,27 @@ pub(super) fn find_nested_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     }
 }
 
+fn comment_handle(endpoint: &Value, display: &str) -> Option<String> {
+    let path = |key| find_nested_str(endpoint, key)
+        .and_then(|url| url.strip_prefix('/').or_else(|| url.strip_prefix("https://www.youtube.com/")))
+        .and_then(|path| path.split(['/', '?', '#']).next());
+    [
+        endpoint["handle"].as_str(),
+        endpoint["channelHandle"].as_str(),
+        path("canonicalBaseUrl"),
+        path("url"),
+        Some(display),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|value| {
+        let decoded = percent_encoding::percent_decode_str(value).decode_utf8().ok()?;
+        let name = decoded.strip_prefix('@')?;
+        (!name.is_empty() && !name.contains(['@', '/', '?', '#', '%']) && !name.contains(char::is_whitespace))
+            .then(|| decoded.into_owned())
+    })
+}
+
 pub(super) fn parse_comment_entry(
     entry: &Value,
     entity_map: &std::collections::HashMap<String, Value>,
@@ -119,6 +140,7 @@ pub(super) fn parse_comment_entry(
             .unwrap_or(false);
         return Some(CommentItem {
             id,
+            author_handle: comment_handle(&cr["authorEndpoint"], &author),
             author,
             avatar_url,
             published,
@@ -214,6 +236,7 @@ pub(super) fn parse_comment_entry(
             .as_str()
             .unwrap_or(key)
             .to_owned(),
+        author_handle: comment_handle(&payload["author"], &author),
         author,
         avatar_url,
         published,
@@ -636,4 +659,37 @@ pub async fn set_subscribe(
     };
     post_web(http, endpoint, body, cfg, Some(session)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn nested_reply_uses_author_endpoint_without_changing_display_name() {
+        let entry = json!({"commentRenderer": {
+            "authorText": {"simpleText": "Yan Gustian"},
+            "authorEndpoint": {"browseEndpoint": {"canonicalBaseUrl": "/@iyanwo7579"}},
+            "contentText": {"simpleText": "Hello"}
+        }});
+        let comment = parse_comment_entry(&entry, &HashMap::new(), &HashMap::new()).unwrap();
+        assert_eq!(comment.author, "Yan Gustian");
+        assert_eq!(comment.author_handle.as_deref(), Some("@iyanwo7579"));
+    }
+
+    #[test]
+    fn entity_reply_decodes_handle_and_ignores_display_names() {
+        let entry = json!({"commentViewModel": {"commentKey": "k"}});
+        let entity = json!({
+            "author": {"displayName": "User", "channelCommand": {
+                "innertubeCommand": {"browseEndpoint": {"canonicalBaseUrl": "/@caf%C3%A9/videos"}}
+            }},
+            "properties": {"content": {"content": "Hello"}}
+        });
+        let entities = HashMap::from([("k".to_owned(), entity)]);
+        let comment = parse_comment_entry(&entry, &entities, &HashMap::new()).unwrap();
+        assert_eq!(comment.author_handle.as_deref(), Some("@café"));
+        assert_eq!(comment_handle(&Value::Null, "Yan Gustian"), None);
+        assert_eq!(comment_handle(&Value::Null, "@abc").as_deref(), Some("@abc"));
+    }
 }
