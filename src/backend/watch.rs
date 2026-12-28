@@ -491,6 +491,47 @@ async fn probe_first_vod_segment(
     Some(())
 }
 
+// Some iOS VODs return direct tracks without a manifest. Registering one
+// starts proxy prefetch immediately, so check the selected raw tracks first.
+// Only reject confirmed denials. A timeout must not discard a usable stream.
+async fn ios_direct_blocked(http: &reqwest::Client, video: &str, audio: Option<&str>) -> bool {
+    let blocked = |url: &str| {
+        let url = url.to_owned();
+        async move {
+            if is_hls_replay_url(&url) {
+                return false;
+            }
+            let client = crate::proxy::client_for_url(http, &url);
+            let sep = if url.contains('?') { '&' } else { '?' };
+            let query = format!("{url}{sep}range=0-1023");
+            // Match the range forms already supported by the playback proxy.
+            for (uri, ua, header) in [
+                (query.as_str(), innertube::VISIONOS_UA, false),
+                (url.as_str(), innertube::VISIONOS_UA, true),
+                (url.as_str(), innertube::WEB_UA, true),
+            ] {
+                let mut request = client.get(uri).header("User-Agent", ua);
+                if header {
+                    request = request.header(reqwest::header::RANGE, "bytes=0-1023");
+                }
+                if !matches!(request.send().await, Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN) {
+                    return false;
+                }
+            }
+            true
+        }
+    };
+    let check = async {
+        if let Some(audio) = audio {
+            let (v, a) = tokio::join!(blocked(video), blocked(audio));
+            v || a
+        } else {
+            blocked(video).await
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), check).await.unwrap_or(false)
+}
+
 async fn probe_ios_vod_hls(
     http: &reqwest::Client,
     url: &str,
@@ -2511,6 +2552,13 @@ pub(super) async fn resolve_watch_inner(
                             );
                         }
                     }
+                } else if client == innertube::PlayerClient::Ios && !data.is_live
+                    && let Some((_, _, _, video, audio)) =
+                        select_and_wrap_watch_height(&data, target_h, false, None, None, 0)
+                    && ios_direct_blocked(http, &video, audio.as_deref()).await
+                {
+                    blocked_hint = true;
+                    log::warn!("iOS direct tracks for {video_id} returned HTTP 403 before proxy registration; trying native fallbacks");
                 } else if let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
                     &data,
                     target_h,
@@ -2942,6 +2990,8 @@ mod tests {
                 }
                 let path = request.split_whitespace().nth(1).unwrap_or_default();
                 let (status, body) = match path {
+                    "/range-only?range=0-1023" => ("403 Forbidden", String::new()),
+                    p if p.starts_with("/denied") => ("403 Forbidden", String::new()),
                     "/master.m3u8" => ("200 OK", MASTER.to_owned()),
                     path if path.ends_with(".m3u8") => {
                         let name = path.trim_start_matches('/').trim_end_matches(".m3u8");
@@ -2966,6 +3016,13 @@ mod tests {
         for height in [360, 720, 1080] {
             results.push(super::probe_ios_vod_hls(&http, &master_url, height, None).await);
         }
+        let base = master_url.trim_end_matches("master.m3u8");
+        let ok = format!("{base}/ok");
+        let denied = format!("{base}/denied");
+        let range_only = format!("{base}/range-only");
+        assert!(!super::ios_direct_blocked(&http, &ok, Some(&range_only)).await);
+        assert!(super::ios_direct_blocked(&http, &denied, None).await);
+        assert!(super::ios_direct_blocked(&http, &ok, Some(&denied)).await);
         let done = reqwest::Url::parse(&master_url).unwrap().join("done").unwrap();
         http.get(done).send().await.unwrap();
         server.join().unwrap();
