@@ -3016,7 +3016,7 @@ mod tests {
         for height in [360, 720, 1080] {
             results.push(super::probe_ios_vod_hls(&http, &master_url, height, None).await);
         }
-        let base = master_url.trim_end_matches("master.m3u8");
+        let base = master_url.trim_end_matches("/master.m3u8");
         let ok = format!("{base}/ok");
         let denied = format!("{base}/denied");
         let range_only = format!("{base}/range-only");
