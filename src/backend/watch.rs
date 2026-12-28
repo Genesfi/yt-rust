@@ -463,6 +463,86 @@ pub(super) fn summarize_probe_url(url: &str) -> String {
     )
 }
 
+async fn probe_first_vod_segment(
+    http: &reqwest::Client,
+    playlist_url: &str,
+    text: &str,
+    ua: &str,
+) -> Option<()> {
+    let segment = text.lines().map(str::trim)
+        .skip_while(|line| !line.starts_with("#EXTINF:"))
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let segment = reqwest::Url::parse(playlist_url).ok()?.join(segment).ok()?;
+    let response = crate::proxy::client_for_url(http, segment.as_str())
+        .get(segment.clone())
+        .header("User-Agent", ua)
+        .send().await.ok()?;
+    if !response.status().is_success() {
+        log::warn!(
+            "VOD HLS preflight: segment HTTP {} ({})",
+            response.status().as_u16(),
+            summarize_probe_url(segment.as_str())
+        );
+        return None;
+    }
+    Some(())
+}
+
+async fn probe_ios_vod_hls(
+    http: &reqwest::Client,
+    url: &str,
+    target_height: u32,
+    proxy: Option<&StreamProxy>,
+) -> bool {
+    // Match the desktop proxy's quality and audio selection. A readable
+    // master alone does not mean the CDN will serve the selected segments.
+    let ua = innertube::VISIONOS_UA;
+    let attempt = async {
+        let master = innertube::fetch_hls_master_text_with_ua(
+            &crate::proxy::client_for_url(http, url), url, ua,
+        ).await?;
+        if master.contains("#EXTINF:") {
+            probe_first_vod_segment(http, url, &master, ua).await?;
+        } else {
+            let selected = crate::proxy::select_hls_master(&master, target_height)?;
+            let base = reqwest::Url::parse(url).ok()?;
+            let probe_track = |uri: &str| {
+                let playlist = base.join(uri);
+                async move {
+                    let playlist = playlist.ok()?;
+                    let url = playlist.as_str();
+                    let text = innertube::fetch_hls_master_text_with_ua(
+                        &crate::proxy::client_for_url(http, url), url, ua,
+                    ).await?;
+                    probe_first_vod_segment(http, url, &text, ua).await
+                }
+            };
+            let video_uri = selected.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+            let audio_uri = selected.lines()
+                .find(|line| line.starts_with("#EXT-X-MEDIA:"))
+                .and_then(|line| crate::proxy::hls_attr(line, "URI"));
+            let video = probe_track(video_uri);
+            if let Some(audio_uri) = audio_uri {
+                let (video, audio) = tokio::join!(video, probe_track(&audio_uri));
+                video?;
+                audio?;
+            } else {
+                video.await?;
+            }
+        }
+        if let Some(proxy) = proxy {
+            proxy.cache_hls_master(url, master);
+        }
+        Some(())
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), attempt).await,
+        Ok(Some(()))
+    )
+}
+
 // A valid player response can still point at a missing HLS master (#83).
 // Keep the old streams intact until the replacement has passed preflight.
 async fn recover_visionos_vod(
@@ -488,11 +568,7 @@ async fn recover_visionos_vod(
             let text = innertube::fetch_hls_master_text_with_ua(
                 &crate::proxy::client_for_url(http, &playlist), &playlist, ua,
             ).await?;
-            let segment = text.lines().skip_while(|line| !line.starts_with("#EXTINF:"))
-                .map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))?;
-            let segment = reqwest::Url::parse(&playlist).ok()?.join(segment).ok()?;
-            crate::proxy::client_for_url(http, segment.as_str()).get(segment)
-                .header("User-Agent", ua).send().await.ok()?.status().is_success().then_some(())
+            probe_first_vod_segment(http, &playlist, &text, ua).await
         };
         if variant.has_audio {
             check_media(variant.url.clone()).await?;
@@ -1974,8 +2050,11 @@ pub(super) async fn resolve_watch_inner(
                         }
                     }
                     if let Some(hls) = data.hls_url.clone() {
-                        let hls_alive = upgraded_from_hls
-                            || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await;
+                        let hls_alive = if client == innertube::PlayerClient::Ios && !data.is_live {
+                            probe_ios_vod_hls(http, &hls, target_h, proxy).await
+                        } else {
+                            upgraded_from_hls || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await
+                        };
                         let selected = if hls_alive {
                             Some((hls, source_label.clone()))
                         } else if client == innertube::PlayerClient::VisionOs
@@ -2313,6 +2392,61 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[tokio::test]
+    async fn ios_vod_preflight_requires_the_selected_video_and_audio_segments() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const MASTER: &str = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"ok\",NAME=\"Original\",URI=\"audio.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"blocked\",NAME=\"Original\",URI=\"blocked-audio.m3u8\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,AUDIO=\"ok\"\nlow.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO=\"ok\"\nblocked-video.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO=\"blocked\"\nhigh.m3u8\n"
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let master_url = format!("http://{}/master.m3u8", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = listener.accept() {
+                let mut lines = BufReader::new(&socket).lines().map_while(Result::ok);
+                let request = lines.next().unwrap_or_default();
+                for line in lines {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let path = request.split_whitespace().nth(1).unwrap_or_default();
+                let (status, body) = match path {
+                    "/master.m3u8" => ("200 OK", MASTER.to_owned()),
+                    path if path.ends_with(".m3u8") => {
+                        let name = path.trim_start_matches('/').trim_end_matches(".m3u8");
+                        ("200 OK", format!("#EXTM3U\n#EXTINF:4,\n{name}.ts\n#EXT-X-ENDLIST\n"))
+                    }
+                    "/blocked-video.ts" | "/blocked-audio.ts" => ("403 Forbidden", String::new()),
+                    _ => ("200 OK", "segment".to_owned()),
+                };
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                if path == "/done" {
+                    break;
+                }
+            }
+        });
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut results = Vec::new();
+        for height in [360, 720, 1080] {
+            results.push(super::probe_ios_vod_hls(&http, &master_url, height, None).await);
+        }
+        let done = reqwest::Url::parse(&master_url).unwrap().join("done").unwrap();
+        http.get(done).send().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(results, [true, false, false]);
+    }
 
     #[tokio::test]
     async fn missing_vod_master_recovers_only_after_a_working_media_segment() {
