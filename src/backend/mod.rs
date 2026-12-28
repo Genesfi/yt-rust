@@ -2887,6 +2887,7 @@ impl Backend {
                                             let (data, used_ytdlp, stream_source, cq, at) =
                                                 cache.get(&video_id)?;
                                             if *used_ytdlp
+                                                || stream_source.ends_with(watch::PARTIAL_REPLAY_SOURCE_SUFFIX)
                                                 || *cq != quality
                                                 || at.elapsed()
                                                     >= std::time::Duration::from_secs(30 * 60)
@@ -2988,7 +2989,9 @@ impl Backend {
                                                 ..
                                             }) = resolved
                                             {
-                                                if !data.is_live {
+                                                if !data.is_live
+                                                    && !stream_source.ends_with(watch::PARTIAL_REPLAY_SOURCE_SUFFIX)
+                                                {
                                                     let mut wc = watch_cache.lock().await;
                                                     while wc.len() >= 16 {
                                                         if let Some(oldest) = wc

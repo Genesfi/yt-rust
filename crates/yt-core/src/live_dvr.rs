@@ -376,6 +376,11 @@ pub fn parse_live_dvr_info(player: &Value, ua: &str) -> Option<LiveDvrInfo> {
     if !is_live {
         return None;
     }
+    parse_segment_formats(player, ua)
+}
+
+pub(crate) fn parse_segment_formats(player: &Value, ua: &str) -> Option<LiveDvrInfo> {
+    let vd = &player["videoDetails"];
     let is_dvr_enabled = vd["isLiveDvrEnabled"].as_bool().unwrap_or(true);
     if !is_dvr_enabled {
         return None;

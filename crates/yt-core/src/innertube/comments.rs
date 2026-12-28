@@ -385,11 +385,12 @@ fn collect_comment_items_from_array(
             }
             continue;
         }
-        if let Some(tok) = entry["continuationItemRenderer"]["continuationEndpoint"]
-            ["continuationCommand"]["token"]
-            .as_str()
-        {
-            *next_token = Some(tok.to_owned());
+        // Search only the page-level pager. Threads have independent reply
+        // continuations, and the header may contain sort commands.
+        if let Some(pager) = entry.get("continuationItemRenderer") {
+            if let Some(token) = find_continuation(pager).filter(|t| !t.trim().is_empty()) {
+                *next_token = Some(token);
+            }
             continue;
         }
         if let Some(item) = parse_comment_entry(entry, entity_map, surface_map) {
@@ -493,7 +494,11 @@ pub(super) fn parse_comments_page(v: &Value) -> CommentPage {
     let mut create_params = None;
     let mut custom_emojis: Vec<LiveChatEmote> = Vec::new();
 
-    for key in ["onResponseReceivedEndpoints", "onResponseReceivedActions"] {
+    for key in [
+        "onResponseReceivedEndpoints",
+        "onResponseReceivedActions",
+        "onResponseReceivedCommands",
+    ] {
         if let Some(eps) = v[key].as_array() {
             for ep in eps {
                 let items = ep["reloadContinuationItemsCommand"]["continuationItems"]
@@ -513,6 +518,23 @@ pub(super) fn parse_comments_page(v: &Value) -> CommentPage {
                     &mut custom_emojis,
                 );
             }
+        }
+    }
+
+    if out.is_empty() {
+        let section = &v["continuationContents"]["itemSectionContinuation"];
+        if let Some(items) = section["contents"].as_array() {
+            collect_comment_items_from_array(
+                items,
+                &entity_map,
+                &surface_map,
+                &mut out,
+                &mut next_token,
+                &mut sort_options,
+                &mut create_params,
+                &mut custom_emojis,
+            );
+            next_token = next_token.or_else(|| find_next_continuation_data(&section["continuations"]));
         }
     }
 

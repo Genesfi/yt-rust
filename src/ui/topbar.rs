@@ -19,6 +19,12 @@ use super::cards::{
 use super::{NotifFilter, Page, YtApp};
 
 impl YtApp {
+    pub(super) fn join_home_tab(&self) -> bool {
+        self.tab_glow.enabled
+            && !self.fullscreen && !matches!(self.page, Page::Watch | Page::Shorts)
+            && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
+    }
+
     pub(super) fn draw_top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top_bar")
             .default_size(58.0)
@@ -26,7 +32,7 @@ impl YtApp {
             .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(theme::chrome_bg())
+                    .fill(if self.join_home_tab() { theme::joined_tab_bg() } else { theme::chrome_bg() })
                     .inner_margin(Margin::symmetric(16, 10)),
             )
             .show(ui, |ui| {

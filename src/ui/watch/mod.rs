@@ -3,6 +3,7 @@ mod pip;
 mod player;
 mod popovers;
 mod shorts;
+pub(super) mod tab_ambient;
 mod transcript;
 
 pub(in crate::ui) use transcript::clear_transcript_row_cache;
@@ -49,55 +50,9 @@ struct DraggedTabGhost {
     rect: Rect,
 }
 
-const TAB_BAR_ROW_H: f32 = 32.0;
+pub(super) const JOINED_TAB_GAP: i8 = 2;
+const JOINED_ROW_H: f32 = 36.0;
 const TAB_BAR_BTN_SIZE: f32 = 28.0;
-
-// Walk one half of a rounded rectangle, then reflect it for the other half.
-fn glow_point(rect: Rect, phase: f32) -> egui::Pos2 {
-    let r = 7.0_f32.min(rect.height() * 0.5).min(rect.width() * 0.5);
-    let w = rect.width() - 2.0 * r;
-    let h = rect.height() - 2.0 * r;
-    let arc = r * std::f32::consts::FRAC_PI_2;
-    let t = phase.rem_euclid(1.0) * 2.0;
-    let d = t.fract() * (w + h + arc * 2.0);
-    let p = if d < w {
-        rect.left_top() + vec2(r + d, 0.0)
-    } else if d < w + arc {
-        let a = (d - w) / r;
-        rect.right_top() + vec2(a.sin() - 1.0, 1.0 - a.cos()) * r
-    } else if d < w + arc + h {
-        rect.right_top() + vec2(0.0, r + d - w - arc)
-    } else {
-        let a = (d - w - arc - h) / r;
-        rect.right_bottom() + vec2(a.cos() - 1.0, a.sin() - 1.0) * r
-    };
-    if t < 1.0 { p } else { rect.center() + (rect.center() - p) }
-}
-
-fn tab_glow_phase(seconds: f64, tab_index: usize) -> f32 {
-    // A golden-angle offset keeps neighboring tabs apart even as more tabs open.
-    (seconds / 5.0 + tab_index as f64 * 0.38196601125).fract() as f32
-}
-
-fn paint_playing_tab(ui: &egui::Ui, rect: Rect, tab_index: usize, rgb: Option<[u8; 3]>) {
-    if !ui.is_rect_visible(rect) || rect.width().min(rect.height()) < 5.0 {
-        return;
-    }
-    let rect = rect.shrink(1.5);
-    let phase = ui.input(|i| tab_glow_phase(i.time, tab_index));
-    let color = rgb.map(|[r, g, b]| Color32::from_rgb(r, g, b))
-        .unwrap_or_else(theme::yt_red_or_accent);
-    let mut prev = glow_point(rect, phase);
-    for i in 1..=24 {
-        let next = glow_point(rect, phase - i as f32 / 120.0);
-        let opacity = 1.0 - i as f32 / 25.0;
-        for (width, alpha) in [(3.0, 0.18), (1.2, 0.95)] {
-            ui.painter().line_segment([prev, next], Stroke::new(width, color.gamma_multiply(opacity * alpha)));
-        }
-        prev = next;
-    }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(42));
-}
 
 // Size against the full strip so overflow arrows cannot change the tab widths.
 fn player_tab_width(available: f32, count: usize, spacing: f32) -> f32 {
@@ -583,6 +538,21 @@ impl YtApp {
             return;
         }
         let total_tabs = self.total_player_tabs();
+        let outer_clip = ui.clip_rect();
+        // A notice may be laid out between the header and tabs. Never cover it.
+        let join_header = !connected && self.join_home_tab()
+            && (ui.cursor().top() - outer_clip.top()).abs() <= 6.0;
+        let aligned = self.tab_glow.enabled && (connected || join_header);
+        let row_h = if aligned { JOINED_ROW_H } else { 32.0 };
+        let row_top = ui.cursor().top();
+        // Share the transition across both pages. Only the backdrop fades, never
+        // the text, hit targets or the player itself.
+        let home_alpha = if aligned {
+            let t = ui.ctx().animate_bool_with_time(
+                egui::Id::unique("joined_home_backdrop"), !connected, 0.16,
+            );
+            t * t * (3.0 - 2.0 * t)
+        } else if connected { 0.0 } else { 1.0 };
         let player_left = ui.cursor().left();
         let tab_effect = self.tab_effect;
         let tab_video = if connected && tab_effect != crate::mpv::TabEffect::Off && !self.audio_only_mode
@@ -593,6 +563,7 @@ impl YtApp {
             None
         };
         let mut switch_to_tab: Option<usize> = None;
+        let mut toggle_bg = None;
         let mut add_new_tab = false;
         let mut close_idx: Option<usize> = None;
 
@@ -666,7 +637,7 @@ impl YtApp {
         let mut flush_reorder_save = false;
 
         let row = ui.allocate_ui_with_layout(
-            Vec2::new(total_avail_w, TAB_BAR_ROW_H),
+            Vec2::new(total_avail_w, row_h),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = spacing;
@@ -697,7 +668,7 @@ impl YtApp {
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                ui.set_min_height(TAB_BAR_ROW_H);
+                                ui.set_min_height(row_h);
                                 ui.spacing_mut().item_spacing.x = spacing;
                                     let row_origin_x = ui.cursor().left();
                                     let strip_clip = ui.clip_rect();
@@ -762,7 +733,12 @@ impl YtApp {
                                         let mut action_btn_rects: [Option<Rect>; 3] = [None; 3];
                                         let mut ghost_bg_icons: Option<(char, char, bool)> = None;
                                         let ghost_label = label_text.clone();
-                                        let backdrop = (is_active && connected && !is_dragged)
+                                        let backdrop = (is_active && !is_dragged && (connected || home_alpha < 1.0))
+                                            .then(|| ui.painter().add(egui::Shape::Noop));
+                                        let top_light = (connected && is_active && !is_dragged && home_alpha < 1.0
+                                            && tab_ambient::player_enabled(self.tab_glow))
+                                            .then(|| ui.painter().add(egui::Shape::Noop));
+                                        let ambient = (home_alpha > 0.0 && !is_dragged && tab_ambient::enabled(self.tab_glow, is_active))
                                             .then(|| ui.painter().add(egui::Shape::Noop));
                                         let pill = ui.scope(|ui| {
                                             if is_dragged {
@@ -789,7 +765,7 @@ impl YtApp {
                                                 }
                                             }
                                             Frame::new()
-                                                .fill(if is_active && !connected { theme::chip_hover() } else { Color32::TRANSPARENT })
+                                                .fill(if is_active && !connected && ambient.is_none() && backdrop.is_none() { theme::chip_hover() } else { Color32::TRANSPARENT })
                                                 .corner_radius(radius)
                                                 .inner_margin(Margin::symmetric(10, 4))
                                                 .show(ui, |ui| {
@@ -864,9 +840,7 @@ impl YtApp {
                                                                     if p_resp.clicked()
                                                                         && !drag_blocked_click
                                                                     {
-                                                                        if let Some(m) = &bg.mpv {
-                                                                            m.toggle_pause();
-                                                                        }
+                                                                        toggle_bg = Some(bi);
                                                                     }
                                                                     let m_ico = if bg.muted {
                                                                         icon::VOLUME_X
@@ -943,10 +917,16 @@ impl YtApp {
                                                     });
                                                 })
                                         });
-                                        let p_rect = pill.response.rect;
+                                        let mut p_rect = pill.response.rect;
+                                        if aligned && !is_dragged {
+                                            p_rect.min.y = row_top;
+                                            p_rect.max.y = row_top + row_h;
+                                        }
                                         if let Some(idx) = backdrop {
                                             let mut bounds = p_rect;
-                                            bounds.max.y = p_rect.center().y + TAB_BAR_ROW_H * 0.5;
+                                            if !aligned {
+                                                bounds.max.y = p_rect.center().y + row_h * 0.5;
+                                            }
                                             let base = egui::Shape::rect_filled(bounds, radius, theme::chip_hover());
                                             let shape = if let Some(handle) = &tab_video {
                                                 let image = handle.tab_background(
@@ -956,21 +936,58 @@ impl YtApp {
                                             } else {
                                                 base
                                             };
-                                            ui.painter().set(idx, shape);
+                                            let mut painter = ui.painter().clone();
+                                            if !connected {
+                                                painter.multiply_opacity(1.0 - home_alpha);
+                                            }
+                                            painter.set(idx, shape);
                                         } else if !is_active && tab_idx > 0 && tab_idx - 1 != self.active_player_tab {
                                             let x = p_rect.left() - spacing / 2.0;
                                             ui.painter().vline(x, p_rect.center().y - 8.0..=p_rect.center().y + 8.0,
                                                 Stroke::new(1.0, theme::border()));
                                         }
-                                        if self.playing_tab_glow && !connected && !is_dragged {
-                                            let playing = if is_active {
-                                                self.watch.is_some() && !self.playback.paused
+                                        if let (Some(idx), Some(watch)) = (top_light, self.watch.as_ref()) {
+                                            let mut painter = ui.painter().clone();
+                                            let mut clip = outer_clip;
+                                            clip.min.x = clip.min.x.max(strip_clip.min.x);
+                                            clip.max.x = clip.max.x.min(strip_clip.max.x);
+                                            painter.set_clip_rect(clip);
+                                            painter.multiply_opacity(1.0 - home_alpha);
+                                            painter.set(idx, tab_ambient::player_light(
+                                                ui.ctx(), p_rect, tab_idx, &watch.id, self.mpv.as_ref(),
+                                                !self.playback.paused && !self.watch_loading, self.tab_glow,
+                                            ));
+                                        }
+                                        if let Some(idx) = ambient {
+                                            let media = if is_active {
+                                                self.watch.as_ref().map(|w| (&w.id, self.mpv.as_ref(), !self.playback.paused))
                                             } else {
-                                                bg_idx.and_then(|i| self.bg_player_tabs.get(i))
-                                                    .is_some_and(|bg| bg.watch.is_some() && !bg.playback.paused)
+                                                bg_idx.and_then(|i| self.bg_player_tabs.get(i)).and_then(|bg| {
+                                                    bg.watch.as_ref().map(|w| (&w.id, bg.mpv.as_ref(), !bg.playback.paused))
+                                                })
                                             };
-                                            if playing {
-                                                paint_playing_tab(ui, p_rect, tab_idx, self.tab_glow_rgb);
+                                            if ui.is_rect_visible(p_rect) {
+                                                let mut painter = ui.painter().clone();
+                                                let mut clip = outer_clip;
+                                                if show_arrows {
+                                                    clip.min.x = strip_clip.min.x;
+                                                    clip.max.x = strip_clip.max.x;
+                                                }
+                                                painter.set_clip_rect(clip);
+                                                painter.multiply_opacity(home_alpha);
+                                                let mut p_rect = p_rect;
+                                                if aligned && is_active {
+                                                    p_rect.min.y = if join_header { outer_clip.top() } else { row_top };
+                                                }
+                                                let shape = match media {
+                                                    Some((id, player, playing)) => tab_ambient::paint(
+                                                        ui.ctx(), p_rect, tab_idx, id, player, playing, is_active, self.tab_glow, aligned,
+                                                    ),
+                                                    None => tab_ambient::surface(
+                                                        p_rect, is_active, 0.0, [Color32::TRANSPARENT; 2], self.tab_glow, aligned,
+                                                    ),
+                                                };
+                                                painter.set(idx, shape);
                                             }
                                         }
                                         if is_dragged {
@@ -1037,7 +1054,7 @@ impl YtApp {
 
                 let bar_out = if show_arrows {
                     ui.allocate_ui_with_layout(
-                        Vec2::new(scroll_max_w, TAB_BAR_ROW_H),
+                        Vec2::new(scroll_max_w, row_h),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             let bar_clip = ui.clip_rect().intersect(ui.max_rect());
@@ -1056,7 +1073,7 @@ impl YtApp {
                 } else {
                     ui.scope(|ui| {
                         ui.set_max_width(scroll_max_w);
-                        ui.set_min_height(TAB_BAR_ROW_H);
+                        ui.set_min_height(row_h);
                         render_scroll_strip(
                             ui,
                             &mut pill_rects,
@@ -1321,11 +1338,19 @@ impl YtApp {
         if connected {
             ui.add_space(bottom - ui.cursor().top());
         } else {
-            ui.add_space(6.0);
+            ui.add_space(if join_header { 12.0 } else { 6.0 });
         }
 
         if let Some(ci) = close_idx {
             self.close_player_tab_at(ci);
+        } else if let Some(idx) = toggle_bg {
+            self.with_background_slot(idx, |app| {
+                if !app.advance_background_queue() {
+                    if let Some(m) = &app.mpv {
+                        m.toggle_pause();
+                    }
+                }
+            });
         } else if let Some(target) = switch_to_tab {
             self.switch_player_tab_to(target);
         } else if add_new_tab && self.add_new_player_tab() {
@@ -2432,27 +2457,6 @@ mod watch_timestamp_tests {
                 RichTextAction::OpenUrl("https://example.com/a#frag".into()),
             ]
         );
-    }
-
-    #[test]
-    fn neighboring_tabs_keep_distinct_glow_positions() {
-        for index in 0..16 {
-            let a = super::tab_glow_phase(3.0, index);
-            let b = super::tab_glow_phase(3.0, index + 1);
-            assert!((a - b).abs() > 0.35);
-            assert!((a - super::tab_glow_phase(8.0, index)).abs() < 0.001);
-        }
-    }
-
-    #[test]
-    fn glow_wraps_around_the_tab() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 30.0));
-        for i in 0..=100 {
-            let phase = i as f32 / 100.0;
-            let point = super::glow_point(rect, phase);
-            assert!(rect.expand(0.01).contains(point));
-            assert!(point.distance(super::glow_point(rect, phase - 1.0)) < 0.01);
-        }
     }
 
     #[test]

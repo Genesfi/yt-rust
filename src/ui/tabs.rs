@@ -106,6 +106,11 @@ impl YtApp {
         std::mem::swap(&mut self.last_skipped_end, &mut slot.last_skipped_end);
         std::mem::swap(&mut self.sponsor_unskipped, &mut slot.sponsor_unskipped);
         std::mem::swap(&mut self.last_sponsor_skip, &mut slot.last_sponsor_skip);
+        std::mem::swap(&mut self.force_start_from_zero, &mut slot.force_start_from_zero);
+        std::mem::swap(
+            &mut self.active_playing_playlist_id,
+            &mut slot.active_playing_playlist_id,
+        );
         std::mem::swap(&mut self.pending_resume, &mut slot.pending_resume);
         std::mem::swap(&mut self.comments, &mut slot.comments);
         std::mem::swap(&mut self.comments_next_token, &mut slot.comments_next_token);
@@ -1167,6 +1172,44 @@ impl YtApp {
     }
 
     /// Run `f(app, is_shorts)` with the player slot matching `video_id` temporarily swapped into `self`.
+    pub(super) fn with_background_slot<R>(
+        &mut self,
+        bg_idx: usize,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mut bg = self.bg_player_tabs.remove(bg_idx);
+        let was_video_enabled = bg.mpv.as_ref().is_some_and(|m| m.is_video_enabled());
+        self.swap_active_with(&mut bg);
+        let out = f(self);
+        if let Some(m) = &self.mpv {
+            if !self.audio_only_mode && !was_video_enabled {
+                m.set_video_enabled(false);
+            }
+        }
+        self.swap_active_with(&mut bg);
+        self.bg_player_tabs.insert(bg_idx, bg);
+        self.sync_background_tab_video_decoders();
+        out
+    }
+
+    // A queued item can already be playing in front. Deliver its load result
+    // to the waiting tab before considering an already-loaded copy.
+    pub(super) fn with_watch_target(
+        &mut self,
+        video_id: &str,
+        f: impl FnOnce(&mut Self, bool),
+    ) {
+        if !(self.watch_loading && self.active_watch_id.as_deref() == Some(video_id)) {
+            if let Some(idx) = self.bg_player_tabs.iter().position(|slot| {
+                slot.watch_loading && slot.active_watch_id.as_deref() == Some(video_id)
+            }) {
+                self.with_background_slot(idx, |app| f(app, false));
+                return;
+            }
+        }
+        self.with_matching_slot(video_id, f);
+    }
+
     pub(super) fn with_matching_slot<R>(
         &mut self,
         video_id: &str,
@@ -1182,19 +1225,7 @@ impl YtApp {
             .iter()
             .position(|s| s.matches_video(video_id))
         {
-            let mut bg = self.bg_player_tabs.remove(bg_idx);
-            let was_video_enabled = bg.mpv.as_ref().is_some_and(|m| m.is_video_enabled());
-            self.swap_active_with(&mut bg);
-            let out = f(self, false);
-            if let Some(m) = &self.mpv {
-                if !self.audio_only_mode && !was_video_enabled {
-                    m.set_video_enabled(false);
-                }
-            }
-            self.swap_active_with(&mut bg);
-            self.bg_player_tabs.insert(bg_idx, bg);
-            self.sync_background_tab_video_decoders();
-            return Some(out);
+            return Some(self.with_background_slot(bg_idx, |app| f(app, false)));
         }
         if self.shorts_slot.matches_video(video_id) {
             let mut slot = Box::new(PlayerSlot::new(1.0));
@@ -1762,6 +1793,7 @@ impl YtApp {
             audio_url: None,
             audio_content_length: 0,
             audio_tracks: Vec::new(),
+            replay_archive: None,
             hls_url: None,
             captions: Vec::new(),
             translation_languages: Vec::new(),
@@ -1792,22 +1824,27 @@ impl YtApp {
     }
 
     pub(super) fn open_video_id(&mut self, video_id: &str) {
-        let prev_id = self
-            .watch
-            .as_ref()
-            .map(|w| w.id.clone())
-            .or_else(|| self.active_watch_id.clone());
         if self.page != Page::Watch {
             self.prev_page = self.page;
         }
         self.page = Page::Watch;
-        self.active_watch_id = Some(video_id.to_owned());
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
         if self.autoplay_played_ids.len() >= 200 {
             self.autoplay_played_ids.clear();
         }
         self.autoplay_played_ids.insert(video_id.to_owned());
+        self.load_watch_in_slot(video_id);
+    }
+
+    // Background queues use the same stream reset and request without navigating the UI.
+    pub(super) fn load_watch_in_slot(&mut self, video_id: &str) {
+        let prev_id = self
+            .watch
+            .as_ref()
+            .map(|w| w.id.clone())
+            .or_else(|| self.active_watch_id.clone());
+        self.active_watch_id = Some(video_id.to_owned());
         self.watch_loading = true;
         if prev_id.as_deref() != Some(video_id) {
             self.stop_history_if_unreferenced(prev_id.as_deref());

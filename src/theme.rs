@@ -207,6 +207,19 @@ pub fn panel_bg() -> Color32 {
     }
 }
 
+pub fn joined_tab_bg() -> Color32 {
+    if is_translucent() {
+        chrome_bg()
+    } else if is_oled() {
+        surface()
+    } else if is_dark() {
+        Color32::from_rgb(33, 33, 36)
+    } else {
+        Color32::from_rgb(235, 236, 239)
+    }
+}
+
+#[inline]
 pub fn chrome_bg() -> Color32 {
     if BACKDROP_ACRYLIC.load(Ordering::Relaxed) {
         if is_oled() {

@@ -102,6 +102,7 @@ impl YtApp {
         let mut watch_seek_delta: f64 = 0.0;
         let mut watch_seek_badge: i32 = 0;
         let mut wake_controls = false;
+        let mut toggle_player = false;
         let mut take_screenshot = false;
         let mut step_short_delta: isize = 0;
         let mut reload_home = false;
@@ -223,39 +224,14 @@ impl YtApp {
                         if let Some(m) = &self.mpv {
                             m.set_speed(prev);
                         }
-                    } else if let Some(m) = &self.mpv {
-                        m.toggle_pause();
-                        hud_msg = Some(if self.playback.paused {
-                            (HudIcon::Play, i18n::t("playback.playing"))
-                        } else {
-                            (HudIcon::Pause, i18n::t("playback.paused"))
-                        });
-                        wake_controls = true;
-                    }
-                }
-                if self.shortcuts.play_pause_alt.matches(i) {
-                    if let Some(m) = &self.mpv {
-                        m.toggle_pause();
-                        hud_msg = Some(if self.playback.paused {
-                            (HudIcon::Play, i18n::t("playback.playing"))
-                        } else {
-                            (HudIcon::Pause, i18n::t("playback.paused"))
-                        });
-                        wake_controls = true;
-                    }
-                }
-            } else if self.shortcuts.play_pause.matches(i)
-                || self.shortcuts.play_pause_alt.matches(i)
-            {
-                if let Some(m) = &self.mpv {
-                    m.toggle_pause();
-                    hud_msg = Some(if self.playback.paused {
-                        (HudIcon::Play, i18n::t("playback.playing"))
                     } else {
-                        (HudIcon::Pause, i18n::t("playback.paused"))
-                    });
-                    wake_controls = true;
+                        toggle_player = true;
+                    }
                 }
+                toggle_player |= self.shortcuts.play_pause_alt.matches(i);
+            } else {
+                toggle_player = self.shortcuts.play_pause.matches(i)
+                    || self.shortcuts.play_pause_alt.matches(i);
             }
             if i.key_pressed(Key::Z) && !i.modifiers.any() {
                 cycle_aspect = true;
@@ -366,6 +342,10 @@ impl YtApp {
                 wake_controls = true;
             }
         });
+        if toggle_player {
+            self.toggle_play_pause();
+            wake_controls = true;
+        }
         if clear_text_sel {
             crate::ui::cards::clear_active_text_selection(ctx);
         }
@@ -612,6 +592,9 @@ impl YtApp {
             for ev in events {
                 match ev {
                     MediaControlEvent::Play => {
+                        if self.play_queued_at_eof() {
+                            continue;
+                        }
                         if let Some(m) = &self.mpv {
                             m.set_paused(false);
                             self.trigger_hud(HudIcon::Play, i18n::t("playback.playing"));

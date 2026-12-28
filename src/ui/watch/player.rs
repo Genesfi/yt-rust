@@ -57,7 +57,13 @@ impl YtApp {
             && !self.audio_only_mode
             && self.watch.is_some();
         if let Some(mpv) = &self.mpv {
-            mpv.set_ambient_capture(use_video_ambilight);
+            if use_video_ambilight {
+                mpv.set_ambient_capture(true);
+            } else {
+                mpv.set_tab_ambient_capture(!is_fullscreen && !is_shorts && !self.audio_only_mode
+                    && self.watch.is_some() && super::tab_ambient::player_enabled(self.tab_glow)
+                    && super::tab_ambient::needs_video(self.tab_glow));
+            }
         }
         if !is_fullscreen && self.ambient_glow && self.watch.is_some() && !is_sliding_short {
             let live_snap = if use_video_ambilight {
@@ -112,24 +118,9 @@ impl YtApp {
                 theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
             }
             let manual_check = draw_waiting_room_overlay(ui, ctx, rect, radius, &msg);
-            let auto_check = !self.watch_loading
-                && self
-                    .watch_started_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(20));
-            if manual_check || auto_check {
-                self.watch_started_at = Some(Instant::now());
-                if let Some(vid) = active_vid.filter(|v| !v.is_empty() && !v.starts_with("local:")) {
-                    let _ = self.backend.tx.send(Request::Watch {
-                        video_id: vid,
-                        quality: self.preferred_quality,
-                        sync_history: false,
-                    });
-                    if manual_check {
-                        self.toast(i18n::t("watch.player.checking_stream"));
-                    }
-                }
-            } else {
-                ctx.request_repaint_after(Duration::from_secs(2));
+            if manual_check && self.check_waiting_room() {
+                self.toast(i18n::t("watch.player.checking_stream"));
+                ctx.request_repaint();
             }
             return open_channel;
         }
@@ -1028,21 +1019,8 @@ impl YtApp {
                     self.hold_boost_suppress_click = false;
                 } else if popup_open {
                     self.player_menu = PlayerMenu::None;
-                } else if let Some(mpv) = &self.mpv {
-                    mpv.toggle_pause();
-                    let next_paused = !self.playback.paused;
-                    self.trigger_hud(
-                        if next_paused {
-                            HudIcon::Pause
-                        } else {
-                            HudIcon::Play
-                        },
-                        if next_paused {
-                            i18n::t("playback.paused")
-                        } else {
-                            i18n::t("playback.playing")
-                        },
-                    );
+                } else {
+                    self.toggle_play_pause();
                 }
                 self.last_pointer_move = Instant::now();
             }
@@ -1615,21 +1593,8 @@ impl YtApp {
                 any_interacted = true;
                 if self.is_stream_error_active() {
                     self.reload_active_stream();
-                } else if let Some(mpv) = &self.mpv {
-                    mpv.toggle_pause();
-                    let next_paused = !self.playback.paused;
-                    self.trigger_hud(
-                        if next_paused {
-                            HudIcon::Pause
-                        } else {
-                            HudIcon::Play
-                        },
-                        if next_paused {
-                            i18n::t("playback.paused")
-                        } else {
-                            i18n::t("playback.playing")
-                        },
-                    );
+                } else {
+                    self.toggle_play_pause();
                 }
             }
 

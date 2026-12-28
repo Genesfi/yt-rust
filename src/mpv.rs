@@ -347,7 +347,7 @@ struct RenderContextHolder {
     surface: Option<GlSurface>,
     rounded_shader: RoundedShaderState,
     amb_surface: Option<GlSurface>,
-    amb_enabled: Arc<AtomicBool>,
+    amb_interval_ms: Arc<AtomicU64>,
     amb_last_sample: Option<Instant>,
     amb_generation: u64,
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
@@ -676,7 +676,7 @@ pub struct MpvPlayer {
     load_generation: Arc<AtomicU64>,
     event_stop: Arc<AtomicBool>,
     event_thread: Option<std::thread::JoinHandle<()>>,
-    amb_enabled: Arc<AtomicBool>,
+    amb_interval_ms: Arc<AtomicU64>,
     amb_snap: Arc<Mutex<Option<LiveAmbientSnapshot>>>,
     audio_only: bool,
     is_short: bool,
@@ -1054,7 +1054,7 @@ impl MpvPlayer {
             let fresh_frame_ready = Arc::new(AtomicBool::new(false));
             let load_generation = Arc::new(AtomicU64::new(0));
             let event_stop = Arc::new(AtomicBool::new(false));
-            let amb_enabled = Arc::new(AtomicBool::new(false));
+            let amb_interval_ms = Arc::new(AtomicU64::new(0));
             let amb_snap = Arc::new(Mutex::new(None));
 
             let wake_for_events = gl_init.as_ref().map(|(_, ctx)| ctx.clone());
@@ -1105,7 +1105,7 @@ impl MpvPlayer {
                     load_generation,
                     event_stop,
                     event_thread,
-                    amb_enabled,
+                    amb_interval_ms,
                     amb_snap,
                     audio_only: true,
                     is_short: false,
@@ -1223,7 +1223,7 @@ impl MpvPlayer {
                     surface: None,
                     rounded_shader: RoundedShaderState::Uninitialized,
                     amb_surface: None,
-                    amb_enabled: amb_enabled.clone(),
+                    amb_interval_ms: amb_interval_ms.clone(),
                     amb_last_sample: None,
                     amb_generation: 0,
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
@@ -1248,7 +1248,7 @@ impl MpvPlayer {
                 load_generation,
                 event_stop,
                 event_thread,
-                amb_enabled,
+                amb_interval_ms,
                 amb_snap,
                 audio_only: false,
                 is_short: mode == MpvMode::Short,
@@ -1648,8 +1648,16 @@ impl MpvPlayer {
     }
 
     pub fn set_ambient_capture(&self, enabled: bool) {
-        let prev = self.amb_enabled.swap(enabled, Ordering::Relaxed);
-        if !enabled && prev {
+        self.set_ambient_interval(if enabled { 66 } else { 0 });
+    }
+
+    pub fn set_tab_ambient_capture(&self, enabled: bool) {
+        self.set_ambient_interval(if enabled { 250 } else { 0 });
+    }
+
+    fn set_ambient_interval(&self, millis: u64) {
+        let prev = self.amb_interval_ms.swap(millis, Ordering::Relaxed);
+        if millis == 0 && prev != 0 {
             if let Ok(mut g) = self.amb_snap.lock() {
                 *g = None;
             }
@@ -2429,14 +2437,15 @@ fn render_into_egui(
         }
 
         // Hardware-downsample the rendered video frame into a tiny 16x10 FBO for Video Ambilight.
-        // Only read back when a new video frame was rendered (or on the very first sample) at ~15 Hz
+        let interval = ctx.amb_interval_ms.load(Ordering::Relaxed);
+        // Only sample new video frames, at 15 Hz for Ambilight or 4 Hz for the mini player,
         // so paused/static frames never trigger synchronous gl.read_pixels GPU pipeline stalls.
         let amb_due = ctx.amb_last_sample.is_none()
             || (has_new_frame
                 && ctx
                     .amb_last_sample
-                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(66)));
-        if !needs_alloc && ctx.amb_enabled.load(Ordering::Relaxed) && amb_due {
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(interval)));
+        if !needs_alloc && interval != 0 && amb_due {
             if ctx.amb_surface.is_none() {
                 if let (Ok(fbo), Ok(tex)) = (gl.create_framebuffer(), gl.create_texture()) {
                     gl.bind_texture(glow::TEXTURE_2D, Some(tex));

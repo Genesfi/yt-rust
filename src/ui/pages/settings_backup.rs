@@ -521,8 +521,9 @@ impl YtApp {
             custom_accent: crate::model::format_hex_rgb(self.custom_accent_rgb),
             accent_from_thumbnail: self.accent_from_thumbnail,
             window_material: self.window_material,
-            tab_glow_rgb: self.tab_glow_rgb,
-            playing_tab_glow: self.playing_tab_glow,
+            tab_lighting: Some(self.tab_glow),
+            playing_tab_glow: self.tab_glow.enabled,
+            tab_glow_mode: None,
             tab_effect: Some(self.tab_effect),
             ambient_mode: self.ambient_mode,
             ambient_opacity: self.ambient_opacity,
@@ -744,8 +745,9 @@ impl YtApp {
         }
         self.accent_from_thumbnail = s.accent_from_thumbnail;
         self.window_material = s.window_material;
-        self.tab_glow_rgb = s.tab_glow_rgb;
-        self.playing_tab_glow = s.playing_tab_glow;
+        self.tab_glow = crate::ui::TabGlow::restore(
+            s.tab_lighting, s.tab_glow_mode.as_deref(), s.playing_tab_glow,
+        );
         self.tab_effect = s.tab_effect
             .unwrap_or_else(|| crate::mpv::TabEffect::from_legacy_glow(s.ambient_glow));
         self.ambient_mode = s.ambient_mode;

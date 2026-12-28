@@ -65,6 +65,70 @@ use state::{
 #[cfg(test)]
 use tabs::{bg_index_for_visual_tab, plan_tab_move, plan_tab_switch, visual_tab_for_bg_index};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabStyle {
+    #[default]
+    #[serde(alias = "joined", alias = "bottom_bloom", alias = "drop_shadow")]
+    BottomGlow,
+    Classic,
+    Glass,
+    Ambient,
+    Aurora,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabColor {
+    #[default]
+    Video,
+    Accent,
+    Custom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TabGlow {
+    enabled: bool,
+    all_playing: bool,
+    player_glow: bool,
+    style: TabStyle,
+    source: TabColor,
+    custom: [u8; 3],
+    intensity: u32,
+}
+
+impl Default for TabGlow {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            all_playing: false,
+            player_glow: true,
+            style: TabStyle::BottomGlow,
+            source: TabColor::Video,
+            custom: [62, 166, 255],
+            intensity: 72,
+        }
+    }
+}
+
+impl TabGlow {
+    fn restore(settings: Option<Self>, mode: Option<&str>, enabled: bool) -> Self {
+        let mut value = settings.unwrap_or_else(|| Self {
+            enabled: mode.map_or(enabled, |s| s != "off"),
+            all_playing: mode == Some("all"),
+            style: if matches!(mode, Some("active" | "all")) {
+                TabStyle::Aurora
+            } else {
+                TabStyle::BottomGlow
+            },
+            ..Self::default()
+        });
+        value.intensity = value.intensity.clamp(1, 100);
+        value
+    }
+}
+
 pub struct YtApp {
     pub(super) backend: Backend,
     pub(super) egui_ctx: egui::Context,
@@ -521,8 +585,7 @@ pub struct YtApp {
     pub(super) logo_icon_synced: bool,
     pub(super) show_topbar_brand_text: bool,
     pub(super) window_material: WindowMaterial,
-    pub(super) tab_glow_rgb: Option<[u8; 3]>,
-    pub(super) playing_tab_glow: bool,
+    pub(super) tab_glow: TabGlow,
     pub(super) tab_effect: crate::mpv::TabEffect,
     pub(super) ambient_mode: AmbientMode,
     pub(super) ambient_opacity: f32,
@@ -675,8 +738,7 @@ impl YtApp {
         let mut close_to_tray = false;
         let mut minimize_to_tray = false;
         let mut ambient_glow = true;
-        let mut tab_glow_rgb = None;
-        let mut playing_tab_glow = false;
+        let mut tab_glow = TabGlow::default();
         let mut tab_effect = crate::mpv::TabEffect::default();
         let mut audio_spectrum_enabled = true;
         let mut audio_spectrum_theme = SpectrumTheme::NeonBars;
@@ -831,8 +893,13 @@ impl YtApp {
             if let Some(ag) = storage.get_string("ambient_glow") {
                 ambient_glow = ag != "0";
             }
-            tab_glow_rgb = storage.get_string("tab_glow_rgb").and_then(|s| crate::model::parse_hex_rgb(&s));
-            playing_tab_glow = storage.get_string("playing_tab_glow").as_deref() == Some("1");
+            let legacy_mode = storage.get_string("tab_glow_mode")
+                .and_then(|s| serde_json::from_str::<String>(&s).ok());
+            tab_glow = TabGlow::restore(
+                storage.get_string("tab_lighting").and_then(|s| serde_json::from_str(&s).ok()),
+                legacy_mode.as_deref(),
+                storage.get_string("playing_tab_glow").as_deref() != Some("0"),
+            );
             tab_effect = storage.get_string("tab_effect")
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_else(|| crate::mpv::TabEffect::from_legacy_glow(ambient_glow));
@@ -1571,8 +1638,7 @@ impl YtApp {
             logo_icon_synced: false,
             show_topbar_brand_text,
             window_material,
-            tab_glow_rgb,
-            playing_tab_glow,
+            tab_glow,
             tab_effect,
             ambient_mode,
             ambient_opacity,
@@ -2042,6 +2108,7 @@ impl YtApp {
                         audio_url: None,
                         audio_content_length: 0,
                         audio_tracks: Vec::new(),
+                        replay_archive: None,
                         hls_url: None,
                         captions: Vec::new(),
                         translation_languages: Vec::new(),
@@ -4293,8 +4360,9 @@ impl eframe::App for YtApp {
             if self.show_topbar_brand_text { "1" } else { "0" }.into(),
         );
         storage.set_string("window_material", self.window_material.key().into());
-        storage.set_string("tab_glow_rgb", self.tab_glow_rgb.map(crate::model::format_hex_rgb).unwrap_or_default());
-        storage.set_string("playing_tab_glow", u8::from(self.playing_tab_glow).to_string());
+        if let Ok(mode) = serde_json::to_string(&self.tab_glow) {
+            storage.set_string("tab_lighting", mode);
+        }
         if let Ok(json) = serde_json::to_string(&self.tab_effect) {
             storage.set_string("tab_effect", json);
         }
@@ -4546,14 +4614,14 @@ impl eframe::App for YtApp {
             Margin {
                 left: 6,
                 right: 16,
-                top: 10,
+                top: if self.tab_glow.enabled { watch::JOINED_TAB_GAP } else { 10 },
                 bottom: 10,
             }
         } else {
             Margin {
                 left: 12,
                 right: 6,
-                top: 12,
+                top: if self.join_home_tab() { watch::JOINED_TAB_GAP } else { 12 },
                 bottom: 14,
             }
         };
@@ -4770,7 +4838,17 @@ impl eframe::App for YtApp {
                     && !matches!(self.page, Page::Watch | Page::Shorts)
                     && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
                 {
-                    self.draw_player_tab_bar(ui, false);
+                    if self.join_home_tab() {
+                        // Match Watch's 6/16 insets without moving the feed below the tabs.
+                        let mut strip = ui.available_rect_before_wrap();
+                        strip.min.x -= 6.0;
+                        strip.max.x -= 10.0;
+                        let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(strip));
+                        self.draw_player_tab_bar(&mut tabs, false);
+                        ui.add_space(tabs.cursor().top() - ui.cursor().top());
+                    } else {
+                        self.draw_player_tab_bar(ui, false);
+                    }
                 }
 
                 self.begin_dearrow_card_frame(&ctx);

@@ -351,6 +351,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
         audio_url: None,
         audio_content_length: 0,
         audio_tracks: Vec::new(),
+        replay_archive: None,
         hls_url: None,
         captions: Vec::new(),
         translation_languages: Vec::new(),
@@ -571,6 +572,13 @@ pub async fn watch_web_solved(
     Ok(data)
 }
 
+fn full_replay_format(format: &Value, expected: f64) -> bool {
+    let duration = format["approxDurationMs"]
+        .as_str().and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| format["approxDurationMs"].as_f64());
+    duration.is_some_and(|ms| ms.is_finite() && ms / 1000.0 + 60.0 >= expected)
+}
+
 pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> WatchData {
     let vd = &player["videoDetails"];
     let title = vd["title"]
@@ -703,7 +711,7 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
             .then_with(|| b.bitrate.cmp(&a.bitrate))
     });
     let mut deduped: Vec<VideoFormat> = Vec::new();
-    for f in video_formats {
+    for f in &video_formats {
         let same = deduped.iter().any(|d| {
             d.height == f.height
                 && d.fps == f.fps
@@ -711,9 +719,42 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
                 && d.has_audio == f.has_audio
         });
         if !same {
-            deduped.push(f);
+            deduped.push(f.clone());
         }
     }
+
+    let ended_broadcast = !is_live
+        && (vd["isLiveContent"].as_bool() == Some(true)
+            || player["microformat"]["playerMicroformatRenderer"]["liveBroadcastDetails"]
+                ["endTimestamp"].is_string());
+    let replay_archive = if ended_broadcast && duration_secs > 7200.0 && duration_secs.is_finite() {
+        let full_audio_candidates: Vec<Value> = adaptive.iter()
+            .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/"))
+                && full_replay_format(f, duration_secs))
+            .cloned().collect();
+        let mut audio_tracks = parse_audio_tracks(&full_audio_candidates);
+        audio_tracks.retain(|a| a.content_length > 0);
+        let full_video_urls: HashSet<&str> = adaptive.iter().chain(muxed.iter())
+            .filter(|f| full_replay_format(f, duration_secs))
+            .filter_map(|f| f["url"].as_str())
+            .collect();
+        let video_formats: Vec<_> = video_formats.iter()
+            .filter(|f| f.content_length > 0
+                && (f.has_audio || !audio_tracks.is_empty())
+                && full_video_urls.contains(f.url.as_str()))
+            .cloned().collect();
+        let segments = crate::live_dvr::parse_segment_formats(&player, "");
+        log::info!("Replay formats for {video_id}: adaptive={}, segmented={}, dash={}, dvr={:?}",
+            adaptive.len(), segments.is_some(), player["streamingData"]["dashManifestUrl"].is_string(),
+            vd["isLiveDvrEnabled"].as_bool());
+        (!video_formats.is_empty() || segments.is_some()).then_some(crate::model::ReplayArchive {
+            segments,
+            video_formats,
+            audio_tracks,
+        })
+    } else {
+        None
+    };
 
     let hls_url = player["streamingData"]["hlsManifestUrl"]
         .as_str()
@@ -764,6 +805,7 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
         audio_url,
         audio_content_length,
         audio_tracks,
+        replay_archive,
         hls_url,
         captions,
         translation_languages,
@@ -2064,22 +2106,22 @@ pub(super) fn parse_next_metadata(
                 if let Some(mutations) =
                     next["frameworkUpdates"]["entityBatchUpdate"]["mutations"].as_array()
                 {
-                    let matched = like_status_entity_key
-                        .as_deref()
-                        .and_then(|key| {
-                            mutations.iter().find(|m| {
-                                m["entityKey"].as_str() == Some(key)
-                                    && m["payload"]["likeStatusEntity"]["likeStatus"].is_string()
-                            })
-                        })
-                        .or_else(|| {
-                            mutations.iter().find(|m| {
-                                m["payload"]["likeStatusEntity"]["likeStatus"].is_string()
-                            })
-                        });
-                    if let Some(status) =
-                        matched.and_then(|m| m["payload"]["likeStatusEntity"]["likeStatus"].as_str())
-                    {
+                    let mut statuses = mutations.iter().filter_map(|m| {
+                        let status = m["payload"]["likeStatusEntity"]["likeStatus"].as_str()?;
+                        Some((m["entityKey"].as_str(), status))
+                    });
+                    let status = match like_status_entity_key.as_deref() {
+                        Some(key) => statuses
+                            .find(|(entity, _)| *entity == Some(key))
+                            .map(|(_, status)| status),
+                        None => {
+                            // Older responses omit the button's key. Use a status only
+                            // when the response contains a single candidate.
+                            let first = statuses.next().map(|(_, s)| s);
+                            first.filter(|_| statuses.next().is_none())
+                        }
+                    };
+                    if let Some(status) = status {
                         match status {
                             "LIKE" => {
                                 is_liked = true;
