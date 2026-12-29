@@ -27,6 +27,15 @@ use super::watch::*;
             content_length: 0,
             has_audio,
         };
+        let mut vp9 = fmt(1080, false);
+        vp9.mime = "video/webm; codecs=vp9".into();
+        let mut candidates = vec![fmt(1080, false), vp9];
+        assert_eq!(tv_vp9_alternative(&candidates, 0), Some(1));
+        candidates[1].fps = 60;
+        assert_eq!(tv_vp9_alternative(&candidates, 0), None);
+        candidates[1].fps = 30;
+        candidates[1].height = 720;
+        assert_eq!(tv_vp9_alternative(&candidates, 0), None);
         let formats = vec![fmt(2160, false), fmt(1080, false), fmt(720, true)];
         assert_eq!(pick_format_index(&formats, 1080), Some(1));
         assert_eq!(pick_format_index(&formats, 720), Some(2));
@@ -70,7 +79,8 @@ use super::watch::*;
 
     #[test]
     fn maps_stream_source_to_expected_user_agent() {
-        let samsung = innertube::TvProfile::SamsungTizen.user_agent();
+        let samsung = crate::proxy::TV_MEDIA_UA;
+        assert_ne!(samsung, innertube::TvProfile::SamsungTizen.user_agent());
         assert_eq!(
             stream_ua_for_source("InnerTube (TVHTML5 Samsung OAuth)", false),
             Some(samsung)

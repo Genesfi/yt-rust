@@ -1224,6 +1224,15 @@ pub(super) async fn probe_url_ok(http: &reqwest::Client, url: &str, ua: &str) ->
         }
         return true;
     }
+    if ua == crate::proxy::TV_MEDIA_UA {
+        let result = crate::proxy::probe_tv_media(http, url).await;
+        let (status, ok) = result.unwrap_or((0, false));
+        log::info!(
+            "TV media Range probe status={status} received={ok} ({})",
+            summarize_probe_url(url)
+        );
+        return ok;
+    }
     let sep = if url.contains('?') { '&' } else { '?' };
     let probe_url = if url.contains("range=") {
         url.to_owned()
@@ -1270,14 +1279,13 @@ pub(super) fn select_and_wrap_watch(
     )
 }
 
-pub(super) fn select_and_wrap_watch_height(
+fn wrap_selected_format(
     data: &WatchData,
-    max_height: u32,
-    hint_non_4k: bool,
+    idx: usize,
     proxy: Option<&StreamProxy>,
     ua: Option<&str>,
     prefetch_blocks: usize,
-) -> Option<(String, Option<String>, Option<usize>, String, Option<String>)> {
+) -> (String, Option<String>, Option<usize>, String, Option<String>) {
     let wrap = |url: &str, len: u64| -> String {
         let is_hls = url.contains(".m3u8") || url.contains("/manifest/hls");
         match proxy {
@@ -1295,6 +1303,39 @@ pub(super) fn select_and_wrap_watch_height(
             _ => url.to_owned(),
         }
     };
+    let fmt = &data.video_formats[idx];
+    let raw_v = fmt.url.clone();
+    let raw_a = if fmt.has_audio {
+        None
+    } else {
+        data.audio_url.clone()
+    };
+    let v_url = wrap(&raw_v, fmt.content_length);
+    let a_url = raw_a
+        .as_deref()
+        .map(|u| wrap(u, data.audio_content_length));
+    (v_url, a_url, Some(idx), raw_v, raw_a)
+}
+
+pub(super) fn tv_vp9_alternative(formats: &[VideoFormat], idx: usize) -> Option<usize> {
+    let base = formats.get(idx)?;
+    if base.has_audio || base.codec_family() != "H.264" {
+        return None;
+    }
+    formats.iter().position(|f| {
+        !f.has_audio && f.width == base.width && f.height == base.height && f.fps == base.fps
+            && f.codec_family() == "VP9" && !f.mime.contains("vp9.2") && !f.mime.contains("vp09.02")
+    })
+}
+
+pub(super) fn select_and_wrap_watch_height(
+    data: &WatchData,
+    max_height: u32,
+    hint_non_4k: bool,
+    proxy: Option<&StreamProxy>,
+    ua: Option<&str>,
+    prefetch_blocks: usize,
+) -> Option<(String, Option<String>, Option<usize>, String, Option<String>)> {
     if data.is_live {
         if let Some(hls) = data.hls_url.clone() {
             let hint_idx = if hint_non_4k {
@@ -1311,18 +1352,7 @@ pub(super) fn select_and_wrap_watch_height(
     if let Some(idx) =
         pick_format_index_for_duration(&data.video_formats, max_height, data.duration_secs)
     {
-        let fmt = &data.video_formats[idx];
-        let raw_v = fmt.url.clone();
-        let raw_a = if fmt.has_audio {
-            None
-        } else {
-            data.audio_url.clone()
-        };
-        let v_url = wrap(&raw_v, fmt.content_length);
-        let a_url = raw_a
-            .as_deref()
-            .map(|u| wrap(u, data.audio_content_length));
-        return Some((v_url, a_url, Some(idx), raw_v, raw_a));
+        return Some(wrap_selected_format(data, idx, proxy, ua, prefetch_blocks));
     }
     if let Some(hls) = data.hls_url.clone() {
         let proxied = if let Some(p) = proxy {
@@ -1348,7 +1378,7 @@ pub(super) fn max_watch_height(data: &WatchData) -> u32 {
 
 pub(super) fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Option<&'static str> {
     if stream_source.contains("TVHTML5 Samsung") {
-        Some(innertube::TvProfile::SamsungTizen.user_agent())
+        Some(crate::proxy::TV_MEDIA_UA)
     } else if stream_source.contains("TVHTML5 Legacy") {
         Some(innertube::TvProfile::Legacy.user_agent())
     } else if stream_source.contains("TVHTML5") {
@@ -1405,7 +1435,38 @@ pub(super) async fn probe_and_wrap_solved_watch(
         }
     }
     // Select unproxied raw URLs first so preflight HTTP 403s do not trigger speculative proxy prefetches.
-    if let Some((_, _, _, raw_v, raw_a)) =
+    if ua == crate::proxy::TV_MEDIA_UA && !data.is_live {
+        if let Some(idx) = pick_format_index_for_duration(
+            &data.video_formats, quality.max_height(), data.duration_secs,
+        ) {
+            let base = &data.video_formats[idx];
+            let preferred = tv_vp9_alternative(&data.video_formats, idx).unwrap_or(idx);
+            let (video_ok, audio_ok) = tokio::join!(
+                probe_url_ok(http, &data.video_formats[preferred].url, ua),
+                async {
+                    if base.has_audio {
+                        true
+                    } else if let Some(audio) = data.audio_url.as_deref() {
+                        probe_url_ok(http, audio, ua).await
+                    } else {
+                        false
+                    }
+                }
+            );
+            let selected = if audio_ok && video_ok {
+                Some(preferred)
+            } else if audio_ok && preferred != idx && probe_url_ok(http, &base.url, ua).await {
+                Some(idx)
+            } else {
+                None
+            };
+            if let Some(idx) = selected {
+                let (video, audio, _, _, _) =
+                    wrap_selected_format(data, idx, proxy, Some(ua), prefetch_blocks);
+                return Some((video, audio, Some(idx)));
+            }
+        }
+    } else if let Some((_, _, _, raw_v, raw_a)) =
         select_and_wrap_watch(data, quality, None, Some(ua), 0)
     {
         let ok = match raw_a.as_deref() {
@@ -1810,7 +1871,11 @@ async fn run_tv_auth_stage(
             po_mode,
             prefetch_blocks,
             next_json,
-            profile.user_agent(),
+            if profile == TvProfile::SamsungTizen {
+                crate::proxy::TV_MEDIA_UA
+            } else {
+                profile.user_agent()
+            },
             tv_label,
             false,
             false,
