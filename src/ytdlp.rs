@@ -351,9 +351,33 @@ pub(super) struct FormatOrigin {
     protocol: &'static str,
 }
 
+// Some yt-dlp builds omit verbose notes. Read only allowlisted client
+// names from the media URL. Safari and regular WEB share the same c=WEB.
+fn media_client(raw: &str) -> Option<&'static str> {
+    let url = url::Url::parse(raw).ok()?;
+    let identify = |value: &str| match value {
+        "WEB" => Some("WEB family"),
+        "WEB_SAFARI" => Some("WEB_SAFARI"),
+        "ANDROID_VR" => Some("ANDROID_VR"),
+        "ANDROID" => Some("ANDROID"),
+        "IOS" => Some("IOS"),
+        "TVHTML5" => Some("TVHTML5"),
+        "MWEB" => Some("MWEB"),
+        _ => None,
+    };
+    if let Some((_, value)) = url.query_pairs().find(|(key, _)| key == "c") {
+        return identify(&value);
+    }
+    let mut parts = url.path_segments()?;
+    parts.find(|part| *part == "c")?;
+    identify(parts.next()?)
+}
+
 impl FormatOrigin {
     fn from_format(f: &Value) -> Self {
         let (_, client) = split_client_note(f["format_note"].as_str().unwrap_or_default());
+        let client = client.or_else(|| f["url"].as_str().and_then(media_client))
+            .or_else(|| f["manifest_url"].as_str().and_then(media_client));
         let itag = f["format_id"].as_str()
             .and_then(|id| id.split('-').next()?.parse().ok());
         let protocol = match f["protocol"].as_str() {
@@ -1838,6 +1862,17 @@ mod tests {
         assert_eq!(streams.origins.selected("test", "https://example.org/v2", streams.audio_url.as_deref()),
             "yt-dlp (video WEB_SAFARI, audio ANDROID_VR)");
         assert_eq!(streams.origins.selected("test", &streams.video_url, None), "yt-dlp (WEB)");
+    }
+
+    #[test]
+    fn missing_notes_use_only_known_media_client_names() {
+        let mut origins = super::FormatOrigins::default();
+        let video = "https://example.org/v?c=ANDROID_VR&pot=private";
+        let audio = "https://example.org/a";
+        origins.record(&serde_json::json!({"url":video,"format_note":"1080p"}));
+        origins.record(&serde_json::json!({"url":audio,"manifest_url":"https://example.org/c/WEB/id/x"}));
+        assert_eq!(origins.selected("test", video, Some(audio)), "yt-dlp (video ANDROID_VR, audio WEB family)");
+        assert_eq!(super::media_client("https://example.org/v?c=private"), None);
     }
 
     #[test]
