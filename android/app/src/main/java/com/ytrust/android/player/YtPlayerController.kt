@@ -23,6 +23,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -278,6 +279,7 @@ class YtPlayerController(
     private var playingTrimmedHlsProxy: Boolean = false
     private var playingLiveDvrDash: Boolean = false
     private val liveDvrFallbackIds = mutableSetOf<String>()
+    private var retryDirectFor: String? = null
     private var activeProxyUrls: List<String> = emptyList()
     private var dislikesJob: Job? = null
     private var transitionWakeLock: PowerManager.WakeLock? = null
@@ -420,6 +422,11 @@ class YtPlayerController(
                     }
                     if (playbackState == Player.STATE_READY) {
                         autoplayCandidate = false
+                        if (!hasStartedPlaybackForVideo && retryDirectFor != null && activeProxyUrls.isEmpty() &&
+                            _state.value.watchData?.playerClientLabel == "InnerTube (iOS)"
+                        ) {
+                            repository.appendAppLog("INFO", "Fallback", "Media3 ready for $retryDirectFor")
+                        }
                         hasStartedPlaybackForVideo = true
                         consecutiveAutoplaySkips = 0
                         behindLiveWindowRetriesForVideo = 0
@@ -463,9 +470,13 @@ class YtPlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 val vid = _state.value.activeVideo?.id
+                val httpError = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+                val host = httpError?.dataSpec?.uri?.host
+                val local = host == "127.0.0.1" || host == "localhost"
                 AndroidDiagnostics.recordPlaybackError(
                     repository,
-                    "vid=$vid code=${error.errorCodeName}: ${error.localizedMessage ?: error.message}",
+                    "vid=$vid code=${error.errorCodeName} http=${httpError?.responseCode} local=$local directRetryAttempted=${retryDirectFor != null}",
                 )
                 val data = _state.value.watchData
                 if (vid == null || data == null || data.id != vid || exoPlayer.currentMediaItem?.mediaId != vid) return
@@ -509,6 +520,27 @@ class YtPlayerController(
                     selectQuality("auto_hls", isAutoStepDown = true)
                 } else if (!data.hlsUrl.isNullOrBlank() && !alreadyOnHls) {
                     selectQuality("auto_hls", isAutoStepDown = true)
+                } else if (local && httpError?.responseCode == 403 && !data.isLive &&
+                    data.hlsUrl.isNullOrBlank() && data.playerClientLabel == "InnerTube (iOS)" &&
+                    retryDirectFor != vid && activeProxyUrls.isNotEmpty()
+                ) {
+                    // A short probe may work even when the local block reader fails.
+                    // Let Media3 request the original tracks normally once for this item.
+                    val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+                    if (option != null) {
+                        retryDirectFor = vid
+                        hasStartedPlaybackForVideo = false
+                        val pos = exoPlayer.currentPosition.takeIf { it > 0L } ?: _progressState.value.positionMs
+                        repository.appendAppLog("INFO", "Fallback", "Retrying $vid with Media3 at ${pos}ms")
+                        clearQueuedNextMediaItem()
+                        _state.update { it.copy(isBuffering = true, watchError = null) }
+                        prepareStream(data, option, pos)
+                    } else if (canRecoverFresh) {
+                        recoverExpiredOrStalledStream(vid, forceFallback = true)
+                    } else {
+                        releaseBackgroundTransitionWakeLock()
+                        _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
+                    }
                 } else if (canRecoverFresh && streamFailure) {
                     recoverExpiredOrStalledStream(vid, forceFallback = true)
                 } else if (autoplayCandidate && _state.value.autoplayEnabled &&
@@ -912,6 +944,7 @@ class YtPlayerController(
             merged to merged.lastIndex
         }
 
+        retryDirectFor = null
         autoplayCandidate = false
         consecutiveAutoplaySkips = 0
         hasStartedPlaybackForVideo = true
@@ -2013,6 +2046,7 @@ class YtPlayerController(
         recentRebuffersElapsed.clear()
         sponsorUnskipped.clear()
         streamFetchStartedMs = SystemClock.elapsedRealtime()
+        retryDirectFor = null
         autoplayCandidate = fromAutoplay
         recoveryAttemptedForVideoId = null
         autoplayPlayedIds.add(video.id)
@@ -2543,6 +2577,10 @@ class YtPlayerController(
         }
 
         val newProxyUrls = mutableListOf<String>()
+        suspend fun progressiveUrl(url: String, length: Long): String {
+            if (data.id == retryDirectFor && data.playerClientLabel == "InnerTube (iOS)") return url
+            return repository.proxyStreamUrl(url, length, ua).also { newProxyUrls.add(it) }
+        }
         var usedTrimmedHlsProxy = false
         var usedLiveDvrDash = false
         var usedAudioOnly = false
@@ -2554,12 +2592,12 @@ class YtPlayerController(
             audioLen: Long,
         ): MediaSource {
             val proxiedV = if (!isHlsUrl(videoUrl)) {
-                repository.proxyStreamUrl(videoUrl, videoLen, ua).also { newProxyUrls.add(it) }
+                progressiveUrl(videoUrl, videoLen)
             } else {
                 videoUrl
             }
             val proxiedA = if (!isHlsUrl(audioUrl)) {
-                repository.proxyStreamUrl(audioUrl, audioLen, ua).also { newProxyUrls.add(it) }
+                progressiveUrl(audioUrl, audioLen)
             } else {
                 audioUrl
             }
@@ -2584,7 +2622,7 @@ class YtPlayerController(
                     if (usedTrimmedHlsProxy) newProxyUrls.add(proxiedHls)
                     proxiedHls
                 }
-                else -> repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
+                else -> progressiveUrl(activeAudioUrl, activeAudioLen)
             }
             createSource(resolvedAudio)
         } else if (liveDvrMpd != null && audioTrackIdx == 0) {
@@ -2633,7 +2671,7 @@ class YtPlayerController(
                 createSource(proxiedHls)
             } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
                 val proxiedV = if (!isHlsUrl(fmt.url)) {
-                    repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
+                    progressiveUrl(fmt.url, fmt.contentLength.toLong())
                 } else {
                     fmt.url
                 }
