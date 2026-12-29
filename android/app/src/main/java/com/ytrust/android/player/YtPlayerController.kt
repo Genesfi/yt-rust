@@ -83,6 +83,69 @@ data class QualityOption(
     val isAutoHls: Boolean = false,
 )
 
+internal fun buildQualityOptions(data: AndroidWatchData): List<QualityOption> {
+    val list = mutableListOf<QualityOption>()
+    if (!data.hlsUrl.isNullOrBlank()) {
+        list.add(
+            QualityOption(
+                id = "auto_hls",
+                label = "Auto",
+                badge = if (data.isLive) "LIVE" else null,
+                qualityClass = 9999u,
+                format = null,
+                isAutoHls = true,
+            ),
+        )
+    }
+
+    val grouped = data.videoFormats.groupBy { fmt ->
+        val highFps = fmt.fps > 45u
+        fmt.qualityClass to highFps
+    }
+    val sortedKeys = grouped.keys.sortedWith(
+        compareByDescending<Pair<UInt, Boolean>> { it.first }.thenByDescending { it.second },
+    )
+    for (key in sortedKeys) {
+        val candidates = grouped[key].orEmpty()
+        val best = candidates.maxByOrNull { fmt ->
+            val isLongVod = data.durationSecs >= 1800.0
+            val codecScore = when (fmt.codecFamily) {
+                "VP9" -> if (isLongVod) 340 else 250
+                "H.264" -> 300
+                "AV1" -> 200
+                else -> 100
+            }
+            val hlsBonus = if (fmt.url.contains(".m3u8")) 10 else 0
+            codecScore + hlsBonus
+        } ?: continue
+        list.add(
+            QualityOption(
+                id = "itag_${best.itag}_${best.qualityLabel}",
+                label = best.qualityLabel,
+                badge = best.qualityBadge,
+                qualityClass = best.qualityClass,
+                format = best,
+            ),
+        )
+    }
+    return list
+}
+
+internal fun defaultWatchQuality(options: List<QualityOption>, maxHeight: Int, live: Boolean): QualityOption? {
+    if (options.isEmpty()) return null
+    val cap = maxHeight.toUInt()
+    val nonAuto = options.filter { !it.isAutoHls }
+    if (live || nonAuto.isEmpty()) {
+        options.firstOrNull { it.isAutoHls }?.let { return it }
+    }
+    val capped = if (cap > 0u) {
+        nonAuto.firstOrNull { it.qualityClass <= cap }
+    } else {
+        null
+    }
+    return capped ?: nonAuto.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
+}
+
 data class PlaybackProgressState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -1115,7 +1178,7 @@ class YtPlayerController(
                 }
 
                 if (_state.value.activeVideo?.id != activeId) return@launch
-                val defaultQuality = pickDefaultQuality(buildQualityOptions(data)) ?: return@launch
+                val defaultQuality = defaultWatchQuality(buildQualityOptions(data), repository.getPreferredMaxQuality(), data.isLive) ?: return@launch
                 val bgAudioOnly = !appInForeground &&
                     !inPipMode &&
                     _state.value.backgroundPlaybackEnabled &&
@@ -1836,7 +1899,7 @@ class YtPlayerController(
             val wd = st.watchData
             if (playingBackgroundAudioOnlySource && !st.audioOnlyMode && wd != null && !wd.isLive) {
                 val opt = st.qualities.firstOrNull { it.id == st.selectedQualityId }
-                    ?: pickDefaultQuality(st.qualities)
+                    ?: defaultWatchQuality(st.qualities, repository.getPreferredMaxQuality(), wd.isLive)
                 if (opt != null) {
                     val resumeMs = maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), _progressState.value.positionMs)
                     prepareStream(wd, opt, seekToMs = resumeMs)
@@ -1982,17 +2045,23 @@ class YtPlayerController(
                 val qualities = buildQualityOptions(data)
                 // Restore preferred quality on fresh fallback client instead of locking onto a degraded tier.
                 val option = if (forceFallback) {
-                    pickDefaultQuality(qualities)
+                    defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 } else {
                     qualities.firstOrNull { it.id == _state.value.selectedQualityId }
-                        ?: pickDefaultQuality(qualities)
+                        ?: defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 } ?: error("No playable stream found during recovery")
                 val baseRel = data.related.filter { !it.isShort && it.id.isNotEmpty() && it.id != data.id }
                     .distinctBy { it.id }
                 relatedBase = baseRel
                 relatedBaseContinuation = data.relatedContinuation
                 _state.update {
+                    val previousAudio = it.watchData?.audioTracks?.getOrNull(it.selectedAudioTrackIndex)
+                    val matched = data.audioTracks.indexOfFirst { track ->
+                        track.id.isNotBlank() && track.id == previousAudio?.id
+                    }
                     it.copy(
+                        selectedAudioTrackIndex = matched.takeIf { idx -> idx >= 0 }
+                            ?: data.audioTracks.indexOfFirst { track -> track.isDefault }.coerceAtLeast(0),
                         watchData = data,
                         qualities = qualities,
                         selectedQualityId = option.id,
@@ -2199,7 +2268,7 @@ class YtPlayerController(
                     fetched ?: throw (lastErr ?: IllegalStateException("Failed to resolve video stream"))
                 }
                 val qualities = buildQualityOptions(data)
-                val defaultQuality = pickDefaultQuality(qualities)
+                val defaultQuality = defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
                 val baseRel = rankUpNextItems(data.related, data.id)
                 val eligibleBaseRel = baseRel.filter(::isAutoplayEligible)
@@ -2331,70 +2400,6 @@ class YtPlayerController(
         scope.launch {
             repository.reportWatchtime(handle, fromSecs, toSecs, elapsedSecs, isFinal)
         }
-    }
-
-    private fun buildQualityOptions(data: AndroidWatchData): List<QualityOption> {
-        val list = mutableListOf<QualityOption>()
-        if (!data.hlsUrl.isNullOrBlank()) {
-            list.add(
-                QualityOption(
-                    id = "auto_hls",
-                    label = "Auto",
-                    badge = if (data.isLive) "LIVE" else null,
-                    qualityClass = 9999u,
-                    format = null,
-                    isAutoHls = true,
-                ),
-            )
-        }
-
-        val grouped = data.videoFormats.groupBy { fmt ->
-            val highFps = fmt.fps > 45u
-            fmt.qualityClass to highFps
-        }
-        val sortedKeys = grouped.keys.sortedWith(
-            compareByDescending<Pair<UInt, Boolean>> { it.first }.thenByDescending { it.second },
-        )
-        for (key in sortedKeys) {
-            val candidates = grouped[key].orEmpty()
-            val best = candidates.maxByOrNull { fmt ->
-                val isLongVod = data.durationSecs >= 1800.0
-                val codecScore = when (fmt.codecFamily) {
-                    "VP9" -> if (isLongVod) 340 else 250
-                    "H.264" -> 300
-                    "AV1" -> 200
-                    else -> 100
-                }
-                val hlsBonus = if (fmt.url.contains(".m3u8")) 10 else 0
-                codecScore + hlsBonus
-            } ?: continue
-            list.add(
-                QualityOption(
-                    id = "itag_${best.itag}_${best.qualityLabel}",
-                    label = best.qualityLabel,
-                    badge = best.qualityBadge,
-                    qualityClass = best.qualityClass,
-                    format = best,
-                ),
-            )
-        }
-        return list
-    }
-
-    private fun pickDefaultQuality(options: List<QualityOption>): QualityOption? {
-        if (options.isEmpty()) return null
-        val cap = repository.getPreferredMaxQuality().toUInt()
-        val nonAuto = options.filter { !it.isAutoHls }
-        val data = _state.value.watchData
-        if (data?.isLive == true || nonAuto.isEmpty()) {
-            options.firstOrNull { it.isAutoHls }?.let { return it }
-        }
-        val capped = if (cap > 0u) {
-            nonAuto.firstOrNull { it.qualityClass <= cap }
-        } else {
-            null
-        }
-        return capped ?: nonAuto.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
     }
 
     fun selectQuality(qualityId: String, isAutoStepDown: Boolean = false) {

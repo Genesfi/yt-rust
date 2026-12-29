@@ -376,6 +376,13 @@ impl YtAndroidClient {
         Ok(self.enrich_and_wrap_watch(&video_id, data, ua, label).await)
     }
 
+    /// Check the selected VOD playlists and first media segments on recovery.
+    /// As with direct tracks, only a confirmed denial rules out a source.
+    pub async fn hls_media_denied(&self, url: String, height: u32, user_agent: String) -> bool {
+        let check = probe_hls_denial(&self.http, &url, height, &user_agent);
+        matches!(tokio::time::timeout(Duration::from_secs(2), check).await, Ok(Some(true)))
+    }
+
     /// Match the proxy's range modes. A timeout or an uncertain response must
     /// not discard a potentially usable track.
     pub async fn direct_media_denied(
@@ -1364,6 +1371,51 @@ pub fn botguard_string_to_u8(s: String) -> String {
 #[uniffi::export]
 pub fn botguard_u8_to_base64url(csv: String) -> Result<String, YtError> {
     Ok(botguard::u8_to_base64url(&csv)?)
+}
+
+async fn probe_hls_denial(
+    http: &reqwest::Client,
+    url: &str,
+    height: u32,
+    ua: &str,
+) -> Option<bool> {
+    use yt_core::proxy::{client_for_url, hls_attr, resolve_hls_url, select_hls_master};
+    let get = |url: &str| client_for_url(http, url).get(url).header("User-Agent", ua);
+    let forbidden = reqwest::StatusCode::FORBIDDEN;
+    let probe_segment = |base: String, text: String| async move {
+        let path = text.lines().map(str::trim)
+            .skip_while(|line| !line.starts_with("#EXTINF:"))
+            .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+        let res = get(&resolve_hls_url(&base, path)).send().await.ok()?;
+        Some(res.status() == forbidden)
+    };
+    let master = get(url).send().await.ok()?;
+    if master.status() == forbidden {
+        return Some(true);
+    }
+    let text = master.error_for_status().ok()?.text().await.ok()?;
+    if text.contains("#EXTINF:") {
+        return probe_segment(url.to_owned(), text).await;
+    }
+    let selected = select_hls_master(&text, height)?;
+    let probe_track = |uri: String| async move {
+        let track = resolve_hls_url(url, &uri);
+        let res = get(&track).send().await.ok()?;
+        if res.status() == forbidden {
+            return Some(true);
+        }
+        probe_segment(track, res.error_for_status().ok()?.text().await.ok()?).await
+    };
+    let video = selected.lines().map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let audio = selected.lines().find(|line| line.starts_with("#EXT-X-MEDIA:"))
+        .and_then(|line| hls_attr(line, "URI"));
+    if let Some(audio) = audio {
+        let (v, a) = tokio::join!(probe_track(video.to_owned()), probe_track(audio));
+        Some(v == Some(true) || a == Some(true))
+    } else {
+        probe_track(video.to_owned()).await
+    }
 }
 
 fn append_pot_param(url: &str, pot: &str) -> String {

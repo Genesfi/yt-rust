@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.webkit.CookieManager
 import com.ytrust.android.player.AndroidPoTokenMinter
 import com.ytrust.android.player.AndroidTvJscSolver
+import com.ytrust.android.player.buildQualityOptions
+import com.ytrust.android.player.defaultWatchQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -697,10 +699,23 @@ class YtRepository(context: Context) {
         var denied = false
 
         suspend fun usable(data: AndroidWatchData): Boolean {
-            if (data.isLive || !data.hlsUrl.isNullOrBlank() || (!allowWebViewPoToken && !forceFallback)) return true
-            val fmt = data.videoFormats.filter { it.qualityClass.toInt() <= preferred }
-                .maxByOrNull { it.qualityClass } ?: data.videoFormats.firstOrNull() ?: return false
-            val audio = if (fmt.hasAudio) null else (data.audioTracks.firstOrNull { it.isDefault }?.url ?: data.audioUrl)
+            if (data.isLive || (!allowWebViewPoToken && !forceFallback)) return true
+            val choice = defaultWatchQuality(buildQualityOptions(data), preferred, data.isLive) ?: return false
+            val fmt = choice.format
+            val hls = data.hlsUrl
+            val prefersHls = data.playerClientLabel.contains("VisionOS") || data.playerClientLabel.contains("iOS")
+            if (!hls.isNullOrBlank() && (choice.isAutoHls || prefersHls ||
+                    fmt?.url?.contains(".m3u8", true) == true || fmt?.url?.contains("/manifest/hls", true) == true)) {
+                if (!forceFallback && !denied) return true
+                val height = fmt?.qualityClass ?: preferred.toUInt()
+                if (!client.hlsMediaDenied(hls, height, data.userAgent)) return true
+                denied = true
+                appendAppLog("WARN", "Fallback", "${data.playerClientLabel} HLS HTTP 403 for $videoId")
+                return false
+            }
+            if (fmt == null) return false
+            val track = data.audioTracks.firstOrNull { it.isDefault } ?: data.audioTracks.firstOrNull()
+            val audio = if (fmt.hasAudio) null else (track?.url ?: data.audioUrl)
             if (!client.directMediaDenied(fmt.url, fmt.contentLength, audio, data.userAgent)) return true
             denied = true
             appendAppLog("WARN", "Fallback", "${data.playerClientLabel} direct media HTTP 403 for $videoId")
@@ -718,7 +733,10 @@ class YtRepository(context: Context) {
             }
             if (!usable(data)) return false
             val maxQ = data.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
-            if (data.isLive || maxQ > 360u || preferred <= 360 || data.videoFormats.isEmpty() || !allowWebViewPoToken) return true
+            if (data.isLive || maxQ > 360u || preferred <= 360 || data.videoFormats.isEmpty() || !allowWebViewPoToken) {
+                appendAppLog("INFO", "Fallback", "Selected ${data.playerClientLabel} max=${maxQ}p for $videoId")
+                return true
+            }
             if (sdFallback == null) sdFallback = data
             appendAppLog("INFO", "Fallback", "Keeping ${data.playerClientLabel} ${maxQ}p while checking HD for $videoId")
             return false
