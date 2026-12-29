@@ -327,7 +327,78 @@ const QJS_ASSET: &str = "qjs-linux-x86_64";
 const QJS_REPO: &str = "quickjs-ng/quickjs";
 const QJS_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 
+// yt-dlp appends short_client_name to format_note in verbose mode. Only
+// accept known suffixes. The URL's c=WEB alone cannot distinguish Safari.
+fn split_client_note(note: &str) -> (&str, Option<&'static str>) {
+    let (label, tag) = note.rsplit_once(',').unwrap_or(("", note));
+    let name = match tag.trim() {
+        "WEB-S" | "WEB_SAFARI" => "WEB_SAFARI",
+        "WEB" => "WEB",
+        "ANDR-V" | "ANDROID_VR" => "ANDROID_VR",
+        "ANDR" | "ANDROID" => "ANDROID",
+        "MWEB" => "MWEB",
+        "TV" => "TV",
+        "IOS" => "IOS",
+        _ => return (note, None),
+    };
+    (label.trim_end(), Some(name))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FormatOrigin {
+    client: &'static str,
+    itag: Option<u32>,
+    protocol: &'static str,
+}
+
+impl FormatOrigin {
+    fn from_format(f: &Value) -> Self {
+        let (_, client) = split_client_note(f["format_note"].as_str().unwrap_or_default());
+        let itag = f["format_id"].as_str()
+            .and_then(|id| id.split('-').next()?.parse().ok());
+        let protocol = match f["protocol"].as_str() {
+            Some("m3u8" | "m3u8_native") => "HLS",
+            Some("https") => "HTTPS",
+            Some("http") => "HTTP",
+            _ => "unknown",
+        };
+        Self { client: client.unwrap_or("unknown"), itag, protocol }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FormatOrigins(std::collections::HashMap<String, FormatOrigin>);
+
+impl FormatOrigins {
+    fn record(&mut self, f: &Value) {
+        let Some(url) = f["url"].as_str().filter(|s| !s.is_empty()) else { return };
+        let origin = FormatOrigin::from_format(f);
+        self.0.entry(url.to_owned()).and_modify(|old| {
+            if old.client != origin.client {
+                old.client = "unknown";
+            }
+        }).or_insert(origin);
+    }
+
+    pub(super) fn selected(&self, video_id: &str, video: &str, audio: Option<&str>) -> String {
+        let describe = |url: &str| {
+            let Some(origin) = self.0.get(url) else { return ("unknown", "unknown".to_owned()) };
+            let itag = origin.itag.map(|i| i.to_string()).unwrap_or_else(|| "?".to_owned());
+            (origin.client, format!("{} itag={itag} {}", origin.client, origin.protocol))
+        };
+        let (v, video_detail) = describe(video);
+        let (a, audio_detail) = audio.map(describe).unwrap_or(("none", "no separate track".to_owned()));
+        log::info!("yt-dlp selected tracks for {video_id} video={video_detail} audio={audio_detail}");
+        if audio.is_none() || a == v {
+            format!("yt-dlp ({v})")
+        } else {
+            format!("yt-dlp (video {v}, audio {a})")
+        }
+    }
+}
+
 pub struct YtdlpStreams {
+    pub(super) origins: FormatOrigins,
     pub video_url: String,
     pub video_content_length: u64,
     pub audio_url: Option<String>,
@@ -877,7 +948,9 @@ fn invoke_ytdlp_json(
     }
     apply_js_runtime(&mut cmd, runtime);
     cmd.args(extra_args);
-    cmd.args(["-f", selector, "-j"]);
+    // Only playback JSON needs per-format client tags. Keep debug output
+    // out of app logs, since the command line may contain PO tokens.
+    cmd.args(["--verbose", "-f", selector, "-j"]);
     if let Some(jar) = jar_path {
         cmd.arg("--cookies").arg(jar);
     }
@@ -890,7 +963,10 @@ fn invoke_ytdlp_json(
     }
 
     let started = std::time::Instant::now();
-    let output = cmd.output()?;
+    let mut output = cmd.output()?;
+    output.stderr = String::from_utf8_lossy(&output.stderr).lines()
+        .filter(|line| line.starts_with("ERROR:"))
+        .collect::<Vec<_>>().join("\n").into_bytes();
     log::info!(
         "yt-dlp process for {video_id} finished in {}ms (ok={})",
         started.elapsed().as_millis(),
@@ -1024,7 +1100,7 @@ fn run_ytdlp(
     let mut source_label = if prefer_alt_clients {
         "yt-dlp (android_vr/web_safari)"
     } else if pot_arg.is_some() {
-        "yt-dlp (web_safari/web + PO)"
+        "yt-dlp (web_safari/web/android_vr + PO)"
     } else if cookie.is_some() {
         "yt-dlp (cookies: web_safari/tv)"
     } else {
@@ -1143,6 +1219,7 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
             _ => None,
         });
 
+    let mut origins = FormatOrigins::default();
     let mut video_formats: Vec<(bool, VideoFormat)> = Vec::new();
     let mut audio_cands: Vec<(bool, bool, i64, bool, u64, String, AudioTrack)> = Vec::new();
     let mut best_hls_url: Option<String> = v["manifest_url"].as_str().map(str::to_owned);
@@ -1160,6 +1237,7 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
             if protocol != "https" && protocol != "http" && !is_hls {
                 continue;
             }
+            origins.record(f);
             let vcodec = f["vcodec"].as_str().unwrap_or("none");
             let acodec = f["acodec"].as_str().unwrap_or("none");
             let content_length = f["filesize"]
@@ -1209,7 +1287,7 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
                     .or_else(|| f["tbr"].as_f64())
                     .map_or(0, |b| (b * 1000.0) as u64);
                 let lang = f["language"].as_str().unwrap_or_default();
-                let note = f["format_note"].as_str().unwrap_or_default();
+                let (note, _) = split_client_note(f["format_note"].as_str().unwrap_or_default());
                 let lc_note = note.to_ascii_lowercase();
                 let lang_pref = f["language_preference"].as_i64().unwrap_or(0);
                 let is_dubbed = lc_note.contains("dubbed") || lang_pref < 0;
@@ -1355,7 +1433,13 @@ fn parse_ytdlp_streams(v: &Value) -> anyhow::Result<YtdlpStreams> {
         })
         .map(str::to_owned);
 
+    for f in v["requested_formats"].as_array().into_iter().flatten().chain(std::iter::once(v)) {
+        if f["url"].as_str().is_some_and(|url| !origins.0.contains_key(url)) {
+            origins.record(f);
+        }
+    }
     Ok(YtdlpStreams {
+        origins,
         video_url,
         video_content_length: fallback_vlen,
         audio_url,
@@ -1740,6 +1824,34 @@ mod tests {
     use super::parse_progress_line;
 
     #[test]
+    fn client_labels_follow_selected_urls_and_keep_audio_names_clean() {
+        let meta = serde_json::json!({
+            "formats": [
+                {"url":"https://example.org/v1", "format_note":"720p, WEB", "format_id":"136", "height":720, "vcodec":"avc1", "protocol":"https"},
+                {"url":"https://example.org/v2", "format_note":"1080p, WEB-S", "format_id":"96", "height":1080, "vcodec":"avc1", "protocol":"m3u8_native"},
+                {"url":"https://example.org/a", "format_note":"English (original), ANDR-V", "format_id":"251-0", "acodec":"opus", "protocol":"https"}
+            ],
+            "requested_formats":[{"url":"https://example.org/v1","vcodec":"avc1"}]
+        });
+        let streams = super::parse_ytdlp_streams(&meta).unwrap();
+        assert_eq!(streams.audio_tracks[0].label, "English (original)");
+        assert_eq!(streams.origins.selected("test", "https://example.org/v2", streams.audio_url.as_deref()),
+            "yt-dlp (video WEB_SAFARI, audio ANDROID_VR)");
+        assert_eq!(streams.origins.selected("test", &streams.video_url, None), "yt-dlp (WEB)");
+    }
+
+    #[test]
+    fn missing_or_conflicting_client_evidence_is_unknown() {
+        let mut origins = super::FormatOrigins::default();
+        let url = "https://example.org/v?c=WEB&pot=private";
+        for note in ["720p, WEB-S", "720p, WEB"] {
+            origins.record(&serde_json::json!({"url":url,"format_note":note}));
+        }
+        assert_eq!(origins.selected("test", url, None), "yt-dlp (unknown)");
+        assert_eq!(super::split_client_note("720p, arbitrary"), ("720p, arbitrary", None));
+    }
+
+    #[test]
     fn parses_ytdlp_progress_template_and_postprocess() {
         let p = parse_progress_line("DLPROG: 42.5%| 3.12MiB/s| 120.40MiB").unwrap();
         assert!((p.percent - 0.425).abs() < 0.001);
@@ -1854,6 +1966,7 @@ mod tests {
     #[test]
     fn hd_retry_detects_360p_cap_when_higher_quality_requested() {
         let sd = super::YtdlpStreams {
+            origins: Default::default(),
             video_url: "https://example.com/360.mp4".into(),
             video_content_length: 100,
             audio_url: None,

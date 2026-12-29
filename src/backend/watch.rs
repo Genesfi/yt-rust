@@ -81,7 +81,7 @@ pub(super) fn apply_ytdlp_streams(
     quality: PreferredQuality,
     proxy: Option<&StreamProxy>,
     prefetch_blocks: usize,
-) -> (String, Option<String>, Option<usize>) {
+) -> (String, Option<String>, Option<usize>, String) {
     let ua = yt.user_agent.as_deref().unwrap_or("");
     let wrap_yt = |url: &str, len: u64| -> String {
         let is_hls = url.contains(".m3u8") || url.contains("/manifest/hls");
@@ -119,10 +119,11 @@ pub(super) fn apply_ytdlp_streams(
             } else {
                 None
             };
+            let source = yt.origins.selected(&data.id, &hls, None);
             let proxied = proxy
                 .map(|p| p.register_hls(&hls, quality.max_height(), true))
                 .unwrap_or(hls);
-            return (proxied, None, hint_idx);
+            return (proxied, None, hint_idx, source);
         }
     }
     let fmt_idx = pick_format_index_for_duration(
@@ -130,6 +131,16 @@ pub(super) fn apply_ytdlp_streams(
         quality.max_height(),
         data.duration_secs,
     );
+    // Use the actual app selection, not yt-dlp's requested_formats or a local proxy URL.
+    let (raw_video, raw_audio) = match fmt_idx {
+        Some(idx) => {
+            let fmt = &data.video_formats[idx];
+            let audio = if fmt.has_audio { None } else { data.audio_url.as_deref() };
+            (fmt.url.as_str(), audio)
+        }
+        None => (yt.video_url.as_str(), yt.audio_url.as_deref()),
+    };
+    let source = yt.origins.selected(&data.id, raw_video, raw_audio);
     let (v_url, a_url) = if let Some(idx) = fmt_idx {
         let fmt = &data.video_formats[idx];
         let v = wrap_yt(&fmt.url, fmt.content_length);
@@ -155,7 +166,7 @@ pub(super) fn apply_ytdlp_streams(
                 .map(|u| wrap_yt(u, yt.audio_content_length)),
         )
     };
-    (v_url, a_url, fmt_idx)
+    (v_url, a_url, fmt_idx, source)
 }
 
 pub(super) async fn anon_visitor_data(
@@ -3036,7 +3047,7 @@ pub(super) async fn resolve_watch_inner(
         potoken.close_if_running();
     }
     log::info!(
-        "yt-dlp fallback resolved {video_id} (source={}, max={}p, formats={})",
+        "yt-dlp fallback resolved {video_id} (strategy={}, max={}p, formats={})",
         yt.source_label,
         yt_max_h,
         yt.video_formats.len()
@@ -3047,7 +3058,6 @@ pub(super) async fn resolve_watch_inner(
             return Ok(fallback);
         }
     }
-    let yt_source_label = yt.source_label.clone();
     let next_opt = next_json.and_then(|v| innertube::watch_data_from_next(video_id, &v));
     let mut data = next_opt.unwrap_or_else(|| WatchData {
         id: video_id.to_owned(),
@@ -3110,7 +3120,7 @@ pub(super) async fn resolve_watch_inner(
     if data.duration_secs <= 0.0 {
         data.duration_secs = yt.duration_secs;
     }
-    let (selected_video_url, selected_audio_url, fmt_idx) =
+    let (selected_video_url, selected_audio_url, fmt_idx, yt_source_label) =
         apply_ytdlp_streams(&mut data, yt, quality, proxy, prefetch_blocks);
     Ok(Response::WatchReady {
         selected_video_url,
