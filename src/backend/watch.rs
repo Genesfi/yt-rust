@@ -494,8 +494,14 @@ async fn probe_first_vod_segment(
 // Some iOS VODs return direct tracks without a manifest. Registering one
 // starts proxy prefetch immediately, so check the selected raw tracks first.
 // Only reject confirmed denials. A timeout must not discard a usable stream.
-async fn ios_direct_blocked(http: &reqwest::Client, video: &str, audio: Option<&str>, video_len: u64) -> bool {
-    let blocked = |url: &str, start: u64| {
+async fn ios_direct_blocked(
+    http: &reqwest::Client,
+    video: &str,
+    audio: Option<&str>,
+    video_len: u64,
+    audio_len: u64,
+) -> bool {
+    let blocked = |url: &str, len: u64| {
         let url = url.to_owned();
         async move {
             if is_hls_replay_url(&url) {
@@ -503,7 +509,15 @@ async fn ios_direct_blocked(http: &reqwest::Client, video: &str, audio: Option<&
             }
             let client = crate::proxy::client_for_url(http, &url);
             let sep = if url.contains('?') { '&' } else { '?' };
-            let range = format!("{start}-{}", start + 1023);
+            // Request the same range as the proxy but stop as soon as headers arrive.
+            // A tiny read can succeed even when a full media block is denied.
+            let size = if len == 0 { crate::proxy::extract_clen_from_url(&url) } else { len };
+            let (start, end) = crate::proxy::block_range(2, size);
+            let range = if start < size {
+                format!("{start}-{end}")
+            } else {
+                format!("0-{}", if size == 0 { 1023 } else { (size - 1).min(1023) })
+            };
             let query = format!("{url}{sep}range={range}");
             // Match the range forms already supported by the playback proxy.
             for (uri, ua, header) in [
@@ -523,15 +537,11 @@ async fn ios_direct_blocked(http: &reqwest::Client, video: &str, audio: Option<&
         }
     };
     let check = async {
-        // The initialization bytes can succeed while the next media blocks return 403.
-        // Sample the same offset as proxy chunk 2 without adding another request.
-        let (offset, _) = crate::proxy::block_range(2, video_len);
-        let start = if video_len >= offset + 1024 { offset } else { 0 };
         if let Some(audio) = audio {
-            let (v, a) = tokio::join!(blocked(video, start), blocked(audio, 0));
+            let (v, a) = tokio::join!(blocked(video, video_len), blocked(audio, audio_len));
             v || a
         } else {
-            blocked(video, start).await
+            blocked(video, video_len).await
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(2), check).await.unwrap_or(false)
@@ -2568,7 +2578,10 @@ pub(super) async fn resolve_watch_inner(
                 } else if client == innertube::PlayerClient::Ios && !data.is_live
                     && let Some((_, _, Some(idx), video, audio)) =
                         select_and_wrap_watch_height(&data, target_h, false, None, None, 0)
-                    && ios_direct_blocked(http, &video, audio.as_deref(), data.video_formats[idx].content_length).await
+                    && ios_direct_blocked(
+                        http, &video, audio.as_deref(), data.video_formats[idx].content_length,
+                        data.audio_content_length,
+                    ).await
                 {
                     blocked_hint = true;
                     ios_vod_denied = !data.is_members_only;
@@ -3051,7 +3064,7 @@ mod tests {
                 let request = lines.next().unwrap_or_default();
                 let mut late_range = false;
                 for line in lines {
-                    late_range |= line.eq_ignore_ascii_case("Range: bytes=589824-590847");
+                    late_range |= line.eq_ignore_ascii_case("Range: bytes=589824-1114111");
                     if line.is_empty() {
                         break;
                     }
@@ -3059,7 +3072,7 @@ mod tests {
                 let path = request.split_whitespace().nth(1).unwrap_or_default();
                 let (status, body) = match path {
                     "/late" if late_range => ("403 Forbidden", String::new()),
-                    "/late?range=589824-590847" => ("403 Forbidden", String::new()),
+                    "/late?range=589824-1114111" => ("403 Forbidden", String::new()),
                     "/range-only?range=0-1023" => ("403 Forbidden", String::new()),
                     p if p.starts_with("/denied") => ("403 Forbidden", String::new()),
                     "/master.m3u8" => ("200 OK", MASTER.to_owned()),
@@ -3090,12 +3103,13 @@ mod tests {
         let ok = format!("{base}/ok");
         let denied = format!("{base}/denied");
         let range_only = format!("{base}/range-only");
-        assert!(!super::ios_direct_blocked(&http, &ok, Some(&range_only), 0).await);
-        assert!(super::ios_direct_blocked(&http, &denied, None, 0).await);
-        assert!(super::ios_direct_blocked(&http, &ok, Some(&denied), 0).await);
+        assert!(!super::ios_direct_blocked(&http, &ok, Some(&range_only), 0, 0).await);
+        assert!(super::ios_direct_blocked(&http, &denied, None, 0, 0).await);
+        assert!(super::ios_direct_blocked(&http, &ok, Some(&denied), 0, 0).await);
         let late = format!("{base}/late");
-        assert!(!super::ios_direct_blocked(&http, &late, None, 512).await);
-        assert!(super::ios_direct_blocked(&http, &late, None, 2_000_000).await);
+        assert!(!super::ios_direct_blocked(&http, &late, None, 512, 0).await);
+        assert!(super::ios_direct_blocked(&http, &late, None, 2_000_000, 0).await);
+        assert!(super::ios_direct_blocked(&http, &ok, Some(&late), 0, 2_000_000).await);
         let done = reqwest::Url::parse(&master_url).unwrap().join("done").unwrap();
         http.get(done).send().await.unwrap();
         server.join().unwrap();
