@@ -376,6 +376,58 @@ impl YtAndroidClient {
         Ok(self.enrich_and_wrap_watch(&video_id, data, ua, label).await)
     }
 
+    /// Match the proxy's range modes. A timeout or an uncertain response must
+    /// not discard a potentially usable track.
+    pub async fn direct_media_denied(
+        &self,
+        video: String,
+        size: u64,
+        audio: Option<String>,
+        user_agent: String,
+    ) -> bool {
+        let probe = |url: String, start: u64| {
+            let ua = &user_agent;
+            async move {
+                if !url.starts_with("https://") || url.contains("range=")
+                    || url.contains(".m3u8") || url.contains("/manifest/")
+                {
+                    return false;
+                }
+                let http = yt_core::proxy::client_for_url(&self.http, &url);
+                let range = format!("{start}-{}", start + 1023);
+                let sep = if url.contains('?') { '&' } else { '?' };
+                let query = format!("{url}{sep}range={range}");
+                let alt = if ua == innertube::VISIONOS_UA {
+                    innertube::WEB_UA
+                } else {
+                    innertube::VISIONOS_UA
+                };
+                for (uri, agent, header) in [
+                    (query.as_str(), ua.as_str(), false),
+                    (url.as_str(), ua.as_str(), true),
+                    (url.as_str(), alt, true),
+                ] {
+                    let mut req = http.get(uri).header("User-Agent", agent);
+                    if header {
+                        req = req.header("Range", format!("bytes={range}"));
+                    }
+                    if !matches!(req.send().await, Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN) {
+                        return false;
+                    }
+                }
+                true
+            }
+        };
+        let check = async {
+            let size = size.max(yt_core::proxy::extract_clen_from_url(&video));
+            let (offset, _) = yt_core::proxy::block_range(2, size);
+            let start = if size >= offset + 1024 { offset } else { 0 };
+            let (v, a) = tokio::join!(probe(video, start), probe(audio.unwrap_or_default(), 0));
+            v || a
+        };
+        tokio::time::timeout(Duration::from_secs(2), check).await.unwrap_or(false)
+    }
+
     /// Wraps a progressive/adaptive `googlevideo.com` URL in the local chunked `&range=a-b`
     /// `StreamProxy` (4 parallel workers, IP-family matched) to bypass YouTube single-socket
     /// throttling, matching Desktop playback performance.

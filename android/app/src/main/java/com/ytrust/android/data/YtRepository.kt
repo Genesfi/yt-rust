@@ -692,10 +692,34 @@ class YtRepository(context: Context) {
         var primaryErr: Exception? = null
         var lastFallbackErr: Exception? = null
         var sdFallback: AndroidWatchData? = null
+        val preferred = getPreferredMaxQuality().takeIf { it > 0 } ?: 1080
+        var denied = false
+
+        suspend fun usable(data: AndroidWatchData): Boolean {
+            if (data.isLive || !data.hlsUrl.isNullOrBlank() || (!allowWebViewPoToken && !forceFallback)) return true
+            val fmt = data.videoFormats.filter { it.qualityClass.toInt() <= preferred }
+                .maxByOrNull { it.qualityClass } ?: data.videoFormats.firstOrNull() ?: return false
+            val audio = if (fmt.hasAudio) null else (data.audioTracks.firstOrNull { it.isDefault }?.url ?: data.audioUrl)
+            if (!client.directMediaDenied(fmt.url, fmt.contentLength, audio, data.userAgent)) return true
+            denied = true
+            appendAppLog("WARN", "Fallback", "${data.playerClientLabel} direct media HTTP 403 for $videoId")
+            return false
+        }
+
+        suspend fun acceptFallback(data: AndroidWatchData): Boolean {
+            if (!usable(data)) return false
+            val maxQ = data.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
+            if (data.isLive || maxQ > 360u || preferred <= 360 || data.videoFormats.isEmpty() || !allowWebViewPoToken) return true
+            if (sdFallback == null) sdFallback = data
+            appendAppLog("INFO", "Fallback", "Keeping ${data.playerClientLabel} ${maxQ}p while checking HD for $videoId")
+            return false
+        }
+
         if (!forceFallback) {
             for (attempt in 0..1) {
                 try {
                     val primary = client.fetchWatch(videoId)
+                    if (allowWebViewPoToken && primary.playerClientLabel == "InnerTube (iOS)" && !usable(primary)) break
                     val hasAudio = !primary.audioUrl.isNullOrBlank() || primary.audioTracks.isNotEmpty()
                     val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
                     val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
@@ -728,16 +752,11 @@ class YtRepository(context: Context) {
                     appendAppLog("WARN", "Fallback", "TV OAuth fallback failed for $videoId: ${it.message}")
                 }
                 .getOrNull()
-            if (tvFast != null) {
-                val tvMaxQ = tvFast.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
-                if (tvMaxQ > 360u || tvFast.isLive || sdFallback == null) {
-                    return@withContext tvFast
-                }
-            }
+            if (tvFast != null && acceptFallback(tvFast)) return@withContext tvFast
         }
 
         val msg = primaryErr?.message.orEmpty()
-        val needsPoToken = forceFallback ||
+        val needsPoToken = forceFallback || denied ||
             sdFallback != null ||
             msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
             msg.contains("Sign in to confirm", ignoreCase = true) ||
@@ -758,20 +777,18 @@ class YtRepository(context: Context) {
                 if (minted != null) {
                     runCatching {
                         val webSolved = fetchWatchViaWebFallback(videoId, minted.playerPot, minted.streamPot)
-                        val webQ = webSolved.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
-                        if (webQ > 360u || webSolved.isLive || sdFallback == null) {
-                            return@withContext webSolved
-                        }
+                        if (acceptFallback(webSolved)) return@withContext webSolved
                     }.onFailure {
                         lastFallbackErr = it as? Exception ?: Exception(it.message)
                         appendAppLog("WARN", "Fallback", "WEB+BotGuard failed for $videoId: ${it.message}")
                     }
                     runCatching {
-                        return@withContext client.fetchWatchWithPot(
+                        val refreshed = client.fetchWatchWithPot(
                             videoId,
                             minted.playerPot,
                             minted.streamPot,
                         )
+                        if (acceptFallback(refreshed)) return@withContext refreshed
                     }.onFailure {
                         lastFallbackErr = it as? Exception ?: Exception(it.message)
                         appendAppLog("WARN", "Fallback", "watch_with_pot failed for $videoId: ${it.message}")
@@ -787,9 +804,10 @@ class YtRepository(context: Context) {
                     appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}")
                 }
                 .getOrNull()
-            if (tvResult != null) return@withContext tvResult
+            if (tvResult != null && acceptFallback(tvResult)) return@withContext tvResult
         }
         sdFallback?.let { return@withContext it }
+        if (denied) throw IllegalStateException("Stream returned HTTP 403. Retry to refresh playback.")
         throw (primaryErr ?: lastFallbackErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
     }
 
