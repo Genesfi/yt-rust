@@ -2017,7 +2017,7 @@ pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
 
 /// Check that the edge actually returns bytes before handing a track to mpv.
 /// The request uses the same transport as the first proxy block.
-pub async fn probe_tv_media(http: &reqwest::Client, url: &str) -> reqwest::Result<(u16, bool)> {
+async fn probe_tv_media_once(http: &reqwest::Client, url: &str) -> reqwest::Result<(u16, bool)> {
     let mut response = client_for_url(http, url)
         .get(url)
         .header("User-Agent", TV_MEDIA_UA)
@@ -2029,6 +2029,36 @@ pub async fn probe_tv_media(http: &reqwest::Client, url: &str) -> reqwest::Resul
     let ok = status == reqwest::StatusCode::PARTIAL_CONTENT
         && response.chunk().await?.is_some_and(|chunk| !chunk.is_empty());
     Ok((status.as_u16(), ok))
+}
+
+/// Fresh TV account URLs can return 403 briefly. Retry the same bounded
+/// Range request only, sharing one startup deadline across all selected tracks.
+pub async fn probe_tv_media(
+    http: &reqwest::Client,
+    url: &str,
+    deadline: tokio::time::Instant,
+) -> (u16, bool, usize) {
+    let mut status = 0;
+    let mut attempts = 0;
+    for delay_ms in [0, 200, 400, 600, 800, 1000, 1000, 1000] {
+        if delay_ms > 0 {
+            let next = tokio::time::Instant::now() + Duration::from_millis(delay_ms);
+            if next >= deadline {
+                break;
+            }
+            tokio::time::sleep_until(next).await;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        attempts += 1;
+        match tokio::time::timeout_at(deadline, probe_tv_media_once(http, url)).await {
+            Ok(Ok((403, _))) => status = 403,
+            Ok(Ok((code, ok))) => return (code, ok, attempts),
+            _ => return (0, false, attempts),
+        }
+    }
+    (status, false, attempts)
 }
 
 fn build_chunk_request_url_and_range(
@@ -3007,7 +3037,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/file?itag=251&key=a%2Fb", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            for end in [1023, 3] {
+            for (index, end) in [1023, 1023, 3].into_iter().enumerate() {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut reader = BufReader::new(&mut socket);
                 let mut headers = String::new();
@@ -3017,16 +3047,44 @@ mod tests {
                 assert!(headers.starts_with("GET /file?itag=251&key=a%2Fb HTTP/1.1\r\n"));
                 assert!(headers.contains(TV_MEDIA_UA));
                 assert!(headers.to_ascii_lowercase().contains(&format!("range: bytes=0-{end}\r\n")));
+                if index == 0 {
+                    socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
                 socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\ndata").await.unwrap();
             }
         });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        assert_eq!(probe_tv_media(&http, &url).await.unwrap(), (206, true));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        assert_eq!(probe_tv_media(&http, &url, deadline).await, (206, true, 2));
         let proxy = StreamProxy::start(http.clone()).await.unwrap();
         let local = proxy.register_with_ua(&url, 4, TV_MEDIA_UA);
         let response = http.get(local).timeout(Duration::from_secs(5)).send().await.unwrap();
         assert_eq!(response.bytes().await.unwrap().as_ref(), b"data");
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tv_probe_respects_budget_and_stops_on_other_errors() {
+        for code in [403, 429, 206] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/file", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let response = format!("HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let budget = if code == 403 { 150 } else { 2000 };
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(budget);
+            assert_eq!(probe_tv_media(&http, &url, deadline).await, (code, false, 1));
+            server.await.unwrap();
+        }
     }
 
     #[test]

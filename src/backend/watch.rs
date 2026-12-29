@@ -1224,15 +1224,6 @@ pub(super) async fn probe_url_ok(http: &reqwest::Client, url: &str, ua: &str) ->
         }
         return true;
     }
-    if ua == crate::proxy::TV_MEDIA_UA {
-        let result = crate::proxy::probe_tv_media(http, url).await;
-        let (status, ok) = result.unwrap_or((0, false));
-        log::info!(
-            "TV media Range probe status={status} received={ok} ({})",
-            summarize_probe_url(url)
-        );
-        return ok;
-    }
     let sep = if url.contains('?') { '&' } else { '?' };
     let probe_url = if url.contains("range=") {
         url.to_owned()
@@ -1441,13 +1432,24 @@ pub(super) async fn probe_and_wrap_solved_watch(
         ) {
             let base = &data.video_formats[idx];
             let preferred = tv_vp9_alternative(&data.video_formats, idx).unwrap_or(idx);
+            let started = tokio::time::Instant::now();
+            let deadline = started + std::time::Duration::from_secs(6);
+            let probe = async |url: &str| {
+                let (status, ok, attempts) = crate::proxy::probe_tv_media(http, url, deadline).await;
+                log::info!(
+                    "TV media Range probe status={status} received={ok} attempts={attempts} elapsed_ms={} ({})",
+                    started.elapsed().as_millis(),
+                    summarize_probe_url(url)
+                );
+                ok
+            };
             let (video_ok, audio_ok) = tokio::join!(
-                probe_url_ok(http, &data.video_formats[preferred].url, ua),
+                probe(&data.video_formats[preferred].url),
                 async {
                     if base.has_audio {
                         true
                     } else if let Some(audio) = data.audio_url.as_deref() {
-                        probe_url_ok(http, audio, ua).await
+                        probe(audio).await
                     } else {
                         false
                     }
@@ -1455,7 +1457,7 @@ pub(super) async fn probe_and_wrap_solved_watch(
             );
             let selected = if audio_ok && video_ok {
                 Some(preferred)
-            } else if audio_ok && preferred != idx && probe_url_ok(http, &base.url, ua).await {
+            } else if audio_ok && preferred != idx && probe(&base.url).await {
                 Some(idx)
             } else {
                 None
@@ -1924,6 +1926,7 @@ pub(super) async fn resolve_web_native(
     prefetch_blocks: usize,
     allow_potoken: bool,
     retry_min_height: Option<u32>,
+    hd_ready: &tokio::sync::Notify,
     fallback_tokens: &OnceLock<(String, crate::potoken::PoTokens)>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
@@ -2066,7 +2069,7 @@ pub(super) async fn resolve_web_native(
             return (None, next_json, None, None);
         }
 
-        match run_tv_auth_stage(
+        let tv_stage = run_tv_auth_stage(
             attempt_http,
             video_id,
             quality,
@@ -2081,9 +2084,17 @@ pub(super) async fn resolve_web_native(
             tv_bearer.as_deref(),
             retry_min_height.filter(|_| attempt == 0),
             &next_json,
-        )
-        .await
-        {
+        );
+        // Do not delay a prepared HD fallback for a persistent TV denial.
+        let outcome = tokio::select! {
+            biased;
+            result = tv_stage => result,
+            _ = hd_ready.notified(), if retry_min_height.is_some() => {
+                log::info!("HD fallback ready during TV checks for {video_id}");
+                return (None, next_json, None, None);
+            }
+        };
+        match outcome {
             AuthStageOutcome::Ready(resp) | AuthStageOutcome::WaitingRoom(resp) => {
                 return (Some(resp), next_json, None, None);
             }
@@ -2905,6 +2916,7 @@ pub(super) async fn resolve_watch_inner(
         && expected_replay_secs.is_none()
         && po_mode == PoTokenMode::Auto;
     let recovery_floor = overlap.then(|| retry_quality_floor(target_h, original_height));
+    let hd_ready = tokio::sync::Notify::new();
     let fallback_tokens = OnceLock::new();
     let native = resolve_web_native(
         &yt_http,
@@ -2924,6 +2936,7 @@ pub(super) async fn resolve_watch_inner(
         prefetch_blocks,
         allow_ytdlp,
         recovery_floor,
+        &hd_ready,
         &fallback_tokens,
         cancel_check,
     );
@@ -2958,6 +2971,11 @@ pub(super) async fn resolve_watch_inner(
             biased;
             result = &mut native => result,
             result = &mut early => {
+                if let Some(Ok(yt)) = &result {
+                    if ytdlp::max_stream_height(yt) >= target_h.clamp(720, 1080).max(recovery_floor.unwrap_or(720)) {
+                        hd_ready.notify_one();
+                    }
+                }
                 finished = Some(result);
                 native.await
             }
