@@ -36,6 +36,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytrust.android.data.AppNetwork
+import com.ytrust.android.data.DIRECT_TV_SOURCE
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.diag.AndroidDiagnostics
 import com.ytrust.android.ui.components.mergeCommentEmotes
@@ -490,6 +491,9 @@ class YtPlayerController(
                         ) {
                             repository.appendAppLog("INFO", "Fallback", "Media3 ready for $retryDirectFor")
                         }
+                        if (!hasStartedPlaybackForVideo && _state.value.watchData?.playerClientLabel == DIRECT_TV_SOURCE) {
+                            repository.appendAppLog("INFO", "Fallback", "TV OAuth direct ready for ${_state.value.activeVideo?.id}")
+                        }
                         hasStartedPlaybackForVideo = true
                         consecutiveAutoplaySkips = 0
                         behindLiveWindowRetriesForVideo = 0
@@ -604,6 +608,11 @@ class YtPlayerController(
                         releaseBackgroundTransitionWakeLock()
                         _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
                     }
+                } else if (data.playerClientLabel == DIRECT_TV_SOURCE && httpError?.responseCode == 403) {
+                    // All other sources were already exhausted. Do not retry the same
+                    // URLs or let autoplay skip the current item.
+                    releaseBackgroundTransitionWakeLock()
+                    _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
                 } else if (canRecoverFresh && streamFailure) {
                     val directIosDenied = !local && httpError?.responseCode == 403 &&
                         retryDirectFor == vid && data.playerClientLabel == "InnerTube (iOS)" &&
@@ -2591,6 +2600,7 @@ class YtPlayerController(
 
         val newProxyUrls = mutableListOf<String>()
         suspend fun progressiveUrl(url: String, length: Long): String {
+            if (data.playerClientLabel == DIRECT_TV_SOURCE) return url
             if (data.id == retryDirectFor && data.playerClientLabel == "InnerTube (iOS)") return url
             return repository.proxyStreamUrl(url, length, ua).also { newProxyUrls.add(it) }
         }

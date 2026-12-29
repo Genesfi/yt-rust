@@ -67,6 +67,8 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.abs
 
+internal const val DIRECT_TV_SOURCE = "InnerTube (TV OAuth) Direct"
+
 class YtRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
@@ -697,6 +699,7 @@ class YtRepository(context: Context) {
         var sdFallback: AndroidWatchData? = null
         val preferred = getPreferredMaxQuality().takeIf { it > 0 } ?: 1080
         var denied = false
+        var directTv: AndroidWatchData? = null
 
         suspend fun usable(data: AndroidWatchData): Boolean {
             if (data.isLive || (!allowWebViewPoToken && !forceFallback)) return true
@@ -719,6 +722,21 @@ class YtRepository(context: Context) {
             if (!client.directMediaDenied(fmt.url, fmt.contentLength, audio, data.userAgent)) return true
             denied = true
             appendAppLog("WARN", "Fallback", "${data.playerClientLabel} direct media HTTP 403 for $videoId")
+            // A rejected proxy block doesn't tell us whether a progressive Media3
+            // request will play. Keep the signed-in VOD only as a last resort.
+            if (data.playerClientLabel == "InnerTube (TV OAuth)" && hls.isNullOrBlank() &&
+                fmt.url.startsWith("https://") && !fmt.url.contains(".m3u8") &&
+                !fmt.url.contains("/manifest/")
+            ) {
+                val muxed = data.videoFormats.filter {
+                    it.hasAudio && it.url.startsWith("https://") && !it.url.contains(".m3u8") &&
+                        !it.url.contains("/manifest/") && it.qualityClass.toInt() <= preferred
+                }
+                directTv = data.copy(
+                    playerClientLabel = DIRECT_TV_SOURCE,
+                    videoFormats = muxed.ifEmpty { data.videoFormats },
+                )
+            }
             return false
         }
 
@@ -835,6 +853,10 @@ class YtRepository(context: Context) {
         }
         sdFallback?.let {
             appendAppLog("INFO", "Fallback", "Using retained ${it.playerClientLabel} for $videoId")
+            return@withContext it
+        }
+        directTv?.let {
+            appendAppLog("INFO", "Fallback", "Trying TV OAuth via Media3 after range denials for $videoId")
             return@withContext it
         }
         if (denied) throw IllegalStateException("Stream returned HTTP 403. Retry to refresh playback.")
