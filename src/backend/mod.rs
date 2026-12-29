@@ -2977,6 +2977,7 @@ impl Backend {
                                                 po_mode,
                                                 0,
                                                 false,
+                                                false,
                                                 true,
                                                 Some((&resp_tx, &wake)),
                                                 Some(&is_superseded),
@@ -3496,6 +3497,7 @@ impl Backend {
                                 preferred_audio_id,
                                 resume_secs,
                                 bypass_anon,
+                                ios_vod_denied,
                             } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
@@ -3570,6 +3572,7 @@ impl Backend {
                                         po_mode,
                                         0,
                                         bypass_anon,
+                                        ios_vod_denied,
                                         true,
                                         Some((&resp_tx, &wake)),
                                         Some(&is_superseded),
