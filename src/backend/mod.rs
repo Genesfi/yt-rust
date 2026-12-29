@@ -3554,9 +3554,8 @@ impl Backend {
                                     let jsc_cli = jsc.clone();
                                     let po_mode =
                                         PoTokenMode::from_u8(po_token_mode.load(Ordering::Relaxed));
-                                    if bypass_anon {
-                                        watch::mark_anon_bot_blocked();
-                                    }
+                                    // A media 403 only disqualifies this stream. Pass bypass_anon
+                                    // to recovery without suppressing native playback in other tabs.
                                     match resolve_watch_inner(
                                         &http,
                                         &data_dir,

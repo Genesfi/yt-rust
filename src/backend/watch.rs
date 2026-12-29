@@ -1469,7 +1469,7 @@ pub(super) fn anon_recently_bot_blocked() -> bool {
         .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(90))
 }
 
-pub(super) fn mark_anon_bot_blocked() {
+fn mark_anon_bot_blocked() {
     if let Ok(mut g) = ANON_BOT_BLOCKED_AT.lock() {
         *g = Some(std::time::Instant::now());
     }
@@ -2632,6 +2632,8 @@ pub(super) async fn resolve_watch_inner(
             }
         }
     } else if skip_anon {
+        let reason = if force_skip_anon { "stream recovery" } else { "IP cooldown" };
+        log::info!("Skipping anonymous player for {video_id} ({reason})");
         blocked_hint = true;
     }
 
@@ -2963,6 +2965,12 @@ mod tests {
         assert!(!super::replay_duration_is_short(short_secs, 7200.0));
         assert!(!super::replay_duration_is_short(short_secs, 7220.0));
         assert_eq!(super::hls_media_duration("#EXTM3U\n"), None);
+    }
+
+    #[test]
+    fn proxy_denials_do_not_imply_an_ip_block() {
+        assert!(!is_anon_ip_bot_block("proxy chunk 3 HTTP 403"));
+        assert!(!is_anon_ip_bot_block("HLS media segment HTTP 403"));
     }
 
     #[tokio::test]
