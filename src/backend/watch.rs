@@ -1728,7 +1728,6 @@ pub(super) async fn resolve_web_native(
     strict_auth: bool,
     prefetch_blocks: usize,
     allow_potoken: bool,
-    start_fallback: Option<tokio::sync::oneshot::Sender<()>>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
     Option<Response>,
@@ -1911,11 +1910,6 @@ pub(super) async fn resolve_web_native(
     // so background hovers never spawn the 80 MB BotGuard WebView2 process, and don't boot
     // BotGuard solely because of a transient DNS/connect failure).
     let auth_transport_only = auth_saw_transport_err && !auth_saw_non_transport_fail;
-    if let Some(start) = start_fallback {
-        if !auth_transport_only && !is_cancelled() && sd_fallback.is_none() {
-            let _ = start.send(());
-        }
-    }
     if session.is_some() && allow_potoken {
         if auth_pot.is_none()
             && po_mode != PoTokenMode::Off
@@ -2669,16 +2663,15 @@ pub(super) async fn resolve_watch_inner(
         anyhow::bail!("Partial replay {video_id} skipped for background prefetch");
     }
 
-    // Only overlap the slow final WEB attempts after a confirmed iOS denial.
-    // Never launch a subprocess for a hover, a successful Safari/TV result or a live replay.
-    let overlap = ios_vod_denied && session.is_some() && allow_ytdlp
-        && expected_replay_secs.is_none() && po_mode == PoTokenMode::Auto;
-    let (start, ready) = if overlap {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
+    // After an iOS VOD denial, prepare the fallback while Safari and TV are
+    // still being checked. Keep ordinary playback and prefetch native-first.
+    let overlap = ios_vod_denied
+        && session.is_some()
+        && allow_ytdlp
+        && !strict_auth
+        && sd_fallback.is_none()
+        && expected_replay_secs.is_none()
+        && po_mode == PoTokenMode::Auto;
     let native = resolve_web_native(
         &yt_http,
         http,
@@ -2696,15 +2689,13 @@ pub(super) async fn resolve_watch_inner(
         strict_auth,
         prefetch_blocks,
         allow_ytdlp,
-        start,
         cancel_check,
     );
     let early = async {
-        ready?.await.ok()?;
         if cancel_check.is_some_and(|cancelled| cancelled()) {
             return None;
         }
-        log::info!("Preparing yt-dlp during final native checks for {video_id}");
+        log::info!("Preparing yt-dlp alongside Safari/TV after iOS denial for {video_id}");
         let started = std::time::Instant::now();
         let result = resolve_ytdlp_with_potoken(
             http, data_dir, video_id, target_h, cfg, session, potoken, po_mode, true, false, None,

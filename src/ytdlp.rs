@@ -889,7 +889,14 @@ fn invoke_ytdlp_json(
         cmd.creation_flags(0x0800_0000);
     }
 
-    Ok(cmd.output()?)
+    let started = std::time::Instant::now();
+    let output = cmd.output()?;
+    log::info!(
+        "yt-dlp process for {video_id} finished in {}ms (ok={})",
+        started.elapsed().as_millis(),
+        output.status.success()
+    );
+    Ok(output)
 }
 
 pub fn max_stream_height(streams: &YtdlpStreams) -> u32 {
