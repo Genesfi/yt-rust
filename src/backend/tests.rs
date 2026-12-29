@@ -70,6 +70,12 @@ use super::watch::*;
 
     #[test]
     fn maps_stream_source_to_expected_user_agent() {
+        let legacy = innertube::TvProfile::Legacy.user_agent();
+        assert_ne!(legacy, innertube::TV_UA);
+        assert_eq!(
+            stream_ua_for_source("InnerTube (TVHTML5 Legacy+jsc)", false),
+            Some(legacy)
+        );
         assert_eq!(
             stream_ua_for_source("InnerTube (TVHTML5+jsc auth)", false),
             Some(innertube::TV_UA)

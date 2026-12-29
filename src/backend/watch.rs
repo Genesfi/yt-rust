@@ -1332,7 +1332,9 @@ pub(super) fn max_watch_height(data: &WatchData) -> u32 {
 }
 
 pub(super) fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Option<&'static str> {
-    if stream_source.contains("TVHTML5") {
+    if stream_source.contains("TVHTML5 Legacy") {
+        Some(innertube::TvProfile::Legacy.user_agent())
+    } else if stream_source.contains("TVHTML5") {
         Some(innertube::TV_UA)
     } else if stream_source.contains("WEB_SAFARI") {
         Some(innertube::WEB_SAFARI_UA)
@@ -1687,6 +1689,10 @@ async fn finish_auth_player_attempt(
     }
 }
 
+fn tv_reload_requested(message: &str) -> bool {
+    message.contains("UNPLAYABLE") && message.contains("The page needs to be reloaded")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_tv_auth_stage(
     http: &reqwest::Client,
@@ -1701,6 +1707,7 @@ async fn run_tv_auth_stage(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
     tv_bearer: Option<&str>,
+    legacy_min_height: Option<u32>,
     next_json: &Option<serde_json::Value>,
 ) -> AuthStageOutcome {
     let tv_attempts: Vec<(bool, Option<&str>, &'static str)> = match (tv_bearer, session.is_some())
@@ -1717,8 +1724,18 @@ async fn run_tv_auth_stage(
     let mut saw_transport_err = false;
     let mut saw_non_transport_fail = false;
 
-    for (use_cookies, bearer_opt, tv_label) in tv_attempts {
-        let res = innertube::watch_tv_solved(
+    // Only one additional attempt, using the existing signed-in session.
+    let mut reload_requested = false;
+    let legacy = (tv_bearer.is_none(), tv_bearer, "TVHTML5 Legacy+jsc");
+    for ((use_cookies, bearer_opt, tv_label), profile) in tv_attempts.into_iter()
+        .map(|attempt| (attempt, innertube::TvProfile::Standard))
+        .chain(std::iter::once((legacy, innertube::TvProfile::Legacy)))
+    {
+        let is_legacy = profile == innertube::TvProfile::Legacy;
+        if is_legacy && !(legacy_min_height.is_some() && reload_requested) {
+            break;
+        }
+        let request = innertube::watch_tv_solved(
             http,
             video_id,
             cfg,
@@ -1732,8 +1749,31 @@ async fn run_tv_auth_stage(
             next_json.clone(),
             use_cookies,
             bearer_opt,
-        )
-        .await;
+            profile,
+        );
+        let res = if is_legacy {
+            match tokio::time::timeout(std::time::Duration::from_secs(2), request).await {
+                Ok(Ok(data)) if !data.is_live && max_watch_height(&data) >= legacy_min_height.unwrap_or(720) => Ok(data),
+                Ok(Ok(_)) => {
+                    log::info!("TVHTML5 Legacy for {video_id} returned no suitable HD VOD");
+                    continue;
+                }
+                Ok(Err(_)) => {
+                    log::info!("TVHTML5 Legacy player unavailable for {video_id}");
+                    continue;
+                }
+                Err(_) => {
+                    log::info!("TVHTML5 Legacy player timed out for {video_id}");
+                    continue;
+                }
+            }
+        } else {
+            let result = request.await;
+            reload_requested |= result.as_ref().is_err_and(|err| {
+                tv_reload_requested(&err.to_string())
+            });
+            result
+        };
         match finish_auth_player_attempt(
             http,
             video_id,
@@ -1746,7 +1786,7 @@ async fn run_tv_auth_stage(
             po_mode,
             prefetch_blocks,
             next_json,
-            innertube::TV_UA,
+            profile.user_agent(),
             tv_label,
             false,
             false,
@@ -1794,7 +1834,7 @@ pub(super) async fn resolve_web_native(
     strict_auth: bool,
     prefetch_blocks: usize,
     allow_potoken: bool,
-    visionos_min_height: Option<u32>,
+    retry_min_height: Option<u32>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
     Option<Response>,
@@ -1949,6 +1989,7 @@ pub(super) async fn resolve_web_native(
             po_mode,
             prefetch_blocks,
             tv_bearer.as_deref(),
+            retry_min_height.filter(|_| attempt == 0),
             &next_json,
         )
         .await
@@ -1984,7 +2025,7 @@ pub(super) async fn resolve_web_native(
         {
             auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
         }
-        if let Some(min_height) = visionos_min_height
+        if let Some(min_height) = retry_min_height
             && !is_cancelled()
             && let Some(pot) = auth_pot.as_ref()
         {
@@ -2171,6 +2212,7 @@ pub(super) async fn resolve_web_native(
             next_json.clone(),
             false,
             None,
+            innertube::TvProfile::Standard,
         )
         .await
         {
@@ -3082,6 +3124,14 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn tv_compatibility_is_limited_to_reload_errors() {
+        assert!(super::tv_reload_requested("UNPLAYABLE: The page needs to be reloaded."));
+        assert!(!super::tv_reload_requested("LOGIN_REQUIRED: Sign in"));
+        assert!(!super::tv_reload_requested("UNPLAYABLE: Private video"));
+        assert!(!super::tv_reload_requested("network timeout"));
+    }
 
     #[test]
     fn visionos_retry_respects_requested_and_known_quality() {

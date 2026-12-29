@@ -463,9 +463,10 @@ pub async fn watch_tv_solved(
     next: Option<Value>,
     use_cookies: bool,
     tv_bearer: Option<&str>,
+    profile: TvProfile,
 ) -> anyhow::Result<WatchData> {
     let js_player = jsc.player_tv(http).await?;
-    let mut player = player_tv(
+    let mut player = player_tv_profile(
         http,
         video_id,
         cfg,
@@ -473,13 +474,14 @@ pub async fn watch_tv_solved(
         visitor_data,
         js_player.sts,
         tv_bearer,
+        profile,
     )
     .await?;
     jsc.solve_streaming_data(&js_player, &mut player["streamingData"], None)
         .await?;
     let mut data = build_watch_data(video_id, player, next);
     if let Some(dvr) = data.live_dvr.as_mut() {
-        dvr.user_agent = TV_UA.to_owned();
+        dvr.user_agent = profile.user_agent().to_owned();
     }
     anyhow::ensure!(
         !data.video_formats.is_empty() || data.hls_url.is_some() || data.live_dvr.is_some(),
@@ -1583,6 +1585,28 @@ pub(super) fn select_best_player_response(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All InnerTube player clients failed")))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TvProfile {
+    Standard,
+    Legacy,
+}
+
+impl TvProfile {
+    pub fn user_agent(self) -> &'static str {
+        match self {
+            Self::Standard => TV_UA,
+            Self::Legacy => "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1",
+        }
+    }
+
+    fn version(self) -> &'static str {
+        match self {
+            Self::Standard => TV_CLIENT_VERSION,
+            Self::Legacy => "5.20260901",
+        }
+    }
+}
+
 pub async fn player_tv(
     http: &reqwest::Client,
     video_id: &str,
@@ -1592,11 +1616,25 @@ pub async fn player_tv(
     sts: u32,
     tv_bearer: Option<&str>,
 ) -> anyhow::Result<Value> {
+    player_tv_profile(http, video_id, cfg, session, visitor_data, sts, tv_bearer, TvProfile::Standard).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn player_tv_profile(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    visitor_data: &str,
+    sts: u32,
+    tv_bearer: Option<&str>,
+    profile: TvProfile,
+) -> anyhow::Result<Value> {
     let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
     let mut client = json!({
         "clientName": "TVHTML5",
-        "clientVersion": TV_CLIENT_VERSION,
-        "userAgent": TV_UA,
+        "clientVersion": profile.version(),
+        "userAgent": profile.user_agent(),
         "hl": "en",
         "gl": gl,
     });
@@ -1616,9 +1654,9 @@ pub async fn player_tv(
     });
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", TV_UA)
+        .header("User-Agent", profile.user_agent())
         .header("X-YouTube-Client-Name", "7")
-        .header("X-YouTube-Client-Version", TV_CLIENT_VERSION)
+        .header("X-YouTube-Client-Version", profile.version())
         .header("Origin", ORIGIN)
         .timeout(Duration::from_secs(14))
         .json(&body);
