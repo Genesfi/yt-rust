@@ -385,7 +385,7 @@ impl YtAndroidClient {
         audio: Option<String>,
         user_agent: String,
     ) -> bool {
-        let probe = |url: String, start: u64| {
+        let probe = |url: String, size: u64| {
             let ua = &user_agent;
             async move {
                 if !url.starts_with("https://") || url.contains("range=")
@@ -394,7 +394,14 @@ impl YtAndroidClient {
                     return false;
                 }
                 let http = yt_core::proxy::client_for_url(&self.http, &url);
-                let range = format!("{start}-{}", start + 1023);
+                // Match the real proxy block on both tracks. Only read headers.
+                let size = size.max(yt_core::proxy::extract_clen_from_url(&url));
+                let (start, end) = yt_core::proxy::block_range(2, size);
+                let range = if start < size {
+                    format!("{start}-{end}")
+                } else {
+                    format!("0-{}", if size == 0 { 1023 } else { (size - 1).min(1023) })
+                };
                 let sep = if url.contains('?') { '&' } else { '?' };
                 let query = format!("{url}{sep}range={range}");
                 let alt = if ua == innertube::VISIONOS_UA {
@@ -419,10 +426,7 @@ impl YtAndroidClient {
             }
         };
         let check = async {
-            let size = size.max(yt_core::proxy::extract_clen_from_url(&video));
-            let (offset, _) = yt_core::proxy::block_range(2, size);
-            let start = if size >= offset + 1024 { offset } else { 0 };
-            let (v, a) = tokio::join!(probe(video, start), probe(audio.unwrap_or_default(), 0));
+            let (v, a) = tokio::join!(probe(video, size), probe(audio.unwrap_or_default(), 0));
             v || a
         };
         tokio::time::timeout(Duration::from_secs(2), check).await.unwrap_or(false)

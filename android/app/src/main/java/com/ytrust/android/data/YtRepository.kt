@@ -687,6 +687,7 @@ class YtRepository(context: Context) {
         videoId: String,
         forceFallback: Boolean = false,
         allowWebViewPoToken: Boolean = true,
+        directIosDenied: Boolean = false,
     ): AndroidWatchData = withContext(Dispatchers.IO) {
         ensureInitialized()
         var primaryErr: Exception? = null
@@ -707,6 +708,14 @@ class YtRepository(context: Context) {
         }
 
         suspend fun acceptFallback(data: AndroidWatchData): Boolean {
+            // A small range can pass even when both the proxy and Media3 got 403.
+            // Keep the alternate source instead of spending the last recovery on iOS again.
+            if (directIosDenied && sdFallback != null && !data.isLive && data.hlsUrl.isNullOrBlank() &&
+                data.playerClientLabel == "InnerTube (iOS)"
+            ) {
+                appendAppLog("INFO", "Fallback", "Skipping denied direct iOS retry for $videoId")
+                return false
+            }
             if (!usable(data)) return false
             val maxQ = data.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
             if (data.isLive || maxQ > 360u || preferred <= 360 || data.videoFormats.isEmpty() || !allowWebViewPoToken) return true
@@ -806,7 +815,10 @@ class YtRepository(context: Context) {
                 .getOrNull()
             if (tvResult != null && acceptFallback(tvResult)) return@withContext tvResult
         }
-        sdFallback?.let { return@withContext it }
+        sdFallback?.let {
+            appendAppLog("INFO", "Fallback", "Using retained ${it.playerClientLabel} for $videoId")
+            return@withContext it
+        }
         if (denied) throw IllegalStateException("Stream returned HTTP 403. Retry to refresh playback.")
         throw (primaryErr ?: lastFallbackErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
     }

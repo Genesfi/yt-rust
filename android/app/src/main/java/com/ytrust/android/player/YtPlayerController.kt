@@ -542,7 +542,10 @@ class YtPlayerController(
                         _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
                     }
                 } else if (canRecoverFresh && streamFailure) {
-                    recoverExpiredOrStalledStream(vid, forceFallback = true)
+                    val directIosDenied = !local && httpError?.responseCode == 403 &&
+                        retryDirectFor == vid && data.playerClientLabel == "InnerTube (iOS)" &&
+                        !data.isLive && data.hlsUrl.isNullOrBlank()
+                    recoverExpiredOrStalledStream(vid, forceFallback = true, directIosDenied = directIosDenied)
                 } else if (autoplayCandidate && _state.value.autoplayEnabled &&
                     consecutiveAutoplaySkips < 5 && isUnplayableOrMembersError(error.localizedMessage ?: error.message)
                 ) {
@@ -1926,7 +1929,11 @@ class YtPlayerController(
         return true
     }
 
-    private fun recoverExpiredOrStalledStream(videoId: String, forceFallback: Boolean) {
+    private fun recoverExpiredOrStalledStream(
+        videoId: String,
+        forceFallback: Boolean,
+        directIosDenied: Boolean = false,
+    ) {
         if (recoveryAttemptedForVideoId == videoId) return
         recoveryAttemptedForVideoId = videoId
         autoStepDownCountForVideo = 0
@@ -1951,6 +1958,7 @@ class YtPlayerController(
                         fetched = repository.fetchWatch(
                             videoId,
                             forceFallback = forceFallback,
+                            directIosDenied = directIosDenied,
                             allowWebViewPoToken = appInForeground || inPipMode,
                         )
                         break
