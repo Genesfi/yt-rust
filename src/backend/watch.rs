@@ -616,6 +616,10 @@ fn retry_quality_floor(target: u32, original: Option<u32>) -> u32 {
     target.min(original.unwrap_or(720).max(720))
 }
 
+fn keep_as_backup(target: u32, available: u32, recovery_floor: Option<u32>) -> bool {
+    (target > 360 && available <= 360) || recovery_floor.is_some_and(|floor| available < floor)
+}
+
 // Only retry the VisionOS player. Reuse the existing metadata and signed-in
 // token pair, and verify the actual rendition before registering any stream.
 #[allow(clippy::too_many_arguments)]
@@ -1835,6 +1839,7 @@ pub(super) async fn resolve_web_native(
     prefetch_blocks: usize,
     allow_potoken: bool,
     retry_min_height: Option<u32>,
+    fallback_tokens: &OnceLock<(String, crate::potoken::PoTokens)>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
     Option<Response>,
@@ -2278,11 +2283,25 @@ pub(super) async fn resolve_web_native(
             anon_pot = Some(p);
         }
     }
+    // Reuse the paired anonymous visitor and tokens only for this video's
+    // cookie-free requests. Never wait for the parallel resolver or mint again.
+    let shared = if anon_pot.is_none() && !strict_auth {
+        fallback_tokens.get()
+    } else {
+        None
+    };
+    if let Some((visitor, tokens)) = shared {
+        vd = Some(visitor.clone());
+        anon_pot = Some(tokens.clone());
+        log::info!("Reusing anonymous PO pair for native WEB recovery of {video_id}");
+    }
     let attempt_vd = match vd {
         Some(v) => v,
         None => anon_visitor_data(http, cfg, session).await,
     };
-    for use_safari in [false, true] {
+    // Prefer Safari HLS when the same anonymous pair is already in use by yt-dlp.
+    let safari_first = shared.is_some();
+    for use_safari in [safari_first, !safari_first] {
         let (ua, res) = if use_safari {
             (
                 innertube::WEB_SAFARI_UA,
@@ -2321,7 +2340,7 @@ pub(super) async fn resolve_web_native(
             Ok(mut data) => {
                 let mut upgraded_hls = populate_hls_variants_if_needed(http, &mut data, ua).await;
                 let max_h = max_watch_height(&data);
-                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                let is_sd_capped = !data.is_live && keep_as_backup(target_h, max_h, retry_min_height);
                 let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
                 if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch_with_pot_fallback(
                     http,
@@ -2800,6 +2819,8 @@ pub(super) async fn resolve_watch_inner(
         && sd_fallback.is_none()
         && expected_replay_secs.is_none()
         && po_mode == PoTokenMode::Auto;
+    let recovery_floor = overlap.then(|| retry_quality_floor(target_h, original_height));
+    let fallback_tokens = OnceLock::new();
     let native = resolve_web_native(
         &yt_http,
         http,
@@ -2817,7 +2838,8 @@ pub(super) async fn resolve_watch_inner(
         strict_auth,
         prefetch_blocks,
         allow_ytdlp,
-        overlap.then(|| retry_quality_floor(target_h, original_height)),
+        recovery_floor,
+        &fallback_tokens,
         cancel_check,
     );
     let early = async {
@@ -2826,8 +2848,17 @@ pub(super) async fn resolve_watch_inner(
         }
         log::info!("Preparing yt-dlp alongside Safari/TV after iOS denial for {video_id}");
         let started = std::time::Instant::now();
+        // The parallel path only runs in Auto mode after a confirmed denial.
+        // Mint once here instead of asking the yt-dlp wrapper to do it eagerly.
+        let pair = mint_po_tokens_if_needed(http, cfg, session, potoken, video_id).await;
+        if cancel_check.is_some_and(|cancelled| cancelled()) {
+            return None;
+        }
+        if let Some(tokens) = pair.as_ref() {
+            let _ = fallback_tokens.set(tokens.clone());
+        }
         let result = resolve_ytdlp_with_potoken(
-            http, data_dir, video_id, target_h, cfg, session, potoken, po_mode, true, false, None,
+            http, data_dir, video_id, target_h, cfg, session, potoken, po_mode, false, false, pair,
         ).await;
         log::info!("Parallel yt-dlp for {video_id} finished in {}ms (ok={})",
             started.elapsed().as_millis(), result.is_ok());
@@ -2910,7 +2941,7 @@ pub(super) async fn resolve_watch_inner(
     };
     match web_res {
         Some(Response::WatchReady { ref data, .. })
-            if !data.is_live && target_h > 360 && max_watch_height(data) <= 360 =>
+            if !data.is_live && keep_as_backup(target_h, max_watch_height(data), recovery_floor) =>
         {
             if sd_fallback.is_none() {
                 sd_fallback = web_res;
@@ -3124,6 +3155,17 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn recovery_keeps_lower_quality_until_hd_fallback_finishes() {
+        use super::keep_as_backup;
+        assert!(keep_as_backup(1080, 720, Some(1080)));
+        assert!(!keep_as_backup(1080, 1080, Some(1080)));
+        assert!(!keep_as_backup(1080, 720, Some(720)));
+        assert!(!keep_as_backup(1080, 720, None));
+        assert!(keep_as_backup(1080, 360, None));
+        assert!(!keep_as_backup(360, 360, None));
+    }
 
     #[test]
     fn tv_compatibility_is_limited_to_reload_errors() {
