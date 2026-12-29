@@ -2456,6 +2456,23 @@ async fn handle_conn(
         let mut stepped_back = 0u32;
         let mut consec_err = 0u32;
 
+        // A single lookahead per track hides request latency when the player
+        // falls behind. Dropping the connection also aborts the pending task.
+        let mut ahead = tokio::task::JoinSet::new();
+        let mut ahead_key: Option<(u64, String, String)> = None;
+        let mut last_slow_log = None::<Instant>;
+        let fetch = |req: reqwest::RequestBuilder| async move {
+            let response = req.send().await?;
+            let status = response.status();
+            let head = crate::live_dvr::parse_live_head_headers(response.headers());
+            let body = if status.is_success() {
+                Some(response.bytes().await?)
+            } else {
+                None
+            };
+            Ok::<_, reqwest::Error>((status, head, body))
+        };
+
         loop {
             if sess.cancelled.load(Ordering::Acquire) {
                 break;
@@ -2463,18 +2480,43 @@ async fn handle_conn(
             let (cur_base, cur_ua) = sess
                 .track_url_and_ua(track_id)
                 .unwrap_or_else(|| (base_url.clone(), ua.clone()));
-            let seg_url = format!(
-                "{cur_base}{}sq={cur_sq}",
-                if cur_base.contains('?') { '&' } else { '?' }
-            );
-            let client = http.client_for(&seg_url);
-            let mut req = client.get(&seg_url).timeout(Duration::from_secs(12));
-            if !cur_ua.is_empty() {
-                req = req.header("User-Agent", &cur_ua);
+            let request = |sq| {
+                let sep = if cur_base.contains('?') { '&' } else { '?' };
+                let url = format!("{cur_base}{sep}sq={sq}");
+                let req = http.client_for(&url).get(url).timeout(Duration::from_secs(12));
+                if cur_ua.is_empty() { req } else { req.header("User-Agent", &cur_ua) }
+            };
+            let started = Instant::now();
+            let mut current = tokio::task::JoinSet::new();
+            if let Some((sq, base, agent)) = &ahead_key {
+                if *sq == cur_sq && base == &cur_base && agent == &cur_ua {
+                    current = std::mem::take(&mut ahead);
+                } else {
+                    // Retry, step back or URL refresh. Never deliver stale bytes.
+                    ahead = tokio::task::JoinSet::new();
+                }
+                ahead_key = None;
             }
-            let resp = match req.send().await {
-                Ok(r) => r,
-                Err(_) => {
+            let head_sq = sess.observed_head_sq.load(Ordering::Acquire);
+            if !first_seg && consec_err == 0 && consec_404 == 0
+                && sess.consec_forbidden.load(Ordering::Acquire) == 0
+                && head_sq.saturating_sub(cur_sq) >= 3
+            {
+                let next = cur_sq + 1;
+                ahead.spawn(fetch(request(next)));
+                ahead_key = Some((next, cur_base.clone(), cur_ua.clone()));
+            }
+            let result = match current.join_next().await {
+                Some(Ok(result)) => result,
+                _ => fetch(request(cur_sq)).await,
+            };
+            if sess.cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            let (status, head, body) = match result {
+                Ok(data) => data,
+                Err(err) => {
+                    log::warn!("Live DVR fetch failed sid={sid} track={track_id} sq={cur_sq} timeout={} wait_ms={}", err.is_timeout(), started.elapsed().as_millis());
                     consec_err += 1;
                     if consec_err >= 5 {
                         if !sent_headers {
@@ -2488,8 +2530,7 @@ async fn handle_conn(
                     continue;
                 }
             };
-            let status = resp.status();
-            if let Some(head) = crate::live_dvr::parse_live_head_headers(resp.headers()) {
+            if let Some(head) = head {
                 sess.update_observed_head(Some(head.head_sq), Some(head.head_time_ms));
             }
             let code = status.as_u16();
@@ -2542,14 +2583,14 @@ async fn handle_conn(
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
-            let Ok(bytes) = resp.bytes().await else {
-                consec_err += 1;
-                if consec_err >= 5 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(400)).await;
-                continue;
-            };
+            let Some(bytes) = body else { break };
+            let waited = started.elapsed();
+            if waited > Duration::from_micros(sess.fixed_seg_dur_us)
+                && last_slow_log.is_none_or(|at| at.elapsed() >= Duration::from_secs(10))
+            {
+                log::info!("Live DVR slow segment sid={sid} track={track_id} sq={cur_sq} head={head_sq} wait_ms={} bytes={}", waited.as_millis(), bytes.len());
+                last_slow_log = Some(Instant::now());
+            }
             consec_404 = 0;
             consec_err = 0;
             sess.consec_forbidden.store(0, Ordering::Release);
@@ -3371,9 +3412,11 @@ https://cdn.example/v360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
 
             let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mock_port = mock.local_addr().unwrap().port();
+            let next_requested = Arc::new(Notify::new());
             tokio::spawn(async move {
                 loop {
                     let Ok((mut s, _)) = mock.accept().await else { break };
+                    let next_requested = next_requested.clone();
                     let s1 = seg1.clone();
                     let s2 = seg2.clone();
                     tokio::spawn(async move {
@@ -3389,12 +3432,20 @@ https://cdn.example/v360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
                             let _ = s.write_all(hdr.as_bytes()).await;
                             let _ = s.write_all(&s1).await;
                         } else if first.contains("sq=11") {
+                            // Block 11 until 12 arrives. The later error must never
+                            // prevent the complete segment 11 reaching the reader.
+                            if tokio::time::timeout(Duration::from_secs(3), next_requested.notified()).await.is_err() {
+                                return;
+                            }
                             let hdr = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nX-Head-Seqnum: 11\r\nX-Head-Time-Millis: 24000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 s2.len()
                             );
                             let _ = s.write_all(hdr.as_bytes()).await;
                             let _ = s.write_all(&s2).await;
+                        } else if first.contains("sq=12") {
+                            next_requested.notify_one();
+                            let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                         } else if first.starts_with("HEAD ") {
                             let _ = s
                                 .write_all(b"HTTP/1.1 200 OK\r\nX-Head-Seqnum: 11\r\nX-Head-Time-Millis: 24000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -3479,6 +3530,8 @@ https://cdn.example/v360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
             let ls_bytes = client.get(&ls_url).send().await.unwrap().bytes().await.unwrap();
             assert!(ls_bytes.starts_with(&box_bytes(b"ftyp", b"dash")));
 
+            proxy.state.lock().unwrap().live_dvr_sessions[&urls.session_id]
+                .update_observed_head(Some(14), Some(30_000));
             // 3. /lcat/ sends seg 10 verbatim (with ftyp+moov) and seg 11 stripped (only moof+mdat),
             // then stops with 403 on seg 12!
             let lcat_url = proxy.live_dvr_lcat_url(urls.session_id, "v_137", 10);

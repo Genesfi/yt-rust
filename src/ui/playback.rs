@@ -104,6 +104,7 @@ impl YtApp {
         dvr.seek_base_secs = win.offset_secs_for_sq(clamped_sq);
         dvr.anchor_mpv_pos = None;
         dvr.seek_load_at = Instant::now();
+        dvr.cache_pause = None;
         log::info!(
             "Live DVR seek: sid={} target_sq={} range=[{}..={}] seek_base={:.1}s total={:.1}s",
             dvr.session_id,
@@ -1796,6 +1797,26 @@ impl YtApp {
         if let Some(mpv) = &self.mpv {
             self.playback = mpv.poll_state();
             if let Some(dvr) = self.active_live_dvr.as_mut() {
+                let state = &self.playback;
+                if state.idle || state.eof || state.seeking || state.paused {
+                    dvr.cache_pause = None;
+                } else if state.buffering && dvr.cache_pause.is_none() {
+                    dvr.cache_pause = Some((Instant::now(), state.dropped_frames));
+                    log::info!(
+                        "Live DVR buffering sid={} vid={} bg={} cache={:.2}s speed={}B/s dropped={} since_load_ms={}",
+                        dvr.session_id, self.active_watch_id.as_deref().unwrap_or("-"), is_bg_tab,
+                        state.cache_duration, state.cache_speed_bps, state.dropped_frames,
+                        dvr.seek_load_at.elapsed().as_millis()
+                    );
+                } else if !state.buffering {
+                    if let Some((since, dropped)) = dvr.cache_pause.take() {
+                        log::info!(
+                            "Live DVR resumed sid={} wait_ms={} cache={:.2}s dropped_delta={}",
+                            dvr.session_id, since.elapsed().as_millis(), state.cache_duration,
+                            state.dropped_frames.saturating_sub(dropped).max(0)
+                        );
+                    }
+                }
                 if !self.playback.idle && self.playback.time_pos > 0.01 {
                     match dvr.anchor_mpv_pos {
                         None => {

@@ -894,6 +894,7 @@ impl YtApp {
                                         seek_base_secs,
                                         anchor_mpv_pos: None,
                                         seek_load_at: Instant::now(),
+                                        cache_pause: None,
                                     }
                                 });
                             let is_lcat_dvr = next_live_dvr.is_some();
