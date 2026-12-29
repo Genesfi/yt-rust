@@ -156,16 +156,27 @@ fn main() -> eframe::Result {
         log_path.display()
     );
     install_crash_diagnostics(&dir);
-    let saved_logo = read_saved_app_logo(&dir.join("app.ron"));
+    let saved = std::fs::read_to_string(dir.join("app.ron")).unwrap_or_default();
+    let (saved_logo, material) = startup_appearance(&saved);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1320.0, 840.0])
         .with_min_inner_size([840.0, 540.0])
         .with_title("YT-Rust")
         .with_icon(Arc::new(theme::generate_app_icon_for(saved_logo)));
     if cfg!(windows) {
-        viewport = viewport.with_transparent(true);
+        let transparent = material != model::WindowMaterial::None
+            && win_shell::windows_backdrop_supported();
+        viewport = viewport.with_transparent(transparent);
+    }
+    let mut glow_options = eframe::egui_glow::GlowConfiguration::default();
+    if cfg!(windows) {
+        // Opt-in A/B test only: disabling swap pacing can cause tearing.
+        glow_options.vsync = std::env::var_os("YT_RUST_NO_VSYNC").as_deref()
+            != Some(std::ffi::OsStr::new("1"));
+        log::info!("Playback window material={material:?} vsync={}", glow_options.vsync);
     }
     let options = eframe::NativeOptions {
+        glow_options,
         viewport,
         renderer: eframe::Renderer::Glow,
         persistence_path: Some(dir.join("app.ron")),
@@ -199,25 +210,31 @@ fn main() -> eframe::Result {
     )
 }
 
-fn read_saved_app_logo(app_ron: &std::path::Path) -> model::AppLogo {
-    let Ok(text) = std::fs::read_to_string(app_ron) else {
-        return model::AppLogo::default();
+fn startup_appearance(text: &str) -> (model::AppLogo, model::WindowMaterial) {
+    let Ok(settings) = ron::from_str::<std::collections::HashMap<String, String>>(text) else {
+        return Default::default();
     };
-    if let Some(idx) = text.find("\"app_logo\"") {
-        let rest = &text[idx + "\"app_logo\"".len()..];
-        if let Some(q1) = rest.find('"') {
-            let after = &rest[q1 + 1..];
-            if let Some(q2) = after.find('"') {
-                return model::AppLogo::from_key(&after[..q2]);
-            }
-        }
-    }
-    model::AppLogo::default()
+    (
+        settings.get("app_logo").map(|s| model::AppLogo::from_key(s)).unwrap_or_default(),
+        settings.get("window_material").map(|s| model::WindowMaterial::from_key(s)).unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::portable_data_dir;
+
+    #[test]
+    fn startup_material_defaults_to_solid_and_reads_saved_effects() {
+        use crate::model::WindowMaterial;
+        for text in ["", "broken", "{}", r#"{"window_material":"none"}"#] {
+            assert_eq!(super::startup_appearance(text).1, WindowMaterial::None);
+        }
+        for mode in WindowMaterial::ALL {
+            let text = format!(r#"{{"window_material":"{}"}}"#, mode.key());
+            assert_eq!(super::startup_appearance(&text).1, mode);
+        }
+    }
 
     #[test]
     fn portable_mode_needs_a_data_folder_next_to_the_exe() {

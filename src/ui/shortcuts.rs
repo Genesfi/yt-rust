@@ -575,7 +575,11 @@ impl YtApp {
                 self.always_on_top,
                 title,
             );
-            ws.sync_window_material(self.window_material, self.win_pip_mode, theme::is_dark());
+            ws.sync_window_material(
+                self.window_material,
+                self.win_pip_mode || self.fullscreen,
+                theme::is_dark(),
+            );
         }
     }
 

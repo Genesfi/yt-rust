@@ -38,7 +38,8 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
-const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 8;
+// mpv/render.h: 8 is X11_DISPLAY, not a frame timing parameter.
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 
 const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
@@ -348,6 +349,7 @@ struct RenderContextHolder {
     rounded_shader: RoundedShaderState,
     amb_surface: Option<GlSurface>,
     amb_interval_ms: Arc<AtomicU64>,
+    render_stats: RenderStats,
     amb_last_sample: Option<Instant>,
     amb_generation: u64,
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
@@ -974,6 +976,8 @@ impl MpvPlayer {
                 set_opt("cache-pause-wait", "0.6");
             } else {
                 set_opt("vo", "libmpv");
+                // Pair nonblocking render with audio-clock scheduling at presentation time.
+                set_opt("video-timing-offset", "0");
                 set_opt("secondary-sub-pos", "10");
                 // Use auto-copy hardware decode for H.264/HEVC/VP9/AV1 (GPU stall watchdog automatically falls back to SW if a driver wedges).
                 set_opt("hwdec", "auto-copy");
@@ -1231,6 +1235,7 @@ impl MpvPlayer {
                     rounded_shader: RoundedShaderState::Uninitialized,
                     amb_surface: None,
                     amb_interval_ms: amb_interval_ms.clone(),
+                    render_stats: RenderStats::default(),
                     amb_last_sample: None,
                     amb_generation: 0,
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
@@ -2302,6 +2307,35 @@ pub fn trim_process_memory() {
     }
 }
 
+// Measure CPU time inside libmpv, excluding swap, GPU completion and UI layout.
+#[derive(Default)]
+struct RenderStats {
+    start: Option<Instant>,
+    frames: u32,
+    total: Duration,
+    peak: Duration,
+    over_16ms: u32,
+}
+
+impl RenderStats {
+    fn record(&mut self, start: Instant, width: i32, height: i32) {
+        let cost = start.elapsed();
+        let elapsed = start.duration_since(*self.start.get_or_insert(start));
+        self.frames += 1;
+        self.total += cost;
+        self.peak = self.peak.max(cost);
+        self.over_16ms += u32::from(cost >= Duration::from_millis(16));
+        if elapsed >= Duration::from_secs(30) {
+            log::info!(
+                "mpv render CPU wait+work {width}x{height} frames={} avg_ms={:.2} max_ms={:.2} at_least_16ms={}",
+                self.frames, self.total.as_secs_f64() * 1000.0 / self.frames as f64,
+                self.peak.as_secs_f64() * 1000.0, self.over_16ms
+            );
+            *self = Self::default();
+        }
+    }
+}
+
 fn render_into_egui(
     ctx: &mut RenderContextHolder,
     info: egui::PaintCallbackInfo,
@@ -2424,7 +2458,12 @@ fn render_into_egui(
                     data: std::ptr::null_mut(),
                 },
             ];
-            (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr());
+            let started = Instant::now();
+            let result = (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr());
+            ctx.render_stats.record(started, w, h);
+            if result < 0 {
+                log::debug!("mpv render failed: {result}");
+            }
             if has_new_frame
                 && ctx.file_loaded.load(Ordering::Acquire)
                 && ctx.video_dims_ready.load(Ordering::Acquire)
