@@ -547,12 +547,11 @@ async fn ios_direct_blocked(
     tokio::time::timeout(std::time::Duration::from_secs(2), check).await.unwrap_or(false)
 }
 
-async fn probe_ios_vod_hls(
+async fn verified_vod_master(
     http: &reqwest::Client,
     url: &str,
     target_height: u32,
-    proxy: Option<&StreamProxy>,
-) -> bool {
+) -> Option<String> {
     // Match the desktop proxy's quality and audio selection. A readable
     // master alone does not mean the CDN will serve the selected segments.
     let ua = innertube::VISIONOS_UA;
@@ -591,15 +590,82 @@ async fn probe_ios_vod_hls(
                 video.await?;
             }
         }
-        if let Some(proxy) = proxy {
-            proxy.cache_hls_master(url, master);
-        }
-        Some(())
+        Some(master)
     };
-    matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(3), attempt).await,
-        Ok(Some(()))
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(3), attempt)
+        .await.ok().flatten()
+}
+
+async fn probe_ios_vod_hls(
+    http: &reqwest::Client,
+    url: &str,
+    target_height: u32,
+    proxy: Option<&StreamProxy>,
+) -> bool {
+    let Some(master) = verified_vod_master(http, url, target_height).await else {
+        return false;
+    };
+    if let Some(proxy) = proxy {
+        proxy.cache_hls_master(url, master);
+    }
+    true
+}
+
+// Recovery from an already open stream may have no format metadata.
+fn retry_quality_floor(target: u32, original: Option<u32>) -> u32 {
+    target.min(original.unwrap_or(720).max(720))
+}
+
+// Only retry the VisionOS player. Reuse the existing metadata and signed-in
+// token pair, and verify the actual rendition before registering any stream.
+#[allow(clippy::too_many_arguments)]
+async fn retry_visionos_hls(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    pot: &crate::potoken::PoTokens,
+    next: Option<&serde_json::Value>,
+    target_h: u32,
+    min_height: u32,
+    proxy: Option<&StreamProxy>,
+) -> anyhow::Result<Response> {
+    let gl = if cfg.gl.is_empty() { "US" } else { &cfg.gl };
+    let player = innertube::player_visionos(
+        http, video_id, cfg.visitor_data.as_deref(), gl, Some(&pot.player),
+    ).await.map_err(|_| anyhow::anyhow!("player unavailable"))?;
+    let mut data = innertube::build_watch_data(video_id, player, next.cloned());
+    anyhow::ensure!(!data.is_live && !data.is_members_only && data.duration_secs <= 7200.0,
+        "ineligible VOD");
+    let hls = data.hls_url.as_deref()
+        .and_then(|url| yt_core::botguard::apply_pot_to_hls_url(url, &pot.stream))
+        .ok_or_else(|| anyhow::anyhow!("no HLS manifest"))?;
+    let master = verified_vod_master(http, &hls, target_h).await
+        .ok_or_else(|| anyhow::anyhow!("HLS preflight failed"))?;
+    let (formats, audio) = innertube::parse_hls_master_variants(&master, &hls);
+    let idx = pick_format_index(&formats, target_h)
+        .ok_or_else(|| anyhow::anyhow!("no HLS variants"))?;
+    let max_h = formats.iter().map(|f| f.quality_class()).max().unwrap_or(0);
+    anyhow::ensure!(formats[idx].quality_class() >= min_height, "HLS capped at {max_h}p");
+    data.video_formats = formats;
+    data.audio_url = audio.first().map(|t| t.url.clone());
+    data.audio_content_length = 0;
+    data.audio_tracks = audio;
+    data.hls_url = Some(hls.clone());
+    let selected_video_url = if let Some(proxy) = proxy {
+        proxy.cache_hls_master(&hls, master);
+        proxy.register_hls(&hls, target_h, false)
+    } else {
+        hls
+    };
+    log::info!("VisionOS + PO HLS recovered {video_id} (max={max_h}p)");
+    Ok(Response::WatchReady {
+        selected_video_url,
+        selected_audio_url: None,
+        selected_format_idx: Some(idx),
+        data: Box::new(data),
+        used_ytdlp: false,
+        stream_source: "InnerTube (VisionOS) + PO HLS".to_owned(),
+    })
 }
 
 // A valid player response can still point at a missing HLS master (#83).
@@ -1728,6 +1794,7 @@ pub(super) async fn resolve_web_native(
     strict_auth: bool,
     prefetch_blocks: usize,
     allow_potoken: bool,
+    visionos_min_height: Option<u32>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
     Option<Response>,
@@ -1916,6 +1983,23 @@ pub(super) async fn resolve_web_native(
             && (!auth_transport_only || po_mode == PoTokenMode::On)
         {
             auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
+        }
+        if let Some(min_height) = visionos_min_height
+            && !is_cancelled()
+            && let Some(pot) = auth_pot.as_ref()
+        {
+            // yt-dlp is already in flight. Bound the extra work on slow networks.
+            let retry = retry_visionos_hls(
+                http, video_id, cfg, pot, next_json.as_ref(), target_h, min_height, proxy,
+            );
+            match tokio::time::timeout(std::time::Duration::from_secs(2), retry).await {
+                Ok(Ok(resp)) => return (Some(resp), next_json, None, None),
+                Ok(Err(err)) => log::info!("VisionOS + PO retry for {video_id}: {err}"),
+                Err(_) => log::info!("VisionOS + PO retry timed out for {video_id}"),
+            }
+            if is_cancelled() {
+                return (None, next_json, None, None);
+            }
         }
         let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
         for use_safari in [false, true] {
@@ -2364,6 +2448,7 @@ pub(super) async fn resolve_watch_inner(
 ) -> anyhow::Result<Response> {
     let target_h = height_override.unwrap_or_else(|| quality.max_height());
     let mut blocked_hint = po_mode == PoTokenMode::On || force_skip_anon;
+    let mut original_height = None;
     let mut strict_auth = false;
     let mut sd_fallback: Option<Response> = None;
     let mut short_replay_fallback: Option<Response> = None;
@@ -2579,6 +2664,7 @@ pub(super) async fn resolve_watch_inner(
                 {
                     blocked_hint = true;
                     ios_vod_denied = !data.is_members_only;
+                    original_height = Some(data.video_formats[idx].quality_class());
                     log::warn!("iOS direct tracks for {video_id} returned HTTP 403 before proxy registration; trying native fallbacks");
                 } else if let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
                     &data,
@@ -2689,6 +2775,7 @@ pub(super) async fn resolve_watch_inner(
         strict_auth,
         prefetch_blocks,
         allow_ytdlp,
+        overlap.then(|| retry_quality_floor(target_h, original_height)),
         cancel_check,
     );
     let early = async {
@@ -2995,6 +3082,16 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn visionos_retry_respects_requested_and_known_quality() {
+        use super::retry_quality_floor;
+        assert_eq!(retry_quality_floor(2160, Some(1080)), 1080);
+        assert_eq!(retry_quality_floor(1080, Some(720)), 720);
+        assert_eq!(retry_quality_floor(480, Some(1080)), 480);
+        assert_eq!(retry_quality_floor(1080, None), 720);
+        assert_eq!(retry_quality_floor(1080, Some(360)), 720);
+    }
 
     #[test]
     fn replay_sequence_requires_a_consistent_numbered_tail() {

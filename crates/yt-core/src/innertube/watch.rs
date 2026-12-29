@@ -1827,7 +1827,7 @@ pub(super) fn is_preferred_player_response(v: &Value) -> bool {
     }
 }
 
-pub(super) async fn player_visionos(
+pub async fn player_visionos(
     http: &reqwest::Client,
     video_id: &str,
     visitor_data: Option<&str>,
