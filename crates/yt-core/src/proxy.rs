@@ -956,9 +956,11 @@ impl StreamProxy {
                 let min_keep = st.next_id.saturating_sub(12);
                 let stale: Vec<u64> = st
                     .live_dvr_sessions
-                    .keys()
-                    .copied()
-                    .filter(|&k| k < min_keep)
+                    .iter()
+                    // The map owns one reference. Each open /lcat/ response keeps
+                    // another for the whole stream, including paused readers.
+                    .filter(|(id, session)| **id < min_keep && Arc::strong_count(session) == 1)
+                    .map(|(&id, _)| id)
                     .collect();
                 for k in stale {
                     if let Some(s) = st.live_dvr_sessions.remove(&k) {
@@ -3296,6 +3298,42 @@ https://cdn.example/v360_dub.m3u8?xtags=acont=dubbed-auto:lang=en-US
         assert!(out.contains("v720_avc.m3u8"), "{out}");
         assert!(out.contains("v480_avc.m3u8"), "{out}");
         assert!(!out.contains("v360_dub.m3u8"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn dvr_cleanup_preserves_readers_and_reclaims_released_sessions() {
+        let proxy = StreamProxy::start(reqwest::Client::new()).await.unwrap();
+        let register = || {
+            let info = crate::live_dvr::LiveDvrInfo {
+                is_dvr_enabled: true,
+                max_dvr_secs: 43_200,
+                target_duration_sec: 2,
+                video_formats: vec![],
+                audio_formats: vec![],
+                user_agent: String::new(),
+            };
+            let head = crate::live_dvr::LiveDvrHead {
+                head_sq: 11,
+                head_time_ms: 24_000,
+                walltime_ms: 0,
+            };
+            proxy.register_live_dvr(info, head, 1080, None).unwrap().session_id
+        };
+        let active = register();
+        // Mirror the session held by the continuous /lcat/ response.
+        let reader = proxy.state.lock().unwrap().live_dvr_sessions[&active].clone();
+        let idle = register();
+        for _ in 0..48 {
+            register();
+        }
+        assert!(proxy.live_dvr_window(active).is_some());
+        assert!(!reader.cancelled.load(Ordering::Acquire));
+        assert!(proxy.live_dvr_window(idle).is_none());
+        drop(reader);
+        for _ in 0..24 {
+            register();
+        }
+        assert!(proxy.live_dvr_window(active).is_none());
     }
 
     #[test]
