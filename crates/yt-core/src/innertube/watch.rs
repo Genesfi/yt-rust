@@ -1588,6 +1588,7 @@ pub(super) fn select_best_player_response(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TvProfile {
     Standard,
+    SamsungTizen,
     Legacy,
 }
 
@@ -1595,6 +1596,7 @@ impl TvProfile {
     pub fn user_agent(self) -> &'static str {
         match self {
             Self::Standard => TV_UA,
+            Self::SamsungTizen => "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
             Self::Legacy => "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1",
         }
     }
@@ -1602,8 +1604,44 @@ impl TvProfile {
     fn version(self) -> &'static str {
         match self {
             Self::Standard => TV_CLIENT_VERSION,
+            Self::SamsungTizen => "5.20251120",
             Self::Legacy => "5.20260901",
         }
+    }
+
+    fn client_context(self, gl: &str) -> Value {
+        let mut client = json!({
+            "clientName": "TVHTML5",
+            "clientVersion": self.version(),
+            "userAgent": self.user_agent(),
+            "hl": "en",
+            "gl": gl,
+        });
+        if self == Self::SamsungTizen {
+            client["deviceMake"] = json!("Samsung");
+            client["deviceModel"] = json!("UKS9800");
+            client["osName"] = json!("Tizen");
+            client["osVersion"] = json!("2.4.0");
+        }
+        client
+    }
+}
+
+#[test]
+fn tizen_context_is_isolated_from_other_tv_profiles() {
+    let client = TvProfile::SamsungTizen.client_context("ID");
+    assert_eq!(client["clientName"], "TVHTML5");
+    assert_eq!(client["clientVersion"], "5.20251120");
+    assert_eq!(client["gl"], "ID");
+    assert_eq!(client["deviceMake"], "Samsung");
+    assert_eq!(client["deviceModel"], "UKS9800");
+    assert_eq!(client["osName"], "Tizen");
+    assert_eq!(client["osVersion"], "2.4.0");
+    assert_eq!(client["userAgent"], TvProfile::SamsungTizen.user_agent());
+    for profile in [TvProfile::Standard, TvProfile::Legacy] {
+        let other = profile.client_context("ID");
+        assert!(other.get("deviceModel").is_none());
+        assert_ne!(other["userAgent"], client["userAgent"]);
     }
 }
 
@@ -1631,13 +1669,7 @@ async fn player_tv_profile(
     profile: TvProfile,
 ) -> anyhow::Result<Value> {
     let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
-    let mut client = json!({
-        "clientName": "TVHTML5",
-        "clientVersion": profile.version(),
-        "userAgent": profile.user_agent(),
-        "hl": "en",
-        "gl": gl,
-    });
+    let mut client = profile.client_context(gl);
     if tv_bearer.is_none() && !visitor_data.is_empty() {
         client["visitorData"] = json!(visitor_data);
     }

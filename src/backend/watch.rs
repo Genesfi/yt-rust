@@ -1347,7 +1347,9 @@ pub(super) fn max_watch_height(data: &WatchData) -> u32 {
 }
 
 pub(super) fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Option<&'static str> {
-    if stream_source.contains("TVHTML5 Legacy") {
+    if stream_source.contains("TVHTML5 Samsung") {
+        Some(innertube::TvProfile::SamsungTizen.user_agent())
+    } else if stream_source.contains("TVHTML5 Legacy") {
         Some(innertube::TvProfile::Legacy.user_agent())
     } else if stream_source.contains("TVHTML5") {
         Some(innertube::TV_UA)
@@ -1722,33 +1724,30 @@ async fn run_tv_auth_stage(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
     tv_bearer: Option<&str>,
-    legacy_min_height: Option<u32>,
+    compat_min_height: Option<u32>,
     next_json: &Option<serde_json::Value>,
 ) -> AuthStageOutcome {
-    let tv_attempts: Vec<(bool, Option<&str>, &'static str)> = match (tv_bearer, session.is_some())
-    {
-        (Some(b), true) => vec![
-            (false, Some(b), "TVHTML5+jsc OAuth"),
-            (true, None, "TVHTML5+jsc cookies"),
-        ],
-        (Some(b), false) => vec![(false, Some(b), "TVHTML5+jsc OAuth")],
-        (None, true) => vec![(true, None, "TVHTML5+jsc cookies")],
-        (None, false) => Vec::new(),
-    };
+    use innertube::TvProfile;
+    let tv_bearer = tv_bearer.filter(|token| !token.is_empty());
+    let mut attempts = Vec::new();
+    if let Some(token) = tv_bearer {
+        attempts.push((false, Some(token), "TVHTML5+jsc OAuth", TvProfile::Standard));
+        // Test the linked TV account only after a standard TV reload response.
+        attempts.push((false, Some(token), "TVHTML5 Samsung OAuth", TvProfile::SamsungTizen));
+    }
+    if session.is_some() {
+        attempts.push((true, None, "TVHTML5+jsc cookies", TvProfile::Standard));
+    }
+    attempts.push((tv_bearer.is_none(), tv_bearer, "TVHTML5 Legacy+jsc", TvProfile::Legacy));
     let mut sd_fallback: Option<Response> = None;
     let mut saw_transport_err = false;
     let mut saw_non_transport_fail = false;
 
-    // Only one additional attempt, using the existing signed-in session.
     let mut reload_requested = false;
-    let legacy = (tv_bearer.is_none(), tv_bearer, "TVHTML5 Legacy+jsc");
-    for ((use_cookies, bearer_opt, tv_label), profile) in tv_attempts.into_iter()
-        .map(|attempt| (attempt, innertube::TvProfile::Standard))
-        .chain(std::iter::once((legacy, innertube::TvProfile::Legacy)))
-    {
-        let is_legacy = profile == innertube::TvProfile::Legacy;
-        if is_legacy && !(legacy_min_height.is_some() && reload_requested) {
-            break;
+    for (use_cookies, bearer_opt, tv_label, profile) in attempts {
+        let compatibility = profile != TvProfile::Standard;
+        if compatibility && !(compat_min_height.is_some() && reload_requested) {
+            continue;
         }
         let request = innertube::watch_tv_solved(
             http,
@@ -1766,19 +1765,29 @@ async fn run_tv_auth_stage(
             bearer_opt,
             profile,
         );
-        let res = if is_legacy {
+        let res = if compatibility {
             match tokio::time::timeout(std::time::Duration::from_secs(2), request).await {
-                Ok(Ok(data)) if !data.is_live && max_watch_height(&data) >= legacy_min_height.unwrap_or(720) => Ok(data),
+                Ok(Ok(data)) if !data.is_live && max_watch_height(&data) >= compat_min_height.unwrap_or(720) => Ok(data),
                 Ok(Ok(_)) => {
-                    log::info!("TVHTML5 Legacy for {video_id} returned no suitable HD VOD");
+                    log::info!("{tv_label} for {video_id} returned no suitable HD VOD");
                     continue;
                 }
-                Ok(Err(_)) => {
-                    log::info!("TVHTML5 Legacy player unavailable for {video_id}");
+                Ok(Err(err)) => {
+                    let message = err.to_string();
+                    let reason = if tv_reload_requested(&message) {
+                        "reload requested"
+                    } else if is_transient_network_err(&err) {
+                        "network"
+                    } else if message.contains("no playable video formats") {
+                        "no formats"
+                    } else {
+                        "player unavailable"
+                    };
+                    log::info!("{tv_label} failed for {video_id} ({reason})");
                     continue;
                 }
                 Err(_) => {
-                    log::info!("TVHTML5 Legacy player timed out for {video_id}");
+                    log::info!("{tv_label} player timed out for {video_id}");
                     continue;
                 }
             }
