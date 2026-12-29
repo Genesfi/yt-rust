@@ -710,6 +710,13 @@ unsafe extern "C" fn gl_get_proc_address(
     fun(cname) as *mut c_void
 }
 
+// egui 0.37 schedules an extra settling pass for zero-delay requests.
+// mpv already notifies us for each frame. A tiny positive delay wakes the
+// window once without limiting video FPS or changing input/event repaints.
+fn request_video_repaint(ctx: &egui::Context) {
+    ctx.request_repaint_after(Duration::from_micros(1));
+}
+
 unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
     // CRITICAL: libmpv invokes this callback while holding its internal vo_libmpv lock.
     // Never call egui_ctx.request_repaint() (which acquires epaint's RwLock / winit wake
@@ -1130,7 +1137,7 @@ impl MpvPlayer {
                 .spawn(move || {
                     while !ws.load(Ordering::Acquire) {
                         if wd.swap(false, Ordering::AcqRel) {
-                            wake_egui.request_repaint();
+                            request_video_repaint(&wake_egui);
                         }
                         if !wd.load(Ordering::Acquire) && !ws.load(Ordering::Acquire) {
                             std::thread::park();
@@ -3040,6 +3047,29 @@ mod tests {
         AMB_GRID_H, AMB_GRID_W, build_mpv_af_chain, format_mpv_sub_back_color,
         update_smooth_amb_grid,
     };
+
+    #[test]
+    fn video_wake_schedules_one_pass_without_a_settling_repaint() {
+        let ctx = egui::Context::default();
+        let pass = || {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..5 {
+            pass();
+        }
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        for frame in 1..=3 {
+            super::request_video_repaint(&ctx);
+            assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), frame);
+            assert!(!pass().is_zero());
+        }
+    }
 
     #[test]
     fn tab_effect_preferences_round_trip() {
