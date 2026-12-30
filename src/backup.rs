@@ -157,6 +157,7 @@ pub struct BackupSettings {
     pub show_topbar_account_name: bool,
 
     // Engine & Account prefs (no secrets/cookies)
+    pub shared_renderer_auto: bool,
     pub hwdec_mode: HwdecMode,
     pub po_token_mode: PoTokenMode,
     pub download_dir: String,
@@ -229,6 +230,7 @@ impl Default for BackupSettings {
             sidebar_expanded: true,
             sidebar_width: 224.0,
             show_topbar_account_name: true,
+            shared_renderer_auto: true,
             hwdec_mode: HwdecMode::AutoCopy,
             po_token_mode: PoTokenMode::Auto,
             download_dir: String::new(),

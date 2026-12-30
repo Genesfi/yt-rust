@@ -536,6 +536,7 @@ impl YtApp {
             sidebar_expanded: self.sidebar_expanded,
             sidebar_width: self.sidebar_width,
             show_topbar_account_name: self.show_topbar_account_name,
+            shared_renderer_auto: self.shared_renderer_auto,
             hwdec_mode: self.hwdec_mode,
             po_token_mode: self.po_token_mode,
             download_dir: self.download_dir.clone(),
@@ -762,6 +763,7 @@ impl YtApp {
         self.sidebar_width = s.sidebar_width.clamp(180.0, 320.0);
         self.show_topbar_account_name = s.show_topbar_account_name;
 
+        self.shared_renderer_auto = s.shared_renderer_auto;
         self.hwdec_mode = s.hwdec_mode;
         self.po_token_mode = s.po_token_mode;
         self.download_dir = s.download_dir.clone();

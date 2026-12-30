@@ -7114,6 +7114,7 @@ dependencies = [
  "tao",
  "tokio",
  "url",
+ "windows",
  "winresource",
  "wry",
  "yt-core",

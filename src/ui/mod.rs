@@ -499,6 +499,7 @@ pub struct YtApp {
     pub(super) hover_preview_last_hover_at: Option<Instant>,
     pub(super) hover_preview_stopped_at: Option<Instant>,
     pub(super) retired_mpv: Arc<Mutex<Vec<MpvPlayer>>>,
+    pub(super) shared_renderer_auto: bool,
     pub(super) hwdec_mode: HwdecMode,
     pub(super) download_dir: String,
     pub(super) sponsorblock_enabled: bool,
@@ -780,6 +781,11 @@ impl YtApp {
         let mut ai_cut_config = AiCutConfig::default();
         let mut stt_config = SttConfig::default();
         let mut show_ai_seekbar_parts = true;
+        let shared_renderer_auto = cc.storage
+            .and_then(|s| s.get_string("shared_renderer_auto"))
+            .as_deref() != Some("0");
+        #[cfg(windows)]
+        crate::mpv::init_shared_renderer(shared_renderer_auto);
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -1552,6 +1558,7 @@ impl YtApp {
             hover_preview_last_hover_at: None,
             hover_preview_stopped_at: None,
             retired_mpv: Arc::new(Mutex::new(Vec::new())),
+            shared_renderer_auto,
             hwdec_mode,
             download_dir,
             sponsorblock_enabled,
@@ -4396,6 +4403,7 @@ impl eframe::App for YtApp {
             "you_section_open",
             if self.you_section_open { "1" } else { "0" }.into(),
         );
+        storage.set_string("shared_renderer_auto", if self.shared_renderer_auto { "1" } else { "0" }.into());
         storage.set_string("hwdec", self.hwdec_mode.mpv_value().into());
         storage.set_string("download_dir", self.download_dir.clone());
         let q = match self.preferred_quality {

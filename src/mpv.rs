@@ -11,6 +11,17 @@ use std::time::{Duration, Instant};
 use eframe::glow::{self, HasContext};
 use libloading::{Library, Symbol};
 
+#[cfg(windows)]
+mod d3d11;
+#[cfg(windows)]
+static DISABLE_SHARED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+pub fn init_shared_renderer(auto: bool) {
+    DISABLE_SHARED.store(!auto, Ordering::Release);
+    log::info!("D3D11 shared automatic selection enabled={auto}");
+}
+
 pub const AMB_GRID_W: usize = 16;
 pub const AMB_GRID_H: usize = 10;
 
@@ -346,6 +357,8 @@ struct RenderWakeSignal {
 }
 
 struct RenderContextHolder {
+    #[cfg(windows)]
+    bridge: Option<d3d11::Bridge>,
     vt: Arc<MpvVtable>,
     render_ctx: *mut MpvRenderContext,
     surface: Option<GlSurface>,
@@ -482,7 +495,7 @@ struct ObservedState {
 }
 
 enum MpvBgOp {
-    NativeWindow(bool, crate::model::HwdecMode),
+    NativeWindow(bool, &'static str),
     SetDualSubtitles {
         primary: Option<String>,
         secondary: Option<String>,
@@ -668,6 +681,7 @@ pub fn refresh_all_audio_device_lists() {
 }
 
 pub struct MpvPlayer {
+    shared_d3d: bool,
     vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
     audio_hook: Arc<AudioReloadHook>,
@@ -915,6 +929,18 @@ impl MpvPlayer {
         Self::new_inner(data_dir, None, MpvMode::AudioOnly)
     }
 
+    pub fn uses_shared_d3d(&self) -> bool {
+        self.shared_d3d
+    }
+
+    #[cfg(windows)]
+    pub fn shared_failed(&self) -> bool {
+        self.shared_d3d && DISABLE_SHARED.load(Ordering::Acquire)
+            && self.render.try_lock().is_ok_and(|r| {
+                r.as_ref().and_then(|ctx| ctx.bridge.as_ref()).is_some_and(|b| b.failed)
+            })
+    }
+
     pub fn is_audio_only(&self) -> bool {
         self.audio_only
     }
@@ -1106,6 +1132,7 @@ impl MpvPlayer {
 
             if is_audio_only {
                 return Ok(Self {
+                    shared_d3d: false,
                     vt,
                     handle,
                     audio_hook,
@@ -1198,11 +1225,34 @@ impl MpvPlayer {
             ];
 
             let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
-            let rrc = (vt.mpv_render_context_create)(
-                &mut render_ctx,
-                handle,
-                params.as_mut_ptr(),
-            );
+            #[cfg(windows)]
+            let bridge = if mode == MpvMode::Video
+                && !DISABLE_SHARED.load(Ordering::Acquire)
+            {
+                match d3d11::Bridge::create(&*proc_box, &vt, handle) {
+                    Ok((bridge, raw)) => {
+                        render_ctx = raw;
+                        log::info!("D3D11 shared renderer initialized");
+                        Some(bridge)
+                    }
+                    Err(err) => {
+                        log::warn!("D3D11 shared unavailable, using OpenGL: {err}");
+                        DISABLE_SHARED.store(true, Ordering::Release);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(windows)]
+            let shared_d3d = bridge.is_some();
+            #[cfg(not(windows))]
+            let shared_d3d = false;
+            let rrc = if shared_d3d {
+                0
+            } else {
+                (vt.mpv_render_context_create)(&mut render_ctx, handle, params.as_mut_ptr())
+            };
             if rrc < 0 || render_ctx.is_null() {
                 if let Ok(mut lh) = audio_hook.live_handle.lock() {
                     *lh = None;
@@ -1230,10 +1280,13 @@ impl MpvPlayer {
             );
 
             Ok(Self {
+                shared_d3d,
                 vt: vt.clone(),
                 handle,
                 audio_hook,
                 render: Arc::new(Mutex::new(Some(RenderContextHolder {
+                    #[cfg(windows)]
+                    bridge,
                     vt,
                     render_ctx,
                     surface: None,
@@ -1617,7 +1670,8 @@ impl MpvPlayer {
 
     pub fn set_native_window(&self, enable: bool) {
         if cfg!(windows) && !self.is_short && !self.audio_only {
-            self.push_bg_op(MpvBgOp::NativeWindow(enable, crate::model::HwdecMode::AutoCopy));
+            let decoder = embedded_decoder(self.shared_d3d, crate::model::HwdecMode::AutoCopy);
+            self.push_bg_op(MpvBgOp::NativeWindow(enable, decoder));
         }
     }
 
@@ -1626,10 +1680,10 @@ impl MpvPlayer {
             if mode == crate::model::HwdecMode::AutoCopy {
                 return;
             }
-            self.push_bg_op(MpvBgOp::NativeWindow(false, mode));
+            self.push_bg_op(MpvBgOp::NativeWindow(false, mode.mpv_value()));
             return;
         }
-        self.set_property_str("hwdec", mode.mpv_value());
+        self.set_property_str("hwdec", embedded_decoder(self.shared_d3d, mode));
     }
 
     pub fn set_cache_pause_wait(&self, secs: f64) {
@@ -1725,6 +1779,10 @@ impl MpvPlayer {
                         None,
                         std::ptr::null_mut(),
                     );
+                    #[cfg(windows)]
+                    if let Some(bridge) = ctx.bridge.as_mut() {
+                        bridge.release_target(gl);
+                    }
                     (ctx.vt.mpv_render_context_free)(ctx.render_ctx);
                     drop(Box::from_raw(ctx._proc_box));
                     let mut sig = Box::from_raw(ctx._wake_box);
@@ -1817,10 +1875,18 @@ impl Drop for MpvPlayer {
     }
 }
 
+fn embedded_decoder(shared: bool, mode: crate::model::HwdecMode) -> &'static str {
+    if shared && mode == crate::model::HwdecMode::AutoCopy {
+        "d3d11va,d3d11va-copy"
+    } else {
+        mode.mpv_value()
+    }
+}
+
 // Use the same mpv instance, stream and audio clock. Changing vo reconfigures
 // the video chain, so issue ordered commands on the existing mpv worker.
-fn switch_video_output(vt: &MpvVtable, handle: *mut MpvHandle, enable: bool, mode: crate::model::HwdecMode) {
-    configure_output(enable, mode.mpv_value(), |args| {
+fn switch_video_output(vt: &MpvVtable, handle: *mut MpvHandle, enable: bool, mode: &str) {
+    configure_output(enable, mode, |args| {
         if !mpv_raw_command_sync(vt, handle, args) {
             log::warn!("Video output command failed: {} {}", args[0], args[1]);
             return false;
@@ -1833,8 +1899,8 @@ fn switch_video_output(vt: &MpvVtable, handle: *mut MpvHandle, enable: bool, mod
 
 fn configure_output(enable: bool, embedded_hwdec: &str, mut cmd: impl FnMut(&[&str]) -> bool) {
     if enable {
-        let bindings = "CLOSE_WIN set fullscreen no; set vo libmpv; set hwdec auto-copy; disable-section yt-d3d\nSPACE cycle pause\nMBTN_LEFT_DBL cycle fullscreen\nf cycle fullscreen\nESC set fullscreen no";
-        let ok = cmd(&["define-section", "yt-d3d", bindings, "force"])
+        let bindings = format!("CLOSE_WIN set fullscreen no; set vo libmpv; set hwdec {embedded_hwdec}; disable-section yt-d3d\nSPACE cycle pause\nMBTN_LEFT_DBL cycle fullscreen\nf cycle fullscreen\nESC set fullscreen no");
+        let ok = cmd(&["define-section", "yt-d3d", &bindings, "force"])
             && cmd(&["enable-section", "yt-d3d"])
             && cmd(&["set", "input-vo-keyboard", "yes"])
             && cmd(&["set", "gpu-api", "d3d11"])
@@ -2537,6 +2603,7 @@ fn render_into_egui(
             let read_target = std::num::NonZeroU32::new(prev_read_fbo).map(glow::NativeFramebuffer);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw_target);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read_target);
+            gl.enable(glow::SCISSOR_TEST);
             return;
         };
 
@@ -2591,12 +2658,30 @@ fn render_into_egui(
                 },
             ];
             let started = Instant::now();
-            let result = (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr());
+            #[cfg(windows)]
+            let shared = ctx.bridge.as_mut().map(|bridge| {
+                if bridge.failed {
+                    return -1;
+                }
+                if let Err(err) = bridge.draw(gl, &ctx.vt, ctx.render_ctx, surf) {
+                    log::warn!("D3D11 shared failed, switching to OpenGL: {err}");
+                    bridge.failed = true;
+                    DISABLE_SHARED.store(true, Ordering::Release);
+                    ctx.fresh_frame_ready.store(false, Ordering::Release);
+                    return -1;
+                }
+                0
+            });
+            #[cfg(not(windows))]
+            let shared: Option<c_int> = None;
+            let result = shared.unwrap_or_else(|| {
+                (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr())
+            });
             ctx.render_stats.record(started, w, h, &ctx.observed);
             if result < 0 {
                 log::debug!("mpv render failed: {result}");
             }
-            if has_new_frame
+            if result >= 0 && has_new_frame
                 && ctx.file_loaded.load(Ordering::Acquire)
                 && ctx.video_dims_ready.load(Ordering::Acquire)
             {
@@ -2611,6 +2696,7 @@ fn render_into_egui(
             let read_target = std::num::NonZeroU32::new(prev_read_fbo).map(glow::NativeFramebuffer);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw_target);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read_target);
+            gl.enable(glow::SCISSOR_TEST);
             return;
         }
 
@@ -3212,6 +3298,14 @@ mod linux_discovery_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_decoder_respects_software_and_gl() {
+        use crate::model::HwdecMode::*;
+        assert_eq!(super::embedded_decoder(true, AutoCopy), "d3d11va,d3d11va-copy");
+        assert_eq!(super::embedded_decoder(false, AutoCopy), "auto-copy");
+        assert_eq!(super::embedded_decoder(true, Software), "no");
+    }
+
     use crate::model::EqPreset;
 
     use super::{

@@ -2449,7 +2449,7 @@ impl YtApp {
         let m_hw = settings_match(
             words,
             group,
-            "Hardware decoding hwdec libmpv video engine auto-copy software",
+            "Hardware decoding hwdec libmpv video engine auto-copy software renderer D3D11 OpenGL render otomatis",
         );
         let m_mpv = settings_match(words, group, "libmpv-2.dll status download video engine");
         let m_tools = settings_match(
@@ -2552,6 +2552,18 @@ impl YtApp {
                         mpv.set_hwdec(self.hwdec_mode);
                     }
                     self.toast(format!("hwdec: {}", self.hwdec_mode.mpv_value()));
+                }
+                #[cfg(windows)]
+                {
+                    settings_divider(ui);
+                    settings_row(
+                        ui,
+                        i18n::t("settings.engine.shared_auto"),
+                        Some(i18n::t("settings.engine.shared_auto_desc")),
+                        |ui| {
+                            settings_toggle(ui, &mut self.shared_renderer_auto, "shared_renderer_auto");
+                        },
+                    );
                 }
             }
             if m_mpv {
@@ -2669,6 +2681,7 @@ impl YtApp {
         if reset_clicked {
             self.download_dir.clear();
             self.hwdec_mode = HwdecMode::AutoCopy;
+            self.shared_renderer_auto = true;
             if let Some(mpv) = &self.mpv {
                 mpv.set_hwdec(self.hwdec_mode);
             }

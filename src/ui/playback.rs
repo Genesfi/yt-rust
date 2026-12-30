@@ -2479,6 +2479,25 @@ impl YtApp {
     }
 
     pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if !self.watch_loading && self.watch.is_some()
+            && self.mpv.as_ref().is_some_and(|m| m.shared_failed())
+        {
+            // Remote reload recreates the player. Local reload normally reuses it.
+            if self.watch.as_ref().is_some_and(|w| w.id.starts_with("local:")) {
+                let pos = self.playback.time_pos;
+                let paused = self.playback.paused;
+                let old = self.mpv.take();
+                self.retire_mpv(old);
+                if !self.ensure_active_mpv(false) {
+                    return;
+                }
+                self.playback.time_pos = pos;
+                self.playback.paused = paused;
+            }
+            self.reload_active_stream();
+            return;
+        }
         self.poll_waiting_room(ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSleepTimer);
         match self.sleep_timer {

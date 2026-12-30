@@ -2392,11 +2392,14 @@ impl YtApp {
             (false, true) => self.playback.video_codec.clone(),
             _ => i18n::t("watch.player.resolving").to_owned(),
         };
-        let hwdec_str = if self.playback.hwdec.is_empty() {
+        let mut hwdec_str = if self.playback.hwdec.is_empty() {
             format!("{} (inactive)", self.hwdec_mode.mpv_value())
         } else {
             self.playback.hwdec.clone()
         };
+        if !self.playback.native_window && self.mpv.as_ref().is_some_and(|m| m.uses_shared_d3d()) {
+            hwdec_str.push_str(" · D3D11 shared");
+        }
         let rows = [
             (i18n::t("watch.player.stats_video_id"), vid_id.to_owned()),
             (
