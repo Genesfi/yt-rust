@@ -501,7 +501,8 @@ pub struct YtApp {
     pub(super) retired_mpv: Arc<Mutex<Vec<MpvPlayer>>>,
     #[cfg(windows)]
     pub(super) shared_renderer_at_start: bool,
-    pub(super) shared_renderer_auto: bool,
+    pub(super) renderer: crate::decoder::Renderer,
+    pub(super) preferred_codec: yt_core::codec::PreferredCodec,
     pub(super) hwdec_mode: HwdecMode,
     pub(super) download_dir: String,
     pub(super) sponsorblock_enabled: bool,
@@ -786,8 +787,13 @@ impl YtApp {
         let shared_renderer_auto = cc.storage
             .and_then(|s| s.get_string("shared_renderer_auto"))
             .as_deref() != Some("0");
-        #[cfg(windows)]
-        crate::mpv::init_shared_renderer(shared_renderer_auto);
+        let renderer = crate::decoder::Renderer::load(
+            cc.storage.and_then(|s| s.get_string("video_renderer")).as_deref(),
+            shared_renderer_auto,
+        );
+        let preferred_codec = cc.storage.and_then(|s| s.get_string("preferred_codec"))
+            .and_then(|value| yt_core::codec::PreferredCodec::ALL.into_iter().find(|c| c.label() == value))
+            .unwrap_or_default();
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -1091,11 +1097,7 @@ impl YtApp {
                 you_section_open = yo != "0";
             }
             if let Some(hw) = storage.get_string("hwdec") {
-                hwdec_mode = if hw == "no" {
-                    HwdecMode::Software
-                } else {
-                    HwdecMode::AutoCopy
-                };
+                hwdec_mode = crate::decoder::load_mode(&hw);
             }
             if let Some(dd) = storage.get_string("download_dir") {
                 download_dir = dd;
@@ -1166,6 +1168,13 @@ impl YtApp {
             }
         }
 
+        hwdec_mode = crate::decoder::validated(renderer, hwdec_mode);
+        #[cfg(windows)]
+        {
+            preferred_codec.apply();
+            crate::mpv::init_shared_renderer(renderer.shared(hwdec_mode));
+            log::info!("Playback preferences: renderer={renderer:?} hwdec={hwdec_mode:?} codec={preferred_codec:?}");
+        }
         if let Some(p) = &mpv {
             p.set_volume(volume);
             p.set_hwdec(hwdec_mode);
@@ -1561,8 +1570,9 @@ impl YtApp {
             hover_preview_stopped_at: None,
             retired_mpv: Arc::new(Mutex::new(Vec::new())),
             #[cfg(windows)]
-            shared_renderer_at_start: shared_renderer_auto,
-            shared_renderer_auto,
+            shared_renderer_at_start: renderer.shared(hwdec_mode),
+            renderer,
+            preferred_codec,
             hwdec_mode,
             download_dir,
             sponsorblock_enabled,
@@ -2174,6 +2184,20 @@ impl YtApp {
 
         if !self.queue.is_empty() {
             self.right_tab = RightTab::Queue;
+        }
+    }
+
+    /// Existing players survive tab switches. New or hibernated players pick
+    /// up the selected decoder when their video instance is created.
+    fn apply_decoder_to_players(&self) {
+        let players = self.mpv.iter()
+            .chain(self.bg_player_tabs.iter().filter_map(|tab| tab.mpv.as_ref()))
+            .chain(self.shorts_slot.mpv.iter())
+            .chain(self.hover_preview_mpv.iter());
+        for player in players {
+            if !player.is_audio_only() {
+                player.set_hwdec(self.hwdec_mode);
+            }
         }
     }
 
@@ -4407,7 +4431,9 @@ impl eframe::App for YtApp {
             "you_section_open",
             if self.you_section_open { "1" } else { "0" }.into(),
         );
-        storage.set_string("shared_renderer_auto", if self.shared_renderer_auto { "1" } else { "0" }.into());
+        storage.set_string("video_renderer", self.renderer.label().into());
+        storage.set_string("preferred_codec", self.preferred_codec.label().into());
+        storage.set_string("shared_renderer_auto", if self.renderer.shared(self.hwdec_mode) { "1" } else { "0" }.into());
         storage.set_string("hwdec", self.hwdec_mode.mpv_value().into());
         storage.set_string("download_dir", self.download_dir.clone());
         let q = match self.preferred_quality {
@@ -4503,6 +4529,8 @@ impl eframe::App for YtApp {
         }
         self.flush_last_watched_inner(true);
         self.persist_queue();
+        // The replacement process may read queue.json as soon as run_native returns.
+        flush_persist_writes();
         self.backend.cursor.stop();
         if let Some(mpv) = &self.mpv {
             mpv.destroy_gl(gl);
@@ -5394,17 +5422,27 @@ fn load_last_watched_file(data_dir: &std::path::Path) -> Option<LastWatched> {
     serde_json::from_str::<LastWatched>(&raw).ok()
 }
 
-/// Single serialized background thread for non-blocking atomic JSON writes
-/// (`last_watch.json`, `queue.json`, `live_poll_votes.json`) so disk I/O never stalls UI frames.
-fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
-    static TX: std::sync::OnceLock<crossbeam_channel::Sender<(PathBuf, Option<String>)>> =
-        std::sync::OnceLock::new();
-    let tx = TX.get_or_init(|| {
-        let (tx, rx) = crossbeam_channel::unbounded::<(PathBuf, Option<String>)>();
+enum PersistJob {
+    Write(PathBuf, Option<String>),
+    Flush(crossbeam_channel::Sender<()>),
+}
+
+/// Serialize writes so an older snapshot cannot replace a newer one.
+fn persist_sender() -> &'static crossbeam_channel::Sender<PersistJob> {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<PersistJob>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let _ = std::thread::Builder::new()
             .name("yt-rust-persist".into())
             .spawn(move || {
-                while let Ok((dest, content)) = rx.recv() {
+                while let Ok(job) = rx.recv() {
+                    let (dest, content) = match job {
+                        PersistJob::Flush(done) => {
+                            let _ = done.send(());
+                            continue;
+                        }
+                        PersistJob::Write(dest, content) => (dest, content),
+                    };
                     match content {
                         None => {
                             let _ = std::fs::remove_file(&dest);
@@ -5424,8 +5462,21 @@ fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
                 }
             });
         tx
-    });
-    let _ = tx.send((dest, content));
+    })
+}
+
+fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
+    if persist_sender().send(PersistJob::Write(dest, content)).is_err() {
+        log::error!("Persistence worker unavailable");
+    }
+}
+
+/// Only block on exit. Acknowledgement follows all prior writes and deletions.
+fn flush_persist_writes() {
+    let (done, ack) = crossbeam_channel::bounded(1);
+    if persist_sender().send(PersistJob::Flush(done)).is_err() || ack.recv().is_err() {
+        log::error!("Persistence worker stopped before flushing pending writes");
+    }
 }
 
 fn save_last_watched_file(data_dir: &std::path::Path, lw: &LastWatched) {
@@ -5838,6 +5889,21 @@ mod ui_tests {
     use crate::model::VideoFormat;
     use std::collections::HashSet;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn exit_flush_finishes_queue_replacement_and_removal() {
+        let dir = std::env::temp_dir().join(format!("yt-rust-queue-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = super::queue_path(&dir);
+        super::enqueue_persist_write(path.clone(), Some("[1]".into()));
+        super::enqueue_persist_write(path.clone(), Some("[2]".into()));
+        super::flush_persist_writes();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[2]");
+        super::save_queue_file(&dir, &[]);
+        super::flush_persist_writes();
+        assert!(!path.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn shuffle_preserves_all_elements() {

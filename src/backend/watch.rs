@@ -2782,6 +2782,18 @@ pub fn pick_format_index(formats: &[VideoFormat], max_height: u32) -> Option<usi
         .or_else(|| Some(formats.len() - 1))
 }
 
+fn preferred_variant(
+    formats: &[VideoFormat],
+    base_idx: usize,
+    preference: yt_core::codec::PreferredCodec,
+) -> Option<usize> {
+    let base = formats.get(base_idx)?;
+    formats.iter().position(|f| {
+        f.height == base.height && f.width == base.width && f.fps == base.fps
+            && f.has_audio == base.has_audio && preference.matches(&f.mime)
+    })
+}
+
 /// On long VODs (>= 30 min), prefer VP9 (WebM, single `Cues` index) over H.264 fMP4
 /// at the same top resolution so FFmpeg doesn't scan hundreds of `moof`/`sidx` boxes on seeks.
 pub fn pick_format_index_for_duration(
@@ -2790,6 +2802,14 @@ pub fn pick_format_index_for_duration(
     duration_secs: f64,
 ) -> Option<usize> {
     let base_idx = pick_format_index(formats, max_height)?;
+    let preference = yt_core::codec::PreferredCodec::current();
+    if preference != yt_core::codec::PreferredCodec::Auto {
+        if let Some(idx) = preferred_variant(formats, base_idx, preference) {
+            return Some(idx);
+        }
+        log::info!("Preferred codec {} unavailable at {}p{}; using default",
+            preference.label(), formats[base_idx].quality_class(), formats[base_idx].fps);
+    }
     if duration_secs >= 1800.0 {
         let target_h = formats[base_idx].quality_class();
         if let Some(vp9_idx) = formats.iter().position(|f| {
@@ -2804,6 +2824,27 @@ pub fn pick_format_index_for_duration(
 #[cfg(test)]
 mod tests {
     use super::is_anon_ip_bot_block;
+
+    #[test]
+    fn preferred_codec_preserves_quality_fps_and_audio_layout() {
+        use yt_core::codec::PreferredCodec::*;
+        let format = |height, fps, codec: &str, has_audio| super::VideoFormat {
+            itag: 1, url: String::new(), mime: codec.into(), width: height * 16 / 9,
+            height, fps, bitrate: 1, content_length: 0, has_audio,
+        };
+        let formats = [
+            format(1080, 60, "avc1", false),
+            format(720, 60, "av01", false),
+            super::VideoFormat { width: 1920, ..format(720, 60, "av01", false) },
+            format(1080, 30, "av01", false),
+            format(1080, 60, "av01", true),
+            format(1080, 60, "vp09", false),
+        ];
+        assert_eq!(super::preferred_variant(&formats, 0, Av1), None);
+        assert_eq!(super::preferred_variant(&formats, 0, Vp9), Some(5));
+        assert_eq!(super::preferred_variant(&formats, 0, H264), Some(0));
+        assert_eq!(super::preferred_variant(&formats, 0, Auto), None);
+    }
 
     #[test]
     fn replay_sequence_requires_a_consistent_numbered_tail() {

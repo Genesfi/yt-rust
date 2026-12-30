@@ -158,6 +158,8 @@ pub struct BackupSettings {
 
     // Engine & Account prefs (no secrets/cookies)
     pub shared_renderer_auto: bool,
+    pub video_renderer: Option<crate::decoder::Renderer>,
+    pub preferred_codec: yt_core::codec::PreferredCodec,
     pub hwdec_mode: HwdecMode,
     pub po_token_mode: PoTokenMode,
     pub download_dir: String,
@@ -231,6 +233,8 @@ impl Default for BackupSettings {
             sidebar_width: 224.0,
             show_topbar_account_name: true,
             shared_renderer_auto: true,
+            video_renderer: None,
+            preferred_codec: Default::default(),
             hwdec_mode: HwdecMode::AutoCopy,
             po_token_mode: PoTokenMode::Auto,
             download_dir: String::new(),
@@ -1349,6 +1353,24 @@ fn native_open_file_dialog() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_backup_preserves_choices_and_legacy_gl() {
+        let old: BackupSettings = serde_json::from_str(r#"{"shared_renderer_auto":false,"hwdec_mode":"Software"}"#).unwrap();
+        assert_eq!(old.video_renderer, None);
+        assert!(!old.shared_renderer_auto);
+        assert_eq!(old.hwdec_mode, HwdecMode::Software);
+        let settings = BackupSettings {
+            video_renderer: Some(crate::decoder::Renderer::OpenGL),
+            hwdec_mode: HwdecMode::Nvdec,
+            preferred_codec: yt_core::codec::PreferredCodec::Vp9,
+            ..Default::default()
+        };
+        let restored: BackupSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(restored.video_renderer, settings.video_renderer);
+        assert_eq!(restored.hwdec_mode, settings.hwdec_mode);
+        assert_eq!(restored.preferred_codec, settings.preferred_codec);
+    }
 
     #[test]
     fn roundtrips_yt_rust_backup_json() {

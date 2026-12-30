@@ -2392,14 +2392,14 @@ impl YtApp {
             (false, true) => self.playback.video_codec.clone(),
             _ => i18n::t("watch.player.resolving").to_owned(),
         };
-        let mut hwdec_str = if self.playback.hwdec.is_empty() {
-            format!("{} (inactive)", self.hwdec_mode.mpv_value())
-        } else {
-            self.playback.hwdec.clone()
+        let hwdec_str = match self.playback.hwdec.as_str() {
+            "no" => crate::model::HwdecMode::Software.label().to_owned(),
+            "" => "—".to_owned(),
+            active => active.to_owned(),
         };
-        if !self.playback.native_window && self.mpv.as_ref().is_some_and(|m| m.uses_shared_d3d()) {
-            hwdec_str.push_str(" · D3D11 shared");
-        }
+        #[cfg(windows)]
+        let renderer = self.mpv.as_ref()
+            .map_or("—", |m| m.renderer_label(self.playback.native_window));
         let rows = [
             (i18n::t("watch.player.stats_video_id"), vid_id.to_owned()),
             (
@@ -2412,6 +2412,8 @@ impl YtApp {
             ),
             (i18n::t("watch.player.stats_stream"), res_str),
             (i18n::t("watch.player.stats_codecs"), codecs_str),
+            #[cfg(windows)]
+            (i18n::t("settings.engine.renderer"), renderer.to_owned()),
             (i18n::t("watch.player.stats_hwdec"), hwdec_str),
             (
                 i18n::t("watch.player.stats_buffer"),

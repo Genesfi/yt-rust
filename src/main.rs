@@ -3,6 +3,7 @@
 mod audio_viz;
 mod backend;
 mod backup;
+mod decoder;
 mod diag;
 mod images;
 mod login;
@@ -133,6 +134,20 @@ mod windows_seh {
     }
 }
 
+#[cfg(windows)]
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(any(windows, test))]
+fn restart_if_requested(
+    requested: &std::sync::atomic::AtomicBool,
+    launch: impl FnOnce(PathBuf) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if requested.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        launch(std::env::current_exe()?)?;
+    }
+    Ok(())
+}
+
 fn main() -> eframe::Result {
     let mut args = std::env::args_os().skip(1);
     if let (Some(flag), Some(dir)) = (args.next(), args.next()) {
@@ -207,7 +222,18 @@ fn main() -> eframe::Result {
 
             Ok(Box::new(ui::YtApp::new(cc, backend)))
         }),
-    )
+    )?;
+
+    // Returning from run_native drops eframe's FileStorage, joining the
+    // app.ron writer. Only now can the replacement read the new settings.
+    #[cfg(windows)]
+    restart_if_requested(&RESTART_REQUESTED, |exe| {
+        std::process::Command::new(exe).spawn().map(|_| ())
+    }).map_err(|err| {
+        log::error!("Failed to restart YT-Rust: {err}");
+        eframe::Error::AppCreation(Box::new(err))
+    })?;
+    Ok(())
 }
 
 fn startup_appearance(text: &str) -> (model::AppLogo, model::WindowMaterial) {
@@ -223,6 +249,24 @@ fn startup_appearance(text: &str) -> (model::AppLogo, model::WindowMaterial) {
 #[cfg(test)]
 mod tests {
     use super::portable_data_dir;
+
+    #[test]
+    fn renderer_restart_only_relaunches_the_same_executable_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let requested = AtomicBool::new(false);
+        let mut launches = Vec::new();
+        for (restart, expected) in [(false, 0), (true, 1), (false, 1)] {
+            if restart {
+                requested.store(true, Ordering::Release);
+            }
+            super::restart_if_requested(&requested, |exe| {
+                launches.push(exe);
+                Ok(())
+            }).unwrap();
+            assert_eq!(launches.len(), expected);
+        }
+        assert_eq!(launches, vec![std::env::current_exe().unwrap()]);
+    }
 
     #[test]
     fn startup_material_defaults_to_solid_and_reads_saved_effects() {

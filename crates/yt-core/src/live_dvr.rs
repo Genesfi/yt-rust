@@ -110,11 +110,13 @@ impl LiveDvrInfo {
         } else {
             within
         };
+        let codec = crate::codec::PreferredCodec::current();
         let is_avc = |f: &LiveDvrFormat| f.codecs.starts_with("avc1");
         pool.into_iter().max_by(|a, b| {
             a.quality_class()
                 .cmp(&b.quality_class())
                 .then_with(|| a.fps.cmp(&b.fps))
+                .then_with(|| codec.matches(&a.codecs).cmp(&codec.matches(&b.codecs)))
                 .then_with(|| is_avc(a).cmp(&is_avc(b)))
                 .then_with(|| a.bitrate.cmp(&b.bitrate))
         })
