@@ -983,6 +983,8 @@
       "download_folder": "Folder unduhan",
       "download_folder_desc": "Kosongkan untuk menggunakan direktori unduhan bawaan aplikasi.",
       "hwdec": "Dekode perangkat keras (hwdec)",
+      "renderer_restart": "Mulai ulang YT-Rust untuk menerapkan perubahan D3D11.",
+      "renderer_restored": "Pengaturan D3D11 dikembalikan. Tidak perlu mulai ulang.",
       "shared_auto": "D3D11 otomatis (eksperimental)",
       "shared_auto_desc": "Coba D3D11 untuk video di dalam aplikasi. Jika gagal atau dinonaktifkan, gunakan OpenGL. Mulai ulang aplikasi untuk menerapkan perubahan.",
       "hwdec_desc": "Gunakan dekode GPU bila didukung atau CPU untuk stabilitas.",

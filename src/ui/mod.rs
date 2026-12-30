@@ -499,6 +499,8 @@ pub struct YtApp {
     pub(super) hover_preview_last_hover_at: Option<Instant>,
     pub(super) hover_preview_stopped_at: Option<Instant>,
     pub(super) retired_mpv: Arc<Mutex<Vec<MpvPlayer>>>,
+    #[cfg(windows)]
+    pub(super) shared_renderer_at_start: bool,
     pub(super) shared_renderer_auto: bool,
     pub(super) hwdec_mode: HwdecMode,
     pub(super) download_dir: String,
@@ -1558,6 +1560,8 @@ impl YtApp {
             hover_preview_last_hover_at: None,
             hover_preview_stopped_at: None,
             retired_mpv: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(windows)]
+            shared_renderer_at_start: shared_renderer_auto,
             shared_renderer_auto,
             hwdec_mode,
             download_dir,
