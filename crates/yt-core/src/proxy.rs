@@ -1688,9 +1688,12 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
             .map(|f| f.round() as u32)
             .unwrap_or(30)
     };
+    let preference = crate::codec::PreferredCodec::current();
     let codec_rank = |inf: &str| -> u8 {
         let c = hls_attr(inf, "CODECS").unwrap_or_default().to_ascii_lowercase();
-        if c.contains("avc1") {
+        if preference.matches(&c) {
+            4
+        } else if c.contains("avc1") {
             3 // Hardware-decoded everywhere on Windows with minimal RAM
         } else if c.contains("vp9") || c.contains("vp09") {
             2
@@ -1862,9 +1865,12 @@ pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
             .map(|f| f.round() as u32)
             .unwrap_or(30)
     };
+    let preference = crate::codec::PreferredCodec::current();
     let codec_rank = |inf: &str| -> u8 {
         let c = hls_attr(inf, "CODECS").unwrap_or_default().to_ascii_lowercase();
-        if c.contains("avc1") {
+        if preference.matches(&c) {
+            4
+        } else if c.contains("avc1") {
             3
         } else if c.contains("vp9") || c.contains("vp09") {
             2
@@ -1967,20 +1973,15 @@ pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
                 continue;
             }
         }
-        let key = (
-            not_muxed_dubbed(inf, uri),
-            codec_rank(inf),
-            parse_fps(inf),
-            parse_bw(inf),
-        );
+        // Preserve the original Auto ordering. An explicit codec must not
+        // promote a lower-FPS track just because it matches the preference.
+        let key = |inf: &str, uri: &str| {
+            let fps = parse_fps(inf);
+            let fps_priority = if preference == crate::codec::PreferredCodec::Auto { 0 } else { fps };
+            (not_muxed_dubbed(inf, uri), fps_priority, codec_rank(inf), fps, parse_bw(inf))
+        };
         let replace = by_tier.get(&h).is_none_or(|&(einf, euri)| {
-            let ekey = (
-                not_muxed_dubbed(einf, euri),
-                codec_rank(einf),
-                parse_fps(einf),
-                parse_bw(einf),
-            );
-            key > ekey
+            key(inf, uri) > key(einf, euri)
         });
         if replace {
             by_tier.insert(h, (inf, uri));

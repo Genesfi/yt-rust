@@ -501,7 +501,8 @@ pub struct YtApp {
     pub(super) retired_mpv: Arc<Mutex<Vec<MpvPlayer>>>,
     #[cfg(windows)]
     pub(super) shared_renderer_at_start: bool,
-    pub(super) shared_renderer_auto: bool,
+    pub(super) renderer: crate::decoder::Renderer,
+    pub(super) preferred_codec: yt_core::codec::PreferredCodec,
     pub(super) hwdec_mode: HwdecMode,
     pub(super) download_dir: String,
     pub(super) sponsorblock_enabled: bool,
@@ -786,8 +787,13 @@ impl YtApp {
         let shared_renderer_auto = cc.storage
             .and_then(|s| s.get_string("shared_renderer_auto"))
             .as_deref() != Some("0");
-        #[cfg(windows)]
-        crate::mpv::init_shared_renderer(shared_renderer_auto);
+        let renderer = crate::decoder::Renderer::load(
+            cc.storage.and_then(|s| s.get_string("video_renderer")).as_deref(),
+            shared_renderer_auto,
+        );
+        let preferred_codec = cc.storage.and_then(|s| s.get_string("preferred_codec"))
+            .and_then(|value| yt_core::codec::PreferredCodec::ALL.into_iter().find(|c| c.label() == value))
+            .unwrap_or_default();
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -1091,11 +1097,7 @@ impl YtApp {
                 you_section_open = yo != "0";
             }
             if let Some(hw) = storage.get_string("hwdec") {
-                hwdec_mode = if hw == "no" {
-                    HwdecMode::Software
-                } else {
-                    HwdecMode::AutoCopy
-                };
+                hwdec_mode = crate::decoder::load_mode(&hw);
             }
             if let Some(dd) = storage.get_string("download_dir") {
                 download_dir = dd;
@@ -1166,6 +1168,13 @@ impl YtApp {
             }
         }
 
+        hwdec_mode = crate::decoder::validated(renderer, hwdec_mode);
+        #[cfg(windows)]
+        {
+            preferred_codec.apply();
+            crate::mpv::init_shared_renderer(renderer.shared(hwdec_mode));
+            log::info!("Playback preferences: renderer={renderer:?} hwdec={hwdec_mode:?} codec={preferred_codec:?}");
+        }
         if let Some(p) = &mpv {
             p.set_volume(volume);
             p.set_hwdec(hwdec_mode);
@@ -1561,8 +1570,9 @@ impl YtApp {
             hover_preview_stopped_at: None,
             retired_mpv: Arc::new(Mutex::new(Vec::new())),
             #[cfg(windows)]
-            shared_renderer_at_start: shared_renderer_auto,
-            shared_renderer_auto,
+            shared_renderer_at_start: renderer.shared(hwdec_mode),
+            renderer,
+            preferred_codec,
             hwdec_mode,
             download_dir,
             sponsorblock_enabled,
@@ -4407,7 +4417,9 @@ impl eframe::App for YtApp {
             "you_section_open",
             if self.you_section_open { "1" } else { "0" }.into(),
         );
-        storage.set_string("shared_renderer_auto", if self.shared_renderer_auto { "1" } else { "0" }.into());
+        storage.set_string("video_renderer", self.renderer.label().into());
+        storage.set_string("preferred_codec", self.preferred_codec.label().into());
+        storage.set_string("shared_renderer_auto", if self.renderer.shared(self.hwdec_mode) { "1" } else { "0" }.into());
         storage.set_string("hwdec", self.hwdec_mode.mpv_value().into());
         storage.set_string("download_dir", self.download_dir.clone());
         let q = match self.preferred_quality {

@@ -3,6 +3,7 @@
 mod audio_viz;
 mod backend;
 mod backup;
+mod decoder;
 mod diag;
 mod images;
 mod login;

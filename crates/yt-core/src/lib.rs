@@ -2,6 +2,7 @@ pub mod ai_cut;
 pub mod auth;
 pub mod autocut;
 pub mod botguard;
+pub mod codec;
 pub mod i18n;
 pub mod innertube;
 #[cfg(feature = "jsc")]

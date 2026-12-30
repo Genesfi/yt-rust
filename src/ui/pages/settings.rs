@@ -2449,7 +2449,7 @@ impl YtApp {
         let m_hw = settings_match(
             words,
             group,
-            "Hardware decoding hwdec libmpv video engine auto-copy software renderer D3D11 OpenGL render otomatis",
+            "Hardware decoding hwdec libmpv video engine auto-copy software renderer D3D11 OpenGL render otomatis nvidia nvdec dxva2 preferred codec H.264 VP9 AV1",
         );
         let m_mpv = settings_match(words, group, "libmpv-2.dll status download video engine");
         let m_tools = settings_match(
@@ -2461,7 +2461,7 @@ impl YtApp {
             return false;
         }
         #[cfg(windows)]
-        let previous_renderer = self.shared_renderer_auto;
+        let previous_renderer = self.renderer.shared(self.hwdec_mode);
         let mut reset_clicked = false;
         settings_group_frame_ex(
             ui,
@@ -2532,40 +2532,53 @@ impl YtApp {
                 }
                 count += 1;
                 let prev = self.hwdec_mode;
-                settings_row(
-                    ui,
-                    i18n::t("settings.engine.hwdec"),
-                    Some(i18n::t("settings.engine.hwdec_desc")),
-                    |ui| {
-                        const HWDEC_MODES: [HwdecMode; 2] =
-                            [HwdecMode::AutoCopy, HwdecMode::Software];
-                        settings_dropdown(
-                            ui,
-                            "settings_hwdec",
-                            252.0,
-                            &mut self.hwdec_mode,
-                            &HWDEC_MODES,
-                            HwdecMode::label,
-                        );
-                    },
-                );
+                #[cfg(windows)]
+                {
+                    use crate::decoder::{self, Renderer};
+                    use yt_core::codec::PreferredCodec;
+                    let nvidia = decoder::nvidia_available();
+                    settings_row(ui, i18n::t("settings.engine.renderer"),
+                        Some(i18n::t("settings.engine.renderer_desc")), |ui| {
+                            if settings_dropdown(ui, "video_renderer", 218.0, &mut self.renderer,
+                                Renderer::ALL, Renderer::label)
+                            {
+                                self.hwdec_mode = decoder::validated(self.renderer, self.hwdec_mode);
+                            }
+                        });
+                    settings_divider(ui);
+                    let renderer = self.renderer;
+                    settings_row(ui, i18n::t("settings.engine.hwdec"),
+                        Some(i18n::t("settings.engine.decoder_desc")), |ui| {
+                            settings_dropdown_checked(ui, "settings_hwdec", 218.0,
+                                &mut self.hwdec_mode, &decoder::MODES,
+                                |m| if m == HwdecMode::AutoCopy { "Auto" } else { m.label() },
+                                |m| decoder::incompatible(renderer, m, nvidia));
+                        });
+                    settings_divider(ui);
+                    settings_row(ui, i18n::t("settings.engine.codec"),
+                        Some(i18n::t("settings.engine.codec_desc")), |ui| {
+                            if settings_dropdown(ui, "preferred_codec", 218.0, &mut self.preferred_codec,
+                                PreferredCodec::ALL, PreferredCodec::label)
+                            {
+                                self.preferred_codec.apply();
+                                log::info!("Preferred codec changed to {:?}", self.preferred_codec);
+                            }
+                        });
+                    if self.renderer.shared(self.hwdec_mode) != self.shared_renderer_at_start {
+                        ui.colored_label(theme::yt_blue(), i18n::t("settings.engine.renderer_restart"));
+                    }
+                }
+                #[cfg(not(windows))]
+                settings_row(ui, i18n::t("settings.engine.hwdec"),
+                    Some(i18n::t("settings.engine.hwdec_desc")), |ui| {
+                        settings_dropdown(ui, "settings_hwdec", 252.0, &mut self.hwdec_mode,
+                            [HwdecMode::AutoCopy, HwdecMode::Software], HwdecMode::label);
+                    });
                 if self.hwdec_mode != prev {
                     if let Some(mpv) = &self.mpv {
                         mpv.set_hwdec(self.hwdec_mode);
                     }
                     self.toast(format!("hwdec: {}", self.hwdec_mode.mpv_value()));
-                }
-                #[cfg(windows)]
-                {
-                    settings_divider(ui);
-                    settings_row(
-                        ui,
-                        i18n::t("settings.engine.shared_auto"),
-                        Some(i18n::t("settings.engine.shared_auto_desc")),
-                        |ui| {
-                            settings_toggle(ui, &mut self.shared_renderer_auto, "shared_renderer_auto");
-                        },
-                    );
                 }
             }
             if m_mpv {
@@ -2683,15 +2696,17 @@ impl YtApp {
         if reset_clicked {
             self.download_dir.clear();
             self.hwdec_mode = HwdecMode::AutoCopy;
-            self.shared_renderer_auto = true;
+            self.renderer = Default::default();
+            self.preferred_codec = Default::default();
+            self.preferred_codec.apply();
             if let Some(mpv) = &self.mpv {
                 mpv.set_hwdec(self.hwdec_mode);
             }
             self.toast(i18n::t("settings.engine.reset_toast"));
         }
         #[cfg(windows)]
-        if self.shared_renderer_auto != previous_renderer {
-            self.toast(i18n::t(if self.shared_renderer_auto == self.shared_renderer_at_start {
+        if self.renderer.shared(self.hwdec_mode) != previous_renderer {
+            self.toast(i18n::t(if self.renderer.shared(self.hwdec_mode) == self.shared_renderer_at_start {
                 "settings.engine.renderer_restored"
             } else {
                 "settings.engine.renderer_restart"
@@ -3954,6 +3969,16 @@ impl YtApp {
                             (i18n::t("settings.diagnostics.tv_link"), self.tv_auth_linked.to_string()),
                             (i18n::t("settings.diagnostics.active_tabs"), open_tabs.to_string()),
                             ("hwdec", self.hwdec_mode.mpv_value().to_owned()),
+                            #[cfg(windows)]
+                            ("Renderer preference", self.renderer.label().to_owned()),
+                            #[cfg(windows)]
+                            ("Active renderer", self.mpv.as_ref().map_or("—", |m| m.renderer_label(self.playback.native_window)).to_owned()),
+                            #[cfg(windows)]
+                            ("Active decoder", self.playback.hwdec.clone()),
+                            #[cfg(windows)]
+                            ("Preferred codec", self.preferred_codec.label().to_owned()),
+                            #[cfg(windows)]
+                            ("Active codec", self.playback.video_codec.clone()),
                             (i18n::t("settings.diagnostics.po_token_mode"), self.po_token_mode.label().to_owned()),
                             (
                                 i18n::t("settings.diagnostics.row_sb_da_ryd"),
@@ -4628,8 +4653,19 @@ pub(super) fn settings_dropdown<T: PartialEq + Copy>(
     items: impl AsRef<[T]>,
     label_fn: impl Fn(T) -> &'static str,
 ) -> bool {
+    settings_dropdown_checked(ui, id_salt, width, current, items.as_ref(), label_fn, |_| None)
+}
+
+fn settings_dropdown_checked<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    current: &mut T,
+    items: &[T],
+    label_fn: impl Fn(T) -> &'static str,
+    disabled_reason: impl Fn(T) -> Option<&'static str>,
+) -> bool {
     let mut changed = false;
-    let items = items.as_ref();
     ui.push_id(id_salt, |ui| {
         let trigger = paint_dropdown_trigger(ui, width, label_fn(*current));
         let max_item_w = items
@@ -4649,6 +4685,12 @@ pub(super) fn settings_dropdown<T: PartialEq + Copy>(
             ui.spacing_mut().item_spacing.y = 2.0;
             for &item in items {
                 let selected = *current == item;
+                if let Some(reason) = disabled_reason(item) {
+                    ui.scope(|ui| {
+                        crate::ui::cards::draw_menu_option_row(ui, label_fn(item), selected, false);
+                    }).response.on_hover_text(i18n::t(reason));
+                    continue;
+                }
                 if crate::ui::cards::draw_menu_option_row(ui, label_fn(item), selected, true) {
                     if !selected {
                         *current = item;

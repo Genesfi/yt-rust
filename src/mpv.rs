@@ -484,6 +484,7 @@ impl MpvRenderHandle {
 
 #[derive(Default)]
 struct ObservedState {
+    requested_decoder: Option<crate::model::HwdecMode>,
     pub state: PlaybackState,
     pub core_idle: bool,
     pub est_fps: f64,
@@ -929,8 +930,17 @@ impl MpvPlayer {
         Self::new_inner(data_dir, None, MpvMode::AudioOnly)
     }
 
-    pub fn uses_shared_d3d(&self) -> bool {
-        self.shared_d3d
+    #[cfg(windows)]
+    pub fn renderer_label(&self, native_window: bool) -> &'static str {
+        if self.audio_only {
+            "—"
+        } else if native_window {
+            "D3D11 (gpu-next)"
+        } else if self.shared_d3d {
+            "D3D11 shared"
+        } else {
+            "OpenGL"
+        }
     }
 
     #[cfg(windows)]
@@ -1676,14 +1686,19 @@ impl MpvPlayer {
     }
 
     pub fn set_hwdec(&self, mode: crate::model::HwdecMode) {
+        let decoder = embedded_decoder(self.shared_d3d, mode);
+        if let Ok(mut state) = self.observed.lock() {
+            state.requested_decoder = Some(mode);
+        }
+        log::info!("Decoder request {mode:?} with shared_d3d={} candidates={decoder}", self.shared_d3d);
         if self.poll_state().native_window {
             if mode == crate::model::HwdecMode::AutoCopy {
                 return;
             }
-            self.push_bg_op(MpvBgOp::NativeWindow(false, mode.mpv_value()));
+            self.push_bg_op(MpvBgOp::NativeWindow(false, decoder));
             return;
         }
-        self.set_property_str("hwdec", embedded_decoder(self.shared_d3d, mode));
+        self.set_property_str("hwdec", decoder);
     }
 
     pub fn set_cache_pause_wait(&self, secs: f64) {
@@ -1876,10 +1891,15 @@ impl Drop for MpvPlayer {
 }
 
 fn embedded_decoder(shared: bool, mode: crate::model::HwdecMode) -> &'static str {
-    if shared && mode == crate::model::HwdecMode::AutoCopy {
-        "d3d11va,d3d11va-copy"
-    } else {
-        mode.mpv_value()
+    use crate::model::HwdecMode::*;
+    match mode {
+        AutoCopy if shared => "d3d11va,d3d11va-copy",
+        D3d11va if shared => "d3d11va,d3d11va-copy,auto-copy",
+        D3d11va | D3d11vaCopy => "d3d11va-copy,auto-copy",
+        Nvdec if !shared => "nvdec,nvdec-copy,auto-copy",
+        Nvdec | NvdecCopy => "nvdec-copy,auto-copy",
+        Dxva2Copy => "dxva2-copy,auto-copy",
+        _ => mode.mpv_value(),
     }
 }
 
@@ -2217,6 +2237,15 @@ fn spawn_mpv_event_thread(
                             log::info!("mpv event: FILE_LOADED (video={has_video_output})");
                         }
                         file_loaded.store(true, Ordering::Release);
+                        if track_awake && has_video_output && ev.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                            let requested = observed.lock().ok().and_then(|g| g.requested_decoder);
+                            if let Some(mode) = requested.filter(|m| *m != crate::model::HwdecMode::AutoCopy) {
+                                let active = mpv_raw_get_string(&vt, handle, "hwdec-current").unwrap_or_default();
+                                if !active.is_empty() && active != mode.mpv_value() {
+                                    log::warn!("Decoder fallback: requested {mode:?} unavailable for current output or track, libmpv selected {active}");
+                                }
+                            }
+                        }
                         let tracks = query_video_tracks(&vt, handle);
                         if let Ok(mut g) = observed.lock() {
                             g.video_tracks = tracks;
@@ -3304,6 +3333,10 @@ mod tests {
         assert_eq!(super::embedded_decoder(true, AutoCopy), "d3d11va,d3d11va-copy");
         assert_eq!(super::embedded_decoder(false, AutoCopy), "auto-copy");
         assert_eq!(super::embedded_decoder(true, Software), "no");
+        assert_eq!(super::embedded_decoder(false, Nvdec), "nvdec,nvdec-copy,auto-copy");
+        assert_eq!(super::embedded_decoder(true, Nvdec), "nvdec-copy,auto-copy");
+        assert_eq!(super::embedded_decoder(false, D3d11va), "d3d11va-copy,auto-copy");
+        assert_eq!(super::embedded_decoder(true, Dxva2Copy), "dxva2-copy,auto-copy");
     }
 
     use crate::model::EqPreset;
