@@ -2789,7 +2789,7 @@ fn preferred_variant(
 ) -> Option<usize> {
     let base = formats.get(base_idx)?;
     formats.iter().position(|f| {
-        f.quality_class() == base.quality_class() && f.fps == base.fps
+        f.height == base.height && f.width == base.width && f.fps == base.fps
             && f.has_audio == base.has_audio && preference.matches(&f.mime)
     })
 }
@@ -2829,18 +2829,19 @@ mod tests {
     fn preferred_codec_preserves_quality_fps_and_audio_layout() {
         use yt_core::codec::PreferredCodec::*;
         let format = |height, fps, codec: &str, has_audio| super::VideoFormat {
-            itag: 1, url: String::new(), mime: codec.into(), width: 1920,
+            itag: 1, url: String::new(), mime: codec.into(), width: height * 16 / 9,
             height, fps, bitrate: 1, content_length: 0, has_audio,
         };
         let formats = [
             format(1080, 60, "avc1", false),
             format(720, 60, "av01", false),
+            super::VideoFormat { width: 1920, ..format(720, 60, "av01", false) },
             format(1080, 30, "av01", false),
             format(1080, 60, "av01", true),
             format(1080, 60, "vp09", false),
         ];
         assert_eq!(super::preferred_variant(&formats, 0, Av1), None);
-        assert_eq!(super::preferred_variant(&formats, 0, Vp9), Some(4));
+        assert_eq!(super::preferred_variant(&formats, 0, Vp9), Some(5));
         assert_eq!(super::preferred_variant(&formats, 0, H264), Some(0));
         assert_eq!(super::preferred_variant(&formats, 0, Auto), None);
     }
