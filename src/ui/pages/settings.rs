@@ -2594,9 +2594,7 @@ impl YtApp {
                             [HwdecMode::AutoCopy, HwdecMode::Software], HwdecMode::label);
                     });
                 if self.hwdec_mode != prev {
-                    if let Some(mpv) = &self.mpv {
-                        mpv.set_hwdec(self.hwdec_mode);
-                    }
+                    self.apply_decoder_to_players();
                     self.toast(format!("hwdec: {}", self.hwdec_mode.mpv_value()));
                 }
             }
@@ -2718,9 +2716,7 @@ impl YtApp {
             self.renderer = Default::default();
             self.preferred_codec = Default::default();
             self.preferred_codec.apply();
-            if let Some(mpv) = &self.mpv {
-                mpv.set_hwdec(self.hwdec_mode);
-            }
+            self.apply_decoder_to_players();
             self.toast(i18n::t("settings.engine.reset_toast"));
         }
         #[cfg(windows)]

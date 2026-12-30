@@ -366,6 +366,7 @@ struct RenderContextHolder {
     amb_surface: Option<GlSurface>,
     amb_interval_ms: Arc<AtomicU64>,
     render_stats: RenderStats,
+    decoder_epoch: Arc<AtomicU64>,
     observed: Arc<Mutex<ObservedState>>,
     amb_last_sample: Option<Instant>,
     amb_generation: u64,
@@ -484,6 +485,9 @@ impl MpvRenderHandle {
 
 #[derive(Default)]
 struct ObservedState {
+    // Only the mpv event thread changes this. The render thread samples it
+    // without locking or cloning decoder names on every frame.
+    decoder_epoch: Arc<AtomicU64>,
     requested_decoder: Option<crate::model::HwdecMode>,
     pub state: PlaybackState,
     pub core_idle: bool,
@@ -505,6 +509,13 @@ enum MpvBgOp {
 }
 
 impl ObservedState {
+    fn observe_decoder(&mut self, decoder: String) {
+        if self.state.hwdec != decoder {
+            self.state.hwdec = decoder;
+            self.decoder_epoch.fetch_add(1, Ordering::Release);
+        }
+    }
+
     fn refresh_derived(&mut self) {
         self.state.fps = if self.est_fps > 0.0 {
             self.est_fps
@@ -1097,7 +1108,9 @@ impl MpvPlayer {
                 }
             }
 
-            let observed = Arc::new(Mutex::new(ObservedState::default()));
+            let initial = ObservedState::default();
+            let decoder_epoch = initial.decoder_epoch.clone();
+            let observed = Arc::new(Mutex::new(initial));
             let bg_ops = Arc::new(Mutex::new(std::collections::VecDeque::new()));
             let presented_frames = Arc::new(AtomicU64::new(0));
             let awaiting_start_file = Arc::new(AtomicBool::new(false));
@@ -1304,6 +1317,7 @@ impl MpvPlayer {
                     amb_surface: None,
                     amb_interval_ms: amb_interval_ms.clone(),
                     render_stats: RenderStats::default(),
+                    decoder_epoch,
                     observed: observed.clone(),
                     amb_last_sample: None,
                     amb_generation: 0,
@@ -2373,7 +2387,7 @@ fn spawn_mpv_event_thread(
                                     "current-gpu-context" => log::info!("Video GPU context={s}"),
                                     "hwdec-current" => {
                                         log::info!("Video decoder hwdec={s}");
-                                        g.state.hwdec = s;
+                                        g.observe_decoder(s);
                                     }
                                     "video-codec" => g.state.video_codec = s,
                                     "audio-codec-name" => g.state.audio_codec = s,
@@ -2399,7 +2413,7 @@ fn spawn_mpv_event_thread(
                             "video-params/w" => g.state.video_w = 0,
                             "video-params/h" => g.state.video_h = 0,
                             "current-vo" => g.state.native_window = false,
-                            "hwdec-current" => g.state.hwdec.clear(),
+                            "hwdec-current" => g.observe_decoder(String::new()),
                             "video-codec" => g.state.video_codec.clear(),
                             "audio-codec-name" => g.state.audio_codec.clear(),
                             "current-ao" => g.state.current_ao.clear(),
@@ -2518,6 +2532,8 @@ fn playback_memory_sample() -> String {
 // Measure CPU time inside libmpv, excluding swap, GPU completion and UI layout.
 #[derive(Default)]
 struct RenderStats {
+    decoder_epoch: u64,
+    output_size: (i32, i32),
     start: Option<Instant>,
     previous: Option<Instant>,
     frames: u32,
@@ -2527,11 +2543,21 @@ struct RenderStats {
 }
 
 impl RenderStats {
-    fn record(&mut self, start: Instant, width: i32, height: i32, observed: &Mutex<ObservedState>) {
+    fn record(
+        &mut self,
+        start: Instant,
+        width: i32,
+        height: i32,
+        decoder_epoch: u64,
+        observed: &Mutex<ObservedState>,
+    ) {
         let cost = start.elapsed();
-        // A long pause must not look like a 30-second interval of low FPS.
-        if self.previous.is_some_and(|t| start.duration_since(t) > Duration::from_secs(2)) {
-            *self = Self::default();
+        // Keep each reporting window homogeneous, even across A -> B -> A.
+        if self.decoder_epoch != decoder_epoch
+            || self.output_size != (width, height)
+            || self.previous.is_some_and(|t| start.duration_since(t) > Duration::from_secs(2))
+        {
+            *self = Self { decoder_epoch, output_size: (width, height), ..Self::default() };
         }
         self.previous = Some(start);
         let elapsed = start.duration_since(*self.start.get_or_insert(start));
@@ -2544,13 +2570,19 @@ impl RenderStats {
             let memory = playback_memory_sample();
             #[cfg(not(windows))]
             let memory = "";
-            let state = observed.try_lock().ok().map(|guard| guard.state.clone());
-            let detail = state.map_or_else(|| "state=busy".to_owned(), |s| {
-                format!(
-                    "source={}x{}@{:.2} hwdec={} drops_total={} buffer_s={:.1} buffering={}",
-                    s.video_w, s.video_h, s.fps, s.hwdec, s.dropped_frames, s.cache_duration, s.buffering
-                )
-            });
+            let Ok(guard) = observed.try_lock() else { return };
+            // A property update can race the last frame of the interval.
+            if guard.decoder_epoch.load(Ordering::Acquire) != decoder_epoch {
+                *self = Self::default();
+                return;
+            }
+            let state = guard.state.clone();
+            drop(guard);
+            let detail = format!(
+                "source={}x{}@{:.2} hwdec={} drops_total={} buffer_s={:.1} buffering={}",
+                state.video_w, state.video_h, state.fps, state.hwdec,
+                state.dropped_frames, state.cache_duration, state.buffering
+            );
             log::info!(
                 "mpv render CPU wait+work {width}x{height} frames={} avg_ms={:.2} max_ms={:.2} at_least_16ms={} calls_s={:.1} {detail}{memory}",
                 self.frames, self.total.as_secs_f64() * 1000.0 / self.frames as f64,
@@ -2686,6 +2718,7 @@ fn render_into_egui(
                     data: std::ptr::null_mut(),
                 },
             ];
+            let epoch = ctx.decoder_epoch.load(Ordering::Acquire);
             let started = Instant::now();
             #[cfg(windows)]
             let shared = ctx.bridge.as_mut().map(|bridge| {
@@ -2706,7 +2739,9 @@ fn render_into_egui(
             let result = shared.unwrap_or_else(|| {
                 (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr())
             });
-            ctx.render_stats.record(started, w, h, &ctx.observed);
+            if epoch == ctx.decoder_epoch.load(Ordering::Acquire) {
+                ctx.render_stats.record(started, w, h, epoch, &ctx.observed);
+            }
             if result < 0 {
                 log::debug!("mpv render failed: {result}");
             }
@@ -3374,12 +3409,33 @@ mod tests {
     }
 
     #[test]
+    fn render_stats_split_on_actual_decoder_changes_and_resize() {
+        let mut stats = super::RenderStats::default();
+        let state = std::sync::Mutex::new(super::ObservedState::default());
+        let epoch = state.lock().unwrap().decoder_epoch.clone();
+        let mut sample = |name: &str, width| {
+            state.lock().unwrap().observe_decoder(name.to_owned());
+            let generation = epoch.load(std::sync::atomic::Ordering::Acquire);
+            stats.record(std::time::Instant::now(), width, 360, generation, &state);
+            stats.frames
+        };
+        assert_eq!(sample("no", 640), 1);
+        assert_eq!(sample("no", 640), 2);
+        assert_eq!(sample("nvdec-copy", 640), 1);
+        assert_eq!(sample("nvdec-copy", 640), 2);
+        state.lock().unwrap().observe_decoder(String::new());
+        assert_eq!(sample("nvdec-copy", 640), 1);
+        assert_eq!(sample("nvdec-copy", 640), 2);
+        assert_eq!(sample("nvdec-copy", 800), 1);
+    }
+
+    #[test]
     fn render_stats_discard_samples_before_a_long_pause() {
         let mut stats = super::RenderStats::default();
         let state = std::sync::Mutex::new(super::ObservedState::default());
         let now = std::time::Instant::now();
-        stats.record(now - std::time::Duration::from_secs(20), 640, 360, &state);
-        stats.record(now, 640, 360, &state);
+        stats.record(now - std::time::Duration::from_secs(20), 640, 360, 0, &state);
+        stats.record(now, 640, 360, 0, &state);
         assert_eq!(stats.frames, 1);
         assert_eq!(stats.start, Some(now));
     }

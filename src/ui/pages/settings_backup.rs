@@ -796,8 +796,8 @@ impl YtApp {
         self.ai_cut_config.gemini_api_key = gemini_key;
         self.ai_cut_config.openai_api_key = openai_key;
 
+        self.apply_decoder_to_players();
         if let Some(mpv) = &self.mpv {
-            mpv.set_hwdec(self.hwdec_mode);
             mpv.set_volume(self.volume);
         }
     }
