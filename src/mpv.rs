@@ -350,6 +350,7 @@ struct RenderContextHolder {
     amb_surface: Option<GlSurface>,
     amb_interval_ms: Arc<AtomicU64>,
     render_stats: RenderStats,
+    observed: Arc<Mutex<ObservedState>>,
     amb_last_sample: Option<Instant>,
     amb_generation: u64,
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
@@ -1236,6 +1237,7 @@ impl MpvPlayer {
                     amb_surface: None,
                     amb_interval_ms: amb_interval_ms.clone(),
                     render_stats: RenderStats::default(),
+                    observed: observed.clone(),
                     amb_last_sample: None,
                     amb_generation: 0,
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
@@ -2307,10 +2309,40 @@ pub fn trim_process_memory() {
     }
 }
 
+#[cfg(windows)]
+fn playback_memory_sample() -> String {
+    // PROCESS_MEMORY_COUNTERS_EX from psapi.h, sizes in bytes.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        quotas: [usize; 4],
+        pagefile: usize,
+        peak_pagefile: usize,
+        private: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, data: *mut Counters, size: u32) -> i32;
+    }
+    let size = std::mem::size_of::<Counters>() as u32;
+    let mut data = Counters { size, ..Default::default() };
+    // The pseudo-handle belongs to this process and needs no CloseHandle.
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut data, size) } == 0 {
+        return String::new();
+    }
+    format!(" ws_mib={} private_mib={}", data.ws >> 20, data.private >> 20)
+}
+
 // Measure CPU time inside libmpv, excluding swap, GPU completion and UI layout.
 #[derive(Default)]
 struct RenderStats {
     start: Option<Instant>,
+    previous: Option<Instant>,
     frames: u32,
     total: Duration,
     peak: Duration,
@@ -2318,18 +2350,35 @@ struct RenderStats {
 }
 
 impl RenderStats {
-    fn record(&mut self, start: Instant, width: i32, height: i32) {
+    fn record(&mut self, start: Instant, width: i32, height: i32, observed: &Mutex<ObservedState>) {
         let cost = start.elapsed();
+        // A long pause must not look like a 30-second interval of low FPS.
+        if self.previous.is_some_and(|t| start.duration_since(t) > Duration::from_secs(2)) {
+            *self = Self::default();
+        }
+        self.previous = Some(start);
         let elapsed = start.duration_since(*self.start.get_or_insert(start));
         self.frames += 1;
         self.total += cost;
         self.peak = self.peak.max(cost);
         self.over_16ms += u32::from(cost >= Duration::from_millis(16));
         if elapsed >= Duration::from_secs(30) {
+            #[cfg(windows)]
+            let memory = playback_memory_sample();
+            #[cfg(not(windows))]
+            let memory = "";
+            let state = observed.try_lock().ok().map(|guard| guard.state.clone());
+            let detail = state.map_or_else(|| "state=busy".to_owned(), |s| {
+                format!(
+                    "source={}x{}@{:.2} hwdec={} drops_total={} buffer_s={:.1} buffering={}",
+                    s.video_w, s.video_h, s.fps, s.hwdec, s.dropped_frames, s.cache_duration, s.buffering
+                )
+            });
             log::info!(
-                "mpv render CPU wait+work {width}x{height} frames={} avg_ms={:.2} max_ms={:.2} at_least_16ms={}",
+                "mpv render CPU wait+work {width}x{height} frames={} avg_ms={:.2} max_ms={:.2} at_least_16ms={} calls_s={:.1} {detail}{memory}",
                 self.frames, self.total.as_secs_f64() * 1000.0 / self.frames as f64,
-                self.peak.as_secs_f64() * 1000.0, self.over_16ms
+                self.peak.as_secs_f64() * 1000.0, self.over_16ms,
+                self.frames.saturating_sub(1) as f64 / elapsed.as_secs_f64()
             );
             *self = Self::default();
         }
@@ -2411,6 +2460,7 @@ fn render_into_egui(
 
         let cur_gen = ctx.load_generation.load(Ordering::Acquire);
         if ctx.cleared_generation != cur_gen {
+            ctx.render_stats = RenderStats::default();
             gl.disable(glow::SCISSOR_TEST);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(surf.fbo));
             gl.viewport(0, 0, surf.w, surf.h);
@@ -2460,7 +2510,7 @@ fn render_into_egui(
             ];
             let started = Instant::now();
             let result = (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr());
-            ctx.render_stats.record(started, w, h);
+            ctx.render_stats.record(started, w, h, &ctx.observed);
             if result < 0 {
                 log::debug!("mpv render failed: {result}");
             }
@@ -3086,6 +3136,17 @@ mod tests {
         AMB_GRID_H, AMB_GRID_W, build_mpv_af_chain, format_mpv_sub_back_color,
         update_smooth_amb_grid,
     };
+
+    #[test]
+    fn render_stats_discard_samples_before_a_long_pause() {
+        let mut stats = super::RenderStats::default();
+        let state = std::sync::Mutex::new(super::ObservedState::default());
+        let now = std::time::Instant::now();
+        stats.record(now - std::time::Duration::from_secs(20), 640, 360, &state);
+        stats.record(now, 640, 360, &state);
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.start, Some(now));
+    }
 
     #[test]
     fn video_wake_schedules_one_pass_without_a_settling_repaint() {

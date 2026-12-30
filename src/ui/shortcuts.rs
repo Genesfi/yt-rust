@@ -575,6 +575,15 @@ impl YtApp {
                 self.always_on_top,
                 title,
             );
+            #[cfg(windows)]
+            ws.sync_gpu_priority(
+                !window_hidden
+                    && !self.audio_only_mode
+                    && !self.playback.paused
+                    && !self.playback.idle
+                    && self.mpv.as_ref().is_some_and(|m| m.is_video_enabled())
+                    && !ctx.input(|i| i.focused),
+            );
             ws.sync_window_material(
                 self.window_material,
                 self.win_pip_mode || self.fullscreen,

@@ -162,6 +162,29 @@ pub fn rescue_offscreen_window_pos(
     Some(primary.clamp_pos(l, t, w, h, 16))
 }
 
+// Only change the default class. Leave externally selected priorities alone,
+// including an existing below-normal class we don't own.
+#[cfg(any(windows, test))]
+fn gpu_transition(current: i32, background: bool, lowered: bool) -> Option<i32> {
+    match (current, background, lowered) {
+        (2, true, false) => Some(1),
+        (1, false, true) => Some(2),
+        _ => None,
+    }
+}
+
+#[test]
+fn gpu_policy_only_restores_our_own_change() {
+    assert_eq!(gpu_transition(2, true, false), Some(1));
+    assert_eq!(gpu_transition(1, false, true), Some(2));
+    assert_eq!(gpu_transition(1, false, false), None);
+    assert_eq!(gpu_transition(1, true, true), None);
+    for class in [0, 3, 4, 5] {
+        assert_eq!(gpu_transition(class, true, false), None);
+        assert_eq!(gpu_transition(class, false, true), None);
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
@@ -521,6 +544,7 @@ mod imp {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
         fn GetModuleHandleW(name: *const u16) -> Hmodule;
         fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
         fn GlobalLock(hmem: *mut c_void) -> *mut u8;
@@ -1346,6 +1370,8 @@ mod imp {
         icon_play: Hicon,
         icon_pause: Hicon,
         icon_next: Hicon,
+        gpu_background: bool,
+        gpu_lowered: bool,
         last_material: Option<(crate::model::WindowMaterial, bool, bool)>,
     }
 
@@ -1486,6 +1512,8 @@ mod imp {
                 icon_play: create_glyph_icon(GlyphKind::Play),
                 icon_pause: create_glyph_icon(GlyphKind::Pause),
                 icon_next: create_glyph_icon(GlyphKind::Next),
+                gpu_background: false,
+                gpu_lowered: false,
                 last_material: None,
             };
             shell.ensure_taskbar_buttons(true);
@@ -1625,6 +1653,52 @@ mod imp {
 
         pub fn monitor_work_areas(&self) -> Vec<super::MonitorWorkArea> {
             enumerate_monitor_work_areas()
+        }
+
+        // D3DKMT scheduling is process-wide. Only touch our own process, on
+        // playback/focus transitions, and tolerate unsupported drivers.
+        pub fn sync_gpu_priority(&mut self, background: bool) {
+            if self.gpu_background == background {
+                return;
+            }
+            self.gpu_background = background;
+            if !background && !self.gpu_lowered {
+                return;
+            }
+            type GetClass = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
+            type SetClass = unsafe extern "system" fn(*mut c_void, i32) -> i32;
+            let Ok(lib) = libloading::os::windows::Library::open_already_loaded("gdi32.dll") else {
+                log::debug!("GPU scheduling unavailable");
+                return;
+            };
+            // Signatures and class values from Windows SDK d3dkmthk.h.
+            unsafe {
+                let (Ok(get), Ok(set)) = (
+                    lib.get::<GetClass>(b"D3DKMTGetProcessSchedulingPriorityClass\0"),
+                    lib.get::<SetClass>(b"D3DKMTSetProcessSchedulingPriorityClass\0"),
+                ) else {
+                    log::info!("GPU scheduling API unavailable");
+                    return;
+                };
+                let process = GetCurrentProcess();
+                let mut current = -1;
+                let status = get(process, &mut current);
+                if status < 0 {
+                    log::warn!("GPU scheduling query failed {status:#x}");
+                    return;
+                }
+                let Some(target) = super::gpu_transition(current, background, self.gpu_lowered) else {
+                    self.gpu_lowered &= current == 1;
+                    return;
+                };
+                let status = set(process, target);
+                if status >= 0 {
+                    self.gpu_lowered = background;
+                    log::info!("GPU scheduling class {current} -> {target} background={background}");
+                } else {
+                    log::warn!("GPU scheduling change failed {status:#x}");
+                }
+            }
         }
 
         pub fn sync_window_material(
