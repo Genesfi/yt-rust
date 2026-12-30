@@ -364,7 +364,7 @@ impl YtApp {
         }
     }
 
-    fn trigger_install_and_restart(&mut self, path: &std::path::Path, ctx: &egui::Context) {
+    pub(super) fn trigger_install_and_restart(&mut self, path: &std::path::Path, ctx: &egui::Context) {
         self.install_update_on_exit = false;
         match crate::updater::install_downloaded_update(path) {
             Ok(()) => {

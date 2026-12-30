@@ -2565,7 +2565,26 @@ impl YtApp {
                             }
                         });
                     if self.renderer.shared(self.hwdec_mode) != self.shared_renderer_at_start {
-                        ui.colored_label(theme::yt_blue(), i18n::t("settings.engine.renderer_restart"));
+                        settings_divider(ui);
+                        let update = self.update_downloaded_path.clone()
+                            .filter(|_| self.install_update_on_exit);
+                        let label = if update.is_some() {
+                            i18n::t("settings.about.install_restart")
+                        } else {
+                            i18n::t("settings.about.restart_now")
+                        };
+                        settings_row(ui, i18n::t("settings.engine.renderer_restart"), None, |ui| {
+                            if settings_pill_btn(ui, label, None).clicked() {
+                                if let Some(path) = update {
+                                    // Let the updater be the only process that relaunches us.
+                                    self.trigger_install_and_restart(&path, ui.ctx());
+                                } else {
+                                    crate::RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+                                    self.quitting_from_tray = true;
+                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            }
+                        });
                     }
                 }
                 #[cfg(not(windows))]
