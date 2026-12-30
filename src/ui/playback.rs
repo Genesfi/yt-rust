@@ -42,6 +42,39 @@ fn waiting_room_retry_tracks_the_remaining_delay() {
     assert_eq!(waiting_room_retry_in(Some(Duration::from_secs(60))), Duration::ZERO);
 }
 
+// A DVR quality switch can finish entirely in the seek path. Match the
+// libmpv output to the requested tracks before committing the new DVR anchor.
+fn prepare_dvr_load(
+    audio_only: bool,
+    video: String,
+    audio: Option<String>,
+    ensure_player: impl FnOnce(bool) -> bool,
+) -> Option<(String, Option<String>)> {
+    if !ensure_player(audio_only) {
+        return None;
+    }
+    Some(if audio_only {
+        (audio.unwrap_or(video), None)
+    } else {
+        (video, audio)
+    })
+}
+
+#[test]
+fn dvr_audio_round_trip_reopens_video_before_loading_both_tracks() {
+    let mut player_is_audio = false;
+    for requested in [true, false] {
+        let tracks = prepare_dvr_load(requested, "v".into(), Some("a".into()), |audio| {
+            player_is_audio = audio;
+            true
+        });
+        assert_eq!(player_is_audio, requested);
+        let expected = if requested { ("a".into(), None) } else { ("v".into(), Some("a".into())) };
+        assert_eq!(tracks, Some(expected));
+    }
+    assert!(prepare_dvr_load(false, "v".into(), Some("a".into()), |_| false).is_none());
+}
+
 impl YtApp {
     pub(super) fn live_dvr_timeline(&self) -> Option<(f64, f64)> {
         let dvr = self.active_live_dvr.as_ref()?;
@@ -85,20 +118,13 @@ impl YtApp {
         else {
             return false;
         };
-        let aud_url = if self.audio_only_mode {
-            None
-        } else {
-            dvr.audio_track_id
-                .as_deref()
-                .and_then(|aid| self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq))
-        };
-        let load_v = if self.audio_only_mode {
-            dvr.audio_track_id
-                .as_deref()
-                .and_then(|aid| self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq))
-                .unwrap_or(vid_url)
-        } else {
-            vid_url
+        let audio = dvr.audio_track_id.as_deref().and_then(|aid| {
+            self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq)
+        });
+        let Some((load_v, aud_url)) = prepare_dvr_load(
+            self.audio_only_mode, vid_url, audio, |audio_only| self.ensure_active_mpv(audio_only),
+        ) else {
+            return false;
         };
         dvr.start_sq = clamped_sq;
         dvr.seek_base_secs = win.offset_secs_for_sq(clamped_sq);
@@ -640,6 +666,37 @@ impl YtApp {
         self.last_error = None;
         self.watch_started_at = Some(Instant::now());
         self.live_seek_edge_pending = next && w.is_live && !was_paused;
+        // Capture the sequence before replacing mpv resets its clock. Keep
+        // both modes on the same DVR timeline, including a rewound live.
+        if w.is_live && self.active_live_dvr.is_some() {
+            let has_audio_track = self.active_live_dvr.as_ref()
+                .is_some_and(|d| d.audio_track_id.is_some());
+            if (!next || has_audio_track)
+                && self.current_live_dvr_sq().is_some_and(|sq| self.seek_live_dvr_to_sq(sq))
+            {
+                if was_paused {
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_paused(true);
+                    }
+                }
+                log::info!("Live DVR mode switched: audio_only={next} paused={was_paused}");
+                self.toast(if next {
+                    i18n::t("playback.audio_only_on_toast")
+                } else {
+                    i18n::t("playback.video_restored_toast")
+                });
+                return;
+            }
+            // A missing track or expired window must not leave an old DVR
+            // clock attached to the HLS fallback.
+            if let Some(old) = self.active_live_dvr.take() {
+                self.backend.cancel_live_dvr(old.session_id);
+            }
+            if w.hls_url.is_none() {
+                self.reload_active_stream();
+                return;
+            }
+        }
         let start_at = (!w.is_live).then_some(pos);
         if next {
             // Cancel old video proxy sessions & retire OpenGL MpvPlayer -> switch to headless vo=null audio player.
