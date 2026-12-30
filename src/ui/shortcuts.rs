@@ -10,6 +10,21 @@ use crate::ui::{YtApp, clamped_live_seek_target, format_duration};
 use crate::win_shell::ShellEvent;
 
 impl YtApp {
+    pub(super) fn can_toggle_native_window(&self) -> bool {
+        cfg!(windows) && self.page == Page::Watch && self.watch.is_some()
+            && !self.audio_only_mode && !self.watch_loading && self.mpv.is_some()
+            && self.hwdec_mode == crate::model::HwdecMode::AutoCopy
+    }
+
+    pub(super) fn toggle_native_window(&mut self) {
+        if self.can_toggle_native_window() {
+            if let Some(mpv) = &self.mpv {
+                mpv.set_native_window(!self.playback.native_window);
+                self.frame_stall_since = None;
+            }
+        }
+    }
+
     fn flush_pending_key_seek(&mut self, ctx: &egui::Context) {
         let Some((vid, target, flush_at)) = self.pending_key_seek.clone() else {
             return;
@@ -54,6 +69,12 @@ impl YtApp {
             return;
         }
         if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if self.can_toggle_native_window() && ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::D)
+        }) {
+            self.toggle_native_window();
             return;
         }
         if alt_back {
@@ -541,7 +562,9 @@ impl YtApp {
         // Free video decode RAM & GPU load while window is minimized/hidden OR while on Shorts
         // (where the main Watch player & background tabs aren't rendered; audio still keeps playing).
         let window_hidden = (self.hidden_to_tray || self.was_minimized) && !self.win_pip_mode;
-        let want_main_video_hidden = window_hidden || self.page == Page::Shorts;
+        // The native video window remains visible when its controls are minimized.
+        let want_main_video_hidden = !self.playback.native_window
+            && (window_hidden || self.page == Page::Shorts);
         if want_main_video_hidden != self.video_track_hidden {
             self.video_track_hidden = want_main_video_hidden;
             if let Some(mpv) = &self.mpv {
@@ -574,15 +597,6 @@ impl YtApp {
                 !self.hidden_to_tray,
                 self.always_on_top,
                 title,
-            );
-            #[cfg(windows)]
-            ws.sync_gpu_priority(
-                !window_hidden
-                    && !self.audio_only_mode
-                    && !self.playback.paused
-                    && !self.playback.idle
-                    && self.mpv.as_ref().is_some_and(|m| m.is_video_enabled())
-                    && !ctx.input(|i| i.focused),
             );
             ws.sync_window_material(
                 self.window_material,

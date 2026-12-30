@@ -2052,7 +2052,7 @@ impl YtApp {
         self.poll_adaptive_quality(is_remote_watch, is_live, is_bg_tab);
         // Background tabs aren't rendered to GL, so their `presented_frames` counter stays flat
         // while video decoding continues; never misclassify them as a frozen GPU decoder.
-        if is_bg_tab {
+        if is_bg_tab || self.playback.native_window {
             self.frame_stall_since = None;
         } else {
             self.check_frozen_video_decoder(is_live);

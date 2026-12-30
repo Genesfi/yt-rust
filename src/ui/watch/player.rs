@@ -49,7 +49,7 @@ impl YtApp {
             12.0
         };
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-        let use_video_ambilight = self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
+        let use_video_ambilight = !self.playback.native_window && self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
             && self.ambient_glow
             && !is_fullscreen
             && !is_shorts
@@ -60,7 +60,7 @@ impl YtApp {
             if use_video_ambilight {
                 mpv.set_ambient_capture(true);
             } else {
-                mpv.set_tab_ambient_capture(!is_fullscreen && !is_shorts && !self.audio_only_mode
+                mpv.set_tab_ambient_capture(!self.playback.native_window && !is_fullscreen && !is_shorts && !self.audio_only_mode
                     && self.watch.is_some() && super::tab_ambient::player_enabled(self.tab_glow)
                     && super::tab_ambient::needs_video(self.tab_glow));
             }
@@ -151,7 +151,13 @@ impl YtApp {
                     theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
                 }
             }
-            if self.watch.is_some() && !self.watch_loading && !self.audio_only_mode {
+            if self.playback.native_window && !is_shorts {
+                ui.painter().rect_filled(rect, radius, Color32::from_rgb(16, 16, 18));
+                ui.painter().text(
+                    rect.center(), Align2::CENTER_CENTER, i18n::t("watch.popovers.d3d_notice"),
+                    theme::semibold(14.0), Color32::WHITE,
+                );
+            } else if self.watch.is_some() && !self.watch_loading && !self.audio_only_mode {
                 // Always run the GL callback so mpv decodes & uploads frame #1 immediately
                 // (render_into_egui clears the FBO on every load and suppresses blitting until fresh_frame_ready).
                 // Only remove the corner where the first tab actually meets the video.

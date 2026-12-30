@@ -1418,6 +1418,8 @@
       "a_set": "A diatur",
       "ab_loop_frame": "Loop A-B & Bingkai",
       "ab_loop_frame_title": "Loop A-B & Langkah Bingkai",
+      "d3d_window": "Jendela D3D11",
+      "d3d_notice": "Video di jendela terpisah   ·   Ctrl+Shift+D untuk kembali",
       "stats_for_nerds": "Statistik Lengkap",
       "adaptive_hls": "Bitrate adaptif (HLS)",
       "loudness_norm": "Normalisasi kenyaringan",

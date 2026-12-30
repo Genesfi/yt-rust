@@ -253,6 +253,17 @@ impl YtApp {
                                     interacted = true;
                                 }
 
+                                if self.can_toggle_native_window() && popover_yt_menu_row(
+                                    ui,
+                                    YtMenuIcon::Aspect,
+                                    i18n::t("watch.popovers.d3d_window"),
+                                    if self.playback.native_window { i18n::t("common.on") } else { i18n::t("common.off") },
+                                    self.playback.native_window,
+                                ) {
+                                    self.toggle_native_window();
+                                    self.player_menu = PlayerMenu::None;
+                                    interacted = true;
+                                }
                                 let stats_val = if self.show_stats_for_nerds {
                                     i18n::t("common.on")
                                 } else {

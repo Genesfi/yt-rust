@@ -345,7 +345,7 @@ impl YtApp {
                 pip_assigned = true;
             }
             m.set_render_wake_enabled(is_mini_pip && !self.video_track_hidden);
-            if bg.audio_only_mode {
+            if bg.audio_only_mode || bg.playback.native_window {
                 continue;
             }
             if should_keep_bg_video_warm(

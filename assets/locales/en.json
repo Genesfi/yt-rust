@@ -1418,6 +1418,8 @@
       "a_set": "A set",
       "ab_loop_frame": "A-B Loop & Frame",
       "ab_loop_frame_title": "A-B Loop & Frame Step",
+      "d3d_window": "D3D11 window",
+      "d3d_notice": "Video in separate window   ·   Ctrl+Shift+D to return",
       "stats_for_nerds": "Stats for Nerds",
       "adaptive_hls": "Adaptive bitrate (HLS)",
       "loudness_norm": "Loudness normalization",

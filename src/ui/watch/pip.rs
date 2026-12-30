@@ -184,6 +184,9 @@ impl YtApp {
                                 28.0,
                                 Color32::from_white_alpha(220),
                             );
+                        } else if self.playback.native_window {
+                            ui.painter().text(vrect.center(), Align2::CENTER_CENTER,
+                                i18n::t("watch.popovers.d3d_window"), theme::semibold(13.0), Color32::WHITE);
                         } else if let Some(mpv) = &self.mpv {
                             if !matches!(self.page, Page::Watch | Page::Shorts) {
                                 mpv.set_tab_ambient_capture(

@@ -58,6 +58,8 @@ const OBSERVED_PROPS: &[(&str, c_int)] = &[
     ("container-fps", MPV_FORMAT_DOUBLE),
     ("frame-drop-count", MPV_FORMAT_DOUBLE),
     ("hwdec-current", MPV_FORMAT_STRING),
+    ("current-vo", MPV_FORMAT_STRING),
+    ("current-gpu-context", MPV_FORMAT_STRING),
     ("video-codec", MPV_FORMAT_STRING),
     ("audio-codec-name", MPV_FORMAT_STRING),
     ("current-ao", MPV_FORMAT_STRING),
@@ -285,6 +287,7 @@ pub struct PlaybackState {
     pub fps: f64,
     pub dropped_frames: i64,
     pub hwdec: String,
+    pub native_window: bool,
     pub video_codec: String,
     pub audio_codec: String,
     pub current_ao: String,
@@ -479,6 +482,7 @@ struct ObservedState {
 }
 
 enum MpvBgOp {
+    NativeWindow(bool, crate::model::HwdecMode),
     SetDualSubtitles {
         primary: Option<String>,
         secondary: Option<String>,
@@ -1314,6 +1318,7 @@ impl MpvPlayer {
 
     pub fn has_fresh_frame(&self) -> bool {
         self.fresh_frame_ready.load(Ordering::Acquire)
+            || self.observed.try_lock().is_ok_and(|g| g.state.native_window && g.state.video_h > 0)
     }
 
     pub fn presented_frames(&self) -> u64 {
@@ -1610,7 +1615,20 @@ impl MpvPlayer {
         self.set_property_str("loop-file", if looped { "inf" } else { "no" });
     }
 
+    pub fn set_native_window(&self, enable: bool) {
+        if cfg!(windows) && !self.is_short && !self.audio_only {
+            self.push_bg_op(MpvBgOp::NativeWindow(enable, crate::model::HwdecMode::AutoCopy));
+        }
+    }
+
     pub fn set_hwdec(&self, mode: crate::model::HwdecMode) {
+        if self.poll_state().native_window {
+            if mode == crate::model::HwdecMode::AutoCopy {
+                return;
+            }
+            self.push_bg_op(MpvBgOp::NativeWindow(false, mode));
+            return;
+        }
         self.set_property_str("hwdec", mode.mpv_value());
     }
 
@@ -1723,6 +1741,9 @@ impl MpvPlayer {
     fn push_bg_op(&self, op: MpvBgOp) {
         if let Ok(mut q) = self.bg_ops.lock() {
             match &op {
+                MpvBgOp::NativeWindow(..) => {
+                    q.retain(|existing| !matches!(existing, MpvBgOp::NativeWindow(..)));
+                }
                 MpvBgOp::SetDualSubtitles { .. } => {
                     q.retain(|existing| !matches!(existing, MpvBgOp::SetDualSubtitles { .. }));
                 }
@@ -1796,15 +1817,52 @@ impl Drop for MpvPlayer {
     }
 }
 
-fn mpv_raw_command_sync(vt: &MpvVtable, handle: *mut MpvHandle, args: &[&str]) {
+// Use the same mpv instance, stream and audio clock. Changing vo reconfigures
+// the video chain, so issue ordered commands on the existing mpv worker.
+fn switch_video_output(vt: &MpvVtable, handle: *mut MpvHandle, enable: bool, mode: crate::model::HwdecMode) {
+    configure_output(enable, mode.mpv_value(), |args| {
+        if !mpv_raw_command_sync(vt, handle, args) {
+            log::warn!("Video output command failed: {} {}", args[0], args[1]);
+            return false;
+        }
+        // A successful vo command can still fall back to the embedded renderer.
+        args != ["set", "vo", "gpu-next,libmpv"]
+            || mpv_raw_get_string(vt, handle, "current-vo").as_deref() == Some("gpu-next")
+    });
+}
+
+fn configure_output(enable: bool, embedded_hwdec: &str, mut cmd: impl FnMut(&[&str]) -> bool) {
+    if enable {
+        let bindings = "CLOSE_WIN set fullscreen no; set vo libmpv; set hwdec auto-copy; disable-section yt-d3d\nSPACE cycle pause\nMBTN_LEFT_DBL cycle fullscreen\nf cycle fullscreen\nESC set fullscreen no";
+        let ok = cmd(&["define-section", "yt-d3d", bindings, "force"])
+            && cmd(&["enable-section", "yt-d3d"])
+            && cmd(&["set", "input-vo-keyboard", "yes"])
+            && cmd(&["set", "gpu-api", "d3d11"])
+            && cmd(&["set", "gpu-context", "d3d11"])
+            && cmd(&["set", "d3d11va-zero-copy", "yes"])
+            && cmd(&["set", "hwdec", "d3d11va,d3d11va-copy"])
+            && cmd(&["set", "vo", "gpu-next,libmpv"]);
+        if ok {
+            log::info!("Requested native D3D11 window with zero-copy");
+            return;
+        }
+        log::warn!("Native D3D11 setup rejected, restoring embedded playback");
+    }
+    cmd(&["set", "fullscreen", "no"]);
+    cmd(&["set", "vo", "libmpv"]);
+    cmd(&["set", "hwdec", embedded_hwdec]);
+    cmd(&["disable-section", "yt-d3d"]);
+}
+
+fn mpv_raw_command_sync(vt: &MpvVtable, handle: *mut MpvHandle, args: &[&str]) -> bool {
     let cstrings: Vec<CString> = args.iter().filter_map(|s| CString::new(*s).ok()).collect();
     if cstrings.len() != args.len() {
-        return;
+        return false;
     }
     let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
     unsafe {
-        (vt.mpv_command)(handle, ptrs.as_ptr());
+        (vt.mpv_command)(handle, ptrs.as_ptr()) >= 0
     }
 }
 
@@ -1969,6 +2027,7 @@ fn spawn_mpv_event_thread(
         .name("yt-rust-mpv-events".into())
         .spawn(move || {
             let handle = handle_addr as *mut MpvHandle;
+            let mut native_report = Instant::now();
             let initial_devices = query_audio_devices(&vt, handle);
             if let Ok(mut g) = observed.lock() {
                 g.audio_devices = initial_devices;
@@ -1985,6 +2044,9 @@ fn spawn_mpv_event_thread(
                     let next_op = bg_ops.lock().ok().and_then(|mut q| q.pop_front());
                     let Some(op) = next_op else { break };
                     match op {
+                        MpvBgOp::NativeWindow(enable, mode) => {
+                            switch_video_output(vt, handle, enable, mode);
+                        }
                         MpvBgOp::SetDualSubtitles { primary, secondary } => {
                             apply_dual_subtitles_bg(
                                 vt,
@@ -2191,7 +2253,7 @@ fn spawn_mpv_event_thread(
                                 };
                             }
                             (
-                                key @ ("hwdec-current" | "video-codec" | "audio-codec-name"
+                                key @ ("hwdec-current" | "current-vo" | "current-gpu-context" | "video-codec" | "audio-codec-name"
                                 | "current-ao"),
                                 MPV_FORMAT_STRING,
                             ) => {
@@ -2204,7 +2266,20 @@ fn spawn_mpv_event_thread(
                                         .into_owned()
                                 };
                                 match key {
-                                    "hwdec-current" => g.state.hwdec = s,
+                                    "current-vo" => {
+                                        let native = s == "gpu-next";
+                                        if native != g.state.native_window {
+                                            fresh_frame_ready.store(false, Ordering::Release);
+                                        }
+                                        g.state.native_window = native;
+                                        log::info!("Video output vo={s}");
+                                        should_wake = true;
+                                    }
+                                    "current-gpu-context" => log::info!("Video GPU context={s}"),
+                                    "hwdec-current" => {
+                                        log::info!("Video decoder hwdec={s}");
+                                        g.state.hwdec = s;
+                                    }
                                     "video-codec" => g.state.video_codec = s,
                                     "audio-codec-name" => g.state.audio_codec = s,
                                     "current-ao" => {
@@ -2228,6 +2303,7 @@ fn spawn_mpv_event_thread(
                         match *name {
                             "video-params/w" => g.state.video_w = 0,
                             "video-params/h" => g.state.video_h = 0,
+                            "current-vo" => g.state.native_window = false,
                             "hwdec-current" => g.state.hwdec.clear(),
                             "video-codec" => g.state.video_codec.clear(),
                             "audio-codec-name" => g.state.audio_codec.clear(),
@@ -2238,6 +2314,12 @@ fn spawn_mpv_event_thread(
                         }
                     }
                     g.refresh_derived();
+                    if g.state.native_window && !g.state.paused && native_report.elapsed() >= Duration::from_secs(30) {
+                        let s = &g.state;
+                        log::info!("Native window source={}x{}@{:.2} hwdec={} drops_total={} buffer_s={:.1} buffering={}",
+                            s.video_w, s.video_h, s.fps, s.hwdec, s.dropped_frames, s.cache_duration, s.buffering);
+                        native_report = Instant::now();
+                    }
                     want_playing = !g.core_idle && !g.state.paused && !g.state.idle;
                     want_video = want_playing && has_video_output && g.state.video_w > 0;
                 }
@@ -3136,6 +3218,33 @@ mod tests {
         AMB_GRID_H, AMB_GRID_W, build_mpv_af_chain, format_mpv_sub_back_color,
         update_smooth_amb_grid,
     };
+
+    #[test]
+    fn native_window_failure_restores_embedded_playback() {
+        for rejected in ["gpu-context", "vo", "none"] {
+            let mut commands = Vec::new();
+            super::configure_output(true, "auto-copy", |args| {
+                commands.push(args.join(" "));
+                args[1] != rejected
+            });
+            if rejected == "none" {
+                assert!(commands.contains(&"set d3d11va-zero-copy yes".to_string()));
+                assert_eq!(commands.last().unwrap(), "set vo gpu-next,libmpv");
+            } else {
+                assert!(commands.ends_with(&[
+                    "set vo libmpv".to_string(),
+                    "set hwdec auto-copy".to_string(),
+                    "disable-section yt-d3d".to_string(),
+                ]));
+            }
+        }
+        let mut commands = Vec::new();
+        super::configure_output(false, "no", |args| {
+            commands.push(args.join(" "));
+            true
+        });
+        assert!(commands.contains(&"set hwdec no".to_string()));
+    }
 
     #[test]
     fn render_stats_discard_samples_before_a_long_pause() {
