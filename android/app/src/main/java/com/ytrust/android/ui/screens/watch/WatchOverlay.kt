@@ -21,15 +21,18 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -37,6 +40,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -336,6 +340,243 @@ fun YouTubeMiniPlayerBar(
     }
 }
 
+/**
+ * Compact floating video mini player shown above bottom navigation and keyboard.
+ * Reuses the hoisted PlayerView via [videoView] so minimizing, restoring, and handing
+ * off to system PiP never reload the stream or duplicate audio.
+ */
+@Composable
+fun FloatingVideoMiniPlayer(
+    state: PlayerUiState,
+    controller: YtPlayerController,
+    videoView: @Composable (Modifier) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val video = state.activeVideo ?: return
+    val colors = YtTheme.colors
+    val density = LocalDensity.current
+    val progressState by controller.progressState.collectAsState()
+    val progress = if (progressState.durationMs > 0L) {
+        (progressState.positionMs.toFloat() / progressState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val isLive = state.watchData?.isLive == true || video.isLive
+    val cardWidth = 212.dp
+    val cardHeight = 119.dp
+    val margin = 12.dp
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+    ) {
+        val marginPx = with(density) { margin.toPx() }
+        val cardWPx = with(density) { cardWidth.toPx() }
+        val cardHPx = with(density) { cardHeight.toPx() }
+        val maxX = (constraints.maxWidth - cardWPx - marginPx * 2f).coerceAtLeast(0f)
+        val maxY = (constraints.maxHeight - cardHPx - marginPx * 2f).coerceAtLeast(0f)
+
+        // Anchor to bottom-right initially; negative-relative offset stays sane across rotation.
+        var offsetFromLeft by remember { mutableStateOf<Float?>(null) }
+        var offsetFromTop by remember { mutableStateOf<Float?>(null) }
+        val curX = (offsetFromLeft ?: maxX).coerceIn(0f, maxX)
+        val curY = (offsetFromTop ?: maxY).coerceIn(0f, maxY)
+
+        val shape = RoundedCornerShape(12.dp)
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = (marginPx + curX).roundToInt(),
+                        y = (marginPx + curY).roundToInt(),
+                    )
+                }
+                .size(width = cardWidth, height = cardHeight)
+                .shadow(elevation = 10.dp, shape = shape, clip = false)
+                .clip(shape)
+                .background(Color.Black)
+                .border(0.75.dp, Color.White.copy(alpha = 0.16f), shape)
+                .pointerInput(maxX, maxY) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            val snappedX = if ((offsetFromLeft ?: maxX) < maxX * 0.5f) 0f else maxX
+                            offsetFromLeft = snappedX.coerceIn(0f, maxX)
+                            offsetFromTop = (offsetFromTop ?: maxY).coerceIn(0f, maxY)
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            val baseX = offsetFromLeft ?: maxX
+                            val baseY = offsetFromTop ?: maxY
+                            offsetFromLeft = (baseX + dragAmount.x).coerceIn(0f, maxX)
+                            offsetFromTop = (baseY + dragAmount.y).coerceIn(0f, maxY)
+                        },
+                    )
+                }
+                .clickable { controller.expand() },
+        ) {
+            videoView(Modifier.fillMaxSize())
+
+            if (state.audioOnlyMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = video.thumbnailUrl,
+                        contentDescription = video.title,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.45f,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.Headphones,
+                        contentDescription = "Audio only",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+            }
+
+            // Top row: audio-only toggle + close
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (state.audioOnlyMode) {
+                                colors.ytRed.copy(alpha = 0.9f)
+                            } else {
+                                Color.Black.copy(alpha = 0.5f)
+                            },
+                        )
+                        .clickable { controller.toggleAudioOnlyMode() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Headphones,
+                        contentDescription = "Audio only",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable { controller.closePlayer() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close mini-player",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            // Center-bottom controls: LIVE pill + Play/Pause + Next
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 6.dp, bottom = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isLive) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(colors.ytRed)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = "LIVE",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .clickable { controller.togglePlayPause() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (state.isBuffering && !state.isPlaying) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (controller.hasNextInQueueOrRelated()) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .clickable { controller.playNextInQueue() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = "Next video",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Thin progress bar along bottom edge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(2.5.dp)
+                    .background(Color.White.copy(alpha = 0.25f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(if (isLive) 1f else progress)
+                        .fillMaxHeight()
+                        .background(colors.ytRed),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun WatchPlayerOverlay(
@@ -349,6 +590,7 @@ fun WatchPlayerOverlay(
     isInPipMode: Boolean = false,
     onEnterPip: () -> Unit = {},
     onVideoBoundsChanged: (android.graphics.Rect?) -> Unit = {},
+    externalVideoView: (@Composable (Modifier) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val activeVideo = state.activeVideo ?: return
@@ -362,7 +604,7 @@ fun WatchPlayerOverlay(
     val currentController by rememberUpdatedState(controller)
     val currentZoomFill by rememberUpdatedState(state.isZoomFill)
     val currentKeepScreenOn by rememberUpdatedState((state.isPlaying || state.isBuffering) && !state.audioOnlyMode)
-    val sharedVideoView = remember {
+    val fallbackVideoView = remember {
         movableContentOf { viewMod: Modifier ->
             AndroidView(
                 factory = { ctx ->
@@ -398,6 +640,7 @@ fun WatchPlayerOverlay(
             )
         }
     }
+    val sharedVideoView = externalVideoView ?: fallbackVideoView
 
     DisposableEffect(Unit) {
         onDispose { onVideoBoundsChanged(null) }
