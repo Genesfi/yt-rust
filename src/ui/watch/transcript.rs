@@ -261,38 +261,58 @@ impl YtApp {
                         ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
                         let est = self.autocut.silence_saved_secs;
                         let lbl = if est >= 5.0 {
-                            format!(
-                                "{} {}",
-                                icon::SPARKLES,
-                                i18n::tf(
-                                    "watch.transcript.autocut_badge",
-                                    &[("saved", &format_duration(est))],
-                                )
+                            i18n::tf(
+                                "watch.transcript.autocut_badge",
+                                &[("saved", &format_duration(est))],
                             )
                         } else {
-                            format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.autocut_title"))
+                            i18n::t("watch.transcript.autocut_title").to_owned()
                         };
-                        let cut_btn = egui::Button::new(
-                            RichText::new(lbl)
-                                .font(theme::semibold(11.0))
-                                .color(if self.autocut.enabled {
-                                    Color32::from_rgb(14, 20, 18)
-                                } else {
-                                    theme::text()
-                                }),
-                        )
-                        .fill(if self.autocut.enabled {
+                        let fg = if self.autocut.enabled {
+                            Color32::from_rgb(14, 20, 18)
+                        } else {
+                            theme::text()
+                        };
+                        let fill = if self.autocut.enabled {
                             accent
                         } else {
                             theme::chip()
-                        })
-                        .corner_radius(7);
+                        };
+                        let galley = ui.painter().layout_no_wrap(lbl, theme::semibold(11.0), fg);
+                        let icon_sz = 12.0;
+                        let pad_x = 8.0;
+                        let gap = 5.0;
+                        let btn_size = vec2(
+                            pad_x + icon_sz + gap + galley.size().x + pad_x,
+                            22.0_f32.max(galley.size().y + 6.0),
+                        );
+                        let (btn_rect, raw_resp) = ui.allocate_exact_size(btn_size, Sense::click());
                         let hover_tip = if self.autocut.enabled {
                             i18n::t("watch.transcript.silence_on_tip")
                         } else {
                             i18n::t("watch.transcript.silence_off_tip")
                         };
-                        let resp = ui.add(cut_btn).on_hover_text(hover_tip);
+                        let resp = raw_resp.on_hover_text(hover_tip);
+                        let draw_fill = if resp.hovered() && !self.autocut.enabled {
+                            theme::chip_hover()
+                        } else {
+                            fill
+                        };
+                        ui.painter().rect_filled(btn_rect, 7.0, draw_fill);
+                        theme::draw_scissors_icon(
+                            ui.painter(),
+                            pos2(btn_rect.left() + pad_x + icon_sz * 0.5, btn_rect.center().y),
+                            icon_sz,
+                            fg,
+                        );
+                        ui.painter().galley(
+                            pos2(
+                                btn_rect.left() + pad_x + icon_sz + gap,
+                                btn_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            fg,
+                        );
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -300,7 +320,7 @@ impl YtApp {
                             toggle_autocut = Some(!self.autocut.enabled);
                         }
 
-                        // AI Cut pill (Storytelling / Skip Donations / Custom)
+                        // AI Assistant pill (AI Cut / Summary / Timestamps / Ask)
                         let has_ai = !self.autocut.ai_segments.is_empty();
                         let ai_lbl = if self.autocut.ai_loading {
                             format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.ai_cutting"))
