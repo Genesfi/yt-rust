@@ -12,8 +12,8 @@ use crate::ui::cards::icon_circle_button;
 use crate::ui::state::{Page, SettingsTab};
 use crate::ui::{HudIcon, YtApp, format_duration};
 use crate::video_ai::{
-    AnswerSegment, QUICK_ASK_PROMPTS, VideoAiTab, format_chapters_as_text,
-    format_summary_as_text, format_timestamp, parse_answer_segments,
+    AnswerSegment, VideoAiTab, format_chapters_as_text, format_summary_as_text, format_timestamp,
+    parse_answer_segments,
 };
 
 #[derive(Clone, Default)]
@@ -63,7 +63,10 @@ fn render_ai_text_with_timestamps(
                             )
                             .sense(Sense::click()),
                         )
-                        .on_hover_text(format!("Jump to {label}"));
+                        .on_hover_text(i18n::tf(
+                            "watch.transcript.ai_jump_to",
+                            &[("time", &label)],
+                        ));
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -452,9 +455,15 @@ impl YtApp {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     for tab in VideoAiTab::ALL {
                                         let active = self.video_ai.active_tab == tab;
+                                        let tab_lbl = i18n::t(match tab {
+                                            VideoAiTab::Cut => "watch.transcript.ai_tab_cut",
+                                            VideoAiTab::Summary => "watch.transcript.ai_tab_summary",
+                                            VideoAiTab::Chapters => "watch.transcript.ai_tab_chapters",
+                                            VideoAiTab::Ask => "watch.transcript.ai_tab_ask",
+                                        });
                                         let r = ui.add(
                                             egui::Button::new(
-                                                RichText::new(tab.label())
+                                                RichText::new(tab_lbl)
                                                     .font(theme::semibold(10.5))
                                                     .color(if active {
                                                         Color32::from_rgb(18, 14, 28)
@@ -759,7 +768,11 @@ impl YtApp {
                                                 );
                                             } else {
                                                 let has_res = self.video_ai.summary.is_some();
-                                                let lbl = if has_res { "Re-summarize" } else { "Summarize" };
+                                                let lbl = i18n::t(if has_res {
+                                                    "watch.transcript.ai_resummarize"
+                                                } else {
+                                                    "watch.transcript.ai_summarize"
+                                                });
                                                 let btn = egui::Button::new(
                                                     RichText::new(format!("{} {lbl}", icon::SPARKLES))
                                                         .font(theme::semibold(11.0))
@@ -776,7 +789,7 @@ impl YtApp {
                                                 }
                                                 if let Some(res) = &self.video_ai.summary {
                                                     let copy_btn = egui::Button::new(
-                                                        RichText::new("Copy")
+                                                        RichText::new(i18n::t("watch.transcript.ai_copy"))
                                                             .font(theme::medium(10.5))
                                                             .color(theme::text()),
                                                     )
@@ -784,7 +797,7 @@ impl YtApp {
                                                     .corner_radius(7);
                                                     if ui.add(copy_btn).clicked() {
                                                         copy_toast = Some((
-                                                            "Summary copied",
+                                                            i18n::t("watch.transcript.ai_summary_copied"),
                                                             format_summary_as_text(res),
                                                         ));
                                                     }
@@ -823,7 +836,11 @@ impl YtApp {
                                         }
                                         if let Some(res) = &self.video_ai.summary {
                                             ui.add_space(5.0);
-                                            let cache_tag = if res.from_cache { " (cached)" } else { "" };
+                                            let cache_tag = if res.from_cache {
+                                                i18n::t("watch.transcript.cached_tag")
+                                            } else {
+                                                ""
+                                            };
                                             ui.label(
                                                 RichText::new(format!("{}{}", res.model, cache_tag))
                                                     .font(theme::regular(10.0))
@@ -883,7 +900,11 @@ impl YtApp {
                                                 );
                                             } else {
                                                 let has_res = self.video_ai.chapters.is_some();
-                                                let lbl = if has_res { "Regenerate" } else { "Generate Timestamps" };
+                                                let lbl = i18n::t(if has_res {
+                                                    "watch.transcript.ai_regenerate"
+                                                } else {
+                                                    "watch.transcript.ai_generate_chapters"
+                                                });
                                                 let btn = egui::Button::new(
                                                     RichText::new(format!("{} {lbl}", icon::SPARKLES))
                                                         .font(theme::semibold(11.0))
@@ -900,7 +921,7 @@ impl YtApp {
                                                 }
                                                 if let Some(res) = &self.video_ai.chapters {
                                                     let copy_btn = egui::Button::new(
-                                                        RichText::new("Copy")
+                                                        RichText::new(i18n::t("watch.transcript.ai_copy"))
                                                             .font(theme::medium(10.5))
                                                             .color(theme::text()),
                                                     )
@@ -908,7 +929,7 @@ impl YtApp {
                                                     .corner_radius(7);
                                                     if ui.add(copy_btn).clicked() {
                                                         copy_toast = Some((
-                                                            "Timestamps copied",
+                                                            i18n::t("watch.transcript.ai_chapters_copied"),
                                                             format_chapters_as_text(&res.chapters),
                                                         ));
                                                     }
@@ -947,13 +968,20 @@ impl YtApp {
                                         }
                                         if let Some(res) = &self.video_ai.chapters {
                                             ui.add_space(5.0);
-                                            let cache_tag = if res.from_cache { " (cached)" } else { "" };
+                                            let cache_tag = if res.from_cache {
+                                                i18n::t("watch.transcript.cached_tag")
+                                            } else {
+                                                ""
+                                            };
+                                            let count_str = res.chapters.len().to_string();
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "{} topics · {}{}",
-                                                    res.chapters.len(),
-                                                    res.model,
-                                                    cache_tag
+                                                RichText::new(i18n::tf(
+                                                    "watch.transcript.ai_topics_count",
+                                                    &[
+                                                        ("count", count_str.as_str()),
+                                                        ("model", res.model.as_str()),
+                                                        ("cache", cache_tag),
+                                                    ],
                                                 ))
                                                 .font(theme::regular(10.0))
                                                 .color(theme::text_dim()),
@@ -1007,7 +1035,13 @@ impl YtApp {
                                         if configured && self.video_ai.ask_messages.is_empty() {
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                                for prompt in QUICK_ASK_PROMPTS {
+                                                for prompt_key in [
+                                                    "watch.transcript.ai_quick_summarize",
+                                                    "watch.transcript.ai_quick_takeaways",
+                                                    "watch.transcript.ai_quick_topics",
+                                                    "watch.transcript.ai_quick_conclusion",
+                                                ] {
+                                                    let prompt = i18n::t(prompt_key);
                                                     let chip = egui::Button::new(
                                                         RichText::new(prompt)
                                                             .font(theme::regular(10.0))
@@ -1041,7 +1075,11 @@ impl YtApp {
                                                             .show(ui, |ui| {
                                                                 ui.set_width((ui.available_width() - 4.0).max(60.0));
                                                                 ui.label(
-                                                                    RichText::new(if is_user { "You" } else { "AI" })
+                                                                    RichText::new(if is_user {
+                                                                        i18n::t("watch.transcript.ai_you")
+                                                                    } else {
+                                                                        "AI"
+                                                                    })
                                                                         .font(theme::semibold(9.5))
                                                                         .color(if is_user { theme::text_dim() } else { ai_accent }),
                                                                 );
@@ -1071,7 +1109,7 @@ impl YtApp {
                                             egui::TextEdit::multiline(&mut self.video_ai.ask_draft)
                                                 .desired_rows(2)
                                                 .desired_width(f32::INFINITY)
-                                                .hint_text("Ask anything about this video..."),
+                                                .hint_text(i18n::t("watch.transcript.ai_ask_hint")),
                                         );
                                         let enter_send = input_resp.has_focus()
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
@@ -1081,7 +1119,7 @@ impl YtApp {
                                             if self.video_ai.ask_loading {
                                                 ui.spinner();
                                                 ui.label(
-                                                    RichText::new("Thinking...")
+                                                    RichText::new(i18n::t("watch.transcript.ai_thinking"))
                                                         .font(theme::medium(10.5))
                                                         .color(ai_accent),
                                                 );
@@ -1089,7 +1127,11 @@ impl YtApp {
                                                 let can_send = configured
                                                     && !self.video_ai.ask_draft.trim().is_empty();
                                                 let send_btn = egui::Button::new(
-                                                    RichText::new(format!("{} Ask", icon::SPARKLES))
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        icon::SPARKLES,
+                                                        i18n::t("watch.transcript.ai_ask_btn")
+                                                    ))
                                                         .font(theme::semibold(11.0))
                                                         .color(if can_send {
                                                             Color32::from_rgb(18, 14, 28)
@@ -1107,7 +1149,7 @@ impl YtApp {
                                                 }
                                                 if !self.video_ai.ask_messages.is_empty() {
                                                     let clr_btn = egui::Button::new(
-                                                        RichText::new("Clear")
+                                                        RichText::new(i18n::t("watch.transcript.ai_clear"))
                                                             .font(theme::medium(10.5))
                                                             .color(theme::text_dim()),
                                                     )

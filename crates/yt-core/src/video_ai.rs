@@ -734,7 +734,7 @@ pub async fn summarize_transcript(
              Rules:\n\
              - Base everything strictly on the transcript.\n\
              - Include 4 to 8 key points with accurate `[MM:SS]` timestamps when helpful.\n\
-             - Write in {lang} (unless the video title and transcript clearly use another language, then match that language)."
+             - Always write your entire response (overview and key_points) in {lang}, even if the video title or transcript is in another language."
         );
         let user = format!(
             "Video title: {video_title}\nDuration: {dur_str}\n\nTranscript (each line starts with [seconds]):\n{formatted}"
@@ -745,7 +745,7 @@ pub async fn summarize_transcript(
         let mut partials = Vec::new();
         let mut used_model = String::new();
         let map_system = format!(
-            "Summarize this section of a YouTube video transcript in 4-6 concise bullet points keeping accurate [MM:SS] timestamps. Write in {lang}."
+            "Summarize this section of a YouTube video transcript in 4-6 concise bullet points keeping accurate [MM:SS] timestamps. Always write in {lang}, even if the transcript is in another language."
         );
         for (idx, chunk) in chunks.iter().enumerate() {
             let formatted = format_blocks(chunk);
@@ -761,7 +761,7 @@ pub async fn summarize_transcript(
         let reduce_system = format!(
             "Combine these section summaries into one final YouTube video summary. Output strict JSON ONLY:\n\
              {{\"overview\": \"2-4 sentence summary\", \"key_points\": [\"[MM:SS] concise point\", ...]}}\n\
-             Include 5 to 9 key points in chronological order. Write in {lang}."
+             Include 5 to 9 key points in chronological order. Always write your entire response (overview and key_points) in {lang}, even if the video title or transcript is in another language."
         );
         let reduce_user = format!(
             "Video title: {video_title}\nDuration: {dur_str}\n\n{}",
@@ -834,7 +834,7 @@ pub async fn generate_chapters_from_transcript(
              - Choose natural topic transitions (typically 4 to 15 chapters per video/section).\n\
              - Keep `title` crisp (3-7 words) and `summary` concise (under 18 words).\n\
              - Do NOT output cut/skip segments — list every meaningful topic in chronological order.\n\
-             - Write in {lang} (or match the video language)."
+             - Always write every chapter title and summary in {lang}, even if the video title or transcript is in another language."
         );
         let user = if chunks.len() == 1 {
             format!(
