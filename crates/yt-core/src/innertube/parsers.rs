@@ -161,8 +161,49 @@ pub(super) fn extract_chip_continuation(cr: &Value) -> Option<String> {
 }
 
 pub(super) fn collect_chips(v: &Value) -> Vec<FeedChip> {
+    collect_chip_bar(v, false)
+}
+
+// Only follow actions the Home browse request can actually execute. In
+// particular, a dialog may itself contain unrelated continuation commands.
+pub(super) fn collect_home_chips(v: &Value) -> Vec<FeedChip> {
+    collect_chip_bar(v, true)
+}
+
+fn home_action(command: &Value) -> Option<(Option<String>, Option<String>)> {
+    let cmd = command.as_object()?;
+    if let Some(browse) = cmd.get("browseEndpoint") {
+        let id = browse.get("browseId").and_then(Value::as_str);
+        let params = browse
+            .get("params")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty());
+        return match id {
+            Some("FEwhat_to_watch") => Some((params.map(str::to_owned), None)),
+            None if params.is_some() => Some((params.map(str::to_owned), None)),
+            _ => None,
+        };
+    }
+    if let Some(token) = command["continuationCommand"]["token"]
+        .as_str()
+        .or_else(|| command["reloadContinuationData"]["continuation"].as_str())
+        .filter(|t| !t.is_empty())
+    {
+        return Some((None, Some(token.to_owned())));
+    }
+    cmd.get("innertubeCommand")
+        .and_then(home_action)
+        .or_else(|| {
+            command["commandExecutorCommand"]["commands"]
+                .as_array()?
+                .iter()
+                .find_map(home_action)
+        })
+}
+
+fn collect_chip_bar(v: &Value, home: bool) -> Vec<FeedChip> {
     let mut out = Vec::new();
-    fn walk(v: &Value, out: &mut Vec<FeedChip>) {
+    fn walk(v: &Value, out: &mut Vec<FeedChip>, home: bool) {
         match v {
             Value::Object(map) => {
                 if let Some(chips) = map
@@ -178,43 +219,55 @@ pub(super) fn collect_chips(v: &Value) -> Vec<FeedChip> {
                 {
                     for c in chips {
                         let cr = &c["chipCloudChipRenderer"];
-                        if cr.is_object() {
-                            if let Some(title) = text(&cr["text"]) {
-                                let selected = cr["isSelected"].as_bool().unwrap_or(false);
-                                let params = cr["navigationEndpoint"]["browseEndpoint"]["params"]
-                                    .as_str()
-                                    .map(str::to_owned);
-                                let continuation = extract_chip_continuation(cr);
-                                out.push(FeedChip {
-                                    title,
-                                    params,
-                                    continuation,
-                                    selected,
-                                });
-                            }
-                            continue;
-                        }
-                        let cvm = &c["chipViewModel"];
-                        if cvm.is_object() {
-                            let title = cvm["text"]
+                        let (chip, title, endpoint) = if cr.is_object() {
+                            (cr, text(&cr["text"]), &cr["navigationEndpoint"])
+                        } else {
+                            let vm = &c["chipViewModel"];
+                            let title = vm["text"]
                                 .as_str()
                                 .map(str::to_owned)
-                                .or_else(|| text(&cvm["text"]));
-                            if let Some(title) = title.filter(|s| !s.is_empty()) {
-                                let selected = cvm["selected"].as_bool().unwrap_or(false);
-                                let params = cvm["tapCommand"]["innertubeCommand"]["browseEndpoint"]
-                                    ["params"]
-                                    .as_str()
-                                    .map(str::to_owned);
-                                let continuation = extract_chip_continuation(cvm);
-                                out.push(FeedChip {
-                                    title,
-                                    params,
-                                    continuation,
-                                    selected,
-                                });
-                            }
+                                .or_else(|| text(&vm["text"]));
+                            (vm, title, &vm["tapCommand"]["innertubeCommand"])
+                        };
+                        let Some(title) = title.filter(|t| !t.is_empty()) else {
+                            continue;
+                        };
+                        // YouTube may include a Custom feed entry before All even
+                        // when its Home UI omits it. Keep this workaround Home-only.
+                        if home
+                            && (title.trim().eq_ignore_ascii_case("Custom feed")
+                                || chip["isHidden"].as_bool() == Some(true))
+                        {
+                            continue;
                         }
+                        let selected = chip["isSelected"]
+                            .as_bool()
+                            .or_else(|| chip["selected"].as_bool())
+                            .unwrap_or(false);
+                        let (params, continuation) = if home {
+                            let action = ["navigationEndpoint", "onSelectCommand", "tapCommand"]
+                                .iter()
+                                .find_map(|key| home_action(&chip[*key]));
+                            match action {
+                                Some(action) => action,
+                                // The selected default chip often has no endpoint.
+                                None if selected => (None, None),
+                                None => continue,
+                            }
+                        } else {
+                            (
+                                endpoint["browseEndpoint"]["params"]
+                                    .as_str()
+                                    .map(str::to_owned),
+                                extract_chip_continuation(chip),
+                            )
+                        };
+                        out.push(FeedChip {
+                            title,
+                            params,
+                            continuation,
+                            selected,
+                        });
                     }
                     if !out.is_empty() {
                         return;
@@ -224,7 +277,7 @@ pub(super) fn collect_chips(v: &Value) -> Vec<FeedChip> {
                     if !out.is_empty() {
                         return;
                     }
-                    walk(val, out);
+                    walk(val, out, home);
                 }
             }
             Value::Array(arr) => {
@@ -232,13 +285,13 @@ pub(super) fn collect_chips(v: &Value) -> Vec<FeedChip> {
                     if !out.is_empty() {
                         return;
                     }
-                    walk(val, out);
+                    walk(val, out, home);
                 }
             }
             _ => {}
         }
     }
-    walk(v, &mut out);
+    walk(v, &mut out, home);
     out
 }
 

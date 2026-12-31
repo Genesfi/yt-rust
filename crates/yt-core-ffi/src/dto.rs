@@ -13,7 +13,7 @@ use yt_core::model::{
     AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
     CommentItem, FeedChip, LiveChatEmote, LiveChatEmoteCategory, LiveChatKind, LiveChatMessage,
     LiveChatPoll, LiveChatPollAction, LiveChatPollChoice, LiveChatRun, LiveChatViewOption,
-    NotificationLevel, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
+    NotificationKind, NotificationLevel, NotificationMenuItem, PlaylistOption, PlaylistPrivacy, PlaylistSummary,
     SearchChannelResult, SearchDateFilter, SearchDurationFilter, SearchFilter, SearchSortBy,
     SearchSuggestion, SearchTypeFilter, ShortsFeedMode, SidebarChannel, SponsorCategory,
     SponsorSegment,
@@ -304,8 +304,17 @@ impl From<PlaylistOption> for AndroidPlaylistOption {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AndroidNotificationKind {
+    Regular,
+    Mention,
+    Reply,
+    Members,
+}
+
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct AndroidNotificationItem {
+    pub kind: AndroidNotificationKind,
     pub message: String,
     pub sent_time_text: String,
     pub section: Option<String>,
@@ -320,6 +329,12 @@ pub struct AndroidNotificationItem {
 impl From<NotificationMenuItem> for AndroidNotificationItem {
     fn from(n: NotificationMenuItem) -> Self {
         Self {
+            kind: match n.kind {
+                NotificationKind::Regular => AndroidNotificationKind::Regular,
+                NotificationKind::Mention => AndroidNotificationKind::Mention,
+                NotificationKind::Reply => AndroidNotificationKind::Reply,
+                NotificationKind::Members => AndroidNotificationKind::Members,
+            },
             message: n.message,
             sent_time_text: n.sent_time_text,
             section: n.section,

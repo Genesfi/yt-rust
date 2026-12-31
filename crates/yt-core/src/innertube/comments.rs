@@ -354,15 +354,11 @@ fn collect_comment_items_from_array(
                 let mut ch_ids = HashSet::new();
                 let mut yt_ids = HashSet::new();
                 let mut locked_ids = HashSet::new();
-                let mut _upsell = false;
-                let mut _unlocked_ch = false;
                 collect_picker_category_hints(
                     header,
                     &mut ch_ids,
                     &mut yt_ids,
                     &mut locked_ids,
-                    &mut _upsell,
-                    &mut _unlocked_ch,
                 );
                 if let Some(arr) = header["customEmojis"].as_array() {
                     for em in arr {

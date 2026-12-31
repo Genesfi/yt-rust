@@ -66,8 +66,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.yt_core_ffi.AndroidNotificationKind
 import uniffi.yt_core_ffi.AndroidNotificationItem
 import uniffi.yt_core_ffi.AndroidVideoItem
+
+private enum class BellFilter(val label: String) {
+    ALL("All"), LIVE("Live"), VIDEOS("Videos"), MEMBERS("Members"),
+    COMMENTS("Comments"), MENTIONS("Mentions"), REPLIES("Replies");
+
+    fun matches(item: AndroidNotificationItem): Boolean = when (this) {
+        ALL -> true
+        LIVE -> item.isLive
+        VIDEOS -> !item.isLive && item.kind == AndroidNotificationKind.REGULAR &&
+            item.videoId != null && !COMMENTS.matches(item)
+        MEMBERS -> item.kind == AndroidNotificationKind.MEMBERS
+        COMMENTS -> item.kind == AndroidNotificationKind.REPLY ||
+            item.message.substringBefore(':').let {
+                it.contains("comment", ignoreCase = true) || it.contains("komentar", ignoreCase = true)
+            }
+        MENTIONS -> item.kind == AndroidNotificationKind.MENTION
+        REPLIES -> item.kind == AndroidNotificationKind.REPLY
+    }
+}
 
 data class NotificationsUiState(
     val isSignedIn: Boolean = true,
@@ -266,20 +286,10 @@ fun NotificationsScreen(
             return@Column
         }
 
-        val filteredItems = remember(items, selectedFilter) {
-            when (selectedFilter) {
-                1 -> items.filter {
-                    it.message.contains("comment", ignoreCase = true) ||
-                        it.message.contains("replied", ignoreCase = true) ||
-                        it.message.contains("komentar", ignoreCase = true)
-                }
-                2 -> items.filter {
-                    it.message.contains("@", ignoreCase = true) ||
-                        it.message.contains("mention", ignoreCase = true)
-                }
-                else -> items
-            }
+        val filters = remember(items) {
+            BellFilter.entries.map { filter -> items.filter(filter::matches) }
         }
+        val filteredItems = filters[selectedFilter]
 
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -292,8 +302,8 @@ fun NotificationsScreen(
             ) {
                 item(key = "notif_chips") {
                     YouTubeFilterChipRow(
-                        chips = listOf("All", "Comments", "Mentions").mapIndexed { idx, label ->
-                            SimpleChip(label, idx == selectedFilter)
+                        chips = BellFilter.entries.mapIndexed { idx, filter ->
+                            SimpleChip("${filter.label} (${filters[idx].size})", idx == selectedFilter)
                         },
                         onChipClick = { viewModel.selectFilter(it) },
                     )
@@ -380,7 +390,7 @@ fun NotificationsScreen(
                                                     isShort = false,
                                                     isUpcoming = false,
                                                     upcomingText = "",
-                                                    isMembersOnly = false,
+                                                    isMembersOnly = item.kind == AndroidNotificationKind.MEMBERS,
                                                     watchedPercent = null,
                                                     playlistBrowseId = null,
                                                     mixPlaylistId = null,

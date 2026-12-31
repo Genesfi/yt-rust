@@ -118,8 +118,10 @@ pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInf
             it.channel_avatar_url = avatar_url.clone();
         }
     }
-    let cont = find_continuation(v);
     let chips = collect_chips(v);
+    // A sort or audience chip is not the next page of the video grid.
+    let cont = find_continuation_item_token(v)
+        .or_else(|| if chips.is_empty() { find_continuation(v) } else { None });
     let posts = collect_community_posts(v, &channel_name, avatar_url.as_deref());
     let home_sections =
         collect_channel_home_sections(v, &channel_name, channel_id, avatar_url.as_deref());

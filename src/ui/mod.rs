@@ -1,5 +1,7 @@
+mod access;
 mod autocut_ctrl;
 mod cards;
+mod channel_sort;
 mod emoji;
 mod pages;
 mod playback;
@@ -279,6 +281,7 @@ pub struct YtApp {
     pub(super) channel_name: String,
     pub(super) channel_info: Option<ChannelInfo>,
     pub(super) channel_tab_params: Option<String>,
+    channel_sort: channel_sort::ChannelSort,
     pub(super) channel_chips: Vec<FeedChip>,
     pub(super) channel_items: Vec<VideoItem>,
     pub(super) channel_posts: Vec<CommunityPost>,
@@ -293,7 +296,7 @@ pub struct YtApp {
     pub(super) post_reply_target_author: String,
     pub(super) post_reply_draft: String,
     pub(super) channel_continuation: Option<String>,
-    pub(super) channel_loading: bool,
+    pub(super) channel_requests: channel_sort::ChannelRequests,
     pub(super) channel_search_input: String,
     pub(super) channel_search_active: String,
 
@@ -499,6 +502,10 @@ pub struct YtApp {
     pub(super) hover_preview_last_hover_at: Option<Instant>,
     pub(super) hover_preview_stopped_at: Option<Instant>,
     pub(super) retired_mpv: Arc<Mutex<Vec<MpvPlayer>>>,
+    #[cfg(windows)]
+    pub(super) shared_renderer_at_start: bool,
+    pub(super) renderer: crate::decoder::Renderer,
+    pub(super) preferred_codec: yt_core::codec::PreferredCodec,
     pub(super) hwdec_mode: HwdecMode,
     pub(super) download_dir: String,
     pub(super) sponsorblock_enabled: bool,
@@ -663,6 +670,7 @@ pub struct YtApp {
     pub(super) pip_queue_open: bool,
 
     pub(super) status_toast: Option<(String, Instant)>,
+    access_notice: Option<access::Notice>,
     pub(super) last_error: Option<String>,
     pub(super) playlist_modal_video: Option<VideoItem>,
     pub(super) playlist_modal_opened_at: Option<Instant>,
@@ -780,6 +788,16 @@ impl YtApp {
         let mut ai_cut_config = AiCutConfig::default();
         let mut stt_config = SttConfig::default();
         let mut show_ai_seekbar_parts = true;
+        let shared_renderer_auto = cc.storage
+            .and_then(|s| s.get_string("shared_renderer_auto"))
+            .as_deref() != Some("0");
+        let renderer = crate::decoder::Renderer::load(
+            cc.storage.and_then(|s| s.get_string("video_renderer")).as_deref(),
+            shared_renderer_auto,
+        );
+        let preferred_codec = cc.storage.and_then(|s| s.get_string("preferred_codec"))
+            .and_then(|value| yt_core::codec::PreferredCodec::ALL.into_iter().find(|c| c.label() == value))
+            .unwrap_or_default();
         let mut hwdec_mode = HwdecMode::AutoCopy;
         let mut download_dir = String::new();
         let mut sidebar_expanded = true;
@@ -1083,11 +1101,7 @@ impl YtApp {
                 you_section_open = yo != "0";
             }
             if let Some(hw) = storage.get_string("hwdec") {
-                hwdec_mode = if hw == "no" {
-                    HwdecMode::Software
-                } else {
-                    HwdecMode::AutoCopy
-                };
+                hwdec_mode = crate::decoder::load_mode(&hw);
             }
             if let Some(dd) = storage.get_string("download_dir") {
                 download_dir = dd;
@@ -1158,6 +1172,13 @@ impl YtApp {
             }
         }
 
+        hwdec_mode = crate::decoder::validated(renderer, hwdec_mode);
+        #[cfg(windows)]
+        {
+            preferred_codec.apply();
+            crate::mpv::init_shared_renderer(renderer.shared(hwdec_mode));
+            log::info!("Playback preferences: renderer={renderer:?} hwdec={hwdec_mode:?} codec={preferred_codec:?}");
+        }
         if let Some(p) = &mpv {
             p.set_volume(volume);
             p.set_hwdec(hwdec_mode);
@@ -1181,6 +1202,7 @@ impl YtApp {
         let _ = backend.tx.send(Request::SetPoTokenMode(po_token_mode));
         let _ = backend.tx.send(Request::SetLocation(youtube_location.clone()));
         let _ = backend.tx.send(Request::LoadHome {
+            requested_chip: None,
             params: None,
             continuation: None,
             append: false,
@@ -1332,6 +1354,7 @@ impl YtApp {
             channel_name: String::new(),
             channel_info: None,
             channel_tab_params: None,
+            channel_sort: Default::default(),
             channel_chips: Vec::new(),
             channel_items: Vec::new(),
             channel_posts: Vec::new(),
@@ -1346,7 +1369,7 @@ impl YtApp {
             post_reply_target_author: String::new(),
             post_reply_draft: String::new(),
             channel_continuation: None,
-            channel_loading: false,
+            channel_requests: Default::default(),
             channel_search_input: String::new(),
             channel_search_active: String::new(),
             search_channels: Vec::new(),
@@ -1552,6 +1575,10 @@ impl YtApp {
             hover_preview_last_hover_at: None,
             hover_preview_stopped_at: None,
             retired_mpv: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(windows)]
+            shared_renderer_at_start: renderer.shared(hwdec_mode),
+            renderer,
+            preferred_codec,
             hwdec_mode,
             download_dir,
             sponsorblock_enabled,
@@ -1713,6 +1740,7 @@ impl YtApp {
             pip_pre_queue_pos: None,
             pip_queue_open: false,
             status_toast: None,
+            access_notice: None,
             last_error: None,
             playlist_modal_video: None,
             playlist_modal_opened_at: None,
@@ -1898,6 +1926,59 @@ impl YtApp {
             || msg.starts_with("Sign in to ")
     }
 
+    fn draw_access_toast(&mut self, ctx: &egui::Context, has_player: bool) {
+        let watch_visible = self.page == Page::Watch && !self.watch_scrolled_into_pip;
+        let mini_visible = has_player && !watch_visible && self.page != Page::Shorts;
+        let now = Instant::now();
+        let active = self.access_notice.as_mut().and_then(|notice| {
+            notice.show_if_needed(
+                self.active_watch_id.as_deref(), self.last_error.as_deref(),
+                watch_visible || self.page == Page::Shorts, now,
+            )
+        });
+        if self.fullscreen || self.page == Page::Shorts {
+            return;
+        }
+        let target = if let Some(notice) = active {
+            Some((self.active_player_tab, notice))
+        } else {
+            let active_tab = self.active_player_tab;
+            self.bg_player_tabs.iter_mut().enumerate().find_map(|(idx, slot)| {
+                let notice = slot.access_notice.as_mut()?.show_if_needed(
+                    slot.active_watch_id.as_deref(), slot.last_error.as_deref(), false, now,
+                )?;
+                Some((tabs::visual_tab_for_bg_index(active_tab, idx), notice))
+            })
+        };
+        if let Some((tab, notice)) = target {
+            if notice.draw(ctx, mini_visible, now) {
+                if self.page != Page::Watch {
+                    self.prev_page = self.page;
+                }
+                self.switch_player_tab_to(tab);
+                self.page = Page::Watch;
+                self.watch_scrolled_into_pip = false;
+                self.scroll_watch_to_top = true;
+            }
+        }
+    }
+
+    fn set_playback_error(&mut self, video_id: &str, message: String) {
+        self.access_notice = access::Notice::new(video_id, &message);
+        self.last_error = Some(message);
+    }
+
+    fn video_access_notice(&self) -> Option<access::Access<'_>> {
+        if self.watch_loading || self.stream_recovering.is_some() || !self.is_stream_error_active() {
+            return None;
+        }
+        let notice = self.access_notice.as_ref()?;
+        if !notice.matches(self.active_watch_id.as_deref(), self.last_error.as_deref()) {
+            return None;
+        }
+        access::restriction(self.last_error.as_deref()?)
+    }
+
     pub(super) fn is_stream_error_active(&self) -> bool {
         self.last_error
             .as_deref()
@@ -1927,7 +2008,23 @@ impl YtApp {
         }
     }
 
+    // Account changes invalidate in-flight polls and explicit chat refreshes,
+    // including those owned by a background player.
+    fn reset_chat_viewer(&mut self) {
+        self.live_chat_viewer_is_member = None;
+        self.live_chat_viewer_badge_url = None;
+        self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+        self.live_chat_in_flight = false;
+        for slot in self.bg_player_tabs.iter_mut().chain(std::iter::once(&mut self.shorts_slot)) {
+            slot.live_chat_viewer_is_member = None;
+            slot.live_chat_viewer_badge_url = None;
+            slot.live_chat_generation = slot.live_chat_generation.wrapping_add(1);
+            slot.live_chat_in_flight = false;
+        }
+    }
+
     fn reset_signed_out_state(&mut self) {
+        self.reset_chat_viewer();
         self.signed_in = false;
         self.signing_in = false;
         self.account_name = None;
@@ -1958,6 +2055,8 @@ impl YtApp {
         self.last_suggest_query.clear();
         self.search_suggest_idx = None;
         self.search_history_synced_at = None;
+        self.channel_requests.cancel();
+        self.channel_sort = Default::default();
         self.channel_items.clear();
         self.channel_posts.clear();
         self.channel_home_sections.clear();
@@ -1972,6 +2071,7 @@ impl YtApp {
         self.reset_shorts_feed_state(true);
         let auth_epoch = self.backend.auth_epoch();
         let _ = self.backend.tx.send(Request::LoadHome {
+            requested_chip: None,
             params: None,
             continuation: None,
             append: false,
@@ -2163,6 +2263,20 @@ impl YtApp {
 
         if !self.queue.is_empty() {
             self.right_tab = RightTab::Queue;
+        }
+    }
+
+    /// Existing players survive tab switches. New or hibernated players pick
+    /// up the selected decoder when their video instance is created.
+    fn apply_decoder_to_players(&self) {
+        let players = self.mpv.iter()
+            .chain(self.bg_player_tabs.iter().filter_map(|tab| tab.mpv.as_ref()))
+            .chain(self.shorts_slot.mpv.iter())
+            .chain(self.hover_preview_mpv.iter());
+        for player in players {
+            if !player.is_audio_only() {
+                player.set_hwdec(self.hwdec_mode);
+            }
         }
     }
 
@@ -2567,6 +2681,7 @@ impl YtApp {
         self.channel_info = None;
         self.channel_tab_params = None;
         self.channel_chips.clear();
+        self.channel_sort = Default::default();
         self.channel_items.clear();
         self.channel_posts.clear();
         self.channel_home_sections.clear();
@@ -2578,11 +2693,11 @@ impl YtApp {
         self.post_comment_draft.clear();
         self.post_reply_target_id = None;
         self.channel_continuation = None;
-        self.channel_loading = true;
         self.channel_search_input.clear();
         self.channel_search_active.clear();
         self.last_error = None;
         let _ = self.backend.tx.send(Request::LoadChannel {
+            request_id: self.channel_requests.begin(),
             channel_id,
             params: None,
             continuation: None,
@@ -3681,6 +3796,7 @@ impl YtApp {
                 if self.home_items.is_empty() && !self.home_loading {
                     self.home_loading = true;
                     let _ = self.backend.tx.send(Request::LoadHome {
+                        requested_chip: None,
                         params: None,
                         continuation: None,
                         append: false,
@@ -3762,6 +3878,12 @@ impl YtApp {
                     self.page = Page::Watch;
                     self.watch_scrolled_into_pip = false;
                     self.scroll_watch_to_top = true;
+                } else if let Some(idx) = self.queue_history.iter().rposition(|v| v.id == video_id) {
+                    self.play_from_queue_history(idx);
+                } else if let Some(idx) = self.queue.iter().position(|v| v.id == video_id) {
+                    if let Some(item) = self.advance_queue_at(idx) {
+                        self.open_video(item);
+                    }
                 } else if !video_id.is_empty() && !video_id.starts_with("local:") {
                     self.open_video_id(&video_id);
                 } else if self.watch.is_some() {
@@ -4396,6 +4518,9 @@ impl eframe::App for YtApp {
             "you_section_open",
             if self.you_section_open { "1" } else { "0" }.into(),
         );
+        storage.set_string("video_renderer", self.renderer.label().into());
+        storage.set_string("preferred_codec", self.preferred_codec.label().into());
+        storage.set_string("shared_renderer_auto", if self.renderer.shared(self.hwdec_mode) { "1" } else { "0" }.into());
         storage.set_string("hwdec", self.hwdec_mode.mpv_value().into());
         storage.set_string("download_dir", self.download_dir.clone());
         let q = match self.preferred_quality {
@@ -4491,6 +4616,8 @@ impl eframe::App for YtApp {
         }
         self.flush_last_watched_inner(true);
         self.persist_queue();
+        // The replacement process may read queue.json as soon as run_native returns.
+        flush_persist_writes();
         self.backend.cursor.stop();
         if let Some(mpv) = &self.mpv {
             mpv.destroy_gl(gl);
@@ -4643,7 +4770,9 @@ impl eframe::App for YtApp {
                         && self.page == Page::Watch
                         && !self.watch_scrolled_into_pip
                         && self.watch.is_some();
-                    if !covered_by_player {
+                    // Access restrictions stay with the video, including in the mini player.
+                    let restricted = self.video_access_notice().is_some();
+                    if !covered_by_player && !restricted {
                         let info = classify_stream_notice(&err, self.net_online);
                         let (bg_fill, border_col, text_col, btn_fill, btn_text) = match info.kind {
                             StreamNoticeKind::Network | StreamNoticeKind::SessionExpired => (
@@ -4941,6 +5070,7 @@ impl eframe::App for YtApp {
         self.draw_update_modals(&ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::ToastAndNav);
         self.draw_toast_snackbar(&ctx);
+        self.draw_access_toast(&ctx, has_video_player);
         self.record_nav_transition();
     }
 }
@@ -5382,17 +5512,27 @@ fn load_last_watched_file(data_dir: &std::path::Path) -> Option<LastWatched> {
     serde_json::from_str::<LastWatched>(&raw).ok()
 }
 
-/// Single serialized background thread for non-blocking atomic JSON writes
-/// (`last_watch.json`, `queue.json`, `live_poll_votes.json`) so disk I/O never stalls UI frames.
-fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
-    static TX: std::sync::OnceLock<crossbeam_channel::Sender<(PathBuf, Option<String>)>> =
-        std::sync::OnceLock::new();
-    let tx = TX.get_or_init(|| {
-        let (tx, rx) = crossbeam_channel::unbounded::<(PathBuf, Option<String>)>();
+enum PersistJob {
+    Write(PathBuf, Option<String>),
+    Flush(crossbeam_channel::Sender<()>),
+}
+
+/// Serialize writes so an older snapshot cannot replace a newer one.
+fn persist_sender() -> &'static crossbeam_channel::Sender<PersistJob> {
+    static TX: std::sync::OnceLock<crossbeam_channel::Sender<PersistJob>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let _ = std::thread::Builder::new()
             .name("yt-rust-persist".into())
             .spawn(move || {
-                while let Ok((dest, content)) = rx.recv() {
+                while let Ok(job) = rx.recv() {
+                    let (dest, content) = match job {
+                        PersistJob::Flush(done) => {
+                            let _ = done.send(());
+                            continue;
+                        }
+                        PersistJob::Write(dest, content) => (dest, content),
+                    };
                     match content {
                         None => {
                             let _ = std::fs::remove_file(&dest);
@@ -5412,8 +5552,21 @@ fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
                 }
             });
         tx
-    });
-    let _ = tx.send((dest, content));
+    })
+}
+
+fn enqueue_persist_write(dest: PathBuf, content: Option<String>) {
+    if persist_sender().send(PersistJob::Write(dest, content)).is_err() {
+        log::error!("Persistence worker unavailable");
+    }
+}
+
+/// Only block on exit. Acknowledgement follows all prior writes and deletions.
+fn flush_persist_writes() {
+    let (done, ack) = crossbeam_channel::bounded(1);
+    if persist_sender().send(PersistJob::Flush(done)).is_err() || ack.recv().is_err() {
+        log::error!("Persistence worker stopped before flushing pending writes");
+    }
 }
 
 fn save_last_watched_file(data_dir: &std::path::Path, lw: &LastWatched) {
@@ -5826,6 +5979,21 @@ mod ui_tests {
     use crate::model::VideoFormat;
     use std::collections::HashSet;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn exit_flush_finishes_queue_replacement_and_removal() {
+        let dir = std::env::temp_dir().join(format!("yt-rust-queue-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = super::queue_path(&dir);
+        super::enqueue_persist_write(path.clone(), Some("[1]".into()));
+        super::enqueue_persist_write(path.clone(), Some("[2]".into()));
+        super::flush_persist_writes();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[2]");
+        super::save_queue_file(&dir, &[]);
+        super::flush_persist_writes();
+        assert!(!path.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn shuffle_preserves_all_elements() {

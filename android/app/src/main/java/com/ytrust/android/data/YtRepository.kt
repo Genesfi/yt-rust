@@ -89,6 +89,17 @@ class YtRepository(context: Context) {
     }
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val accountMutex = Mutex()
+    @Volatile private var generation = 0L
+
+    private fun cacheForAccount(start: Long, write: () -> Unit) {
+        bgScope.launch {
+            accountMutex.withLock {
+                if (start == generation) write()
+            }
+        }
+    }
+
     private val initMutex = Mutex()
 
     @Volatile
@@ -113,7 +124,7 @@ class YtRepository(context: Context) {
         if (video.id.isBlank() || video.isShort) return
         val updated = (listOf(video) + _recentWatchedVideos.value.filterNot { it.id == video.id }).take(20)
         _recentWatchedVideos.value = updated
-        bgScope.launch {
+        cacheForAccount(generation) {
             val cached = feedCache.loadHistory()
             val merged = (listOf(video) + cached.filterNot { it.id == video.id }).take(40)
             feedCache.saveHistory(merged)
@@ -152,7 +163,7 @@ class YtRepository(context: Context) {
 
                 val encryptedCookie = secureStore.loadCookie()
                 if (!encryptedCookie.isNullOrBlank() && !client.isSignedIn()) {
-                    client.setSessionCookie(encryptedCookie)
+                    client.setSessionCookie(encryptedCookie, savedIndex())
                 }
                 initialized = true
             }
@@ -553,24 +564,63 @@ class YtRepository(context: Context) {
         client.isSignedIn()
     }
 
-    suspend fun signInWithCookie(cookie: String): AndroidAccountInfo? = withContext(Dispatchers.IO) {
-        ensureInitialized()
+    private fun savedIndex() = secureStore.loadSecret("active_index")?.toUIntOrNull() ?: 0u
+
+    private fun accounts(): List<org.json.JSONObject> {
+        val data = secureStore.loadSecret("accounts") ?: return emptyList()
+        val array = org.json.JSONArray(data)
+        return List(array.length()) { array.getJSONObject(it) }
+    }
+
+    private fun rememberAccount(info: AndroidAccountInfo, cookie: String, index: UInt) {
+        val id = info.channelId?.takeIf { it.isNotBlank() } ?: return
+        val record = org.json.JSONObject().put("id", id).put("name", info.name)
+            .put("cookie", cookie).put("index", index.toString())
+        val list = listOf(record) + accounts().filter { it.getString("id") != id }.take(4)
+        secureStore.saveSecret("accounts", org.json.JSONArray(list).toString())
+    }
+
+    suspend fun savedAccounts(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        accountMutex.withLock { accounts().map { it.getString("id") to it.getString("name") } }
+    }
+
+    private fun resetAccountData() {
+        generation++
         feedCache.clearAll()
         _recentWatchedVideos.value = emptyList()
         clearSearchHistorySyncState()
+        prefs.edit().remove("watched_short_ids").remove("seen_notif_ids").apply()
+    }
+
+    private suspend fun activate(cookie: String, index: UInt, expected: String?): AndroidAccountInfo {
+        val info = client.signInAccount(cookie, index, expected)
+        resetAccountData()
         secureStore.saveCookie(cookie)
-        client.setSessionCookie(cookie)
-        runCatching { client.fetchAccountInfo() }.getOrNull()
+        secureStore.saveSecret("active_index", index.toString())
+        rememberAccount(info, cookie, index)
+        return info
+    }
+
+    suspend fun switchAccount(id: String): AndroidAccountInfo = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        accountMutex.withLock {
+            val row = accounts().first { it.getString("id") == id }
+            activate(row.getString("cookie"), row.getString("index").toUInt(), id)
+        }
+    }
+
+    suspend fun signInWithCookie(cookie: String, index: UInt): AndroidAccountInfo = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        accountMutex.withLock { activate(cookie, index, null) }
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
         ensureInitialized()
-        feedCache.clearAll()
-        _recentWatchedVideos.value = emptyList()
-        clearSearchHistorySyncState()
-        prefs.edit().remove("watched_short_ids").apply()
-        secureStore.clear()
-        client.setSessionCookie(null)
+        accountMutex.withLock {
+            client.setSessionCookie(null, 0u)
+            resetAccountData()
+            secureStore.clear()
+        }
         withContext(Dispatchers.Main) {
             runCatching {
                 CookieManager.getInstance().removeAllCookies(null)
@@ -581,7 +631,13 @@ class YtRepository(context: Context) {
 
     suspend fun fetchAccountInfo(): AndroidAccountInfo? = withContext(Dispatchers.IO) {
         ensureInitialized()
-        client.fetchAccountInfo()
+        val start = generation
+        val info = client.fetchAccountInfo() ?: return@withContext null
+        accountMutex.withLock {
+            if (start != generation) return@withLock null
+            secureStore.loadCookie()?.let { rememberAccount(info, it, savedIndex()) }
+            info
+        }
     }
 
     suspend fun loadCachedHome(): AndroidFeedPage? = withContext(Dispatchers.IO) {
@@ -593,9 +649,10 @@ class YtRepository(context: Context) {
         continuation: String? = null,
     ): AndroidFeedPage = withContext(Dispatchers.IO) {
         ensureInitialized()
+        val start = generation
         val page = client.fetchHome(params, continuation)
         if (params == null && continuation == null && page.items.isNotEmpty()) {
-            bgScope.launch { feedCache.saveHome(page) }
+            cacheForAccount(start) { feedCache.saveHome(page) }
         }
         page
     }
@@ -618,7 +675,9 @@ class YtRepository(context: Context) {
     suspend fun fetchSearchSuggestions(query: String): List<AndroidSearchSuggestion> =
         withContext(Dispatchers.IO) {
             ensureInitialized()
+            val start = generation
             val raw = client.fetchSearchSuggestions(query)
+            if (start != generation) return@withContext emptyList()
             val filtered = synchronized(searchHistoryLock) {
                 raw.filterNot { item ->
                     val key = item.query.lowercase(Locale.ROOT)
@@ -1020,9 +1079,10 @@ class YtRepository(context: Context) {
         continuation: String? = null,
     ): AndroidHistoryPage = withContext(Dispatchers.IO) {
         ensureInitialized()
+        val start = generation
         val page = client.fetchHistory(query, continuation)
         if (query.isNullOrBlank() && continuation.isNullOrBlank() && page.items.isNotEmpty()) {
-            bgScope.launch { feedCache.saveHistory(page.items) }
+            cacheForAccount(start) { feedCache.saveHistory(page.items) }
         }
         page
     }
@@ -1066,6 +1126,7 @@ class YtRepository(context: Context) {
 
     suspend fun fetchNotifications(): AndroidNotificationsPage = withContext(Dispatchers.IO) {
         ensureInitialized()
+        val start = generation
         val page = client.fetchNotifications()
         val seenIds = getSeenNotificationIds()
         val adjustedItems = if (seenIds.isEmpty()) {
@@ -1085,7 +1146,7 @@ class YtRepository(context: Context) {
             page.unseenCount
         }
         val result = page.copy(items = adjustedItems, unseenCount = adjustedUnseen)
-        bgScope.launch { feedCache.saveNotifications(result) }
+        cacheForAccount(start) { feedCache.saveNotifications(result) }
         result
     }
 

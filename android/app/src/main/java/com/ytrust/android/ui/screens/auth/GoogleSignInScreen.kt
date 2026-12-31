@@ -48,11 +48,12 @@ private const val YOUTUBE_HOME_URL = "https://www.youtube.com/"
 @Composable
 fun GoogleSignInOverlay(
     chooseAccount: Boolean = false,
-    onSignedInCookie: (String) -> Unit,
+    onSignedInCookie: (String, UInt) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = YtTheme.colors
     var isLoading by remember { mutableStateOf(true) }
+    var redirectSlot by remember { mutableStateOf<UInt?>(null) }
     var delivered by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -73,8 +74,8 @@ fun GoogleSignInOverlay(
         }
     }
 
-    fun tryCaptureCookies(url: String?) {
-        if (delivered || url == null) return
+    fun tryCaptureCookies(view: WebView?, url: String?) {
+        if (delivered || view == null || url == null) return
         if (!url.startsWith(YOUTUBE_HOME_URL) && !url.startsWith("https://m.youtube.com/")) return
         val cm = CookieManager.getInstance()
         cm.flush()
@@ -84,8 +85,15 @@ fun GoogleSignInOverlay(
             key == "SAPISID" || key == "__Secure-3PAPISID"
         }
         if (hasSapisid) {
-            delivered = true
-            onSignedInCookie(rawCookie)
+            val slot = android.net.Uri.parse(url).getQueryParameter("authuser")?.toUIntOrNull()
+            view.evaluateJavascript(
+                "String(window.ytcfg?.get?.('SESSION_INDEX') ?? '')",
+            ) { result ->
+                if (!delivered && view.url == url && webViewRef === view) {
+                    delivered = true
+                    onSignedInCookie(rawCookie, slot ?: redirectSlot ?: result.trim('"').toUIntOrNull() ?: 0u)
+                }
+            }
         }
     }
 
@@ -155,12 +163,16 @@ fun GoogleSignInOverlay(
                                 favicon: android.graphics.Bitmap?,
                             ) {
                                 isLoading = true
-                                tryCaptureCookies(url)
+                                if (url != null && (url.startsWith(YOUTUBE_HOME_URL) ||
+                                        url.startsWith("https://m.youtube.com/"))) {
+                                    android.net.Uri.parse(url).getQueryParameter("authuser")
+                                        ?.toUIntOrNull()?.let { redirectSlot = it }
+                                }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 isLoading = false
-                                tryCaptureCookies(url)
+                                tryCaptureCookies(view, url)
                             }
                         }
                         loadUrl(if (chooseAccount) YOUTUBE_CHOOSE_ACCOUNT_URL else YOUTUBE_LOGIN_URL)

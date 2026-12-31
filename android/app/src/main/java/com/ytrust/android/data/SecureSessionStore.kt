@@ -80,8 +80,10 @@ class SecureSessionStore(context: Context) {
         prefs.edit()
             .remove("${PREF_COOKIE_KEY}_iv")
             .remove("${PREF_COOKIE_KEY}_data")
-            .remove("cookie_iv")
-            .remove("cookie_data")
+            .remove("accounts_iv")
+            .remove("accounts_data")
+            .remove("active_index_iv")
+            .remove("active_index_data")
             .apply()
     }
 

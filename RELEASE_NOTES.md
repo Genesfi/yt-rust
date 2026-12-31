@@ -1,5 +1,62 @@
 # Release Notes
 
+## v0.3.9
+
+### New Features
+
+**Desktop UI, Tabs & Notifications**
+- Browser-style connected **player tabs** with unified Home and Playing tab alignment, customizable **Joined** tab lighting/styles, and an optional animated edge for playing tabs (#71, #78, #93)
+- Bell **notification filters** with counts and empty states for activity types (**Live**, **Videos**, **Members**, **Replies**, **Comments**, **Mentions**) (#94)
+- Live chat **`@mention` autocomplete suggestions** and message highlighting (#80)
+- **Album and single playlists** on channel **Releases** tabs (#77)
+- Allow removing individual **history items** from the desktop queue (#63)
+
+**Playback & Live Streams**
+- Extended **Live Stream DVR** (12h–24h rewind) with HLS fallback (#66)
+
+### Improvements
+
+**Performance & Desktop UX**
+- Reduced redundant work when rendering desktop player frames (#86)
+- Preserve custom **playlist sort order** across queue playback and reopen (#64)
+- Keep queue order intact when playing an item from the middle of the queue (#63)
+- Scroll Home back to the top when reselecting **Home** or clicking the logo (#75)
+- Center-crop desktop channel banners to preserve aspect ratio (#67)
+- Use YouTube `@handles` for nested comment reply drafts (#76)
+- Resolved compiler warnings for platform-specific helpers and queue state (#69)
+
+### Bug Fixes
+
+**Auth & Sessions**
+- Verify the selected desktop account before switching sessions and recover changed Google account slots (#102)
+
+**Playback & Live Chat**
+- Fix selection of truncated long HLS replays and verify replay duration with a finite seekable timeline (#92)
+- Fix missed **premiere waiting-room** retries (#90)
+- Fix background queue advancement and **Play** at end of video (#87)
+- Recover native iOS HLS after VisionOS VOD preflight fails (#84)
+- Buffer **live chat replay** messages by offset to prevent out-of-sync jumps (#65)
+- Hide the overlapping horizontal scrollbar on live chat `@mention` suggestions and support mouse-wheel scrolling
+
+**Feeds & UI**
+- Preserve watch **like state** when its entity is missing (#88)
+- Fix **comment pagination** for button and section continuations (#82)
+- Recover stalled and blank video and Shorts **thumbnails** (#79)
+- Hide stale Shorts while Home reloads (#70)
+
+### Android (`v0.1.1`)
+- **Account Switching**: switch between up to five saved YouTube accounts using the Android Keystore-backed store and respect Google account selection (#103)
+- **Notification Filters**: scrollable notification filter row with activity and members-only categories synced via UniFFI (#94)
+- **Updater**: include the originating release URL when launching the APK installer
+
+### CI & Docs
+- Redesigned landing page (`docs/index.html`) with an interactive player and installation guide (#72)
+- Updated GitHub Actions workflows to Node.js 24 (#68)
+- Expanded and fixed automatic PR title labeling rules (#73, #74, #81, #89)
+
+### Known Issues
+- **Made for Kids playback (#62)**: Desktop (#91) and Android (#104) fixes are still being worked on and are intentionally excluded from this release.
+
 ## v0.3.8
 
 ### New

@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.yt_core_ffi.AndroidFeedChip
 import uniffi.yt_core_ffi.AndroidFeedPage
+import uniffi.yt_core_ffi.AndroidNotificationKind
 import uniffi.yt_core_ffi.AndroidNotificationItem
 import uniffi.yt_core_ffi.AndroidNotificationsPage
 import uniffi.yt_core_ffi.AndroidVideoItem
@@ -18,7 +19,9 @@ internal class FeedCacheStore(private val filesDir: File) {
         if (!homeFile.exists()) return null
         val root = JSONObject(homeFile.readText())
         val itemsArr = root.optJSONArray("items") ?: return null
-        val chipsArr = root.optJSONArray("chips")
+        // Older snapshots can contain dialog actions and chip tokens as pagination.
+        val currentActions = root.optInt("homeActionVersion") == 1
+        val chipsArr = if (currentActions) root.optJSONArray("chips") else null
         val items = ArrayList<AndroidVideoItem>(itemsArr.length())
         for (i in 0 until itemsArr.length()) {
             items.add(jsonToVideo(itemsArr.getJSONObject(i)))
@@ -41,7 +44,7 @@ internal class FeedCacheStore(private val filesDir: File) {
         AndroidFeedPage(
             items = items,
             chips = chips,
-            continuation = optStr(root, "continuation"),
+            continuation = if (currentActions) optStr(root, "continuation") else null,
             isFallbackTrending = root.optBoolean("isFallbackTrending", false),
         )
     }.getOrNull()
@@ -66,6 +69,7 @@ internal class FeedCacheStore(private val filesDir: File) {
             }
             root.put("savedAtMs", System.currentTimeMillis())
             root.put("items", itemsArr)
+            root.put("homeActionVersion", 1)
             root.put("chips", chipsArr)
             root.put("continuation", page.continuation)
             root.put("isFallbackTrending", page.isFallbackTrending)
@@ -82,6 +86,8 @@ internal class FeedCacheStore(private val filesDir: File) {
             val n = itemsArr.getJSONObject(i)
             items.add(
                 AndroidNotificationItem(
+                    // Older caches lack categories. Refresh instead of showing misleading counts.
+                    kind = AndroidNotificationKind.valueOf(n.getString("kind")),
                     message = n.optString("message", ""),
                     sentTimeText = n.optString("sentTimeText", ""),
                     section = optStr(n, "section"),
@@ -110,6 +116,7 @@ internal class FeedCacheStore(private val filesDir: File) {
             for (n in page.items.take(60)) {
                 itemsArr.put(
                     JSONObject()
+                        .put("kind", n.kind.name)
                         .put("message", n.message)
                         .put("sentTimeText", n.sentTimeText)
                         .put("section", n.section)

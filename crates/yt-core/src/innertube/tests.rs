@@ -668,6 +668,33 @@ use super::watch::*;
     }
 
     #[test]
+    fn notification_actions_ignore_quoted_titles_and_preserve_membership() {
+        use NotificationKind::*;
+        let menu = json!([
+            {"notificationRenderer":{"shortMessage":{"simpleText":"🌟 @iyanwo7579 replied: \"@migi.gustian 🔴 live now\""},"navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}},
+            {"notificationViewModel":{"title":{"content":"@a mentioned you in a comment: hello"}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"A membalas komentar Anda: halo"}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"B menyebut Anda dalam komentar"}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"C uploaded: @a replied: members only"},"navigationEndpoint":{"watchEndpoint":{"videoId":"abcdefghijk"}}}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"New members-only video: A: Demo"}}},
+            {"notificationViewModel":{"title":{"content":"D is live: demo"},"badges":[{"style":"BADGE_STYLE_MEMBERS_ONLY"}]}},
+            {"notificationRenderer":{"shortMessage":{"simpleText":"Video khusus pelanggan baru: Demo"}}}
+        ]);
+        let (items, _, _) = parse_notifications_menu(&menu);
+        assert_eq!(items.iter().map(|n| n.kind).collect::<Vec<_>>(),
+            [Reply, Mention, Reply, Mention, Regular, Members, Members, Members]);
+        assert!(!items[0].is_live);
+        assert!(items[6].is_live);
+        let sub = NotificationMenuItem {
+            kind: Members, video_id: Some("abcdefghijk".into()), ..Default::default()
+        };
+        let merged = merge_and_sort_notifications(items, vec![sub]);
+        assert_eq!(merged.len(), 8);
+        assert!(merged.iter().any(|n| n.message.starts_with("C uploaded") && n.kind == Members));
+        assert!(merged.iter().any(|n| n.kind == Reply && n.video_id.is_some()));
+    }
+
+    #[test]
     fn parses_notifications_menu_and_channel_bell_levels() {
         let menu = json!({
             "actions": [
@@ -799,7 +826,7 @@ use super::watch::*;
                 }
             }
         });
-        let chips = collect_chips(&home);
+        let chips = collect_home_chips(&home);
         assert_eq!(chips.len(), 3);
         assert!(chips[0].selected);
         assert_eq!(chips[0].continuation.as_deref(), Some("CONT_ALL"));
@@ -851,6 +878,14 @@ use super::watch::*;
                 }
             }
         });
+        let (_, page) = parse_channel_response(&ch, "UCtest");
+        assert!(page.continuation.is_none());
+        let mut paged = ch.clone();
+        paged["contents"] = json!({"continuationItemRenderer":{
+            "continuationEndpoint":{"continuationCommand":{"token":"PAGE_TWO"}}
+        }});
+        let (_, page) = parse_channel_response(&paged, "UCtest");
+        assert_eq!(page.continuation.as_deref(), Some("PAGE_TWO"));
         let chips = collect_chips(&ch);
         assert_eq!(chips.len(), 3);
         assert_eq!(chips[0].title, "Latest");
@@ -1471,6 +1506,7 @@ use super::watch::*;
 
         let native_membership_burst: Vec<NotificationMenuItem> = (1..=8)
             .map(|day| NotificationMenuItem {
+                kind: NotificationKind::Members,
                 message: format!("New members-only video: TnM: Episode {day}"),
                 sent_time_text: format!("{day} days ago"),
                 section: Some("Important".to_owned()),
@@ -2258,6 +2294,53 @@ use super::watch::*;
         assert_eq!(hm2.len(), 2);
         assert!((hm2[1].0 - 4.0).abs() < 0.01);
         assert!((hm2[1].2 - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn live_chat_viewer_requires_own_membership_badge() {
+        let parse = |input: Value| parse_live_chat_response(&json!({
+            "continuationContents": {"liveChatContinuation": {
+                "actionPanel": {"liveChatMessageInputRenderer": input}
+            }}
+        }));
+        for ids in [json!([]), json!(["UC123/free"])] {
+            let page = parse(json!({"pickers": [{"emojiPickerCategoryRenderer": {
+                "categoryId": "UC123", "emojiIds": ids, "isLocked": false
+            }}]}));
+            assert_eq!(page.viewer_is_member, Some(false));
+            assert!(page.viewer_badge_url.is_none());
+        }
+        for tip in ["Moderator", "Not a member", "Members only chat"] {
+            let page = parse(json!({"authorBadges": [{"liveChatAuthorBadgeRenderer": {
+                "tooltip": tip, "customThumbnail": {"thumbnails": [{"url": "https://example.com/other"}]}
+            }}]}));
+            assert_eq!(page.viewer_is_member, Some(false));
+            assert!(page.viewer_badge_url.is_none());
+        }
+        for badge in [
+            json!({"icon": {"iconType": "MEMBER"}}),
+            json!({"tooltip": "Anggota (2 bulan)"}),
+            json!({"accessibility": {"accessibilityData": {"label": "Pelanggan (1 tahun)"}}}),
+        ] {
+            let page = parse(json!({"authorBadges": [{"liveChatAuthorBadgeRenderer": badge}]}));
+            assert_eq!(page.viewer_is_member, Some(true));
+        }
+    }
+
+    #[test]
+    fn live_chat_other_author_does_not_set_viewer_membership_on_sparse_poll() {
+        let page = parse_live_chat_response(&json!({
+            "continuationContents": {"liveChatContinuation": {
+                "actions": [{"addChatItemAction": {"item": {"liveChatTextMessageRenderer": {
+                    "id": "other", "authorName": {"simpleText": "Other"},
+                    "message": {"runs": [{"text": "Hi"}]},
+                    "authorBadges": [{"liveChatAuthorBadgeRenderer": {"icon": {"iconType": "MEMBER"}}}]
+                }}}}]
+            }}
+        }));
+        assert_eq!(page.viewer_is_member, None);
+        assert!(page.viewer_badge_url.is_none());
+        assert!(page.messages[0].is_member);
     }
 
     #[test]
@@ -3485,3 +3568,56 @@ https://cdn.example/v720.m3u8
         assert_eq!(end.comments.len(), 1);
         assert_eq!(end.next_token, None);
     }
+
+#[test]
+fn home_filters_follow_actions_and_keep_pagination_separate() {
+    let response = json!({"feedFilterChipBarRenderer": {"contents": [
+        {"chipCloudChipRenderer": {"text":{"simpleText":"Dialog"},
+            "navigationEndpoint":{"openPopupAction":{"popup":{"continuationCommand":{"token":"dialog"}}}}}},
+        {"chipCloudChipRenderer":{"text":{"simpleText":"Semua"},"isSelected":true}},
+        {"chipCloudChipRenderer":{"text":{"simpleText":"Music"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"FEwhat_to_watch","params":"music"}}}},
+        {"chipCloudChipRenderer":{"text":{"simpleText":"Other"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"FEother","params":"other"}}}}
+    ]}});
+    let chips = collect_home_chips(&response);
+    assert_eq!(chips.len(), 2);
+    assert!(chips[0].selected);
+    assert_eq!(chips[0].title, "Semua");
+    assert_eq!(chips[1].params.as_deref(), Some("music"));
+    assert_eq!(find_continuation_item_token(&response), None);
+}
+
+#[test]
+fn home_accepts_first_chip_continuation_and_nonfirst_default() {
+    let response = json!({"chipBarViewModel":{"chips":[
+        {"chipViewModel":{"text":"Gaming","tapCommand":{"innertubeCommand":{
+            "commandExecutorCommand":{"commands":[{"continuationCommand":{"token":"filter"}}]}}}}},
+        {"chipViewModel":{"text":"All","selected":true,"tapCommand":{"innertubeCommand":{
+            "browseEndpoint":{"browseId":"FEwhat_to_watch"}}}}}
+    ]}, "items":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next"}}}}]});
+    let chips = collect_home_chips(&response);
+    assert_eq!(chips.len(), 2);
+    assert_eq!(chips[0].continuation.as_deref(), Some("filter"));
+    assert!(chips[1].selected);
+    assert_eq!(find_continuation_item_token(&response).as_deref(), Some("next"));
+}
+
+#[test]
+fn home_omits_custom_feed_even_with_a_token_but_other_chip_bars_are_unchanged() {
+    let response = json!({"chipBarViewModel":{"chips":[
+        {"chipViewModel":{"text":"Custom feed","tapCommand":{"innertubeCommand":{
+            "continuationCommand":{"token":"custom"}}}}},
+        {"chipViewModel":{"text":"Semua","selected":true}},
+        {"chipViewModel":{"text":"Hidden","isHidden":true,"tapCommand":{"innertubeCommand":{
+            "continuationCommand":{"token":"hidden"}}}}},
+        {"chipViewModel":{"text":"Game","tapCommand":{"innertubeCommand":{
+            "continuationCommand":{"token":"game"}}}}}
+    ]}});
+    let chips = collect_home_chips(&response);
+    assert_eq!(chips.len(), 2);
+    assert_eq!(chips[0].title, "Semua");
+    assert!(chips[0].selected);
+    assert_eq!(chips[1].continuation.as_deref(), Some("game"));
+    assert_eq!(collect_chips(&response)[0].title, "Custom feed");
+}
