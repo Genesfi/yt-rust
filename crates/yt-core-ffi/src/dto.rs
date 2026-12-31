@@ -1490,6 +1490,7 @@ impl From<AndroidAiCutConfig> for AiCutConfig {
             fallback_secondary_provider: c.fallback_secondary_provider,
             preset: c.preset.into(),
             custom_prompt: c.custom_prompt,
+            output_language: Default::default(),
         }
     }
 }
