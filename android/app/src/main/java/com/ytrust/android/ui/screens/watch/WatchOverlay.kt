@@ -141,6 +141,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -165,6 +166,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -344,6 +348,7 @@ fun WatchPlayerOverlay(
     onShareVideo: (String, String) -> Unit,
     isInPipMode: Boolean = false,
     onEnterPip: () -> Unit = {},
+    onVideoBoundsChanged: (android.graphics.Rect?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val activeVideo = state.activeVideo ?: return
@@ -354,19 +359,57 @@ fun WatchPlayerOverlay(
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
 
+    val currentController by rememberUpdatedState(controller)
+    val currentZoomFill by rememberUpdatedState(state.isZoomFill)
+    val currentKeepScreenOn by rememberUpdatedState((state.isPlaying || state.isBuffering) && !state.audioOnlyMode)
+    val sharedVideoView = remember {
+        movableContentOf { viewMod: Modifier ->
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = if (currentZoomFill) {
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        } else {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        }
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        player = currentController.exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== currentController.exoPlayer) {
+                        view.player = currentController.exoPlayer
+                    }
+                    val targetResize = if (currentZoomFill) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    if (view.resizeMode != targetResize) {
+                        view.resizeMode = targetResize
+                    }
+                    view.keepScreenOn = currentKeepScreenOn
+                },
+                modifier = viewMod,
+            )
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onVideoBoundsChanged(null) }
+    }
+
     if (isInPipMode) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
-            WatchVideoSurface(
-                controller = controller,
-                isZoomFill = state.isZoomFill,
-                audioOnlyMode = state.audioOnlyMode,
-                thumbnailUrl = activeVideo.thumbnailUrl,
-                keepScreenOn = (state.isPlaying || state.isBuffering) && !state.audioOnlyMode,
-            )
+            sharedVideoView(Modifier.fillMaxSize())
         }
         return
     }
@@ -425,6 +468,19 @@ fun WatchPlayerOverlay(
             modifier = playerMod
                 .zIndex(1f)
                 .background(Color.Black)
+                .onGloballyPositioned { coords ->
+                    val b = coords.boundsInWindow()
+                    if (b.width > 0f && b.height > 0f) {
+                        onVideoBoundsChanged(
+                            android.graphics.Rect(
+                                b.left.roundToInt(),
+                                b.top.roundToInt(),
+                                b.right.roundToInt(),
+                                b.bottom.roundToInt(),
+                            ),
+                        )
+                    }
+                }
                 // Two-finger pinch-to-zoom toggle (Original vs Zoomed to fill)
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -597,38 +653,7 @@ fun WatchPlayerOverlay(
                     }
                 },
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = if (state.isZoomFill) {
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        } else {
-                            AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                        )
-                        player = controller.exoPlayer
-                    }
-                },
-                update = { view ->
-                    if (view.player !== controller.exoPlayer) {
-                        view.player = controller.exoPlayer
-                    }
-                    val targetResize = if (state.isZoomFill) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    } else {
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                    if (view.resizeMode != targetResize) {
-                        view.resizeMode = targetResize
-                    }
-                    view.keepScreenOn = (state.isPlaying || state.isBuffering) && !state.audioOnlyMode
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
+            sharedVideoView(Modifier.fillMaxSize())
 
             // Audio-only mode cover art backdrop
             if (state.audioOnlyMode) {
@@ -1527,71 +1552,6 @@ private fun WatchPlayerBottomControls(
     }
 }
 
-@OptIn(UnstableApi::class)
-@Composable
-private fun WatchVideoSurface(
-    controller: YtPlayerController,
-    isZoomFill: Boolean,
-    audioOnlyMode: Boolean,
-    thumbnailUrl: String,
-    keepScreenOn: Boolean = false,
-) {
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                useController = false
-                resizeMode = if (isZoomFill) {
-                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                } else {
-                    AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                player = controller.exoPlayer
-            }
-        },
-        update = { view ->
-            if (view.player !== controller.exoPlayer) {
-                view.player = controller.exoPlayer
-            }
-            val targetResize = if (isZoomFill) {
-                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-            } else {
-                AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
-            if (view.resizeMode != targetResize) {
-                view.resizeMode = targetResize
-            }
-            view.keepScreenOn = keepScreenOn
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
-
-    if (audioOnlyMode) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-            contentAlignment = Alignment.Center,
-        ) {
-            AsyncImage(
-                model = thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.35f,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Icon(
-                imageVector = Icons.Filled.Headphones,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(32.dp),
-            )
-        }
-    }
-}
 
 private fun LazyListScope.watchMetadataSection(
     activeVideo: AndroidVideoItem,
