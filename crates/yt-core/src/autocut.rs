@@ -275,6 +275,7 @@ pub struct AutoCutRuntime {
     /// AI-detected content cuts (e.g. donation readings, chat banter).
     pub ai_enabled: bool,
     pub ai_loading: bool,
+    pub ai_req_id: Option<u64>,
     pub ai_error: Option<String>,
     pub ai_model_used: Option<String>,
     pub ai_from_cache: bool,
@@ -317,6 +318,7 @@ impl Default for AutoCutRuntime {
             silence_saved_secs: 0.0,
             ai_enabled: false,
             ai_loading: false,
+            ai_req_id: None,
             ai_error: None,
             ai_model_used: None,
             ai_from_cache: false,
@@ -937,5 +939,19 @@ mod tests {
             resolve_fade_cut_target(10.0, 1800.0, 7376.0).expect("long cut");
         assert!((long_t - 1800.0).abs() < 1e-6);
         assert!(long_exact);
+    }
+
+    #[test]
+    fn reset_for_new_video_clears_ai_request_state() {
+        let mut rt = AutoCutRuntime::default();
+        rt.ai_loading = true;
+        rt.ai_req_id = Some(42);
+        rt.ai_error = Some("timeout".to_owned());
+
+        rt.reset_for_new_video();
+
+        assert!(!rt.ai_loading);
+        assert_eq!(rt.ai_req_id, None);
+        assert!(rt.ai_error.is_none());
     }
 }

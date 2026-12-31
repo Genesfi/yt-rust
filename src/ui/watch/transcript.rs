@@ -250,6 +250,7 @@ impl YtApp {
                     let mut toggle_autocut: Option<bool> = None;
                     let mut toggle_ai_cut: Option<bool> = None;
                     let mut trigger_ai_analyze: Option<bool> = None;
+                    let mut cancel_ai_cut = false;
                     let mut trigger_summary: Option<bool> = None;
                     let mut trigger_chapters: Option<bool> = None;
                     let mut trigger_ask: Option<String> = None;
@@ -532,6 +533,19 @@ impl YtApp {
                                             .font(theme::medium(11.0))
                                             .color(ai_accent),
                                         );
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(i18n::t("common.cancel"))
+                                                        .font(theme::medium(10.5)),
+                                                )
+                                                .fill(theme::chip())
+                                                .corner_radius(6),
+                                            )
+                                            .clicked()
+                                        {
+                                            cancel_ai_cut = true;
+                                        }
                                     } else {
                                         let configured =
                                             self.ai_cut_config.has_any_provider_configured();
@@ -1196,6 +1210,9 @@ impl YtApp {
                             });
                     }
 
+                    if cancel_ai_cut {
+                        self.cancel_ai_cut();
+                    }
                     if let Some(force) = trigger_ai_analyze {
                         self.request_ai_cut(force);
                     }
