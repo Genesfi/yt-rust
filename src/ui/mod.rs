@@ -1,3 +1,4 @@
+mod access;
 mod autocut_ctrl;
 mod cards;
 mod emoji;
@@ -1917,6 +1918,13 @@ impl YtApp {
             || msg.starts_with("Post comments failed:")
             || msg.starts_with("Mix queue load failed:")
             || msg.starts_with("Sign in to ")
+    }
+
+    fn video_access_notice(&self) -> Option<access::Access<'_>> {
+        if self.watch_loading || self.stream_recovering.is_some() || !self.is_stream_error_active() {
+            return None;
+        }
+        access::restriction(self.last_error.as_deref()?)
     }
 
     pub(super) fn is_stream_error_active(&self) -> bool {
@@ -4683,7 +4691,9 @@ impl eframe::App for YtApp {
                         && self.page == Page::Watch
                         && !self.watch_scrolled_into_pip
                         && self.watch.is_some();
-                    if !covered_by_player {
+                    // Access restrictions stay with the video, including in the mini player.
+                    let restricted = can_reload_stream && access::restriction(&err).is_some();
+                    if !covered_by_player && !restricted {
                         let info = classify_stream_notice(&err, self.net_online);
                         let (bg_fill, border_col, text_col, btn_fill, btn_text) = match info.kind {
                             StreamNoticeKind::Network | StreamNoticeKind::SessionExpired => (
