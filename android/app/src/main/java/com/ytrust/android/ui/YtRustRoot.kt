@@ -104,6 +104,7 @@ fun YtRustRoot(
     onFullscreenChanged: (Boolean) -> Unit,
     isInPipMode: Boolean = false,
     onEnterPipRequested: () -> Unit = {},
+    onVideoBoundsChanged: (android.graphics.Rect?) -> Unit = {},
     pendingDeepLink: DeepLinkTarget? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -661,6 +662,7 @@ fun YtRustRoot(
                 onShareVideo = shareText,
                 isInPipMode = isInPipMode,
                 onEnterPip = onEnterPipRequested,
+                onVideoBoundsChanged = onVideoBoundsChanged,
             )
         }
 

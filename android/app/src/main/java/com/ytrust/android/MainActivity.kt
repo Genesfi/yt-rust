@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
 
     private val isInPipModeState = MutableStateFlow(false)
     private val pendingDeepLinkState = MutableStateFlow<DeepLinkTarget?>(null)
+    private var pipSourceRect: Rect? = null
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -91,17 +93,19 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             playerController.state
                 .map { st ->
-                    Triple(
+                    listOf(
                         st.isPlaying,
-                        st.activeVideo != null && st.isPlaying && !st.audioOnlyMode,
+                        st.isExpanded,
+                        st.audioOnlyMode,
                         st.activeVideo?.id,
                     )
                 }
                 .distinctUntilChanged()
-                .collect { (isPlaying, autoEnter, _) ->
+                .collect {
+                    val isPlaying = playerController.state.value.isPlaying
                     updatePictureInPictureParams(
                         isPlaying = isPlaying,
-                        autoEnter = autoEnter,
+                        autoEnter = playerController.shouldEnterPip(requireExpanded = true),
                     )
                 }
         }
@@ -149,6 +153,15 @@ class MainActivity : ComponentActivity() {
                     },
                     isInPipMode = isInPipMode,
                     onEnterPipRequested = { enterPipIfPossible() },
+                    onVideoBoundsChanged = { rect ->
+                        pipSourceRect = rect
+                        if (!isInPipModeState.value) {
+                            updatePictureInPictureParams(
+                                isPlaying = playerController.state.value.isPlaying,
+                                autoEnter = playerController.shouldEnterPip(requireExpanded = true),
+                            )
+                        }
+                    },
                     pendingDeepLink = pendingDeepLink,
                     onDeepLinkConsumed = { pendingDeepLinkState.value = null },
                 )
@@ -166,7 +179,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && playerController.shouldEnterPip()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && playerController.shouldEnterPip(requireExpanded = true)) {
             enterPipIfPossible()
         }
     }
@@ -176,24 +189,32 @@ class MainActivity : ComponentActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode &&
+            playerController.state.value.activeVideo != null &&
+            !playerController.state.value.isExpanded
+        ) {
+            playerController.expand()
+        }
         isInPipModeState.value = isInPictureInPictureMode
         val inFg = isInPictureInPictureMode || !playerController.isBackgroundFromPip()
         playerController.onAppForegroundState(inForeground = inFg, isPipMode = isInPictureInPictureMode)
         updatePictureInPictureParams(
             isPlaying = playerController.state.value.isPlaying,
-            autoEnter = playerController.shouldEnterPip() && !isInPictureInPictureMode,
+            autoEnter = playerController.shouldEnterPip(requireExpanded = true) && !isInPictureInPictureMode,
         )
     }
 
     private fun enterPipIfPossible() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && playerController.state.value.activeVideo != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            playerController.shouldEnterPip(requireExpanded = false)
+        ) {
             if (!playerController.state.value.isExpanded) {
                 playerController.expand()
             }
             enterPictureInPictureMode(
                 buildPipParams(
                     isPlaying = playerController.state.value.isPlaying,
-                    autoEnter = playerController.shouldEnterPip(),
+                    autoEnter = playerController.shouldEnterPip(requireExpanded = true),
                 ),
             )
         }
@@ -249,6 +270,9 @@ class MainActivity : ComponentActivity() {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(w, h))
             .setActions(actions)
+        pipSourceRect?.takeIf { !it.isEmpty && autoEnter }?.let { rect ->
+            builder.setSourceRectHint(rect)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter)
             builder.setSeamlessResizeEnabled(true)
