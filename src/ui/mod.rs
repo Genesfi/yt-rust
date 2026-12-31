@@ -23,6 +23,7 @@ use crate::ai_cut::AiCutConfig;
 use crate::audio_viz::AudioSpectrumHandle;
 use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::stt::{SttConfig, SttRuntime};
+use crate::ui::state::VideoAiRuntime;
 use crate::backend::{Backend, DownloadControlAction, Request};
 use crate::i18n;
 use crate::innertube;
@@ -355,6 +356,7 @@ pub struct YtApp {
     pub(super) transcript_last_active_idx: Option<usize>,
     pub(super) transcript_caption_idx: usize,
     pub(super) autocut: AutoCutRuntime,
+    pub(super) video_ai: VideoAiRuntime,
     pub(super) autocut_config: AutoCutConfig,
     pub(super) ai_cut_config: AiCutConfig,
     pub(super) stt: SttRuntime,
@@ -1422,6 +1424,7 @@ impl YtApp {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             autocut: AutoCutRuntime::default(),
+            video_ai: VideoAiRuntime::default(),
             autocut_config,
             ai_cut_config,
             stt: SttRuntime::default(),

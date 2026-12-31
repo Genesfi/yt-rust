@@ -4,11 +4,44 @@ use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
 use crate::stt::SttRuntime;
+use crate::video_ai::{AiChaptersResult, AiChatMessage, AiSummaryResult, VideoAiTab};
 use crate::model::{
     ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
     PlaylistHistoryEntry, SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
+
+#[derive(Clone, Debug, Default)]
+pub struct VideoAiRuntime {
+    pub active_tab: VideoAiTab,
+    pub summary: Option<AiSummaryResult>,
+    pub summary_loading: bool,
+    pub summary_error: Option<String>,
+    pub chapters: Option<AiChaptersResult>,
+    pub chapters_loading: bool,
+    pub chapters_error: Option<String>,
+    pub ask_messages: Vec<AiChatMessage>,
+    pub ask_draft: String,
+    pub ask_loading: bool,
+    pub ask_error: Option<String>,
+    pub ask_model_used: Option<String>,
+}
+
+impl VideoAiRuntime {
+    pub fn reset_for_new_video(&mut self) {
+        self.summary = None;
+        self.summary_loading = false;
+        self.summary_error = None;
+        self.chapters = None;
+        self.chapters_loading = false;
+        self.chapters_error = None;
+        self.ask_messages.clear();
+        self.ask_draft.clear();
+        self.ask_loading = false;
+        self.ask_error = None;
+        self.ask_model_used = None;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -443,6 +476,7 @@ pub(crate) struct PlayerSlot {
     pub transcript_last_active_idx: Option<usize>,
     pub transcript_caption_idx: usize,
     pub autocut: AutoCutRuntime,
+    pub video_ai: VideoAiRuntime,
     pub stt: SttRuntime,
     pub used_ytdlp: bool,
     pub stream_source: String,
@@ -566,6 +600,7 @@ impl PlayerSlot {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             autocut: AutoCutRuntime::default(),
+            video_ai: VideoAiRuntime::default(),
             stt: SttRuntime::default(),
             used_ytdlp: false,
             stream_source: String::new(),
@@ -697,6 +732,7 @@ impl PlayerSlot {
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
         self.autocut.reset_for_new_video();
+        self.video_ai.reset_for_new_video();
         self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.comments.clear();

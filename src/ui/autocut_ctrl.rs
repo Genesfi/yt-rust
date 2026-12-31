@@ -107,6 +107,116 @@ impl YtApp {
         }
     }
 
+    pub(super) fn request_video_summary(&mut self, force_refresh: bool) {
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        if w.is_live || self.transcript.is_empty() {
+            self.video_ai.summary_error = Some("Transcript is required for AI summary.".to_owned());
+            return;
+        }
+        if !self.ai_cut_config.has_any_provider_configured() {
+            self.settings_tab = crate::ui::state::SettingsTab::Ai;
+            self.page = Page::Settings;
+            return;
+        }
+        if self.video_ai.summary_loading {
+            return;
+        }
+        let duration = if self.playback.duration > 1.0 {
+            self.playback.duration
+        } else {
+            w.duration_secs
+        };
+        self.video_ai.summary_loading = true;
+        self.video_ai.summary_error = None;
+        let _ = self.backend.tx.send(Request::SummarizeVideo {
+            video_id: w.id.clone(),
+            video_title: w.title.clone(),
+            video_duration: duration,
+            cues: self.transcript.clone(),
+            config: self.ai_cut_config.clone(),
+            force_refresh,
+        });
+    }
+
+    pub(super) fn request_video_chapters(&mut self, force_refresh: bool) {
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        if w.is_live || self.transcript.is_empty() {
+            self.video_ai.chapters_error =
+                Some("Transcript is required for AI timestamps.".to_owned());
+            return;
+        }
+        if !self.ai_cut_config.has_any_provider_configured() {
+            self.settings_tab = crate::ui::state::SettingsTab::Ai;
+            self.page = Page::Settings;
+            return;
+        }
+        if self.video_ai.chapters_loading {
+            return;
+        }
+        let duration = if self.playback.duration > 1.0 {
+            self.playback.duration
+        } else {
+            w.duration_secs
+        };
+        self.video_ai.chapters_loading = true;
+        self.video_ai.chapters_error = None;
+        let _ = self.backend.tx.send(Request::GenerateVideoChapters {
+            video_id: w.id.clone(),
+            video_title: w.title.clone(),
+            video_duration: duration,
+            cues: self.transcript.clone(),
+            config: self.ai_cut_config.clone(),
+            force_refresh,
+        });
+    }
+
+    pub(super) fn request_video_ai_ask(&mut self, question: String) {
+        let trimmed = question.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(w) = self.watch.clone() else {
+            return;
+        };
+        if w.is_live || self.transcript.is_empty() {
+            self.video_ai.ask_error = Some("Transcript is required to ask about this video.".to_owned());
+            return;
+        }
+        if !self.ai_cut_config.has_any_provider_configured() {
+            self.settings_tab = crate::ui::state::SettingsTab::Ai;
+            self.page = Page::Settings;
+            return;
+        }
+        if self.video_ai.ask_loading {
+            return;
+        }
+        let history = self.video_ai.ask_messages.clone();
+        self.video_ai
+            .ask_messages
+            .push(crate::video_ai::AiChatMessage::user(trimmed.clone()));
+        self.video_ai.ask_draft.clear();
+        self.video_ai.ask_loading = true;
+        self.video_ai.ask_error = None;
+        let duration = if self.playback.duration > 1.0 {
+            self.playback.duration
+        } else {
+            w.duration_secs
+        };
+        let _ = self.backend.tx.send(Request::AskVideoAi {
+            video_id: w.id.clone(),
+            video_title: w.title.clone(),
+            video_duration: duration,
+            cues: self.transcript.clone(),
+            config: self.ai_cut_config.clone(),
+            history,
+            question: trimmed,
+        });
+    }
+
     pub(super) fn request_ai_cut(&mut self, force_refresh: bool) {
         self.request_ai_cut_inner(force_refresh, true);
     }

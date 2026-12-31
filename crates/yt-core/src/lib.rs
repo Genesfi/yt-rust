@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod region;
 pub mod sponsorblock;
 pub mod tv_challenge;
+pub mod video_ai;
 
 use std::sync::OnceLock;
 

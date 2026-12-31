@@ -17,7 +17,9 @@ mod updater;
 mod win_shell;
 mod ytdlp;
 
-pub use yt_core::{ai_cut, auth, autocut, i18n, innertube, jsc, model, proxy, region, sponsorblock};
+pub use yt_core::{
+    ai_cut, auth, autocut, i18n, innertube, jsc, model, proxy, region, sponsorblock, video_ai,
+};
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};

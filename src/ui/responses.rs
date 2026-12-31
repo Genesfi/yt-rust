@@ -2395,6 +2395,49 @@ impl YtApp {
                         self.toast(msg);
                     }
                 }
+                Response::VideoSummaryReady {
+                    video_id,
+                    summary,
+                    error,
+                } => {
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        app.video_ai.summary_loading = false;
+                        app.video_ai.summary_error = error.clone();
+                        if let Some(res) = summary {
+                            app.video_ai.summary = Some(res);
+                        }
+                    });
+                }
+                Response::VideoChaptersReady {
+                    video_id,
+                    chapters,
+                    error,
+                } => {
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        app.video_ai.chapters_loading = false;
+                        app.video_ai.chapters_error = error.clone();
+                        if let Some(res) = chapters {
+                            app.video_ai.chapters = Some(res);
+                        }
+                    });
+                }
+                Response::VideoAiAnswerReady {
+                    video_id,
+                    answer,
+                    model,
+                    error,
+                } => {
+                    self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        app.video_ai.ask_loading = false;
+                        app.video_ai.ask_error = error.clone();
+                        if let Some(text) = answer {
+                            app.video_ai
+                                .ask_messages
+                                .push(crate::video_ai::AiChatMessage::assistant(text));
+                            app.video_ai.ask_model_used = Some(model);
+                        }
+                    });
+                }
                 Response::AiModelsLoaded {
                     provider,
                     models,

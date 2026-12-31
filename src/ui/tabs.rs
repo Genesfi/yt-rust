@@ -99,6 +99,7 @@ impl YtApp {
             &mut slot.transcript_caption_idx,
         );
         std::mem::swap(&mut self.autocut, &mut slot.autocut);
+        std::mem::swap(&mut self.video_ai, &mut slot.video_ai);
         std::mem::swap(&mut self.stt, &mut slot.stt);
         std::mem::swap(&mut self.used_ytdlp, &mut slot.used_ytdlp);
         std::mem::swap(&mut self.stream_source, &mut slot.stream_source);
@@ -717,6 +718,7 @@ impl YtApp {
             self.sponsor_unskipped.clear();
             self.last_sponsor_skip = None;
             self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
             crate::ui::watch::clear_transcript_row_cache(&self.egui_ctx);
             if self.page == Page::Watch {
                 self.page = self.prev_page;
@@ -1303,6 +1305,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         self.used_ytdlp = used_ytdlp;
         self.stream_source = stream_source;
 
@@ -1724,6 +1727,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         self.stt.cancel_and_reset();
         self.used_ytdlp = false;
         self.stream_source.clear();
@@ -1906,6 +1910,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.last_pointer_move = Instant::now();

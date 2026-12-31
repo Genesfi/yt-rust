@@ -817,6 +817,7 @@ impl YtApp {
             self.transcript.clear();
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
             self.transcript_error = None;
             return;
         }
@@ -862,6 +863,7 @@ impl YtApp {
             self.transcript_last_active_idx = None;
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         }
         self.stt.cancel_and_reset();
         self.stt.active_job_id = job_id;
