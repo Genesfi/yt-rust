@@ -89,6 +89,7 @@ impl YtApp {
                             if self.home_items.is_empty() && !self.home_loading {
                                 self.home_loading = true;
                                 let _ = self.backend.tx.send(Request::LoadHome {
+                                    requested_chip: None,
                                     params: None,
                                     continuation: None,
                                     append: false,

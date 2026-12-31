@@ -15,6 +15,7 @@ impl YtApp {
         while let Ok(resp) = self.backend.rx.try_recv() {
             match resp {
                 Response::HomeLoaded {
+                    requested_chip,
                     mut items,
                     chips,
                     continuation,
@@ -22,7 +23,19 @@ impl YtApp {
                     is_fallback_trending,
                 } => {
                     self.home_loading = false;
-                    self.home_is_fallback = is_fallback_trending;
+                    if !append {
+                        if items.is_empty() && !self.home_items.is_empty() {
+                            continue;
+                        }
+                        if !chips.is_empty() {
+                            self.home_chips = chips;
+                        } else if let Some(idx) = requested_chip {
+                            for (i, chip) in self.home_chips.iter_mut().enumerate() {
+                                chip.selected = i == idx;
+                            }
+                        }
+                        self.home_is_fallback = is_fallback_trending;
+                    }
                     if self
                         .last_error
                         .as_deref()
@@ -32,9 +45,6 @@ impl YtApp {
                     }
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
-                    if !chips.is_empty() {
-                        self.home_chips = chips;
-                    }
                     if append {
                         for it in items {
                             if !self.home_items.iter().any(|x| x.id == it.id) {
@@ -1958,7 +1968,8 @@ impl YtApp {
                         self.remote_history_continuation = None;
                         self.history_feedback_tokens.clear();
                     }
-                    if !restored || self.home_is_fallback {
+                    // A restored profile metadata update does not start a Home request.
+                    if !restored {
                         self.home_is_fallback = false;
                         self.home_items.clear();
                         self.home_chips.clear();
@@ -2586,12 +2597,13 @@ impl YtApp {
                 Response::Error(msg) => {
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
-                        self.home_continuation = None;
+                        if msg.starts_with("Home feed failed: pagination:") {
+                            self.home_continuation = None;
+                        }
                     } else if msg.starts_with("Shorts load failed:") {
                         self.shorts_loading = false;
                         self.shorts_sequence_loading = false;
                     } else {
-                        self.home_loading = false;
                         self.subs_loading = false;
                         self.all_subs_loading = false;
                         self.playlist_loading = false;

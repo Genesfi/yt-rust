@@ -60,8 +60,8 @@ pub async fn home_feed(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     collect_videos(&v, &mut items, &mut seen);
-    let chips = collect_chips(&v);
-    let cont = find_continuation(&v);
+    let chips = collect_home_chips(&v);
+    let cont = find_continuation_item_token(&v);
 
     // YouTube returns empty FEwhat_to_watch when signed out; gracefully fall back to Trending
     if items.is_empty() && continuation.is_none() && params.is_none() {

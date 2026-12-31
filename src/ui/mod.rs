@@ -1198,6 +1198,7 @@ impl YtApp {
         let _ = backend.tx.send(Request::SetPoTokenMode(po_token_mode));
         let _ = backend.tx.send(Request::SetLocation(youtube_location.clone()));
         let _ = backend.tx.send(Request::LoadHome {
+            requested_chip: None,
             params: None,
             continuation: None,
             append: false,
@@ -1993,6 +1994,7 @@ impl YtApp {
         self.reset_shorts_feed_state(true);
         let auth_epoch = self.backend.auth_epoch();
         let _ = self.backend.tx.send(Request::LoadHome {
+            requested_chip: None,
             params: None,
             continuation: None,
             append: false,
@@ -3716,6 +3718,7 @@ impl YtApp {
                 if self.home_items.is_empty() && !self.home_loading {
                     self.home_loading = true;
                     let _ = self.backend.tx.send(Request::LoadHome {
+                        requested_chip: None,
                         params: None,
                         continuation: None,
                         append: false,

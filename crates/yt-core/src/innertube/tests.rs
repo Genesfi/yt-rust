@@ -826,7 +826,7 @@ use super::watch::*;
                 }
             }
         });
-        let chips = collect_chips(&home);
+        let chips = collect_home_chips(&home);
         assert_eq!(chips.len(), 3);
         assert!(chips[0].selected);
         assert_eq!(chips[0].continuation.as_deref(), Some("CONT_ALL"));
@@ -3513,3 +3513,56 @@ https://cdn.example/v720.m3u8
         assert_eq!(end.comments.len(), 1);
         assert_eq!(end.next_token, None);
     }
+
+#[test]
+fn home_filters_follow_actions_and_keep_pagination_separate() {
+    let response = json!({"feedFilterChipBarRenderer": {"contents": [
+        {"chipCloudChipRenderer": {"text":{"simpleText":"Dialog"},
+            "navigationEndpoint":{"openPopupAction":{"popup":{"continuationCommand":{"token":"dialog"}}}}}},
+        {"chipCloudChipRenderer":{"text":{"simpleText":"Semua"},"isSelected":true}},
+        {"chipCloudChipRenderer":{"text":{"simpleText":"Music"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"FEwhat_to_watch","params":"music"}}}},
+        {"chipCloudChipRenderer":{"text":{"simpleText":"Other"},
+            "navigationEndpoint":{"browseEndpoint":{"browseId":"FEother","params":"other"}}}}
+    ]}});
+    let chips = collect_home_chips(&response);
+    assert_eq!(chips.len(), 2);
+    assert!(chips[0].selected);
+    assert_eq!(chips[0].title, "Semua");
+    assert_eq!(chips[1].params.as_deref(), Some("music"));
+    assert_eq!(find_continuation_item_token(&response), None);
+}
+
+#[test]
+fn home_accepts_first_chip_continuation_and_nonfirst_default() {
+    let response = json!({"chipBarViewModel":{"chips":[
+        {"chipViewModel":{"text":"Gaming","tapCommand":{"innertubeCommand":{
+            "commandExecutorCommand":{"commands":[{"continuationCommand":{"token":"filter"}}]}}}}},
+        {"chipViewModel":{"text":"All","selected":true,"tapCommand":{"innertubeCommand":{
+            "browseEndpoint":{"browseId":"FEwhat_to_watch"}}}}}
+    ]}, "items":[{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"next"}}}}]});
+    let chips = collect_home_chips(&response);
+    assert_eq!(chips.len(), 2);
+    assert_eq!(chips[0].continuation.as_deref(), Some("filter"));
+    assert!(chips[1].selected);
+    assert_eq!(find_continuation_item_token(&response).as_deref(), Some("next"));
+}
+
+#[test]
+fn home_omits_custom_feed_even_with_a_token_but_other_chip_bars_are_unchanged() {
+    let response = json!({"chipBarViewModel":{"chips":[
+        {"chipViewModel":{"text":"Custom feed","tapCommand":{"innertubeCommand":{
+            "continuationCommand":{"token":"custom"}}}}},
+        {"chipViewModel":{"text":"Semua","selected":true}},
+        {"chipViewModel":{"text":"Hidden","isHidden":true,"tapCommand":{"innertubeCommand":{
+            "continuationCommand":{"token":"hidden"}}}}},
+        {"chipViewModel":{"text":"Game","tapCommand":{"innertubeCommand":{
+            "continuationCommand":{"token":"game"}}}}}
+    ]}});
+    let chips = collect_home_chips(&response);
+    assert_eq!(chips.len(), 2);
+    assert_eq!(chips[0].title, "Semua");
+    assert!(chips[0].selected);
+    assert_eq!(chips[1].continuation.as_deref(), Some("game"));
+    assert_eq!(collect_chips(&response)[0].title, "Custom feed");
+}

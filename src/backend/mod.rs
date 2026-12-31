@@ -485,6 +485,7 @@ impl Backend {
                                 }
                             }
                             Request::LoadHome {
+                                requested_chip,
                                 params,
                                 continuation,
                                 append,
@@ -516,10 +517,11 @@ impl Backend {
                                         if visitor_data.is_some() {
                                             cfg.visitor_data = visitor_data;
                                         }
-                                        if !append {
+                                        if !append && !items.is_empty() {
                                             *latest_home_items.lock().unwrap() = items.clone();
                                         }
                                         let _ = resp_tx.send(Response::HomeLoaded {
+                                            requested_chip,
                                             items,
                                             chips,
                                             continuation,
@@ -531,8 +533,9 @@ impl Backend {
                                         if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
                                             continue;
                                         }
+                                        let phase = if append { "pagination: " } else { "" };
                                         let _ = resp_tx.send(Response::Error(format!(
-                                            "Home feed failed: {e:#}"
+                                            "Home feed failed: {phase}{e:#}"
                                         )));
                                     }
                                 }
@@ -3795,6 +3798,7 @@ impl Backend {
                                                     *latest_home_items.lock().unwrap() =
                                                         items.clone();
                                                     let _ = resp_tx.send(Response::HomeLoaded {
+                                                        requested_chip: None,
                                                         items,
                                                         chips,
                                                         continuation,
@@ -3960,6 +3964,7 @@ impl Backend {
                                                     *latest_home_items.lock().unwrap() =
                                                         items.clone();
                                                     let _ = resp_tx.send(Response::HomeLoaded {
+                                                        requested_chip: None,
                                                         items,
                                                         chips,
                                                         continuation,

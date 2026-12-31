@@ -22,6 +22,7 @@ pub enum DownloadControlAction {
 
 pub enum Request {
     LoadHome {
+        requested_chip: Option<usize>,
         params: Option<String>,
         continuation: Option<String>,
         append: bool,
@@ -396,6 +397,7 @@ pub enum Request {
 
 pub enum Response {
     HomeLoaded {
+        requested_chip: Option<usize>,
         items: Vec<VideoItem>,
         chips: Vec<FeedChip>,
         continuation: Option<String>,
