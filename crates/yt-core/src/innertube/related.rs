@@ -1,6 +1,7 @@
 use crate::model::VideoItem;
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 const FORMAT_LABELS: &[&str] = &[
     "full",
@@ -27,7 +28,16 @@ const FILLER: &[&str] = &[
 // names such as C++ and version numbers, but drop presentation labels.
 fn words(title: &str) -> impl Iterator<Item = &str> {
     title
-        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '#' | '+' | '.'))
+        .split(|c: char| {
+            !c.is_alphanumeric()
+                && !matches!(c, '#' | '+' | '.')
+                && !matches!(
+                    get_general_category(c),
+                    GeneralCategory::NonspacingMark
+                        | GeneralCategory::SpacingMark
+                        | GeneralCategory::EnclosingMark
+                )
+        })
         .map(|w| w.trim_start_matches('.'))
         .filter(|w| !w.starts_with('#') && w.chars().any(char::is_alphanumeric))
         .filter(|w| !FORMAT_LABELS.contains(&w.to_ascii_lowercase().as_str()))
@@ -129,6 +139,23 @@ mod tests {
             extract_related_topic_query("【原神】 C++ (日本語)", ""),
             "原神 C++ 日本語"
         );
+    }
+
+    #[test]
+    fn marks_stay_with_their_words_in_queries_and_ranking() {
+        for word in ["हिन्दी", "การเรียนรู้ภาษาไทย", "cafe\u{301}ine", "a\u{20dd}b"]
+        {
+            assert_eq!(extract_related_topic_query(word, ""), word);
+            assert_eq!(keywords(word), [word]);
+        }
+    }
+
+    #[test]
+    fn watched_phrase_still_beats_an_unrelated_unwatched_video() {
+        let mut items = [item("Morning news"), item("After Effects masks")];
+        items[1].watched_percent = Some(0.95);
+        rank_related(&mut items, "After Effects tutorial", "");
+        assert_eq!(items[0].title, "After Effects masks");
     }
 
     #[test]

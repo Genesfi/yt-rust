@@ -1102,8 +1102,12 @@ class YtPlayerController(
         }
     }
 
-    private fun rankUpNextItems(items: List<AndroidVideoItem>, activeId: String): List<AndroidVideoItem> {
-        return items
+    private fun rankUpNextItems(
+        items: List<AndroidVideoItem>,
+        activeId: String,
+        mode: AndroidUpNextFilterMode = AndroidUpNextFilterMode.ALL,
+    ): List<AndroidVideoItem> {
+        val filtered = items
             .filter {
                 !it.isShort &&
                     !it.isUpcoming &&
@@ -1113,14 +1117,17 @@ class YtPlayerController(
                     it.mixPlaylistId == null
             }
             .distinctBy { it.id }
-            .sortedBy { item ->
-                when {
-                    item.isMembersOnly || unplayableVideoIds.contains(item.id) -> 3
-                    autoplayPlayedIds.contains(item.id) -> 2
-                    (item.watchedPercent ?: 0f) >= 0.85f -> 1
-                    else -> 0
-                }
+        // Rust ranks the first Related page. Preserve it when appending later
+        // pages. Autoplay eligibility is checked separately from display order.
+        if (mode == AndroidUpNextFilterMode.RELATED) return filtered
+        return filtered.sortedBy { item ->
+            when {
+                item.isMembersOnly || unplayableVideoIds.contains(item.id) -> 3
+                autoplayPlayedIds.contains(item.id) -> 2
+                (item.watchedPercent ?: 0f) >= 0.85f -> 1
+                else -> 0
             }
+        }
     }
 
     private fun syncProgressNow() {
@@ -1682,7 +1689,7 @@ class YtPlayerController(
                     videoTitle = watch.title,
                 )
                 if (!isActive || _state.value.activeVideo?.id != vid || _state.value.upNextActiveChipIdx != idx) return@launch
-                val filtered = rankUpNextItems(page.items, vid)
+                val filtered = rankUpNextItems(page.items, vid, chip.mode)
                 val eligible = filtered.filter(::isAutoplayEligible)
                 if (eligible.isNotEmpty()) {
                     lastGoodRelatedPool = eligible
@@ -1720,18 +1727,20 @@ class YtPlayerController(
                 if (!isActive || _state.value.upNextActiveChipIdx != st.upNextActiveChipIdx) return@launch
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
-                    val merged = rankUpNextItems(cur.relatedItems + page.items, vid)
+                    val mode = cur.upNextChips.getOrNull(cur.upNextActiveChipIdx)?.mode ?: AndroidUpNextFilterMode.ALL
+                    val merged = rankUpNextItems(cur.relatedItems + page.items, vid, mode)
+                    val nextToken = page.continuation?.takeUnless { it == tok }
                     val eligible = merged.filter(::isAutoplayEligible)
                     if (eligible.isNotEmpty()) {
                         lastGoodRelatedPool = eligible
                     }
                     if (cur.upNextActiveChipIdx == 0) {
                         relatedBase = merged
-                        relatedBaseContinuation = page.continuation
+                        relatedBaseContinuation = nextToken
                     }
                     cur.copy(
                         relatedItems = merged,
-                        relatedContinuation = page.continuation,
+                        relatedContinuation = nextToken,
                         isLoadingMoreRelated = false,
                     )
                 }
