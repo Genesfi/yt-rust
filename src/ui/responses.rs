@@ -15,6 +15,7 @@ impl YtApp {
         while let Ok(resp) = self.backend.rx.try_recv() {
             match resp {
                 Response::HomeLoaded {
+                    requested_chip,
                     mut items,
                     chips,
                     continuation,
@@ -22,7 +23,19 @@ impl YtApp {
                     is_fallback_trending,
                 } => {
                     self.home_loading = false;
-                    self.home_is_fallback = is_fallback_trending;
+                    if !append {
+                        if items.is_empty() && !self.home_items.is_empty() {
+                            continue;
+                        }
+                        if !chips.is_empty() {
+                            self.home_chips = chips;
+                        } else if let Some(idx) = requested_chip {
+                            for (i, chip) in self.home_chips.iter_mut().enumerate() {
+                                chip.selected = i == idx;
+                            }
+                        }
+                        self.home_is_fallback = is_fallback_trending;
+                    }
                     if self
                         .last_error
                         .as_deref()
@@ -32,9 +45,6 @@ impl YtApp {
                     }
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
-                    if !chips.is_empty() {
-                        self.home_chips = chips;
-                    }
                     if append {
                         for it in items {
                             if !self.home_items.iter().any(|x| x.id == it.id) {
@@ -448,7 +458,18 @@ impl YtApp {
                         self.trigger_shorts_prefetch();
                     }
                 }
+                Response::ChannelFailed { request_id, message } => {
+                    if self.channel_requests.fail(request_id, self.channel_continuation.is_some()) {
+                        self.channel_sort.load_all = false;
+                        if self.channel_requests.retry {
+                            self.toast(crate::i18n::t("pages.channel.page_failed"));
+                        } else {
+                            self.last_error = Some(message);
+                        }
+                    }
+                }
                 Response::ChannelLoaded {
+                    request_id,
                     channel_id,
                     info,
                     mut items,
@@ -458,8 +479,9 @@ impl YtApp {
                     continuation,
                     append,
                 } => {
-                    if self.channel_id.as_deref() == Some(channel_id.as_str()) {
-                        self.channel_loading = false;
+                    if self.channel_id.as_deref() == Some(channel_id.as_str())
+                        && self.channel_requests.finish(request_id)
+                    {
                         self.ingest_resume_metadata(&mut items);
                         for p in &mut posts {
                             if let Some(v) = p.attached_video.as_mut() {
@@ -496,8 +518,24 @@ impl YtApp {
                         {
                             self.channel_info = Some(info);
                         }
-                        if !chips.is_empty() {
+                        if !append && !chips.is_empty() {
                             self.channel_chips = chips;
+                        }
+                        if !append {
+                            if let Some(idx) = self.channel_sort.restore_native(&self.channel_chips) {
+                                for (i, chip) in self.channel_chips.iter_mut().enumerate() {
+                                    chip.selected = i == idx;
+                                }
+                                let chip = &self.channel_chips[idx];
+                                let _ = self.backend.tx.send(Request::LoadChannel {
+                                    request_id: self.channel_requests.begin(),
+                                    channel_id,
+                                    params: chip.params.clone(),
+                                    continuation: chip.continuation.clone(),
+                                    append: false,
+                                });
+                                continue;
+                            }
                         }
                         let ch_avatar = self
                             .channel_info
@@ -534,7 +572,12 @@ impl YtApp {
                             self.channel_posts = posts;
                             self.channel_home_sections = home_sections;
                         }
-                        self.channel_continuation = if added_any { continuation } else { None };
+                        let repeated = append && continuation == self.channel_continuation;
+                        self.channel_continuation = if added_any && !repeated { continuation } else { None };
+                        if self.channel_continuation.is_none() {
+                            self.channel_sort.load_all = false;
+                        }
+                        self.channel_sort.apply(&mut self.channel_items);
                     }
                 }
                 Response::MixQueueLoaded {
@@ -597,6 +640,7 @@ impl YtApp {
                     });
                 }
                 Response::ChannelSearchLoaded {
+                    request_id,
                     channel_id,
                     query,
                     mut items,
@@ -605,8 +649,8 @@ impl YtApp {
                 } => {
                     if self.channel_id.as_deref() == Some(channel_id.as_str())
                         && self.channel_search_active == query
+                        && self.channel_requests.finish(request_id)
                     {
-                        self.channel_loading = false;
                         self.ingest_resume_metadata(&mut items);
                         self.ingest_and_request_avatars(&mut items);
                         let mut added_any = !append;
@@ -758,6 +802,15 @@ impl YtApp {
                     if self.hover_preview_loading_id.as_deref() == Some(video_id.as_str()) {
                         self.hover_preview_loading_id = None;
                     }
+                }
+                Response::WatchFailed { video_id, message } => {
+                    self.with_watch_target(&video_id, |app, _| {
+                        if app.watch_loading && app.active_watch_id.as_deref() == Some(&video_id) {
+                            app.watch_loading = false;
+                            app.watch_loading_since = None;
+                            app.set_playback_error(&video_id, message);
+                        }
+                    });
                 }
                 Response::WatchReady {
                     data,
@@ -950,7 +1003,7 @@ impl YtApp {
                         app.playback.paused = true;
                         app.playback.buffering = false;
                         app.playback.idle = true;
-                        app.last_error = Some(message);
+                        app.set_playback_error(&video_id, message);
                     });
                 }
                 Response::CommentsLoaded {
@@ -1170,10 +1223,7 @@ impl YtApp {
                     }
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         // Drop late responses from before a seek, tab reset, or view switch.
-                        if generation != 0 && generation != app.live_chat_generation {
-                            return;
-                        }
-                        if app.live_chat_is_replay && generation == 0 {
+                        if generation != app.live_chat_generation {
                             return;
                         }
                         app.live_chat_in_flight = false;
@@ -1193,11 +1243,12 @@ impl YtApp {
                         if !view_options.is_empty() {
                             app.live_chat_view_options = view_options;
                         }
-                        if viewer_is_member.is_some() {
-                            app.live_chat_viewer_is_member = viewer_is_member;
-                        }
-                        if viewer_badge_url.is_some() {
-                            app.live_chat_viewer_badge_url = viewer_badge_url;
+                        // Polls without a composer carry no update. Replace both
+                        // fields together so an old badge image cannot survive.
+                        if let Some(member) = viewer_is_member {
+                            let confirmed = member && app.signed_in;
+                            app.live_chat_viewer_is_member = Some(confirmed);
+                            app.live_chat_viewer_badge_url = if confirmed { viewer_badge_url } else { None };
                         }
                         app.live_chat_is_replay |= is_replay;
                         for em in emotes {
@@ -1585,6 +1636,7 @@ impl YtApp {
                                 && !self.live_chat_is_replay
                             {
                                 let _ = self.backend.tx.send(Request::RefreshLiveChat {
+                                    generation: self.live_chat_generation,
                                     video_id: w.id.clone(),
                                 });
                             }
@@ -1747,7 +1799,7 @@ impl YtApp {
                                 dl.status = i18n::t("pages.downloads.status_failed").to_owned();
                                 dl.error = Some(err.clone());
                             }
-                            self.last_error = Some(i18n::tf(
+                            self.toast(i18n::tf(
                                 "playback.download_failed",
                                 &[("title", &title), ("err", &err)],
                             ));
@@ -1924,6 +1976,11 @@ impl YtApp {
                     restored,
                 } => {
                     let was_signed_in = self.signed_in;
+                    if !restored || !was_signed_in
+                        || (channel_id.is_some() && channel_id != self.account_channel_id)
+                    {
+                        self.reset_chat_viewer();
+                    }
                     self.signed_in = true;
                     self.signing_in = false;
                     if !restored {
@@ -1958,7 +2015,8 @@ impl YtApp {
                         self.remote_history_continuation = None;
                         self.history_feedback_tokens.clear();
                     }
-                    if !restored || self.home_is_fallback {
+                    // A restored profile metadata update does not start a Home request.
+                    if !restored {
                         self.home_is_fallback = false;
                         self.home_items.clear();
                         self.home_chips.clear();
@@ -2511,6 +2569,7 @@ impl YtApp {
                     self.stt_tools_status = (!status.is_empty()).then_some(status);
                 }
                 Response::RelatedChipLoaded {
+                    chip_index,
                     video_id,
                     mode,
                     chip_title,
@@ -2518,10 +2577,15 @@ impl YtApp {
                     next_continuation,
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if app.up_next_active_chip != chip_index {
+                            return;
+                        }
                         app.up_next_loading = false;
                         app.ingest_and_request_avatars(&mut items);
                         if let Some(w) = &mut app.watch {
-                            if !items.is_empty() || mode == UpNextFilterMode::All {
+                            if !items.is_empty()
+                                || matches!(mode, UpNextFilterMode::All | UpNextFilterMode::Related)
+                            {
                                 w.related = items;
                                 w.related_continuation = next_continuation;
                             }
@@ -2532,11 +2596,15 @@ impl YtApp {
                     });
                 }
                 Response::MoreRelatedLoaded {
+                    chip_index,
                     video_id,
                     mut items,
                     next_continuation,
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if app.up_next_active_chip != chip_index {
+                            return;
+                        }
                         app.up_next_loading = false;
                         app.ingest_and_request_avatars(&mut items);
                         if let Some(w) = &mut app.watch {
@@ -2549,7 +2617,7 @@ impl YtApp {
                                 }
                             }
                             w.related_continuation = next_continuation;
-                            if app.up_next_mode == UpNextFilterMode::All {
+                            if chip_index == 0 {
                                 app.related_base = w.related.clone();
                                 app.related_base_continuation = w.related_continuation.clone();
                             }
@@ -2576,19 +2644,19 @@ impl YtApp {
                 Response::Error(msg) => {
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
-                        self.home_continuation = None;
+                        if msg.starts_with("Home feed failed: pagination:") {
+                            self.home_continuation = None;
+                        }
                     } else if msg.starts_with("Shorts load failed:") {
                         self.shorts_loading = false;
                         self.shorts_sequence_loading = false;
                     } else {
-                        self.home_loading = false;
                         self.subs_loading = false;
                         self.all_subs_loading = false;
                         self.playlist_loading = false;
                         self.remote_history_loading = false;
                         self.trending_loading = false;
                         self.shorts_loading = false;
-                        self.channel_loading = false;
                         self.search_loading = false;
                         self.watch_loading = false;
                         self.watch_loading_since = None;

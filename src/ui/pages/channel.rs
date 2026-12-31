@@ -8,6 +8,7 @@ use crate::model::{ChannelInfo, VideoItem};
 use crate::theme::{self, icon};
 use crate::ui::cards::{draw_avatar, draw_thumbnail, icon_circle_button};
 use crate::ui::YtApp;
+use crate::ui::channel_sort::ChannelAction;
 use super::settings::settings_pill_btn;
 
 impl YtApp {
@@ -54,8 +55,10 @@ impl YtApp {
 
         let page_rect = ui.available_rect_before_wrap();
         let items = self.channel_items.clone();
-        let loading = self.channel_loading;
+        let loading = self.channel_requests.loading();
         let cont = self.channel_continuation.clone();
+        let retry = self.channel_requests.retry && cont.is_some();
+        let mut retry_clicked = false;
         let tab_params = self.channel_tab_params.clone();
         let search_active = self.channel_search_active.clone();
         let heading = if search_active.is_empty() {
@@ -68,7 +71,7 @@ impl YtApp {
         };
 
         let mut grid_action: Option<crate::ui::cards::GridAction> = None;
-        let mut clicked_channel_chip: Option<usize> = None;
+        let mut clicked_channel_chip = None;
         let mut open_post_video: Option<VideoItem> = None;
         let mut open_home_short: Option<(VideoItem, Vec<VideoItem>)> = None;
         let mut open_home_channel: Option<(String, String)> = None;
@@ -105,6 +108,20 @@ impl YtApp {
                     }
             }) || self.channel_tab_params.as_deref() == Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D")
                 || (!items.is_empty() && items.iter().all(|it| it.is_short())));
+        let video_tab = info.tabs.iter().find(|t| match (&tab_params, &t.params) {
+            (Some(cur), Some(p)) => cur == p,
+            (None, _) => t.selected,
+            _ => false,
+        });
+        let sortable = search_active.is_empty()
+            && !active_is_posts
+            && self.channel_home_sections.is_empty()
+            && (active_is_shorts || video_tab.map_or_else(
+                || tab_params.as_deref().is_none_or(|p| {
+                    p.starts_with("EgZ2aWRlb3") || p.starts_with("EgdzdHJlYW1z")
+                }),
+                |tab| matches!(tab.title.to_ascii_lowercase().as_str(), "videos" | "video" | "live" | "streams"),
+            ));
         let items: Vec<VideoItem> = items
             .into_iter()
             .filter(|it| {
@@ -170,7 +187,7 @@ impl YtApp {
                         }
                         ui.add_space(4.0);
                         if let Some(cid) = self.channel_id.clone() {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 crate::ui::cards::draw_subscribe_bell_button(
                                     ui,
                                     cid.clone(),
@@ -186,12 +203,9 @@ impl YtApp {
                                     };
                                     self.draw_folder_button(ui, member, false);
                                 }
-                                if self
-                                    .channel_items
-                                    .iter()
+                                if items.iter()
                                     .any(|it| it.playlist_browse_id.is_none())
                                 {
-                                    let items_snap = self.channel_items.clone();
                                     if ui
                                         .add(
                                             egui::Button::new(
@@ -208,7 +222,7 @@ impl YtApp {
                                         )
                                         .clicked()
                                     {
-                                        self.play_all(&items_snap, false, None);
+                                        self.play_all(&items, false, None);
                                     }
                                     let sh_label = crate::i18n::t("common.shuffle");
                                     let sh_text_w = ui.fonts_mut(|f| {
@@ -251,7 +265,7 @@ impl YtApp {
                                         theme::text(),
                                     );
                                     if sh_resp.clicked() {
-                                        self.play_all(&items_snap, true, None);
+                                        self.play_all(&items, true, None);
                                     }
                                 }
                             });
@@ -278,7 +292,11 @@ impl YtApp {
             );
             ui.set_clip_rect(page_clip.intersect(below_tab_rect));
 
-            if search_active.is_empty() && !self.channel_chips.is_empty() {
+            if sortable {
+                clicked_channel_chip = self.channel_sort.controls(
+                    ui, &self.channel_chips, &mut self.channel_items, loading, cont.is_some(),
+                );
+            } else if search_active.is_empty() && !self.channel_chips.is_empty() {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (idx, chip) in self.channel_chips.iter().enumerate() {
@@ -303,7 +321,7 @@ impl YtApp {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if resp.clicked() && !chip.selected {
-                            clicked_channel_chip = Some(idx);
+                            clicked_channel_chip = Some(ChannelAction::Chip(idx));
                         }
                     }
                 });
@@ -359,6 +377,9 @@ impl YtApp {
                     search_active.is_empty(),
                     &cid_key,
                 );
+            }
+            if retry {
+                retry_clicked = settings_pill_btn(ui, crate::i18n::t("common.retry"), None).clicked();
             }
             ui.add_space(28.0);
         });
@@ -488,6 +509,7 @@ impl YtApp {
                                     self.channel_search_active.clear();
                                     self.channel_tab_params = tab.params.clone();
                                     self.channel_chips.clear();
+                                    self.channel_sort = Default::default();
                                     self.channel_items.clear();
                                     self.channel_posts.clear();
                                     self.channel_home_sections.clear();
@@ -495,11 +517,11 @@ impl YtApp {
                                     self.post_comments.clear();
                                     self.post_comments_next_token = None;
                                     self.channel_continuation = None;
-                                    self.channel_loading = true;
                                     if cur_scroll_y > measured_header_h {
                                         sticky.pending_scroll_y = Some(measured_header_h);
                                     }
                                     let _ = self.backend.tx.send(Request::LoadChannel {
+                                        request_id: self.channel_requests.begin(),
                                         channel_id: cid,
                                         params: tab.params.clone(),
                                         continuation: None,
@@ -542,13 +564,14 @@ impl YtApp {
                                     }
                                 } else if let Some(cid) = self.channel_id.clone() {
                                     self.channel_search_active = q.clone();
+                                    self.channel_sort = Default::default();
                                     self.channel_items.clear();
                                     self.channel_continuation = None;
-                                    self.channel_loading = true;
                                     if cur_scroll_y > measured_header_h {
                                         sticky.pending_scroll_y = Some(measured_header_h);
                                     }
                                     let _ = self.backend.tx.send(Request::SearchChannel {
+                                        request_id: self.channel_requests.begin(),
                                         channel_id: cid,
                                         query: q,
                                         continuation: None,
@@ -567,15 +590,16 @@ impl YtApp {
             self.channel_search_active.clear();
             if let Some(cid) = self.channel_id.clone() {
                 self.channel_chips.clear();
+                self.channel_sort = Default::default();
                 self.channel_items.clear();
                 self.channel_posts.clear();
                 self.channel_home_sections.clear();
                 self.channel_continuation = None;
-                self.channel_loading = true;
                 if cur_scroll_y > measured_header_h {
                     sticky.pending_scroll_y = Some(measured_header_h);
                 }
                 let _ = self.backend.tx.send(Request::LoadChannel {
+                    request_id: self.channel_requests.begin(),
                     channel_id: cid,
                     params: self.channel_tab_params.clone(),
                     continuation: None,
@@ -611,30 +635,45 @@ impl YtApp {
         sticky.scroll_y = cur_scroll_y;
         ctx.data_mut(|d| d.insert_temp(sticky_id, sticky));
 
-        if let Some(chip_idx) = clicked_channel_chip {
-            if let (Some(cid), Some(chip)) = (
-                self.channel_id.clone(),
-                self.channel_chips.get(chip_idx).cloned(),
-            ) {
-                for (i, c) in self.channel_chips.iter_mut().enumerate() {
-                    c.selected = i == chip_idx;
+        if let (Some(action), Some(cid)) = (clicked_channel_chip, self.channel_id.as_ref()) {
+            let (params, continuation) = match action {
+                ChannelAction::ResetAudience => {
+                    // Reload the tab itself. A filter continuation can only return
+                    // more of the restricted audience, even when no All chip exists.
+                    self.channel_chips.clear();
+                    (tab_params.clone(), None)
                 }
-                self.channel_items.clear();
-                self.channel_continuation = None;
-                self.channel_loading = true;
-                let _ = self.backend.tx.send(Request::LoadChannel {
-                    channel_id: cid,
-                    params: chip.params,
-                    continuation: chip.continuation,
-                    append: false,
-                });
-            }
+                ChannelAction::Chip(idx) => {
+                    for (i, c) in self.channel_chips.iter_mut().enumerate() {
+                        c.selected = i == idx;
+                    }
+                    let chip = &self.channel_chips[idx];
+                    (chip.params.clone(), chip.continuation.clone())
+                }
+            };
+            self.channel_items.clear();
+            self.channel_continuation = None;
+            let _ = self.backend.tx.send(Request::LoadChannel {
+                request_id: self.channel_requests.begin(),
+                channel_id: cid.clone(),
+                params,
+                continuation,
+                append: false,
+            });
         }
 
-        if cont.is_some() && !loading && grid_action.is_none() {
+        // Never append the previous filter's page after starting a replacement request.
+        // A transient failure must not spin on the grid's automatic LoadMore.
+        let paused = retry && !retry_clicked && !self.channel_sort.load_all;
+        if (self.channel_requests.loading() || cont.is_none() || paused)
+            && matches!(grid_action, Some(crate::ui::cards::GridAction::LoadMore))
+        {
+            grid_action = None;
+        }
+        if !paused && cont.is_some() && !self.channel_requests.loading() && grid_action.is_none() {
             let remaining = scroll_out.content_size.y
                 - (scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height());
-            if remaining < 450.0 {
+            if retry_clicked || remaining < 450.0 || (sortable && self.channel_sort.load_all) {
                 grid_action = Some(crate::ui::cards::GridAction::LoadMore);
             }
         }
@@ -672,6 +711,7 @@ impl YtApp {
                 self.channel_search_active.clear();
                 self.channel_tab_params = posts_tab.params.clone();
                 self.channel_chips.clear();
+                self.channel_sort = Default::default();
                 self.channel_items.clear();
                 self.channel_posts.clear();
                 self.channel_home_sections.clear();
@@ -679,8 +719,8 @@ impl YtApp {
                 self.post_comments.clear();
                 self.post_comments_next_token = None;
                 self.channel_continuation = None;
-                self.channel_loading = true;
                 let _ = self.backend.tx.send(Request::LoadChannel {
+                    request_id: self.channel_requests.begin(),
                     channel_id: cid,
                     params: posts_tab.params,
                     continuation: None,
@@ -747,9 +787,9 @@ impl YtApp {
             }
             self.handle_grid_action(ctx, act, |app| {
                 if let Some(cid) = app.channel_id.clone() {
-                    app.channel_loading = true;
                     if search_active.is_empty() {
                         let _ = app.backend.tx.send(Request::LoadChannel {
+                            request_id: app.channel_requests.begin(),
                             channel_id: cid,
                             params: tab_params,
                             continuation: cont,
@@ -757,6 +797,7 @@ impl YtApp {
                         });
                     } else {
                         let _ = app.backend.tx.send(Request::SearchChannel {
+                            request_id: app.channel_requests.begin(),
                             channel_id: cid,
                             query: search_active,
                             continuation: cont,

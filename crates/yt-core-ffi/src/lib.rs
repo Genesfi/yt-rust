@@ -111,12 +111,44 @@ impl YtAndroidClient {
         self.session.read().await.is_some()
     }
 
-    pub async fn set_session_cookie(&self, cookie: Option<String>) {
+    pub async fn sign_in_account(
+        &self,
+        cookie: String,
+        index: u32,
+        expected_channel: Option<String>,
+    ) -> Result<AndroidAccountInfo, YtError> {
+        let mut candidate = Session::from_cookie_with_index(cookie, index);
+        let mut cfg = innertube::fetch_web_config(&self.http, Some(&candidate)).await;
+        let (name, avatar_url, channel_id) =
+            innertube::fetch_account_info(&self.http, &cfg, &candidate)
+                .await
+                .ok_or_else(|| YtError::Api { detail: "Could not verify Google session".into() })?;
+        if expected_channel.is_some() && channel_id != expected_channel {
+            return Err(YtError::Api { detail: "Saved channel has changed".into() });
+        }
+        candidate.account_name = Some(name.clone());
+        candidate.account_avatar = avatar_url.clone();
+        candidate.account_channel_id = channel_id.clone();
+        let mut guard = self.session.write().await;
+        if let Some(region) = self.region_override.read().await.clone() {
+            cfg.gl = region;
+        }
+        let _ = std::fs::remove_file(web_config_cache_path(&self.data_dir));
+        candidate.save(&self.data_dir);
+        *guard = Some(candidate);
+        *self.cfg.write().await = cfg;
+        *self.cfg_initialized.write().await = true;
+        *self.guide_cache.write().await = None;
+        self.last_home_items.write().await.clear();
+        Ok(AndroidAccountInfo { name, avatar_url, channel_id })
+    }
+
+    pub async fn set_session_cookie(&self, cookie: Option<String>, index: u32) {
         let mut guard = self.session.write().await;
         let dir = self.data_dir.clone();
         match cookie.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
             Some(c) => {
-                let s = Session::from_cookie_with_index(c, 0);
+                let s = Session::from_cookie_with_index(c, index);
                 let s_clone = s.clone();
                 let d_clone = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || s_clone.save(&d_clone)).await;
@@ -128,6 +160,7 @@ impl YtAndroidClient {
                 *guard = None;
             }
         }
+        self.last_home_items.write().await.clear();
         *self.cfg_initialized.write().await = false;
         *self.guide_cache.write().await = None;
         let _ = tokio::task::spawn_blocking(move || {
@@ -144,6 +177,11 @@ impl YtAndroidClient {
         let info = innertube::fetch_account_info(&self.http, &cfg, sess).await;
         if let Some((name, avatar, channel_id)) = info {
             let mut guard = self.session.write().await;
+            if !same_session(guard.as_ref(), Some(sess))
+                || (sess.account_channel_id.is_some() && sess.account_channel_id != channel_id)
+            {
+                return Ok(None);
+            }
             if let Some(s) = guard.as_mut() {
                 s.account_name = Some(name.clone());
                 s.account_avatar = avatar.clone();
@@ -186,7 +224,7 @@ impl YtAndroidClient {
         .await?;
         self.maybe_update_visitor_data(page.visitor_data.take()).await;
         if params.is_none() && continuation.is_none() && !page.items.is_empty() {
-            *self.last_home_items.write().await = page.items.clone();
+            self.remember_home(session.as_ref(), &page.items).await;
         }
         Ok(page.into())
     }
@@ -483,7 +521,7 @@ impl YtAndroidClient {
                     innertube::home_feed(&self.http, None, None, &cfg, session.as_ref()).await
                 {
                     if !page.items.is_empty() {
-                        *self.last_home_items.write().await = page.items.clone();
+                        self.remember_home(session.as_ref(), &page.items).await;
                         home_fallback = page.items;
                     }
                 }
@@ -500,6 +538,9 @@ impl YtAndroidClient {
                 &home_fallback,
             )
             .await;
+        }
+        if mode == AndroidUpNextFilterMode::Related {
+            innertube::rank_related(&mut items, &video_title, &channel_name);
         }
         Ok(AndroidRelatedPage {
             items: items.into_iter().map(Into::into).collect(),
@@ -1758,12 +1799,22 @@ impl YtAndroidClient {
             }
         }
         let (channels, playlists) = innertube::fetch_guide_fast(&self.http, cfg, sess).await?;
-        *self.guide_cache.write().await = Some((Instant::now(), channels.clone(), playlists.clone()));
+        let active = self.session.read().await;
+        if same_session(active.as_ref(), Some(sess)) {
+            *self.guide_cache.write().await = Some((Instant::now(), channels.clone(), playlists.clone()));
+        }
         Ok((channels, playlists))
     }
 
+    async fn remember_home(&self, session: Option<&Session>, items: &[VideoItem]) {
+        let active = self.session.read().await;
+        if same_session(active.as_ref(), session) {
+            *self.last_home_items.write().await = items.to_vec();
+        }
+    }
+
     async fn ensure_config(&self) -> (WebConfig, Option<Session>) {
-        let session = self.session.read().await.clone();
+        let session = self.session.read().await;
         if !*self.cfg_initialized.read().await {
             let _guard = self.cfg_init_lock.lock().await;
             if !*self.cfg_initialized.read().await {
@@ -1784,7 +1835,7 @@ impl YtAndroidClient {
                 *self.cfg_initialized.write().await = true;
             }
         }
-        (self.cfg.read().await.clone(), session)
+        (self.cfg.read().await.clone(), session.clone())
     }
 
     async fn maybe_update_visitor_data(&self, vd: Option<String>) {
@@ -1795,4 +1846,21 @@ impl YtAndroidClient {
             }
         }
     }
+}
+
+fn same_session(a: Option<&Session>, b: Option<&Session>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.cookie == b.cookie && a.session_index == b.session_index,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn account_slots_are_distinct_even_with_shared_cookies() {
+    let a = Session::from_cookie_with_index("shared".into(), 0);
+    let b = Session::from_cookie_with_index("shared".into(), 1);
+    assert!(!same_session(Some(&a), Some(&b)));
+    assert!(!same_session(Some(&a), None));
+    assert!(same_session(Some(&a), Some(&a)));
 }

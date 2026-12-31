@@ -37,6 +37,7 @@ impl YtApp {
             &mut self.stream_recovering_since,
             &mut slot.stream_recovering_since,
         );
+        std::mem::swap(&mut self.access_notice, &mut slot.access_notice);
         std::mem::swap(&mut self.last_error, &mut slot.last_error);
         std::mem::swap(&mut self.net_auto_reloaded, &mut slot.net_auto_reloaded);
         std::mem::swap(&mut self.buffering_since, &mut slot.buffering_since);
@@ -345,7 +346,7 @@ impl YtApp {
                 pip_assigned = true;
             }
             m.set_render_wake_enabled(is_mini_pip && !self.video_track_hidden);
-            if bg.audio_only_mode {
+            if bg.audio_only_mode || bg.playback.native_window {
                 continue;
             }
             if should_keep_bg_video_warm(
@@ -705,6 +706,8 @@ impl YtApp {
             self.live_chat_in_flight = false;
             self.live_chat_draft.clear();
             self.live_chat_emotes.clear();
+            self.live_chat_viewer_is_member = None;
+            self.live_chat_viewer_badge_url = None;
             self.live_chat_view_options.clear();
             self.live_chat_poll = None;
             self.transcript.clear();
@@ -834,10 +837,12 @@ impl YtApp {
         } else {
             None
         };
-        self.home_items.clear();
-        self.home_continuation = None;
+        if self.home_loading {
+            return;
+        }
         self.home_loading = true;
         let _ = self.backend.tx.send(Request::LoadHome {
+            requested_chip: None,
             params,
             continuation,
             append: false,
@@ -1578,6 +1583,8 @@ impl YtApp {
             });
         }
         if !is_shorts {
+            self.live_chat_viewer_is_member = None;
+            self.live_chat_viewer_badge_url = None;
             if let Some(chat_tok) = data.live_chat_token.clone() {
                 self.live_chat_token = Some(chat_tok.clone());
                 self.live_chat_replay_initial_token = Some(chat_tok.clone());
@@ -1602,35 +1609,30 @@ impl YtApp {
         }
         self.related_base = data.related.clone();
         self.related_base_continuation = data.related_continuation.clone();
-        self.up_next_active_chip = usize::MAX;
+        self.up_next_active_chip = 0;
         self.up_next_loading = false;
-        let auto_chip_req = if !is_shorts && !data.is_live && self.up_next_mode != UpNextFilterMode::All
+        let auto_chip_req = if !is_shorts
+            && self.up_next_mode != UpNextFilterMode::All
+            && (!data.is_live || self.up_next_mode == UpNextFilterMode::Related)
         {
-            let matching_chip = data.related_chips.iter().find(|c| {
-                UpNextFilterMode::classify_chip(&c.title, &data.channel) == Some(self.up_next_mode)
-            });
-            let chip_title = matching_chip
-                .map(|c| c.title.clone())
-                .unwrap_or_else(|| match self.up_next_mode {
-                    UpNextFilterMode::All => i18n::t("common.all").to_owned(),
-                    UpNextFilterMode::FromChannel => i18n::tf(
-                        "playback.upnext_from",
-                        &[("channel", &data.channel)],
-                    ),
-                    UpNextFilterMode::Related => i18n::t("playback.upnext_related").to_owned(),
-                    UpNextFilterMode::ForYou => i18n::t("playback.upnext_for_you").to_owned(),
-                });
-            let cont = matching_chip.and_then(|c| c.continuation.clone());
-            Some(Request::LoadRelatedChip {
-                video_id: data.id.clone(),
-                mode: self.up_next_mode,
-                chip_title,
-                continuation: cont,
-                channel_name: data.channel.clone(),
-                video_title: data.title.clone(),
-                base_related: self.related_base.clone(),
-                home_fallback: self.home_items.clone(),
-            })
+            crate::model::build_up_next_chips(&data.channel, &data.related_chips)
+                .into_iter()
+                .enumerate()
+                .find(|(_, chip)| chip.mode == self.up_next_mode)
+                .map(|(chip_index, chip)| {
+                    self.up_next_active_chip = chip_index;
+                    Request::LoadRelatedChip {
+                        chip_index,
+                        video_id: data.id.clone(),
+                        mode: chip.mode,
+                        chip_title: chip.title,
+                        continuation: chip.continuation,
+                        channel_name: data.channel.clone(),
+                        video_title: data.title.clone(),
+                        base_related: self.related_base.clone(),
+                        home_fallback: self.home_items.clone(),
+                    }
+                })
         } else {
             None
         };
@@ -1844,6 +1846,7 @@ impl YtApp {
             .as_ref()
             .map(|w| w.id.clone())
             .or_else(|| self.active_watch_id.clone());
+        self.access_notice = None;
         self.active_watch_id = Some(video_id.to_owned());
         self.watch_loading = true;
         if prev_id.as_deref() != Some(video_id) {

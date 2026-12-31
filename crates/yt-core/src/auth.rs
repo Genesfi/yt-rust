@@ -175,6 +175,14 @@ impl Session {
         !sname.is_empty() && !qname.is_empty() && sname.eq_ignore_ascii_case(qname)
     }
 
+    /// Never downgrade a known channel ID to a display-name match.
+    pub fn verifies_identity(&self, channel_id: Option<&str>, name: &str) -> bool {
+        match self.account_channel_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => Some(id) == channel_id,
+            None => self.matches_account(None, Some(name)),
+        }
+    }
+
     pub fn load_saved_accounts(data_dir: &Path) -> Vec<Self> {
         #[cfg(feature = "keyring")]
         if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
@@ -670,6 +678,11 @@ mod tests {
         assert!(!a.matches_account(Some("UC_OTHER"), Some("Yan Gustian")));
         assert!(b.matches_account(None, Some("alt account")));
         assert!(!b.matches_account(None, Some("Other")));
+
+        assert!(!a.verifies_identity(None, "Yan Gustian"));
+        assert!(!a.verifies_identity(Some("UC_OTHER"), "Yan Gustian"));
+        assert!(a.verifies_identity(Some("UC_YAN_123"), "Renamed"));
+        assert!(b.verifies_identity(Some("UC_NEW"), "Alt Account"));
 
         let sum = super::summaries_of(&[a, b]);
         assert_eq!(sum.len(), 2);

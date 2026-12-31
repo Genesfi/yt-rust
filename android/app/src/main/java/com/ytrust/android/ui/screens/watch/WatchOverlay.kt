@@ -169,6 +169,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -1031,6 +1032,7 @@ fun WatchPlayerOverlay(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .blockUnderlyingTouches()
             .offset { IntOffset(0, dragOffsetY.roundToInt().coerceAtLeast(0)) }
             .background(if (state.isFullscreen) Color.Black else colors.background)
             .then(if (!state.isFullscreen) Modifier.statusBarsPadding() else Modifier),
@@ -2204,7 +2206,7 @@ private fun LazyListScope.upNextRelatedSection(
                 }
             }
         }
-        related.isEmpty() -> {
+        related.isEmpty() && state.relatedContinuation == null -> {
             item(key = "up_next_empty") {
                 val colors = YtTheme.colors
                 Text(
@@ -2230,7 +2232,7 @@ private fun LazyListScope.upNextRelatedSection(
             if (state.relatedContinuation != null) {
                 item(key = "up_next_load_more") {
                     val colors = YtTheme.colors
-                    LaunchedEffect(related.size, state.relatedContinuation) {
+                    LaunchedEffect(state.upNextActiveChipIdx, related.size, state.relatedContinuation) {
                         onLoadMore()
                     }
                     Box(
@@ -2245,6 +2247,10 @@ private fun LazyListScope.upNextRelatedSection(
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(22.dp),
                             )
+                        } else if (related.isEmpty()) {
+                            TextButton(onClick = onLoadMore) {
+                                Text("Load more", color = colors.linkBlue)
+                            }
                         }
                     }
                 }
@@ -3507,6 +3513,23 @@ private fun StatColumn(value: String, label: String) {
     }
 }
 
+/**
+ * Stops pointer events inside a full-screen overlay or panel from hitting siblings
+ * underneath (such as Home Shorts shelves). Consuming on [PointerEventPass.Final]
+ * lets all child controls, text fields, and scrollables handle gestures normally
+ * first, without marking the container as a clickable node for accessibility.
+ */
+private fun Modifier.blockUnderlyingTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Final)
+            event.changes.forEach { change ->
+                if (!change.isConsumed) change.consume()
+            }
+        }
+    }
+}
+
 @Composable
 private fun CommentsPanel(
     state: PlayerUiState,
@@ -3521,13 +3544,27 @@ private fun CommentsPanel(
     val colors = YtTheme.colors
     var composerText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<AndroidCommentItem?>(null) }
+    var replyFocusNonce by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     val searchFocusRequester = remember { FocusRequester() }
+    val composerFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val searchPillInteraction = remember { MutableInteractionSource() }
+    val composerPillInteraction = remember { MutableInteractionSource() }
     val density = LocalDensity.current
     val isImeOpen = WindowInsets.ime.getBottom(density) > 0
     LaunchedEffect(searchOpen) {
-        if (searchOpen) searchFocusRequester.requestFocus()
+        if (searchOpen) {
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+    LaunchedEffect(replyFocusNonce) {
+        if (replyFocusNonce > 0 && replyTarget != null) {
+            runCatching { composerFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
     }
     val shownComments = remember(state.comments, searchQuery) {
         if (searchQuery.isBlank()) {
@@ -3543,6 +3580,7 @@ private fun CommentsPanel(
     Column(
         modifier = modifier
             .background(colors.background)
+            .blockUnderlyingTouches()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         Box(
@@ -3598,6 +3636,13 @@ private fun CommentsPanel(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(colors.surfaceVariant)
+                    .clickable(
+                        interactionSource = searchPillInteraction,
+                        indication = null,
+                    ) {
+                        runCatching { searchFocusRequester.requestFocus() }
+                        keyboardController?.show()
+                    }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 if (searchQuery.isEmpty()) {
@@ -3657,11 +3702,15 @@ private fun CommentsPanel(
                     isLoadingReplies = state.loadingReplyIds.contains(c.id),
                     onLike = { onLikeComment(c) },
                     onReplyClick = {
-                        if (c.replyParams != null) replyTarget = c.copy(replyMention = null)
+                        if (c.replyParams != null) {
+                            replyTarget = c.copy(replyMention = null)
+                            replyFocusNonce++
+                        }
                     },
                     onNestedReply = { child ->
                         replyTarget = c.nestedTarget(child)
                         composerText = child.authorHandle?.let { "$it " }.orEmpty() + composerText
+                        replyFocusNonce++
                     },
                     onViewReplies = { onLoadReplies(c) },
                 )
@@ -3744,6 +3793,13 @@ private fun CommentsPanel(
                         .weight(1f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(colors.surfaceVariant)
+                        .clickable(
+                            interactionSource = composerPillInteraction,
+                            indication = null,
+                        ) {
+                            runCatching { composerFocusRequester.requestFocus() }
+                            keyboardController?.show()
+                        }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     if (composerText.isEmpty()) {
@@ -3758,7 +3814,9 @@ private fun CommentsPanel(
                         onValueChange = { composerText = it },
                         textStyle = TextStyle(color = colors.textPrimary, fontSize = 14.sp),
                         cursorBrush = SolidColor(colors.textPrimary),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(composerFocusRequester),
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))

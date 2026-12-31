@@ -13,7 +13,7 @@ use crate::model::{
     AudioTrack, CaptionTrack, ChannelInfo, ChannelNotificationParams, ChannelTab, Chapter,
     CommentItem, CommunityPollChoice, CommunityPost, FeedChip, LiveChatEmote,
     LiveChatEmoteCategory, LiveChatKind, LiveChatMessage, LiveChatPoll, LiveChatPollAction,
-    LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationMenuItem,
+    LiveChatPollChoice, LiveChatRun, LiveChatViewOption, NotificationLevel, NotificationKind, NotificationMenuItem,
     PlaylistOption, PlaylistPrivacy, PlaylistSummary, SearchChannelResult, SearchDateFilter,
     SearchDurationFilter, SearchFilter, SearchSortBy, SearchTypeFilter, SidebarChannel,
     StoryboardSpec, TranscriptCue, VideoFormat, VideoItem, WatchData,
@@ -114,6 +114,42 @@ pub(super) fn extract_notification_targets(val: &Value) -> (Option<String>, Opti
             .map(str::to_owned);
     }
     (video_id, channel_id)
+}
+
+// Classify once at ingestion. A reply can contain an @handle, a live
+// emoji or an entire quoted video title, so only inspect the action prefix.
+fn notification_kind(
+    message: &str,
+    fields: &serde_json::Map<String, Value>,
+    entity: Option<&Value>,
+) -> NotificationKind {
+    let field = |key: &str| fields.get(key).or_else(|| entity?.get(key));
+    let action = field("notificationType").and_then(Value::as_str).unwrap_or_default();
+    let prefix = message.split([':', '：', '"', '“']).next().unwrap_or_default()
+        .trim().to_ascii_lowercase();
+    if action.ends_with("REPLY") || prefix.ends_with(" replied")
+        || prefix.contains(" replied to ") || prefix.ends_with(" membalas")
+        || prefix.contains(" membalas ") || prefix.contains(" membalasmu")
+    {
+        return NotificationKind::Reply;
+    }
+    if action.ends_with("MENTION") || ["mentioned you", "mentioned your channel",
+        "tagged you", "menyebut anda", "menyebut kamu", "menyebutmu", "menyebut channel",
+        "menandai anda", "menandai kamu", "menandaimu", "me-mention anda"]
+        .iter().any(|phrase| prefix.contains(phrase))
+    {
+        return NotificationKind::Mention;
+    }
+    if field("isMembersOnly").and_then(Value::as_bool) == Some(true)
+        || field("sponsorsOnlyBadge").is_some_and(Value::is_object)
+        || ["badges", "videoThumbnail", "trailingImage"].iter()
+            .any(|key| field(key).is_some_and(|v| detect_video_badges(v).1))
+        || ["members-only", "members only", "member-only", "khusus member",
+            "khusus pelanggan", "khusus anggota"].iter().any(|phrase| prefix.contains(phrase))
+    {
+        return NotificationKind::Members;
+    }
+    NotificationKind::Regular
 }
 
 pub fn parse_notifications_menu(v: &Value) -> (Vec<NotificationMenuItem>, u32, Option<String>) {
@@ -271,7 +307,9 @@ pub fn parse_notifications_menu(v: &Value) -> (Vec<NotificationMenuItem>, u32, O
                     .map(|s| !s.contains("UNREAD"))
             })
             .unwrap_or(true);
-        let is_live = infer_notification_is_live(&message, &sent_time_text, nr.get("videoThumbnail"));
+        let kind = notification_kind(&message, nr, None);
+        let is_live = !matches!(kind, NotificationKind::Mention | NotificationKind::Reply)
+            && infer_notification_is_live(&message, &sent_time_text, nr.get("videoThumbnail"));
         if !message.is_empty() {
             let dedup_key = nr
                 .get("notificationId")
@@ -287,6 +325,7 @@ pub fn parse_notifications_menu(v: &Value) -> (Vec<NotificationMenuItem>, u32, O
                 });
             if seen_keys.insert(dedup_key) {
                 items.push(NotificationMenuItem {
+                    kind,
                     message,
                     sent_time_text,
                     section: section.map(str::to_owned),
@@ -372,9 +411,13 @@ pub fn parse_notifications_menu(v: &Value) -> (Vec<NotificationMenuItem>, u32, O
                     message
                 )
             });
-        let is_live = infer_notification_is_live(&message, &sent_time_text, vm.get("videoThumbnail"));
+        let Some(fields) = vm.as_object() else { return };
+        let kind = notification_kind(&message, fields, entity_payload);
+        let is_live = !matches!(kind, NotificationKind::Mention | NotificationKind::Reply)
+            && infer_notification_is_live(&message, &sent_time_text, vm.get("videoThumbnail"));
         if seen_keys.insert(dedup_key) {
             items.push(NotificationMenuItem {
+                kind,
                 message,
                 sent_time_text,
                 section: section.map(str::to_owned),
@@ -708,7 +751,7 @@ pub fn publish_age_minutes(published: &str) -> Option<u64> {
         if unit.starts_with("second") || unit.starts_with("sec") || unit.starts_with("detik") {
             return Some(0);
         }
-        if unit.starts_with("minute") || unit.starts_with("min") || unit.starts_with("menit") {
+        if unit.starts_with("minute") || matches!(unit, "min" | "mins" | "min.") || unit.starts_with("menit") {
             return Some(n.max(1));
         }
         if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with("jam") {
@@ -958,6 +1001,7 @@ pub fn build_subscription_notifications(
             unseen += 1;
         }
         out.push(NotificationMenuItem {
+            kind: if it.is_members_only { NotificationKind::Members } else { NotificationKind::Regular },
             message,
             sent_time_text,
             section: Some(if is_important {
@@ -984,17 +1028,21 @@ pub fn merge_and_sort_notifications(
     sub_notifs: Vec<NotificationMenuItem>,
 ) -> Vec<NotificationMenuItem> {
     let mut merged = native_items;
-    let existing_vids: HashSet<String> = merged
-        .iter()
-        .filter_map(|n| n.video_id.clone())
+    // Preserve subscription badges on duplicate native uploads. A comment
+    // pointing at the same video is a separate notification.
+    let mut uploads: HashMap<String, usize> = merged.iter().enumerate()
+        .filter(|(_, n)| matches!(n.kind, NotificationKind::Regular | NotificationKind::Members))
+        .filter_map(|(i, n)| Some((n.video_id.clone()?, i)))
         .collect();
     for sn in sub_notifs {
-        if sn
-            .video_id
-            .as_ref()
-            .is_some_and(|v| existing_vids.contains(v))
-        {
-            continue;
+        if let Some(id) = &sn.video_id {
+            if let Some(&i) = uploads.get(id) {
+                if sn.kind == NotificationKind::Members {
+                    merged[i].kind = NotificationKind::Members;
+                }
+                continue;
+            }
+            uploads.insert(id.clone(), merged.len());
         }
         merged.push(sn);
     }

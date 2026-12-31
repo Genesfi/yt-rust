@@ -1023,12 +1023,7 @@ class YtPlayerController(
         data.commentsToken?.let { loadComments(it, reset = true) }
         launchSponsorAndDeArrow(video.id)
         maybeAutoRunCuts(data)
-        if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
-            val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
-            if (chipIdx >= 0) {
-                selectUpNextChip(chipIdx)
-            }
-        }
+        restoreUpNextChip(data.isLive, data.upNextChips)
         maybeRefillQueue(_state.value)
         releaseBackgroundTransitionWakeLock()
     }
@@ -1107,8 +1102,12 @@ class YtPlayerController(
         }
     }
 
-    private fun rankUpNextItems(items: List<AndroidVideoItem>, activeId: String): List<AndroidVideoItem> {
-        return items
+    private fun rankUpNextItems(
+        items: List<AndroidVideoItem>,
+        activeId: String,
+        mode: AndroidUpNextFilterMode = AndroidUpNextFilterMode.ALL,
+    ): List<AndroidVideoItem> {
+        val filtered = items
             .filter {
                 !it.isShort &&
                     !it.isUpcoming &&
@@ -1118,14 +1117,17 @@ class YtPlayerController(
                     it.mixPlaylistId == null
             }
             .distinctBy { it.id }
-            .sortedBy { item ->
-                when {
-                    item.isMembersOnly || unplayableVideoIds.contains(item.id) -> 3
-                    autoplayPlayedIds.contains(item.id) -> 2
-                    (item.watchedPercent ?: 0f) >= 0.85f -> 1
-                    else -> 0
-                }
+        // Rust ranks the first Related page. Preserve it when appending later
+        // pages. Autoplay eligibility is checked separately from display order.
+        if (mode == AndroidUpNextFilterMode.RELATED) return filtered
+        return filtered.sortedBy { item ->
+            when {
+                item.isMembersOnly || unplayableVideoIds.contains(item.id) -> 3
+                autoplayPlayedIds.contains(item.id) -> 2
+                (item.watchedPercent ?: 0f) >= 0.85f -> 1
+                else -> 0
             }
+        }
     }
 
     private fun syncProgressNow() {
@@ -1648,6 +1650,13 @@ class YtPlayerController(
         _state.update { it.copy(autoplayEnabled = enabled) }
     }
 
+    private fun restoreUpNextChip(isLive: Boolean, chips: List<AndroidUpNextChip>) {
+        if (preferredUpNextMode == AndroidUpNextFilterMode.ALL) return
+        if (isLive && preferredUpNextMode != AndroidUpNextFilterMode.RELATED) return
+        val idx = chips.indexOfFirst { it.mode == preferredUpNextMode }
+        if (idx >= 0) selectUpNextChip(idx)
+    }
+
     fun selectUpNextChip(idx: Int) {
         val st = _state.value
         val chip = st.upNextChips.getOrNull(idx) ?: return
@@ -1679,20 +1688,24 @@ class YtPlayerController(
                     channelName = watch.channel,
                     videoTitle = watch.title,
                 )
-                val filtered = rankUpNextItems(page.items, vid)
+                if (!isActive || _state.value.activeVideo?.id != vid || _state.value.upNextActiveChipIdx != idx) return@launch
+                val filtered = rankUpNextItems(page.items, vid, chip.mode)
                 val eligible = filtered.filter(::isAutoplayEligible)
                 if (eligible.isNotEmpty()) {
                     lastGoodRelatedPool = eligible
                 }
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
-                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL
+                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL ||
+                        chip.mode == AndroidUpNextFilterMode.RELATED
                     cur.copy(
                         relatedItems = if (shouldReplace) filtered else cur.relatedItems,
                         relatedContinuation = if (shouldReplace) page.continuation else cur.relatedContinuation,
                         isLoadingRelated = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingRelated = false)
@@ -1711,23 +1724,28 @@ class YtPlayerController(
         relatedJob = scope.launch {
             try {
                 val page = repository.loadMoreRelated(vid, tok)
+                if (!isActive || _state.value.upNextActiveChipIdx != st.upNextActiveChipIdx) return@launch
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
-                    val merged = rankUpNextItems(cur.relatedItems + page.items, vid)
+                    val mode = cur.upNextChips.getOrNull(cur.upNextActiveChipIdx)?.mode ?: AndroidUpNextFilterMode.ALL
+                    val merged = rankUpNextItems(cur.relatedItems + page.items, vid, mode)
+                    val nextToken = page.continuation?.takeUnless { it == tok }
                     val eligible = merged.filter(::isAutoplayEligible)
                     if (eligible.isNotEmpty()) {
                         lastGoodRelatedPool = eligible
                     }
                     if (cur.upNextActiveChipIdx == 0) {
                         relatedBase = merged
-                        relatedBaseContinuation = page.continuation
+                        relatedBaseContinuation = nextToken
                     }
                     cur.copy(
                         relatedItems = merged,
-                        relatedContinuation = page.continuation,
+                        relatedContinuation = nextToken,
                         isLoadingMoreRelated = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingMoreRelated = false)
@@ -2212,12 +2230,7 @@ class YtPlayerController(
                 data.commentsToken?.let { loadComments(it, reset = true) }
                 launchSponsorAndDeArrow(video.id)
                 maybeAutoRunCuts(data)
-                if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
-                    val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
-                    if (chipIdx >= 0) {
-                        selectUpNextChip(chipIdx)
-                    }
-                }
+                restoreUpNextChip(data.isLive, data.upNextChips)
             } catch (e: Exception) {
                 val errMsg = e.message ?: "Failed to resolve video stream"
                 val transientNet = isTransientNetworkError(errMsg)
@@ -3358,8 +3371,8 @@ class YtPlayerController(
         val videoId = _state.value.activeVideo?.id ?: return
         liveChatJob = scope.launch {
             var token: String? = initialContinuation
-            val seenIds = HashSet<String>().apply {
-                if (!reset) _state.value.liveChatMessages.forEach { add(it.id) }
+            val seenIds = LiveChatSeenIds().apply {
+                if (!reset) seed(_state.value.liveChatMessages.map { it.id })
             }
             val pendingReplay = mutableListOf<AndroidLiveChatMessage>()
             var lastReplayPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -3401,7 +3414,7 @@ class YtPlayerController(
                             pendingReplay.subList(0, dueCount).clear()
                             _state.update { st ->
                                 st.copy(
-                                    liveChatMessages = (st.liveChatMessages + dueMsgs).takeLast(250),
+                                    liveChatMessages = appendUniqueChatMessages(st.liveChatMessages, dueMsgs) { it.id },
                                     isLoadingLiveChat = false,
                                 )
                             }
@@ -3437,16 +3450,14 @@ class YtPlayerController(
                             }
                             if (addedPending) {
                                 pendingReplay.sortBy { it.offsetMs?.toLong() ?: 0L }
-                                if (pendingReplay.size > 2000) {
-                                    pendingReplay.subList(2000, pendingReplay.size).clear()
+                                if (pendingReplay.size > MAX_LIVE_CHAT_REPLAY_PENDING) {
+                                    val dropped = pendingReplay.subList(MAX_LIVE_CHAT_REPLAY_PENDING, pendingReplay.size)
+                                    dropped.forEach { seenIds.remove(it.id) }
+                                    dropped.clear()
                                 }
                             }
                             _state.update { st ->
-                                val combined = if (dueNow.isEmpty()) {
-                                    st.liveChatMessages
-                                } else {
-                                    (st.liveChatMessages + dueNow).takeLast(250)
-                                }
+                                val combined = appendUniqueChatMessages(st.liveChatMessages, dueNow) { it.id }
                                 val updatedPoll = when (val pa = page.pollAction) {
                                     is AndroidLiveChatPollAction.Show -> pa.poll
                                     is AndroidLiveChatPollAction.Update -> pa.poll
@@ -3490,11 +3501,7 @@ class YtPlayerController(
                         val page = repository.fetchLiveChat(curTok, null)
                         val freshMsgs = page.messages.filter { seenIds.add(it.id) }
                         _state.update { st ->
-                            val combined = if (freshMsgs.isEmpty()) {
-                                st.liveChatMessages
-                            } else {
-                                (st.liveChatMessages + freshMsgs).takeLast(250)
-                            }
+                            val combined = appendUniqueChatMessages(st.liveChatMessages, freshMsgs) { it.id }
                             val updatedPoll = when (val pa = page.pollAction) {
                                 is AndroidLiveChatPollAction.Show -> pa.poll
                                 is AndroidLiveChatPollAction.Update -> pa.poll

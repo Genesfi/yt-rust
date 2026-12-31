@@ -71,7 +71,7 @@ data class HomeUiState(
     val videos: List<AndroidVideoItem> = emptyList(),
     val shorts: List<AndroidVideoItem> = emptyList(),
     val chips: List<AndroidFeedChip> = emptyList(),
-    val selectedChipIndex: Int = 0,
+    val selectedChipIndex: Int = -1,
     val continuation: String? = null,
     val isFallbackTrending: Boolean = false,
     val isLoading: Boolean = true,
@@ -111,10 +111,11 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
 
     fun refresh() {
         val current = _uiState.value
+        if (current.isLoading || current.isRefreshing || current.isLoadingMore) return
         val selectedChip = current.chips.getOrNull(current.selectedChipIndex)
         loadHome(
             params = selectedChip?.params,
-            chipContinuation = if (current.selectedChipIndex > 0) selectedChip?.continuation else null,
+            chipContinuation = selectedChip?.continuation,
             selectedIdx = current.selectedChipIndex,
             keepChips = current.chips.isNotEmpty(),
             isRefresh = true,
@@ -142,11 +143,11 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
     fun selectChip(index: Int) {
         val current = _uiState.value
         if (index == current.selectedChipIndex && current.videos.isNotEmpty()) return
-        val chip = current.chips.getOrNull(index)
-        _uiState.update { it.copy(selectedChipIndex = index) }
+        if (current.isLoading || current.isRefreshing || current.isLoadingMore) return
+        val chip = current.chips.getOrNull(index) ?: return
         loadHome(
-            params = chip?.params,
-            chipContinuation = if (index > 0) chip?.continuation else null,
+            params = chip.params,
+            chipContinuation = chip.continuation,
             selectedIdx = index,
             keepChips = true,
             isRefresh = false,
@@ -156,12 +157,12 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
     private fun loadHome(
         params: String? = null,
         chipContinuation: String? = null,
-        selectedIdx: Int = 0,
+        selectedIdx: Int = -1,
         keepChips: Boolean = false,
         isRefresh: Boolean = false,
     ) {
         viewModelScope.launch {
-            var hasCached = _uiState.value.videos.isNotEmpty()
+            var hasCached = _uiState.value.videos.isNotEmpty() || _uiState.value.shorts.isNotEmpty()
             if (!isRefresh && params == null && chipContinuation == null && !hasCached) {
                 val cached = repository.loadCachedHome()
                 if (cached != null && cached.items.isNotEmpty()) {
@@ -171,7 +172,7 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                             videos = cachedVideos,
                             shorts = cachedShorts,
                             chips = cached.chips,
-                            selectedChipIndex = 0,
+                            selectedChipIndex = cached.chips.indexOfFirst { chip -> chip.selected },
                             continuation = cached.continuation,
                             isFallbackTrending = cached.isFallbackTrending,
                             isLoading = false,
@@ -182,7 +183,7 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                     hasCached = true
                 }
             }
-            if (!hasCached || isRefresh) {
+            if (!_uiState.value.isRefreshing) {
                 _uiState.update {
                     it.copy(
                         isLoading = !isRefresh && !hasCached,
@@ -202,12 +203,15 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                 } else {
                     emptySet()
                 }
-                val previousCont = if (isRefresh) _uiState.value.continuation else null
 
                 val page = repository.fetchHome(
                     params = if (chipContinuation != null) null else params,
                     continuation = chipContinuation,
                 )
+                if (page.items.isEmpty() && hasCached) {
+                    _uiState.update { it.copy(isRefreshing = false, isLoading = false) }
+                    return@launch
+                }
                 val (rawShorts, rawVideos) = page.items.partition { it.isShort }
                 val allShorts = rawShorts.distinctBy { it.id }.toMutableList()
                 val allVideos = rawVideos.distinctBy { it.id }.toMutableList()
@@ -216,7 +220,7 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                 var finalContinuation = page.continuation
 
                 if (isRefresh) {
-                    var nextCont = page.continuation ?: previousCont
+                    var nextCont = page.continuation
                     var hops = 0
                     while (allVideos.count { it.id !in previousVideoIds } < 6 && !nextCont.isNullOrBlank() && hops < 2) {
                         hops++
@@ -269,7 +273,11 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
                         videos = videos,
                         shorts = shorts,
                         chips = newChips,
-                        selectedChipIndex = selectedIdx.coerceIn(0, (newChips.size - 1).coerceAtLeast(0)),
+                        selectedChipIndex = if (page.chips.isNotEmpty()) {
+                            page.chips.indexOfFirst { chip -> chip.selected }
+                        } else {
+                            selectedIdx.takeIf { idx -> idx in newChips.indices } ?: -1
+                        },
                         continuation = finalContinuation,
                         isFallbackTrending = page.isFallbackTrending,
                         isLoading = false,
@@ -296,7 +304,7 @@ class HomeViewModel(private val repository: YtRepository) : ViewModel() {
     fun loadMore() {
         val current = _uiState.value
         val token = current.continuation ?: return
-        if (current.isLoadingMore || current.isLoading) return
+        if (current.isLoadingMore || current.isLoading || current.isRefreshing) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMore = true) }
@@ -358,7 +366,7 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore, state.continuation) {
+    LaunchedEffect(shouldLoadMore, state.continuation, state.isRefreshing) {
         if (shouldLoadMore && state.continuation != null && !state.isLoadingMore) {
             viewModel.loadMore()
         }

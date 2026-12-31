@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align, Align2, Color32, CursorIcon, Frame, Layout, Margin, Rect, RichText,
@@ -164,7 +164,9 @@ impl YtApp {
 
                         let (vrect, vresp) = ui.allocate_exact_size(video_size, Sense::click());
                         ui.painter().rect_filled(vrect, 11.0, Color32::BLACK);
-                        if self.audio_only_mode {
+                        if let Some(access) = self.video_access_notice() {
+                            access.draw(ui, vrect, 11.0, None, true);
+                        } else if self.audio_only_mode {
                             if let Some(w) = &self.watch {
                                 if !w.id.starts_with("local:") {
                                     let thumb_url =
@@ -184,6 +186,9 @@ impl YtApp {
                                 28.0,
                                 Color32::from_white_alpha(220),
                             );
+                        } else if self.playback.native_window {
+                            ui.painter().text(vrect.center(), Align2::CENTER_CENTER,
+                                i18n::t("watch.popovers.d3d_window"), theme::semibold(13.0), Color32::WHITE);
                         } else if let Some(mpv) = &self.mpv {
                             if !matches!(self.page, Page::Watch | Page::Shorts) {
                                 mpv.set_tab_ambient_capture(
@@ -1411,7 +1416,9 @@ impl YtApp {
                 .last_error
                 .as_deref()
                 .unwrap_or_else(|| i18n::t("watch.pip.conn_interrupted"));
-            if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
+            if let Some(access) = self.video_access_notice() {
+                access.draw(ui, vrect, 0.0, None, true);
+            } else if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
                 == StreamOverlayAction::Reload
             {
                 any_control_hit = true;
@@ -1795,6 +1802,30 @@ impl YtApp {
             } else {
                 self.volume.round() as i32
             };
+            let pip_vol_pop_id = egui::Id::unique("pip_vol_scroll_pop_at");
+            let pip_vol_scroll_active = ctx
+                .data(|d| d.get_temp::<Instant>(pip_vol_pop_id))
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(1050));
+            if pip_vol_scroll_active {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+            let pip_pop_t = ctx.animate_bool_with_time(
+                egui::Id::unique("pip_vol_pop_anim"),
+                vs_hot || vs_resp.clicked() || pip_vol_scroll_active,
+                0.12,
+            );
+            if pip_pop_t > 0.01 {
+                let pop_vx = tr.left() + tr.width() * vf;
+                super::player::paint_volume_percent_pop(
+                    ctx,
+                    pop_vx,
+                    vs_rect.top() - 4.0,
+                    vrect.left(),
+                    vrect.right(),
+                    vol_pct,
+                    pip_pop_t * overlay_alpha,
+                );
+            }
             vs_resp.on_hover_text(i18n::tf(
                 "watch.pip.volume_tip",
                 &[("pct", &vol_pct.to_string())],
@@ -1862,12 +1893,15 @@ impl YtApp {
         if vresp.hovered() {
             let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 1.0 {
-                self.volume = (self.volume + f64::from(scroll) * 0.12).clamp(0.0, 100.0);
+                self.volume = super::player::apply_volume_scroll(self.volume, scroll);
                 self.muted = false;
                 if let Some(m) = &self.mpv {
                     m.set_mute(false);
                     m.set_volume(self.volume);
                 }
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("pip_vol_scroll_pop_at"), Instant::now())
+                });
             }
         }
 

@@ -147,12 +147,42 @@ fun YtRustRoot(
         }
     }
 
-    val homeVm: HomeViewModel = viewModel(factory = HomeViewModel.factory(repository))
-    val shortsVm: ShortsViewModel = viewModel(factory = ShortsViewModel.factory(repository))
-    val searchVm: SearchViewModel = viewModel(factory = SearchViewModel.factory(repository))
-    val subsVm: SubscriptionsViewModel = viewModel(factory = SubscriptionsViewModel.factory(repository))
-    val notifsVm: NotificationsViewModel = viewModel(factory = NotificationsViewModel.factory(repository))
-    val youVm: YouViewModel = viewModel(factory = YouViewModel.factory(repository))
+    // Dispose outstanding account-specific screen jobs together on a switch.
+    val accountOwner = remember(authRefreshTrigger) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore = ViewModelStore()
+        }
+    }
+    DisposableEffect(accountOwner) {
+        onDispose { accountOwner.viewModelStore.clear() }
+    }
+    var switching by remember { mutableStateOf(false) }
+    fun changeAccount(action: suspend () -> String) {
+        if (switching) return
+        switching = true
+        scope.launch {
+            try {
+                val name = action()
+                unseenNotifications = 0
+                userAvatarUrl = null
+                authRefreshTrigger++
+                Toast.makeText(context, "Signed in as $name", Toast.LENGTH_SHORT).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Toast.makeText(context, "Could not verify account. Retry or use Add account.", Toast.LENGTH_LONG).show()
+            } finally {
+                switching = false
+            }
+        }
+    }
+
+    val homeVm: HomeViewModel = viewModel(viewModelStoreOwner = accountOwner, factory = HomeViewModel.factory(repository))
+    val shortsVm: ShortsViewModel = viewModel(viewModelStoreOwner = accountOwner, factory = ShortsViewModel.factory(repository))
+    val searchVm: SearchViewModel = viewModel(viewModelStoreOwner = accountOwner, factory = SearchViewModel.factory(repository))
+    val subsVm: SubscriptionsViewModel = viewModel(viewModelStoreOwner = accountOwner, factory = SubscriptionsViewModel.factory(repository))
+    val notifsVm: NotificationsViewModel = viewModel(viewModelStoreOwner = accountOwner, factory = NotificationsViewModel.factory(repository))
+    val youVm: YouViewModel = viewModel(viewModelStoreOwner = accountOwner, factory = YouViewModel.factory(repository))
     val channelStores = remember { mutableStateMapOf<String, ViewModelStore>() }
 
     LaunchedEffect(overlayStack.toList(), returnOverlayFromShorts) {
@@ -389,7 +419,10 @@ fun YtRustRoot(
                             overlayStack.clear()
                             topBarScrollBehavior.state.heightOffset = 0f
                             if (playerState.isExpanded) playerController.minimize()
-                            if (tab == BottomTab.Shorts) playerController.exoPlayer.pause()
+                            if (tab == BottomTab.Shorts) {
+                                playerController.exoPlayer.pause()
+                                shortsVm.onShortsTabSelected()
+                            }
                             selectedTab = tab
                         },
                         unseenNotificationCount = unseenNotifications,
@@ -458,12 +491,11 @@ fun YtRustRoot(
                         authRefreshTrigger = authRefreshTrigger,
                         onThemeModeChange = onThemeModeChange,
                         onOpenSignIn = openSignIn,
+                        onSwitchAccount = { id -> changeAccount { repository.switchAccount(id).name } },
                         onAuthChanged = {
+                            userAvatarUrl = null
+                            unseenNotifications = 0
                             authRefreshTrigger++
-                            homeVm.refresh()
-                            subsVm.refresh()
-                            notifsVm.load(refresh = true) { unseenNotifications = 0 }
-                            youVm.loadLibrary(force = true)
                         },
                         onVideoClick = handleVideoOrPlaylistTap,
                         onOpenChannel = openChannel,
@@ -635,17 +667,9 @@ fun YtRustRoot(
         if (showSignInOverlay) {
             GoogleSignInOverlay(
                 chooseAccount = signInChooseAccount,
-                onSignedInCookie = { cookie ->
+                onSignedInCookie = { cookie, index ->
                     showSignInOverlay = false
-                    scope.launch {
-                        val acc = repository.signInWithCookie(cookie)
-                        val name = acc?.name ?: "Google Account"
-                        Toast.makeText(context, "Signed in as $name", Toast.LENGTH_SHORT).show()
-                        authRefreshTrigger++
-                        homeVm.refresh()
-                        subsVm.refresh()
-                        notifsVm.load(refresh = true) { unseenNotifications = 0 }
-                    }
+                    changeAccount { repository.signInWithCookie(cookie, index).name }
                 },
                 onDismiss = { showSignInOverlay = false },
             )

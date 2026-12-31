@@ -22,6 +22,7 @@ pub enum DownloadControlAction {
 
 pub enum Request {
     LoadHome {
+        requested_chip: Option<usize>,
         params: Option<String>,
         continuation: Option<String>,
         append: bool,
@@ -89,12 +90,14 @@ pub enum Request {
         auth_epoch: u64,
     },
     LoadChannel {
+        request_id: u64,
         channel_id: String,
         params: Option<String>,
         continuation: Option<String>,
         append: bool,
     },
     SearchChannel {
+        request_id: u64,
         channel_id: String,
         query: String,
         continuation: Option<String>,
@@ -175,6 +178,7 @@ pub enum Request {
     },
     RefreshLiveChat {
         video_id: String,
+        generation: u64,
     },
     SendLiveChat {
         video_id: String,
@@ -330,6 +334,7 @@ pub enum Request {
         save_path: Option<std::path::PathBuf>,
     },
     LoadRelatedChip {
+        chip_index: usize,
         video_id: String,
         mode: UpNextFilterMode,
         chip_title: String,
@@ -340,6 +345,7 @@ pub enum Request {
         home_fallback: Vec<VideoItem>,
     },
     LoadMoreRelated {
+        chip_index: usize,
         video_id: String,
         continuation: String,
     },
@@ -395,6 +401,7 @@ pub enum Request {
 
 pub enum Response {
     HomeLoaded {
+        requested_chip: Option<usize>,
         items: Vec<VideoItem>,
         chips: Vec<FeedChip>,
         continuation: Option<String>,
@@ -481,7 +488,9 @@ pub enum Response {
         continuation: Option<String>,
         mode: ShortsFeedMode,
     },
+    ChannelFailed { request_id: u64, message: String },
     ChannelLoaded {
+        request_id: u64,
         channel_id: String,
         info: ChannelInfo,
         items: Vec<VideoItem>,
@@ -508,6 +517,7 @@ pub enum Response {
         liked: bool,
     },
     ChannelSearchLoaded {
+        request_id: u64,
         channel_id: String,
         query: String,
         items: Vec<VideoItem>,
@@ -525,6 +535,10 @@ pub enum Response {
     SearchSuggestions {
         query: String,
         suggestions: Vec<SearchSuggestion>,
+    },
+    WatchFailed {
+        video_id: String,
+        message: String,
     },
     WatchReady {
         data: Box<WatchData>,
@@ -811,6 +825,7 @@ pub enum Response {
         done: bool,
     },
     RelatedChipLoaded {
+        chip_index: usize,
         video_id: String,
         mode: UpNextFilterMode,
         chip_title: String,
@@ -818,6 +833,7 @@ pub enum Response {
         next_continuation: Option<String>,
     },
     MoreRelatedLoaded {
+        chip_index: usize,
         video_id: String,
         items: Vec<VideoItem>,
         next_continuation: Option<String>,

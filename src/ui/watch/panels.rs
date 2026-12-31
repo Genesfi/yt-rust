@@ -1731,6 +1731,7 @@ impl YtApp {
             if let Some(tok) = related_cont {
                 self.up_next_loading = true;
                 let _ = self.backend.tx.send(Request::LoadMoreRelated {
+                    chip_index: self.up_next_active_chip,
                     video_id: related_vid,
                     continuation: tok,
                 });
@@ -1777,7 +1778,7 @@ impl YtApp {
             Vec::new()
         };
         let composer_h = if can_send {
-            86.0 + if suggestions.is_empty() { 0.0 } else { 32.0 } + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
+            86.0 + if suggestions.is_empty() { 0.0 } else { 36.0 } + (draft_lines.max(draft_wrap_est) - 1.0) * 16.0
         } else if show_restricted_bar {
             if restricted_is_detailed { 84.0 } else { 50.0 }
         } else {
@@ -2550,19 +2551,49 @@ impl YtApp {
                         ui.add_space(6.0);
                         let mut picked = false;
                         if !suggestions.is_empty() {
-                            ScrollArea::horizontal().id_salt("chat_mentions").max_height(28.0).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    for name in &suggestions {
-                                        if ui.button(RichText::new(name).color(chat_word_color(name))).clicked() {
-                                            if let Some(start) = self.live_chat_draft.rfind('@') {
-                                                self.live_chat_draft.replace_range(start.., name);
-                                                self.live_chat_draft.push(' ');
-                                                picked = true;
+                            let scroll_id = ui.make_persistent_id("chat_mentions_scroll_x");
+                            let mut scroll_x = ui
+                                .data(|d| d.get_temp::<f32>(scroll_id))
+                                .unwrap_or(0.0);
+                            let bar_out = ScrollArea::horizontal()
+                                .id_salt("chat_mentions")
+                                .max_height(28.0)
+                                .horizontal_scroll_offset(scroll_x)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for name in &suggestions {
+                                            if ui
+                                                .button(
+                                                    RichText::new(name)
+                                                        .color(chat_word_color(name)),
+                                                )
+                                                .clicked()
+                                            {
+                                                if let Some(start) = self.live_chat_draft.rfind('@')
+                                                {
+                                                    self.live_chat_draft
+                                                        .replace_range(start.., name);
+                                                    self.live_chat_draft.push(' ');
+                                                    picked = true;
+                                                }
                                             }
                                         }
-                                    }
+                                    });
                                 });
-                            });
+                            scroll_x = bar_out.state.clamped_offset().x;
+                            if ui.rect_contains_pointer(bar_out.inner_rect) {
+                                let wheel_y = ui.input(|i| i.smooth_scroll_delta.y);
+                                if wheel_y.abs() > 0.1 {
+                                    let max_x = (bar_out.content_size.x - bar_out.inner_rect.width())
+                                        .max(0.0);
+                                    scroll_x = (scroll_x - wheel_y).clamp(0.0, max_x);
+                                }
+                            }
+                            ui.data_mut(|d| d.insert_temp(scroll_id, scroll_x));
+                            ui.add_space(4.0);
                         }
                         let char_count = self.live_chat_draft.chars().count();
                         let over_limit = char_count > 200;
@@ -2781,6 +2812,7 @@ impl YtApp {
                                     {
                                         let _ = self.backend.tx.send(
                                             Request::RefreshLiveChat {
+                                                generation: self.live_chat_generation,
                                                 video_id: chat_vid.clone(),
                                             },
                                         );

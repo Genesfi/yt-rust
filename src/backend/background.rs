@@ -20,31 +20,27 @@ pub(super) async fn rotate_cookies_loop(
 ) {
     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
     loop {
-        let cur = shared_session.lock().unwrap().clone();
+        let (cur, started) = {
+            let active = shared_session.lock().unwrap();
+            (active.clone(), auth_epoch.load(Ordering::SeqCst))
+        };
         if let Some(sess) = cur {
-            match sess.rotate(&http).await {
+            let result = sess.rotate(&http).await;
+            let mut active = shared_session.lock().unwrap();
+            // The request can finish after sign-out or a switch, including A → B → A.
+            match result {
+                _ if auth_epoch.load(Ordering::SeqCst) != started => {}
                 Ok(lines) => {
-                    let updated = {
-                        let mut guard = shared_session.lock().unwrap();
-                        if let Some(ref active) = *guard {
-                            if let Some(next) =
-                                active.updated(lines.iter().map(String::as_str))
-                            {
-                                *guard = Some(next.clone());
-                                Some(next)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
+                    if let Some(next) = sess.updated(lines.iter().map(String::as_str)) {
+                        next.save(&data_dir);
+                        if next.account_channel_id.is_some() {
+                            Session::save_account_snapshot(&next, &data_dir);
                         }
-                    };
-                    if let Some(s) = updated {
-                        s.save(&data_dir);
+                        *active = Some(next);
                     }
                 }
                 Err(e) if e.is::<crate::auth::RevokedError>() => {
-                    *shared_session.lock().unwrap() = None;
+                    *active = None;
                     auth_epoch.fetch_add(1, Ordering::SeqCst);
                     Session::clear(&data_dir);
                     let _ = resp_tx.send(Response::SessionRevoked);

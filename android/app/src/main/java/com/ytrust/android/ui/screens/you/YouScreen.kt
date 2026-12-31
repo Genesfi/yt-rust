@@ -297,6 +297,7 @@ fun YouScreen(
     authRefreshTrigger: Int,
     onThemeModeChange: (String) -> Unit,
     onOpenSignIn: (chooseAccount: Boolean) -> Unit,
+    onSwitchAccount: (String) -> Unit,
     onAuthChanged: () -> Unit,
     onVideoClick: (AndroidVideoItem) -> Unit,
     onOpenChannel: (String) -> Unit,
@@ -756,12 +757,16 @@ fun YouScreen(
     }
 
     if (showAccountsSheet) {
+        var saved by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+        LaunchedEffect(accountInfo?.channelId) {
+            saved = repository.savedAccounts()
+        }
         AlertDialog(
             onDismissRequest = { showAccountsSheet = false },
             containerColor = colors.surfaceElevated,
             title = { Text(accountInfo?.name ?: "Account", color = colors.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     accountInfo?.channelId?.let { cid ->
                         SettingsRow(
                             icon = Icons.Outlined.AccountCircle,
@@ -773,10 +778,21 @@ fun YouScreen(
                             },
                         )
                     }
+                    saved.filter { it.first != accountInfo?.channelId }.forEach { (id, name) ->
+                        SettingsRow(
+                            icon = Icons.Outlined.SwitchAccount,
+                            title = name,
+                            subtitle = "Switch account",
+                            onClick = {
+                                showAccountsSheet = false
+                                onSwitchAccount(id)
+                            },
+                        )
+                    }
                     SettingsRow(
                         icon = Icons.Outlined.SwitchAccount,
-                        title = "Switch account",
-                        subtitle = "Sign in with another Google account",
+                        title = "Add account",
+                        subtitle = "Choose another Google account",
                         onClick = {
                             showAccountsSheet = false
                             onOpenSignIn(true)
@@ -785,7 +801,7 @@ fun YouScreen(
                     SettingsRow(
                         icon = Icons.Outlined.DeleteOutline,
                         title = "Sign out",
-                        subtitle = "Remove session cookies from this device",
+                        subtitle = "Remove all saved accounts from this device",
                         onClick = {
                             showAccountsSheet = false
                             scope.launch {

@@ -2290,36 +2290,6 @@ pub(super) fn parse_next_metadata(
     )
 }
 
-pub fn extract_related_topic_query(title: &str, channel: &str) -> String {
-    let mut cleaned = String::with_capacity(title.len());
-    let mut paren_depth = 0usize;
-    let mut bracket_depth = 0usize;
-    for ch in title.chars() {
-        match ch {
-            '(' => paren_depth += 1,
-            ')' => paren_depth = paren_depth.saturating_sub(1),
-            '[' => bracket_depth += 1,
-            ']' => bracket_depth = bracket_depth.saturating_sub(1),
-            '|' | '｜' | '•' | '/' if paren_depth == 0 && bracket_depth == 0 => {
-                cleaned.push(' ');
-            }
-            _ if paren_depth == 0 && bracket_depth == 0 => cleaned.push(ch),
-            _ => {}
-        }
-    }
-    let words: Vec<&str> = cleaned
-        .split_whitespace()
-        .filter(|w| !w.starts_with('#') && w.chars().any(|c| c.is_alphanumeric()))
-        .take(7)
-        .collect();
-    let base = words.join(" ");
-    if base.is_empty() {
-        channel.trim().to_owned()
-    } else {
-        base
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub async fn resolve_related_chip_fallback(
     http: &reqwest::Client,
@@ -2390,6 +2360,8 @@ pub async fn resolve_related_chip_fallback(
             }
         }
         UpNextFilterMode::Related => {
+            // Keep YouTube's order on ties and preserve watch metadata on duplicates.
+            push_unique(&mut out, &mut seen, base_related);
             let query = extract_related_topic_query(video_title, channel_name);
             if !query.is_empty() {
                 if let Ok(page) = search(
@@ -2405,7 +2377,6 @@ pub async fn resolve_related_chip_fallback(
                     push_unique(&mut out, &mut seen, &page.items);
                 }
             }
-            push_unique(&mut out, &mut seen, base_related);
         }
         UpNextFilterMode::ForYou => {
             push_unique(&mut out, &mut seen, home_fallback);

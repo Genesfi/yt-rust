@@ -10,7 +10,7 @@ use egui::{
 use crate::backend::Request;
 use crate::i18n;
 use crate::innertube;
-use crate::model::{NotificationMenuItem, SearchSuggestion, VideoItem};
+use crate::model::{NotificationKind, NotificationMenuItem, SearchSuggestion, VideoItem};
 use crate::theme::{self, icon};
 
 use super::cards::{
@@ -255,15 +255,19 @@ impl YtApp {
                     } else {
                         self.search_input.as_str()
                     };
-                    let mut popup_items = build_search_popup_items(
-                        nav_query,
-                        self.incognito_mode,
-                        &self.remote_search_history,
-                        &self.search_history,
-                        &self.search_suggestions,
-                        &self.search_history_delete_urls,
-                        &self.removed_search_history,
-                    );
+                    let mut popup_items = if search_focused || self.search_popup_open {
+                        build_search_popup_items(
+                            nav_query,
+                            self.incognito_mode,
+                            &self.remote_search_history,
+                            &self.search_history,
+                            &self.search_suggestions,
+                            &self.search_history_delete_urls,
+                            &self.removed_search_history,
+                        )
+                    } else {
+                        Vec::new()
+                    };
                     if self
                         .search_suggest_idx
                         .is_some_and(|i| i >= popup_items.len())
@@ -1467,58 +1471,12 @@ impl YtApp {
                         ui.add_space(6.0);
 
                         if !self.notifications.is_empty() {
-                            let n_all = self.notifications.len();
-                            let n_live = self.notifications.iter().filter(|n| n.is_live).count();
-                            let n_vid = n_all.saturating_sub(n_live);
-                            ui.horizontal(|ui| {
-                                ui.add_space(14.0);
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                for (opt, lbl) in [
-                                    (NotifFilter::All, i18n::tf("topbar.notifications_all", &[("count", &n_all.to_string())])),
-                                    (NotifFilter::Live, i18n::tf("topbar.notifications_live", &[("count", &n_live.to_string())])),
-                                    (NotifFilter::Videos, i18n::tf("topbar.notifications_videos", &[("count", &n_vid.to_string())])),
-                                ] {
-                                    let active = self.notif_filter == opt;
-                                    let fill = if active {
-                                        Color32::from_rgb(241, 241, 241)
-                                    } else {
-                                        theme::chip()
-                                    };
-                                    let text_col = if active {
-                                        Color32::from_rgb(15, 15, 15)
-                                    } else {
-                                        theme::text()
-                                    };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(lbl)
-                                                    .font(theme::medium(12.0))
-                                                    .color(text_col),
-                                            )
-                                            .fill(fill)
-                                            .corner_radius(14)
-                                            .min_size(Vec2::new(48.0, 24.0)),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        self.notif_filter = opt;
-                                    }
-                                }
-                            });
+                            notification_filters(ui, &self.notifications, &mut self.notif_filter);
                             ui.add_space(6.0);
                         }
 
-                        let filtered_count = self
-                            .notifications
-                            .iter()
-                            .filter(|n| match self.notif_filter {
-                                NotifFilter::All => true,
-                                NotifFilter::Live => n.is_live,
-                                NotifFilter::Videos => !n.is_live,
-                            })
-                            .count();
+                        let filtered_count = self.notifications.iter()
+                            .filter(|item| self.notif_filter.matches(item)).count();
 
                         if self.notifications_loading && self.notifications.is_empty() {
                             ui.add_space(28.0);
@@ -1555,6 +1513,9 @@ impl YtApp {
                                     RichText::new(match self.notif_filter {
                                         NotifFilter::Live => i18n::t("topbar.notifications_empty_live"),
                                         NotifFilter::Videos => i18n::t("topbar.notifications_empty_videos"),
+                                        NotifFilter::Mentions => i18n::t("topbar.notifications_empty_mentions"),
+                                        NotifFilter::Replies => i18n::t("topbar.notifications_empty_replies"),
+                                        NotifFilter::Members => i18n::t("topbar.notifications_empty_members"),
                                         NotifFilter::All => i18n::t("topbar.notifications_empty_all"),
                                     })
                                     .font(theme::regular(13.0))
@@ -1563,23 +1524,18 @@ impl YtApp {
                             });
                             ui.add_space(24.0);
                         } else {
-                            let max_h = (screen.height() - 120.0).clamp(240.0, 520.0);
+                            let max_h = (screen.bottom() - ui.cursor().top() - 24.0).clamp(150.0, 520.0);
                             let target_h = (filtered_count as f32 * 82.0 + 36.0).clamp(150.0, max_h);
                             ui.allocate_ui(Vec2::new(popup_w, target_h), |ui| {
                                 egui::ScrollArea::vertical()
-                                    .id_salt("notifications_menu_scroll")
+                                    .id_salt(("notifications_menu_scroll", self.notif_filter as u8))
                                     .max_height(target_h)
                                     .min_scrolled_height(target_h)
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
                                     let mut last_section: Option<&str> = None;
                                     for (idx, item) in self.notifications.iter().enumerate() {
-                                        let matches = match self.notif_filter {
-                                            NotifFilter::All => true,
-                                            NotifFilter::Live => item.is_live,
-                                            NotifFilter::Videos => !item.is_live,
-                                        };
-                                        if !matches {
+                                        if !self.notif_filter.matches(item) {
                                             continue;
                                         }
                                         if let Some(sec) = item.section.as_deref() {
@@ -1912,6 +1868,56 @@ impl YtApp {
     }
 }
 
+impl NotifFilter {
+    fn matches(self, item: &NotificationMenuItem) -> bool {
+        match self {
+            Self::All => true,
+            Self::Live => item.is_live,
+            Self::Videos => !item.is_live && item.kind == NotificationKind::Regular,
+            Self::Mentions => item.kind == NotificationKind::Mention,
+            Self::Replies => item.kind == NotificationKind::Reply,
+            Self::Members => item.kind == NotificationKind::Members,
+        }
+    }
+}
+
+fn notification_filters(ui: &mut egui::Ui, items: &[NotificationMenuItem], selected: &mut NotifFilter) {
+    let filters = [
+        (NotifFilter::All, "topbar.notifications_all"),
+        (NotifFilter::Live, "topbar.notifications_live"),
+        (NotifFilter::Videos, "topbar.notifications_videos"),
+        (NotifFilter::Mentions, "topbar.notifications_mentions"),
+        (NotifFilter::Replies, "topbar.notifications_replies"),
+        (NotifFilter::Members, "topbar.notifications_members"),
+    ];
+    let width = ui.available_width() - 28.0;
+    let columns = if width >= 312.0 { 3 } else if width >= 192.0 { 2 } else { 1 };
+    let chip_w = ((width + 6.0) / columns as f32 - 6.0).floor();
+    for row in filters.chunks(columns) {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for &(filter, key) in row {
+                let count = items.iter().filter(|item| filter.matches(item)).count();
+                let label = i18n::tf(key, &[("count", &count.to_string())]);
+                let active = *selected == filter;
+                let (fill, text) = if active {
+                    (Color32::from_gray(241), Color32::from_gray(15))
+                } else {
+                    (theme::chip(), theme::text())
+                };
+                let button = egui::Button::new(RichText::new(label).font(theme::medium(12.0)).color(text))
+                    .fill(fill).corner_radius(14).truncate();
+                if ui.add_sized(Vec2::new(chip_w, 27.0), button)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                {
+                    *selected = filter;
+                }
+            }
+        });
+    }
+}
+
 fn notification_to_video_item(item: &NotificationMenuItem, video_id: &str) -> VideoItem {
     let raw = item.message.trim();
     let stripped = raw.strip_prefix("🔴 ").unwrap_or(raw);
@@ -1946,6 +1952,7 @@ fn notification_to_video_item(item: &NotificationMenuItem, video_id: &str) -> Vi
             .clone()
             .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")),
         is_live: item.is_live,
+        is_members_only: item.kind == NotificationKind::Members,
         ..Default::default()
     }
 }
@@ -2120,6 +2127,27 @@ mod tests {
 
     use super::{build_search_popup_items, split_suggestion_prefix};
     use crate::model::SearchSuggestion;
+
+    #[test]
+    fn notification_filters_keep_social_alerts_out_of_videos() {
+        use super::{NotifFilter, NotificationKind::*, NotificationMenuItem};
+        let items = [(Regular, false), (Regular, true), (Reply, false), (Mention, false),
+            (Members, true), (Members, false)].map(|(kind, is_live)| NotificationMenuItem {
+                kind, is_live, ..Default::default()
+            });
+        for (filter, expected) in [
+            (NotifFilter::All, vec![0, 1, 2, 3, 4, 5]),
+            (NotifFilter::Live, vec![1, 4]),
+            (NotifFilter::Videos, vec![0]),
+            (NotifFilter::Mentions, vec![3]),
+            (NotifFilter::Replies, vec![2]),
+            (NotifFilter::Members, vec![4, 5]),
+        ] {
+            let visible: Vec<_> = items.iter().enumerate()
+                .filter_map(|(i, item)| filter.matches(item).then_some(i)).collect();
+            assert_eq!(visible, expected);
+        }
+    }
 
     fn h(q: &str, du: Option<&str>) -> SearchSuggestion {
         SearchSuggestion {

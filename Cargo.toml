@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "yt-rust"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Lightweight native YouTube desktop client in Rust with egui and libmpv"
@@ -16,6 +16,7 @@ crossbeam-channel = "0.5"
 directories = "6.0"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "system_fonts", "links", "clipboard", "persistence"] }
 egui = "0.37.0"
+ron = "0.12"
 egui_extras = { version = "0.37.0", default-features = false, features = ["image", "http"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.8"
@@ -37,6 +38,7 @@ sevenz-rust = "0.6"
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", features = ["windows-native"] }
 raw-window-handle = "0.6"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 souvlaki = "0.9.3"
