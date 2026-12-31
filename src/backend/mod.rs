@@ -1108,6 +1108,7 @@ impl Backend {
                                 });
                             }
                             Request::LoadChannel {
+                                request_id,
                                 channel_id,
                                 params,
                                 continuation,
@@ -1139,6 +1140,7 @@ impl Backend {
                                             cfg.visitor_data = visitor_data;
                                         }
                                         let _ = resp_tx.send(Response::ChannelLoaded {
+                                            request_id,
                                             channel_id,
                                             info,
                                             items,
@@ -1150,14 +1152,16 @@ impl Backend {
                                         });
                                     }
                                     Err(e) => {
-                                        let _ = resp_tx.send(Response::Error(format!(
-                                            "Channel load failed: {e:#}"
-                                        )));
+                                        let _ = resp_tx.send(Response::ChannelFailed {
+                                            request_id,
+                                            message: format!("Channel load failed: {e:#}"),
+                                        });
                                     }
                                 }
                                 wake();
                             }
                             Request::SearchChannel {
+                                request_id,
                                 channel_id,
                                 query,
                                 continuation,
@@ -1182,6 +1186,7 @@ impl Backend {
                                             ..
                                         }) => {
                                             let _ = resp_tx.send(Response::ChannelSearchLoaded {
+                                                request_id,
                                                 channel_id,
                                                 query,
                                                 items,
@@ -1190,9 +1195,10 @@ impl Backend {
                                             });
                                         }
                                         Err(e) => {
-                                            let _ = resp_tx.send(Response::Error(format!(
-                                                "Channel search failed: {e:#}"
-                                            )));
+                                            let _ = resp_tx.send(Response::ChannelFailed {
+                                                request_id,
+                                                message: format!("Channel search failed: {e:#}"),
+                                            });
                                         }
                                     }
                                     wake();

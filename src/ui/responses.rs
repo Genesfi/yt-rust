@@ -448,7 +448,18 @@ impl YtApp {
                         self.trigger_shorts_prefetch();
                     }
                 }
+                Response::ChannelFailed { request_id, message } => {
+                    if self.channel_requests.fail(request_id, self.channel_continuation.is_some()) {
+                        self.channel_sort.load_all = false;
+                        if self.channel_requests.retry {
+                            self.toast(crate::i18n::t("pages.channel.page_failed"));
+                        } else {
+                            self.last_error = Some(message);
+                        }
+                    }
+                }
                 Response::ChannelLoaded {
+                    request_id,
                     channel_id,
                     info,
                     mut items,
@@ -458,8 +469,9 @@ impl YtApp {
                     continuation,
                     append,
                 } => {
-                    if self.channel_id.as_deref() == Some(channel_id.as_str()) {
-                        self.channel_loading = false;
+                    if self.channel_id.as_deref() == Some(channel_id.as_str())
+                        && self.channel_requests.finish(request_id)
+                    {
                         self.ingest_resume_metadata(&mut items);
                         for p in &mut posts {
                             if let Some(v) = p.attached_video.as_mut() {
@@ -498,6 +510,22 @@ impl YtApp {
                         }
                         if !append && !chips.is_empty() {
                             self.channel_chips = chips;
+                        }
+                        if !append {
+                            if let Some(idx) = self.channel_sort.restore_native(&self.channel_chips) {
+                                for (i, chip) in self.channel_chips.iter_mut().enumerate() {
+                                    chip.selected = i == idx;
+                                }
+                                let chip = &self.channel_chips[idx];
+                                let _ = self.backend.tx.send(Request::LoadChannel {
+                                    request_id: self.channel_requests.begin(),
+                                    channel_id,
+                                    params: chip.params.clone(),
+                                    continuation: chip.continuation.clone(),
+                                    append: false,
+                                });
+                                continue;
+                            }
                         }
                         let ch_avatar = self
                             .channel_info
@@ -602,6 +630,7 @@ impl YtApp {
                     });
                 }
                 Response::ChannelSearchLoaded {
+                    request_id,
                     channel_id,
                     query,
                     mut items,
@@ -610,8 +639,8 @@ impl YtApp {
                 } => {
                     if self.channel_id.as_deref() == Some(channel_id.as_str())
                         && self.channel_search_active == query
+                        && self.channel_requests.finish(request_id)
                     {
-                        self.channel_loading = false;
                         self.ingest_resume_metadata(&mut items);
                         self.ingest_and_request_avatars(&mut items);
                         let mut added_any = !append;
@@ -2589,10 +2618,6 @@ impl YtApp {
                     }
                 }
                 Response::Error(msg) => {
-                    if msg.starts_with("Channel load failed:") {
-                        self.channel_sort.load_all = false;
-                        self.channel_continuation = None;
-                    }
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
                         self.home_continuation = None;
@@ -2607,9 +2632,6 @@ impl YtApp {
                         self.remote_history_loading = false;
                         self.trending_loading = false;
                         self.shorts_loading = false;
-                        if msg.starts_with("Channel load failed:") || !self.channel_sort.load_all {
-                            self.channel_loading = false;
-                        }
                         self.search_loading = false;
                         self.watch_loading = false;
                         self.watch_loading_since = None;

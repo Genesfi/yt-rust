@@ -295,7 +295,7 @@ pub struct YtApp {
     pub(super) post_reply_target_author: String,
     pub(super) post_reply_draft: String,
     pub(super) channel_continuation: Option<String>,
-    pub(super) channel_loading: bool,
+    pub(super) channel_requests: channel_sort::ChannelRequests,
     pub(super) channel_search_input: String,
     pub(super) channel_search_active: String,
 
@@ -1366,7 +1366,7 @@ impl YtApp {
             post_reply_target_author: String::new(),
             post_reply_draft: String::new(),
             channel_continuation: None,
-            channel_loading: false,
+            channel_requests: Default::default(),
             channel_search_input: String::new(),
             channel_search_active: String::new(),
             search_channels: Vec::new(),
@@ -1982,6 +1982,7 @@ impl YtApp {
         self.last_suggest_query.clear();
         self.search_suggest_idx = None;
         self.search_history_synced_at = None;
+        self.channel_requests.cancel();
         self.channel_sort = Default::default();
         self.channel_items.clear();
         self.channel_posts.clear();
@@ -2618,11 +2619,11 @@ impl YtApp {
         self.post_comment_draft.clear();
         self.post_reply_target_id = None;
         self.channel_continuation = None;
-        self.channel_loading = true;
         self.channel_search_input.clear();
         self.channel_search_active.clear();
         self.last_error = None;
         let _ = self.backend.tx.send(Request::LoadChannel {
+            request_id: self.channel_requests.begin(),
             channel_id,
             params: None,
             continuation: None,

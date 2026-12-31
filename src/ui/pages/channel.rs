@@ -55,8 +55,10 @@ impl YtApp {
 
         let page_rect = ui.available_rect_before_wrap();
         let items = self.channel_items.clone();
-        let loading = self.channel_loading;
+        let loading = self.channel_requests.loading();
         let cont = self.channel_continuation.clone();
+        let retry = self.channel_requests.retry && cont.is_some();
+        let mut retry_clicked = false;
         let tab_params = self.channel_tab_params.clone();
         let search_active = self.channel_search_active.clone();
         let heading = if search_active.is_empty() {
@@ -376,6 +378,9 @@ impl YtApp {
                     &cid_key,
                 );
             }
+            if retry {
+                retry_clicked = settings_pill_btn(ui, crate::i18n::t("common.retry"), None).clicked();
+            }
             ui.add_space(28.0);
         });
         auto_channel.finish(ctx, &scroll_out);
@@ -512,11 +517,11 @@ impl YtApp {
                                     self.post_comments.clear();
                                     self.post_comments_next_token = None;
                                     self.channel_continuation = None;
-                                    self.channel_loading = true;
                                     if cur_scroll_y > measured_header_h {
                                         sticky.pending_scroll_y = Some(measured_header_h);
                                     }
                                     let _ = self.backend.tx.send(Request::LoadChannel {
+                                        request_id: self.channel_requests.begin(),
                                         channel_id: cid,
                                         params: tab.params.clone(),
                                         continuation: None,
@@ -562,11 +567,11 @@ impl YtApp {
                                     self.channel_sort = Default::default();
                                     self.channel_items.clear();
                                     self.channel_continuation = None;
-                                    self.channel_loading = true;
                                     if cur_scroll_y > measured_header_h {
                                         sticky.pending_scroll_y = Some(measured_header_h);
                                     }
                                     let _ = self.backend.tx.send(Request::SearchChannel {
+                                        request_id: self.channel_requests.begin(),
                                         channel_id: cid,
                                         query: q,
                                         continuation: None,
@@ -590,11 +595,11 @@ impl YtApp {
                 self.channel_posts.clear();
                 self.channel_home_sections.clear();
                 self.channel_continuation = None;
-                self.channel_loading = true;
                 if cur_scroll_y > measured_header_h {
                     sticky.pending_scroll_y = Some(measured_header_h);
                 }
                 let _ = self.backend.tx.send(Request::LoadChannel {
+                    request_id: self.channel_requests.begin(),
                     channel_id: cid,
                     params: self.channel_tab_params.clone(),
                     continuation: None,
@@ -648,8 +653,8 @@ impl YtApp {
             };
             self.channel_items.clear();
             self.channel_continuation = None;
-            self.channel_loading = true;
             let _ = self.backend.tx.send(Request::LoadChannel {
+                request_id: self.channel_requests.begin(),
                 channel_id: cid.clone(),
                 params,
                 continuation,
@@ -658,15 +663,17 @@ impl YtApp {
         }
 
         // Never append the previous filter's page after starting a replacement request.
-        if (self.channel_loading || cont.is_none())
+        // A transient failure must not spin on the grid's automatic LoadMore.
+        let paused = retry && !retry_clicked && !self.channel_sort.load_all;
+        if (self.channel_requests.loading() || cont.is_none() || paused)
             && matches!(grid_action, Some(crate::ui::cards::GridAction::LoadMore))
         {
             grid_action = None;
         }
-        if cont.is_some() && !self.channel_loading && grid_action.is_none() {
+        if !paused && cont.is_some() && !self.channel_requests.loading() && grid_action.is_none() {
             let remaining = scroll_out.content_size.y
                 - (scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height());
-            if remaining < 450.0 || (sortable && self.channel_sort.load_all) {
+            if retry_clicked || remaining < 450.0 || (sortable && self.channel_sort.load_all) {
                 grid_action = Some(crate::ui::cards::GridAction::LoadMore);
             }
         }
@@ -712,8 +719,8 @@ impl YtApp {
                 self.post_comments.clear();
                 self.post_comments_next_token = None;
                 self.channel_continuation = None;
-                self.channel_loading = true;
                 let _ = self.backend.tx.send(Request::LoadChannel {
+                    request_id: self.channel_requests.begin(),
                     channel_id: cid,
                     params: posts_tab.params,
                     continuation: None,
@@ -780,9 +787,9 @@ impl YtApp {
             }
             self.handle_grid_action(ctx, act, |app| {
                 if let Some(cid) = app.channel_id.clone() {
-                    app.channel_loading = true;
                     if search_active.is_empty() {
                         let _ = app.backend.tx.send(Request::LoadChannel {
+                            request_id: app.channel_requests.begin(),
                             channel_id: cid,
                             params: tab_params,
                             continuation: cont,
@@ -790,6 +797,7 @@ impl YtApp {
                         });
                     } else {
                         let _ = app.backend.tx.send(Request::SearchChannel {
+                            request_id: app.channel_requests.begin(),
                             channel_id: cid,
                             query: search_active,
                             continuation: cont,

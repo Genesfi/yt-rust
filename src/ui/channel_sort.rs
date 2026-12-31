@@ -127,8 +127,52 @@ fn all(title: &str) -> bool {
     title.trim().eq_ignore_ascii_case("all") || title.trim().eq_ignore_ascii_case("semua")
 }
 
+// Shared by tab, search and pagination requests. Keep the counter across
+// navigations, including when the same channel is opened again.
+#[derive(Default)]
+pub(super) struct ChannelRequests {
+    sequence: u64,
+    pending: Option<u64>,
+    pub(super) retry: bool,
+}
+
+impl ChannelRequests {
+    pub(super) fn begin(&mut self) -> u64 {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.pending = Some(self.sequence);
+        self.retry = false;
+        self.sequence
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn cancel(&mut self) {
+        self.pending = None;
+        self.retry = false;
+    }
+
+    pub(super) fn finish(&mut self, id: u64) -> bool {
+        if self.pending != Some(id) {
+            return false;
+        }
+        self.pending = None;
+        true
+    }
+
+    pub(super) fn fail(&mut self, id: u64, append: bool) -> bool {
+        if !self.finish(id) {
+            return false;
+        }
+        self.retry = append;
+        true
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ChannelSort {
+    restoring: bool,
     choice: Option<Order>,
     audience: Option<Audience>,
     local: bool,
@@ -168,8 +212,20 @@ impl ChannelSort {
         self.choice = Some(self.current(chips));
         self.local = true;
         self.load_all = false;
+        self.restoring = idx.is_none();
         self.audience = idx.and_then(|i| audience(&chips[i].title));
         idx.map_or(ChannelAction::ResetAudience, ChannelAction::Chip)
+    }
+
+    // The unfiltered tab supplies fresh sort tokens. Consume this flag once
+    // so the native response cannot trigger another request.
+    pub(super) fn restore_native(&mut self, chips: &[FeedChip]) -> Option<usize> {
+        if !std::mem::take(&mut self.restoring) {
+            return None;
+        }
+        let order = self.choice?;
+        let idx = self.choose(order, chips)?;
+        (!chips[idx].selected).then_some(idx)
     }
 
     // Prefer exact server order when possible. A sort endpoint may reset
@@ -394,6 +450,60 @@ mod tests {
             assert_eq!(state.current(&[]), Order::Least);
             assert!(state.local && !state.load_all);
         }
+    }
+
+    #[test]
+    fn stale_append_and_errors_cannot_finish_replacement() {
+        let mut requests = ChannelRequests::default();
+        let old = requests.begin();
+        let new = requests.begin();
+        assert!(!requests.finish(old));
+        assert!(!requests.fail(old, true));
+        assert!(requests.loading() && !requests.retry);
+        assert!(requests.finish(new));
+        assert!(!requests.finish(old));
+        let cancelled = requests.begin();
+        requests.cancel();
+        assert!(!requests.finish(cancelled));
+    }
+
+    #[test]
+    fn failed_append_waits_for_retry() {
+        let mut requests = ChannelRequests::default();
+        let page = requests.begin();
+        assert!(requests.fail(page, true));
+        assert!(requests.retry && !requests.loading());
+        let retry = requests.begin();
+        assert!(!requests.retry && !requests.fail(page, true));
+        assert!(requests.finish(retry));
+    }
+
+    #[test]
+    fn all_restores_native_oldest_once() {
+        let mut state = ChannelSort::default();
+        let mut chips = [
+            FeedChip {
+                title: "Oldest".into(),
+                continuation: Some("old".into()),
+                ..Default::default()
+            },
+            FeedChip {
+                title: "Member".into(),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(state.choose(Order::Oldest, &chips), Some(0));
+        state.filter(&chips, Some(1));
+        assert_eq!(state.restore_native(&chips), None);
+        assert!(state.local);
+        state.filter(&[], None);
+        chips[0].continuation = Some("fresh".into());
+        assert_eq!(state.restore_native(&chips), Some(0));
+        assert!(!state.local);
+        assert_eq!(state.restore_native(&chips), None);
+        state.filter(&[], None);
+        assert_eq!(state.restore_native(&[]), None);
+        assert!(state.local);
     }
 
     #[test]
