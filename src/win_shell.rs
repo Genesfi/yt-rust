@@ -559,6 +559,7 @@ mod imp {
             bpp: u32,
             bits: *const c_void,
         ) -> Hbitmap;
+        fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
         fn DeleteObject(obj: *mut c_void) -> i32;
     }
 
@@ -844,6 +845,7 @@ mod imp {
             val: *const c_void,
             size: u32,
         ) -> Hresult;
+        fn DwmEnableBlurBehindWindow(hwnd: Hwnd, config: *const BlurBehind) -> Hresult;
         fn DwmExtendFrameIntoClientArea(hwnd: Hwnd, margins: *const Margins) -> Hresult;
     }
 
@@ -858,6 +860,44 @@ mod imp {
             pv_data: *mut c_void,
             pcb_data: *mut u32,
         ) -> i32;
+    }
+
+    #[repr(C)]
+    struct BlurBehind {
+        flags: u32,
+        enabled: i32,
+        region: *mut c_void,
+        transition_on_maximized: i32,
+    }
+
+    // Match winit's empty blur region when restoring a translucent window.
+    // DWM copies the region, so ownership stays with this caller.
+    fn set_backdrop_transparency(hwnd: Hwnd, enabled: bool) {
+        const ENABLE: u32 = 1;
+        const BLUR_REGION: u32 = 2;
+        unsafe {
+            let region = if enabled {
+                CreateRectRgn(0, 0, -1, -1)
+            } else {
+                std::ptr::null_mut()
+            };
+            if enabled && region.is_null() {
+                return;
+            }
+            let config = BlurBehind {
+                flags: if enabled { ENABLE | BLUR_REGION } else { ENABLE },
+                enabled: i32::from(enabled),
+                region,
+                transition_on_maximized: 0,
+            };
+            let hr = DwmEnableBlurBehindWindow(hwnd, &config);
+            if !region.is_null() {
+                DeleteObject(region);
+            }
+            if hr < 0 {
+                log::warn!("DWM transparency change failed: {hr:#x}");
+            }
+        }
     }
 
     #[repr(C)]
@@ -1590,15 +1630,18 @@ mod imp {
         pub fn sync_window_material(
             &mut self,
             material: crate::model::WindowMaterial,
-            pip_mode: bool,
+            opaque_mode: bool,
             dark_mode: bool,
         ) {
             use crate::model::WindowMaterial;
-            if self.last_material == Some((material, pip_mode, dark_mode)) {
+            if self.last_material == Some((material, opaque_mode, dark_mode)) {
                 return;
             }
-            self.last_material = Some((material, pip_mode, dark_mode));
-            if !windows_backdrop_supported() {
+            self.last_material = Some((material, opaque_mode, dark_mode));
+            let supported = windows_backdrop_supported();
+            let active = supported && material != WindowMaterial::None && !opaque_mode;
+            set_backdrop_transparency(self.app_hwnd, active);
+            if !supported {
                 return;
             }
             const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
@@ -1608,7 +1651,6 @@ mod imp {
             const DWMSBT_TRANSIENTWINDOW: i32 = 3;
             const DWMSBT_TABBEDWINDOW: i32 = 4;
 
-            let active = material != WindowMaterial::None && !pip_mode;
             let kind = if !active {
                 DWMSBT_NONE
             } else {

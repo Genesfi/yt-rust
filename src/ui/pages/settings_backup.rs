@@ -536,6 +536,9 @@ impl YtApp {
             sidebar_expanded: self.sidebar_expanded,
             sidebar_width: self.sidebar_width,
             show_topbar_account_name: self.show_topbar_account_name,
+            shared_renderer_auto: self.renderer.shared(self.hwdec_mode),
+            video_renderer: Some(self.renderer),
+            preferred_codec: self.preferred_codec,
             hwdec_mode: self.hwdec_mode,
             po_token_mode: self.po_token_mode,
             download_dir: self.download_dir.clone(),
@@ -692,10 +695,16 @@ impl YtApp {
             self.toast(crate::i18n::t("settings.data.nothing_to_apply"));
         } else {
             let joined = applied.join(", ");
-            self.toast(crate::i18n::tf(
-                "settings.data.imported_toast",
-                &[("items", &joined)],
-            ));
+            let message = crate::i18n::tf("settings.data.imported_toast", &[("items", &joined)]);
+            #[cfg(windows)]
+            let message = if preview.settings.is_some()
+                && self.renderer.shared(self.hwdec_mode) != self.shared_renderer_at_start
+            {
+                format!("{message} {}", crate::i18n::t("settings.engine.renderer_restart"))
+            } else {
+                message
+            };
+            self.toast(message);
         }
     }
 
@@ -762,7 +771,13 @@ impl YtApp {
         self.sidebar_width = s.sidebar_width.clamp(180.0, 320.0);
         self.show_topbar_account_name = s.show_topbar_account_name;
 
-        self.hwdec_mode = s.hwdec_mode;
+        self.renderer = s.video_renderer.unwrap_or_else(|| {
+            crate::decoder::Renderer::load(None, s.shared_renderer_auto)
+        });
+        self.preferred_codec = s.preferred_codec;
+        #[cfg(windows)]
+        self.preferred_codec.apply();
+        self.hwdec_mode = crate::decoder::validated(self.renderer, s.hwdec_mode);
         self.po_token_mode = s.po_token_mode;
         self.download_dir = s.download_dir.clone();
         self.sync_history = s.sync_history;
@@ -781,8 +796,8 @@ impl YtApp {
         self.ai_cut_config.gemini_api_key = gemini_key;
         self.ai_cut_config.openai_api_key = openai_key;
 
+        self.apply_decoder_to_players();
         if let Some(mpv) = &self.mpv {
-            mpv.set_hwdec(self.hwdec_mode);
             mpv.set_volume(self.volume);
         }
     }

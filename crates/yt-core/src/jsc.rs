@@ -210,29 +210,25 @@ impl Solver {
         self.player_variant(http, PlayerVariant::Tv).await
     }
 
+    async fn cached_player(&self, variant: PlayerVariant) -> Option<Player> {
+        let players = self.players.lock().await;
+        let (player, at) = players.get(&variant)?;
+        (at.elapsed() < PLAYER_TTL
+            && self.dir.join(format!("{}.js", player.cache_key)).is_file())
+            .then(|| player.clone())
+    }
+
     async fn player_variant(
         &self,
         http: &reqwest::Client,
         variant: PlayerVariant,
     ) -> anyhow::Result<Player> {
-        if let Some((p, _)) = self
-            .players
-            .lock()
-            .await
-            .get(&variant)
-            .filter(|(_, at)| at.elapsed() < PLAYER_TTL)
-        {
-            return Ok(p.clone());
+        if let Some(p) = self.cached_player(variant).await {
+            return Ok(p);
         }
         let _prep = self.prepare_lock.lock().await;
-        if let Some((p, _)) = self
-            .players
-            .lock()
-            .await
-            .get(&variant)
-            .filter(|(_, at)| at.elapsed() < PLAYER_TTL)
-        {
-            return Ok(p.clone());
+        if let Some(p) = self.cached_player(variant).await {
+            return Ok(p);
         }
         if self
             .failed
@@ -374,17 +370,17 @@ impl Solver {
                     }
                     Err(err) => return Err(err),
                 };
-                // Keep sibling variant caches for the same `(id, tag)` (e.g. `tcl` + `tv`),
-                // pruning only stale player IDs or older solver tags.
-                let keep_tcl = format!("{id}_tcl_{tag}.");
-                let keep_tv = format!("{id}_tv_{tag}.");
+                // TV and WEB can fetch different player IDs during a rollout.
+                // Protect both current keys and any still in use by this process.
+                let mut keep = vec![format!("{id}_tcl_{tag}"), format!("{id}_tv_{tag}")];
+                keep.extend(self.players.lock().await.values().map(|(p, _)| p.cache_key.clone()));
                 if let Ok(old) = std::fs::read_dir(&self.dir) {
                     for f in old.flatten() {
                         let p = f.path();
                         if p.is_file() {
-                            let name = f.file_name();
-                            let s = name.to_string_lossy();
-                            if !s.starts_with(&keep_tcl) && !s.starts_with(&keep_tv) {
+                            if matches!(p.extension().and_then(|e| e.to_str()), Some("js" | "sts" | "qbc"))
+                                && !keep.iter().any(|key| p.file_stem() == Some(key.as_ref()))
+                            {
                                 let _ = std::fs::remove_file(p);
                             }
                         }
@@ -661,7 +657,8 @@ fn load(path: &Path) -> anyhow::Result<(Runtime, Context)> {
     }
 
     let bc = {
-        let source = std::fs::read_to_string(path)?;
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("cannot read cached player script: {e}"))?;
         compile(&source)?
     };
     let _ = std::fs::write(&cached, &bc);
@@ -759,6 +756,21 @@ fn solve_batch_ctx(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_script_invalidates_cached_player_before_ttl() {
+        let tmp = std::env::temp_dir().join(format!("yt-script-test-{}", std::process::id()));
+        let solver = Solver::new(&tmp);
+        std::fs::create_dir_all(&solver.dir).unwrap();
+        let player = Player { id: "abc".into(), cache_key: "abc_tcl_test".into(), sts: 1 };
+        let script = solver.dir.join("abc_tcl_test.js");
+        std::fs::write(&script, "test").unwrap();
+        solver.players.lock().await.insert(PlayerVariant::Tcl, (player, Instant::now()));
+        assert!(solver.cached_player(PlayerVariant::Tcl).await.is_some());
+        std::fs::remove_file(script).unwrap();
+        assert!(solver.cached_player(PlayerVariant::Tcl).await.is_none());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 
     #[test]
     fn finds_player_id_and_sts() {

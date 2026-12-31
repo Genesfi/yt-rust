@@ -23,6 +23,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -35,6 +36,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ytrust.android.data.AppNetwork
+import com.ytrust.android.data.DIRECT_TV_SOURCE
 import com.ytrust.android.data.YtRepository
 import com.ytrust.android.diag.AndroidDiagnostics
 import com.ytrust.android.ui.components.mergeCommentEmotes
@@ -81,6 +83,69 @@ data class QualityOption(
     val format: AndroidVideoFormat?,
     val isAutoHls: Boolean = false,
 )
+
+internal fun buildQualityOptions(data: AndroidWatchData): List<QualityOption> {
+    val list = mutableListOf<QualityOption>()
+    if (!data.hlsUrl.isNullOrBlank()) {
+        list.add(
+            QualityOption(
+                id = "auto_hls",
+                label = "Auto",
+                badge = if (data.isLive) "LIVE" else null,
+                qualityClass = 9999u,
+                format = null,
+                isAutoHls = true,
+            ),
+        )
+    }
+
+    val grouped = data.videoFormats.groupBy { fmt ->
+        val highFps = fmt.fps > 45u
+        fmt.qualityClass to highFps
+    }
+    val sortedKeys = grouped.keys.sortedWith(
+        compareByDescending<Pair<UInt, Boolean>> { it.first }.thenByDescending { it.second },
+    )
+    for (key in sortedKeys) {
+        val candidates = grouped[key].orEmpty()
+        val best = candidates.maxByOrNull { fmt ->
+            val isLongVod = data.durationSecs >= 1800.0
+            val codecScore = when (fmt.codecFamily) {
+                "VP9" -> if (isLongVod) 340 else 250
+                "H.264" -> 300
+                "AV1" -> 200
+                else -> 100
+            }
+            val hlsBonus = if (fmt.url.contains(".m3u8")) 10 else 0
+            codecScore + hlsBonus
+        } ?: continue
+        list.add(
+            QualityOption(
+                id = "itag_${best.itag}_${best.qualityLabel}",
+                label = best.qualityLabel,
+                badge = best.qualityBadge,
+                qualityClass = best.qualityClass,
+                format = best,
+            ),
+        )
+    }
+    return list
+}
+
+internal fun defaultWatchQuality(options: List<QualityOption>, maxHeight: Int, live: Boolean): QualityOption? {
+    if (options.isEmpty()) return null
+    val cap = maxHeight.toUInt()
+    val nonAuto = options.filter { !it.isAutoHls }
+    if (live || nonAuto.isEmpty()) {
+        options.firstOrNull { it.isAutoHls }?.let { return it }
+    }
+    val capped = if (cap > 0u) {
+        nonAuto.firstOrNull { it.qualityClass <= cap }
+    } else {
+        null
+    }
+    return capped ?: nonAuto.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
+}
 
 data class PlaybackProgressState(
     val positionMs: Long = 0L,
@@ -242,6 +307,7 @@ class YtPlayerController(
     private var preferredUpNextMode: AndroidUpNextFilterMode = repository.getUpNextFilterMode()
     private val autoplayPlayedIds = linkedSetOf<String>()
     private val unplayableVideoIds = linkedSetOf<String>()
+    private var autoplayCandidate = false
     private var consecutiveAutoplaySkips: Int = 0
     private var lastVideoTrackDisabled: Boolean? = null
     private var lastCaptionsEnabled: Boolean? = null
@@ -277,6 +343,7 @@ class YtPlayerController(
     private var playingTrimmedHlsProxy: Boolean = false
     private var playingLiveDvrDash: Boolean = false
     private val liveDvrFallbackIds = mutableSetOf<String>()
+    private var retryDirectFor: String? = null
     private var activeProxyUrls: List<String> = emptyList()
     private var dislikesJob: Job? = null
     private var transitionWakeLock: PowerManager.WakeLock? = null
@@ -418,6 +485,15 @@ class YtPlayerController(
                         releaseBackgroundTransitionWakeLock()
                     }
                     if (playbackState == Player.STATE_READY) {
+                        autoplayCandidate = false
+                        if (!hasStartedPlaybackForVideo && retryDirectFor != null && activeProxyUrls.isEmpty() &&
+                            _state.value.watchData?.playerClientLabel == "InnerTube (iOS)"
+                        ) {
+                            repository.appendAppLog("INFO", "Fallback", "Media3 ready for $retryDirectFor")
+                        }
+                        if (!hasStartedPlaybackForVideo && _state.value.watchData?.playerClientLabel == DIRECT_TV_SOURCE) {
+                            repository.appendAppLog("INFO", "Fallback", "TV OAuth direct ready for ${_state.value.activeVideo?.id}")
+                        }
                         hasStartedPlaybackForVideo = true
                         consecutiveAutoplaySkips = 0
                         behindLiveWindowRetriesForVideo = 0
@@ -434,6 +510,19 @@ class YtPlayerController(
                 _state.update { it.copy(isBuffering = isBuf) }
                 syncProgressNow()
                 if (playbackState == Player.STATE_ENDED) {
+                    val st = _state.value
+                    val video = st.activeVideo ?: return
+                    if (st.isLoadingWatch || exoPlayer.currentMediaItem?.mediaId != video.id) return
+                    val remainingMs = exoPlayer.duration - exoPlayer.currentPosition
+                    if (st.watchData?.isLive == false && exoPlayer.duration > 0L && remainingMs > 5_000L) {
+                        AndroidDiagnostics.recordPlaybackError(repository, "Early end vid=${video.id} remainingMs=$remainingMs")
+                        if (recoveryAttemptedForVideoId != video.id) {
+                            recoverExpiredOrStalledStream(video.id, forceFallback = true)
+                        } else {
+                            _state.update { it.copy(isBuffering = false, watchError = "Stream ended early. Retry to resume.") }
+                        }
+                        return
+                    }
                     flushWatchtime(isFinal = true)
                     if (_state.value.sleepTimerEndOfVideo) {
                         exoPlayer.volume = 1.0f
@@ -448,12 +537,17 @@ class YtPlayerController(
 
             override fun onPlayerError(error: PlaybackException) {
                 val vid = _state.value.activeVideo?.id
+                val httpError = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+                val host = httpError?.dataSpec?.uri?.host
+                val local = host == "127.0.0.1" || host == "localhost"
                 AndroidDiagnostics.recordPlaybackError(
                     repository,
-                    "vid=$vid code=${error.errorCodeName}: ${error.localizedMessage ?: error.message}",
+                    "vid=$vid code=${error.errorCodeName} http=${httpError?.responseCode} local=$local directRetryAttempted=${retryDirectFor != null}",
                 )
                 val data = _state.value.watchData
-                val canRecoverFresh = vid != null && recoveryAttemptedForVideoId != vid
+                if (vid == null || data == null || data.id != vid || exoPlayer.currentMediaItem?.mediaId != vid) return
+                val canRecoverFresh = recoveryAttemptedForVideoId != vid
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                     if (behindLiveWindowRetriesForVideo < 3) {
                         behindLiveWindowRetriesForVideo++
@@ -469,21 +563,19 @@ class YtPlayerController(
                         exoPlayer.playWhenReady = true
                         return
                     }
-                    if (vid != null && recoveryAttemptedForVideoId != vid) {
+                    if (canRecoverFresh) {
                         recoverExpiredOrStalledStream(vid, forceFallback = false)
                         return
                     }
                 }
-                val looksExpiredOrHttp = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                // Media3 groups I/O errors in 2xxx and parser errors in 3xxx.
+                val streamFailure = error.errorCode in 2000..3999
 
                 val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" ||
                     playingTrimmedHlsProxy ||
                     _state.value.audioOnlyMode ||
                     playingBackgroundAudioOnlySource
-                if (playingLiveDvrDash && data?.hlsUrl != null && vid != null) {
+                if (playingLiveDvrDash && !data.hlsUrl.isNullOrBlank()) {
                     val causeMsg = error.cause?.message ?: error.message.orEmpty()
                     AndroidDiagnostics.recordRebuffer(
                         repository,
@@ -493,15 +585,44 @@ class YtPlayerController(
                     liveDvrFallbackIds.add(vid)
                     playingLiveDvrDash = false
                     selectQuality("auto_hls", isAutoStepDown = true)
-                } else if (data?.hlsUrl != null && !alreadyOnHls) {
+                } else if (!data.hlsUrl.isNullOrBlank() && !alreadyOnHls) {
                     selectQuality("auto_hls", isAutoStepDown = true)
-                } else if (canRecoverFresh && looksExpiredOrHttp && vid != null) {
-                    recoverExpiredOrStalledStream(vid, forceFallback = true)
-                } else if (_state.value.autoplayEnabled && consecutiveAutoplaySkips < 5) {
-                    if (vid != null && isUnplayableOrMembersError(error.localizedMessage ?: error.message)) {
-                        recordUnplayableVideo(vid)
+                } else if (local && httpError?.responseCode == 403 && !data.isLive &&
+                    data.hlsUrl.isNullOrBlank() && data.playerClientLabel == "InnerTube (iOS)" &&
+                    retryDirectFor != vid && activeProxyUrls.isNotEmpty()
+                ) {
+                    // A short probe may work even when the local block reader fails.
+                    // Let Media3 request the original tracks normally once for this item.
+                    val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
+                    if (option != null) {
+                        retryDirectFor = vid
+                        hasStartedPlaybackForVideo = false
+                        val pos = exoPlayer.currentPosition.takeIf { it > 0L } ?: _progressState.value.positionMs
+                        repository.appendAppLog("INFO", "Fallback", "Retrying $vid with Media3 at ${pos}ms")
+                        clearQueuedNextMediaItem()
+                        _state.update { it.copy(isBuffering = true, watchError = null) }
+                        prepareStream(data, option, pos)
+                    } else if (canRecoverFresh) {
+                        recoverExpiredOrStalledStream(vid, forceFallback = true)
+                    } else {
+                        releaseBackgroundTransitionWakeLock()
+                        _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
                     }
-                    advanceAfterAutoplayFailure(vid.orEmpty(), showToast = true)
+                } else if (data.playerClientLabel == DIRECT_TV_SOURCE && httpError?.responseCode == 403) {
+                    // All other sources were already exhausted. Do not retry the same
+                    // URLs or let autoplay skip the current item.
+                    releaseBackgroundTransitionWakeLock()
+                    _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
+                } else if (canRecoverFresh && streamFailure) {
+                    val directIosDenied = !local && httpError?.responseCode == 403 &&
+                        retryDirectFor == vid && data.playerClientLabel == "InnerTube (iOS)" &&
+                        !data.isLive && data.hlsUrl.isNullOrBlank()
+                    recoverExpiredOrStalledStream(vid, forceFallback = true, directIosDenied = directIosDenied)
+                } else if (autoplayCandidate && _state.value.autoplayEnabled &&
+                    consecutiveAutoplaySkips < 5 && isUnplayableOrMembersError(error.localizedMessage ?: error.message)
+                ) {
+                    recordUnplayableVideo(vid)
+                    advanceAfterAutoplayFailure(vid, showToast = true)
                 } else {
                     releaseBackgroundTransitionWakeLock()
                     _state.update {
@@ -898,6 +1019,8 @@ class YtPlayerController(
             merged to merged.lastIndex
         }
 
+        retryDirectFor = null
+        autoplayCandidate = false
         consecutiveAutoplaySkips = 0
         hasStartedPlaybackForVideo = true
         autoStepDownCountForVideo = 0
@@ -1023,12 +1146,7 @@ class YtPlayerController(
         data.commentsToken?.let { loadComments(it, reset = true) }
         launchSponsorAndDeArrow(video.id)
         maybeAutoRunCuts(data)
-        if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
-            val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
-            if (chipIdx >= 0) {
-                selectUpNextChip(chipIdx)
-            }
-        }
+        restoreUpNextChip(data.isLive, data.upNextChips)
         maybeRefillQueue(_state.value)
         releaseBackgroundTransitionWakeLock()
     }
@@ -1064,7 +1182,7 @@ class YtPlayerController(
                 }
 
                 if (_state.value.activeVideo?.id != activeId) return@launch
-                val defaultQuality = pickDefaultQuality(buildQualityOptions(data)) ?: return@launch
+                val defaultQuality = defaultWatchQuality(buildQualityOptions(data), repository.getPreferredMaxQuality(), data.isLive) ?: return@launch
                 val bgAudioOnly = !appInForeground &&
                     !inPipMode &&
                     _state.value.backgroundPlaybackEnabled &&
@@ -1107,8 +1225,12 @@ class YtPlayerController(
         }
     }
 
-    private fun rankUpNextItems(items: List<AndroidVideoItem>, activeId: String): List<AndroidVideoItem> {
-        return items
+    private fun rankUpNextItems(
+        items: List<AndroidVideoItem>,
+        activeId: String,
+        mode: AndroidUpNextFilterMode = AndroidUpNextFilterMode.ALL,
+    ): List<AndroidVideoItem> {
+        val filtered = items
             .filter {
                 !it.isShort &&
                     !it.isUpcoming &&
@@ -1118,14 +1240,17 @@ class YtPlayerController(
                     it.mixPlaylistId == null
             }
             .distinctBy { it.id }
-            .sortedBy { item ->
-                when {
-                    item.isMembersOnly || unplayableVideoIds.contains(item.id) -> 3
-                    autoplayPlayedIds.contains(item.id) -> 2
-                    (item.watchedPercent ?: 0f) >= 0.85f -> 1
-                    else -> 0
-                }
+        // Rust ranks the first Related page. Preserve it when appending later
+        // pages. Autoplay eligibility is checked separately from display order.
+        if (mode == AndroidUpNextFilterMode.RELATED) return filtered
+        return filtered.sortedBy { item ->
+            when {
+                item.isMembersOnly || unplayableVideoIds.contains(item.id) -> 3
+                autoplayPlayedIds.contains(item.id) -> 2
+                (item.watchedPercent ?: 0f) >= 0.85f -> 1
+                else -> 0
             }
+        }
     }
 
     private fun syncProgressNow() {
@@ -1648,6 +1773,13 @@ class YtPlayerController(
         _state.update { it.copy(autoplayEnabled = enabled) }
     }
 
+    private fun restoreUpNextChip(isLive: Boolean, chips: List<AndroidUpNextChip>) {
+        if (preferredUpNextMode == AndroidUpNextFilterMode.ALL) return
+        if (isLive && preferredUpNextMode != AndroidUpNextFilterMode.RELATED) return
+        val idx = chips.indexOfFirst { it.mode == preferredUpNextMode }
+        if (idx >= 0) selectUpNextChip(idx)
+    }
+
     fun selectUpNextChip(idx: Int) {
         val st = _state.value
         val chip = st.upNextChips.getOrNull(idx) ?: return
@@ -1679,20 +1811,24 @@ class YtPlayerController(
                     channelName = watch.channel,
                     videoTitle = watch.title,
                 )
-                val filtered = rankUpNextItems(page.items, vid)
+                if (!isActive || _state.value.activeVideo?.id != vid || _state.value.upNextActiveChipIdx != idx) return@launch
+                val filtered = rankUpNextItems(page.items, vid, chip.mode)
                 val eligible = filtered.filter(::isAutoplayEligible)
                 if (eligible.isNotEmpty()) {
                     lastGoodRelatedPool = eligible
                 }
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
-                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL
+                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL ||
+                        chip.mode == AndroidUpNextFilterMode.RELATED
                     cur.copy(
                         relatedItems = if (shouldReplace) filtered else cur.relatedItems,
                         relatedContinuation = if (shouldReplace) page.continuation else cur.relatedContinuation,
                         isLoadingRelated = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingRelated = false)
@@ -1711,23 +1847,28 @@ class YtPlayerController(
         relatedJob = scope.launch {
             try {
                 val page = repository.loadMoreRelated(vid, tok)
+                if (!isActive || _state.value.upNextActiveChipIdx != st.upNextActiveChipIdx) return@launch
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
-                    val merged = rankUpNextItems(cur.relatedItems + page.items, vid)
+                    val mode = cur.upNextChips.getOrNull(cur.upNextActiveChipIdx)?.mode ?: AndroidUpNextFilterMode.ALL
+                    val merged = rankUpNextItems(cur.relatedItems + page.items, vid, mode)
+                    val nextToken = page.continuation?.takeUnless { it == tok }
                     val eligible = merged.filter(::isAutoplayEligible)
                     if (eligible.isNotEmpty()) {
                         lastGoodRelatedPool = eligible
                     }
                     if (cur.upNextActiveChipIdx == 0) {
                         relatedBase = merged
-                        relatedBaseContinuation = page.continuation
+                        relatedBaseContinuation = nextToken
                     }
                     cur.copy(
                         relatedItems = merged,
-                        relatedContinuation = page.continuation,
+                        relatedContinuation = nextToken,
                         isLoadingMoreRelated = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingMoreRelated = false)
@@ -1785,7 +1926,7 @@ class YtPlayerController(
             val wd = st.watchData
             if (playingBackgroundAudioOnlySource && !st.audioOnlyMode && wd != null && !wd.isLive) {
                 val opt = st.qualities.firstOrNull { it.id == st.selectedQualityId }
-                    ?: pickDefaultQuality(st.qualities)
+                    ?: defaultWatchQuality(st.qualities, repository.getPreferredMaxQuality(), wd.isLive)
                 if (opt != null) {
                     val resumeMs = maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), _progressState.value.positionMs)
                     prepareStream(wd, opt, seekToMs = resumeMs)
@@ -1878,7 +2019,11 @@ class YtPlayerController(
         return true
     }
 
-    private fun recoverExpiredOrStalledStream(videoId: String, forceFallback: Boolean) {
+    private fun recoverExpiredOrStalledStream(
+        videoId: String,
+        forceFallback: Boolean,
+        directIosDenied: Boolean = false,
+    ) {
         if (recoveryAttemptedForVideoId == videoId) return
         recoveryAttemptedForVideoId = videoId
         autoStepDownCountForVideo = 0
@@ -1888,9 +2033,7 @@ class YtPlayerController(
         recentRebuffersElapsed.clear()
         val resumeMs = exoPlayer.currentPosition.coerceAtLeast(0L).takeIf { it > 0L }
             ?: _progressState.value.positionMs
-        val queue = _state.value.queue
-        val queueIdx = _state.value.queueIndex
-        val expand = _state.value.isExpanded
+        clearQueuedNextMediaItem()
         watchJob?.cancel()
         prepareJob?.cancel()
         watchJob = scope.launch {
@@ -1905,6 +2048,7 @@ class YtPlayerController(
                         fetched = repository.fetchWatch(
                             videoId,
                             forceFallback = forceFallback,
+                            directIosDenied = directIosDenied,
                             allowWebViewPoToken = appInForeground || inPipMode,
                         )
                         break
@@ -1928,30 +2072,34 @@ class YtPlayerController(
                 val qualities = buildQualityOptions(data)
                 // Restore preferred quality on fresh fallback client instead of locking onto a degraded tier.
                 val option = if (forceFallback) {
-                    pickDefaultQuality(qualities)
+                    defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 } else {
                     qualities.firstOrNull { it.id == _state.value.selectedQualityId }
-                        ?: pickDefaultQuality(qualities)
-                } ?: return@launch
+                        ?: defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
+                } ?: error("No playable stream found during recovery")
                 val baseRel = data.related.filter { !it.isShort && it.id.isNotEmpty() && it.id != data.id }
                     .distinctBy { it.id }
                 relatedBase = baseRel
                 relatedBaseContinuation = data.relatedContinuation
                 _state.update {
+                    val previousAudio = it.watchData?.audioTracks?.getOrNull(it.selectedAudioTrackIndex)
+                    val matched = data.audioTracks.indexOfFirst { track ->
+                        track.id.isNotBlank() && track.id == previousAudio?.id
+                    }
                     it.copy(
+                        selectedAudioTrackIndex = matched.takeIf { idx -> idx >= 0 }
+                            ?: data.audioTracks.indexOfFirst { track -> track.isDefault }.coerceAtLeast(0),
                         watchData = data,
                         qualities = qualities,
                         selectedQualityId = option.id,
                         relatedItems = baseRel,
                         relatedContinuation = data.relatedContinuation,
                         upNextChips = data.upNextChips,
-                        queue = queue,
-                        queueIndex = queueIdx,
-                        isExpanded = expand,
                     )
                 }
                 prepareStream(data, option, seekToMs = if (data.isLive) 0L else resumeMs)
             } catch (e: Exception) {
+                if (!isActive || _state.value.activeVideo?.id != videoId) return@launch
                 releaseBackgroundTransitionWakeLock()
                 _state.update {
                     it.copy(
@@ -2002,9 +2150,9 @@ class YtPlayerController(
         recentRebuffersElapsed.clear()
         sponsorUnskipped.clear()
         streamFetchStartedMs = SystemClock.elapsedRealtime()
-        if (recoveryAttemptedForVideoId != video.id) {
-            recoveryAttemptedForVideoId = null
-        }
+        retryDirectFor = null
+        autoplayCandidate = fromAutoplay
+        recoveryAttemptedForVideoId = null
         autoplayPlayedIds.add(video.id)
         if (autoplayPlayedIds.size > 120) {
             val iter = autoplayPlayedIds.iterator()
@@ -2147,7 +2295,7 @@ class YtPlayerController(
                     fetched ?: throw (lastErr ?: IllegalStateException("Failed to resolve video stream"))
                 }
                 val qualities = buildQualityOptions(data)
-                val defaultQuality = pickDefaultQuality(qualities)
+                val defaultQuality = defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
                 val baseRel = rankUpNextItems(data.related, data.id)
                 val eligibleBaseRel = baseRel.filter(::isAutoplayEligible)
@@ -2195,7 +2343,7 @@ class YtPlayerController(
                     startWatchtimeTracking(video.id, initialPosSecs = effectiveStartMs / 1000.0)
                 } else {
                     recordUnplayableVideo(video.id)
-                    if ((fromAutoplay || (_state.value.autoplayEnabled && !appInForeground)) && consecutiveAutoplaySkips < 5) {
+                    if (fromAutoplay && consecutiveAutoplaySkips < 5) {
                         advanceAfterAutoplayFailure(video.id, showToast = true)
                         return@launch
                     }
@@ -2212,20 +2360,16 @@ class YtPlayerController(
                 data.commentsToken?.let { loadComments(it, reset = true) }
                 launchSponsorAndDeArrow(video.id)
                 maybeAutoRunCuts(data)
-                if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
-                    val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
-                    if (chipIdx >= 0) {
-                        selectUpNextChip(chipIdx)
-                    }
-                }
+                restoreUpNextChip(data.isLive, data.upNextChips)
             } catch (e: Exception) {
+                if (!isActive || _state.value.activeVideo?.id != video.id) return@launch
                 val errMsg = e.message ?: "Failed to resolve video stream"
                 val transientNet = isTransientNetworkError(errMsg)
                 if (isUnplayableOrMembersError(errMsg)) {
                     recordUnplayableVideo(video.id)
                 }
-                if (!transientNet &&
-                    (fromAutoplay || (_state.value.autoplayEnabled && !appInForeground)) &&
+                if (!transientNet && isUnplayableOrMembersError(errMsg) &&
+                    fromAutoplay &&
                     consecutiveAutoplaySkips < 5
                 ) {
                     advanceAfterAutoplayFailure(video.id, showToast = true)
@@ -2278,70 +2422,6 @@ class YtPlayerController(
         scope.launch {
             repository.reportWatchtime(handle, fromSecs, toSecs, elapsedSecs, isFinal)
         }
-    }
-
-    private fun buildQualityOptions(data: AndroidWatchData): List<QualityOption> {
-        val list = mutableListOf<QualityOption>()
-        if (!data.hlsUrl.isNullOrBlank()) {
-            list.add(
-                QualityOption(
-                    id = "auto_hls",
-                    label = "Auto",
-                    badge = if (data.isLive) "LIVE" else null,
-                    qualityClass = 9999u,
-                    format = null,
-                    isAutoHls = true,
-                ),
-            )
-        }
-
-        val grouped = data.videoFormats.groupBy { fmt ->
-            val highFps = fmt.fps > 45u
-            fmt.qualityClass to highFps
-        }
-        val sortedKeys = grouped.keys.sortedWith(
-            compareByDescending<Pair<UInt, Boolean>> { it.first }.thenByDescending { it.second },
-        )
-        for (key in sortedKeys) {
-            val candidates = grouped[key].orEmpty()
-            val best = candidates.maxByOrNull { fmt ->
-                val isLongVod = data.durationSecs >= 1800.0
-                val codecScore = when (fmt.codecFamily) {
-                    "VP9" -> if (isLongVod) 340 else 250
-                    "H.264" -> 300
-                    "AV1" -> 200
-                    else -> 100
-                }
-                val hlsBonus = if (fmt.url.contains(".m3u8")) 10 else 0
-                codecScore + hlsBonus
-            } ?: continue
-            list.add(
-                QualityOption(
-                    id = "itag_${best.itag}_${best.qualityLabel}",
-                    label = best.qualityLabel,
-                    badge = best.qualityBadge,
-                    qualityClass = best.qualityClass,
-                    format = best,
-                ),
-            )
-        }
-        return list
-    }
-
-    private fun pickDefaultQuality(options: List<QualityOption>): QualityOption? {
-        if (options.isEmpty()) return null
-        val cap = repository.getPreferredMaxQuality().toUInt()
-        val nonAuto = options.filter { !it.isAutoHls }
-        val data = _state.value.watchData
-        if (data?.isLive == true || nonAuto.isEmpty()) {
-            options.firstOrNull { it.isAutoHls }?.let { return it }
-        }
-        val capped = if (cap > 0u) {
-            nonAuto.firstOrNull { it.qualityClass <= cap }
-        } else {
-            null
-        }
-        return capped ?: nonAuto.firstOrNull { it.qualityClass <= 1080u } ?: options.first()
     }
 
     fun selectQuality(qualityId: String, isAutoStepDown: Boolean = false) {
@@ -2532,6 +2612,11 @@ class YtPlayerController(
         }
 
         val newProxyUrls = mutableListOf<String>()
+        suspend fun progressiveUrl(url: String, length: Long): String {
+            if (data.playerClientLabel == DIRECT_TV_SOURCE) return url
+            if (data.id == retryDirectFor && data.playerClientLabel == "InnerTube (iOS)") return url
+            return repository.proxyStreamUrl(url, length, ua).also { newProxyUrls.add(it) }
+        }
         var usedTrimmedHlsProxy = false
         var usedLiveDvrDash = false
         var usedAudioOnly = false
@@ -2543,12 +2628,12 @@ class YtPlayerController(
             audioLen: Long,
         ): MediaSource {
             val proxiedV = if (!isHlsUrl(videoUrl)) {
-                repository.proxyStreamUrl(videoUrl, videoLen, ua).also { newProxyUrls.add(it) }
+                progressiveUrl(videoUrl, videoLen)
             } else {
                 videoUrl
             }
             val proxiedA = if (!isHlsUrl(audioUrl)) {
-                repository.proxyStreamUrl(audioUrl, audioLen, ua).also { newProxyUrls.add(it) }
+                progressiveUrl(audioUrl, audioLen)
             } else {
                 audioUrl
             }
@@ -2573,7 +2658,7 @@ class YtPlayerController(
                     if (usedTrimmedHlsProxy) newProxyUrls.add(proxiedHls)
                     proxiedHls
                 }
-                else -> repository.proxyStreamUrl(activeAudioUrl, activeAudioLen, ua).also { newProxyUrls.add(it) }
+                else -> progressiveUrl(activeAudioUrl, activeAudioLen)
             }
             createSource(resolvedAudio)
         } else if (liveDvrMpd != null && audioTrackIdx == 0) {
@@ -2622,7 +2707,7 @@ class YtPlayerController(
                 createSource(proxiedHls)
             } else if (fmt.hasAudio || activeAudioUrl.isNullOrBlank()) {
                 val proxiedV = if (!isHlsUrl(fmt.url)) {
-                    repository.proxyStreamUrl(fmt.url, fmt.contentLength.toLong(), ua).also { newProxyUrls.add(it) }
+                    progressiveUrl(fmt.url, fmt.contentLength.toLong())
                 } else {
                     fmt.url
                 }
@@ -2807,6 +2892,10 @@ class YtPlayerController(
     }
 
     fun togglePlayPause() {
+        if (_state.value.watchError != null) {
+            retryWatch(preservePosition = _state.value.watchData?.isLive == false)
+            return
+        }
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         } else {
@@ -3358,8 +3447,8 @@ class YtPlayerController(
         val videoId = _state.value.activeVideo?.id ?: return
         liveChatJob = scope.launch {
             var token: String? = initialContinuation
-            val seenIds = HashSet<String>().apply {
-                if (!reset) _state.value.liveChatMessages.forEach { add(it.id) }
+            val seenIds = LiveChatSeenIds().apply {
+                if (!reset) seed(_state.value.liveChatMessages.map { it.id })
             }
             val pendingReplay = mutableListOf<AndroidLiveChatMessage>()
             var lastReplayPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -3401,7 +3490,7 @@ class YtPlayerController(
                             pendingReplay.subList(0, dueCount).clear()
                             _state.update { st ->
                                 st.copy(
-                                    liveChatMessages = (st.liveChatMessages + dueMsgs).takeLast(250),
+                                    liveChatMessages = appendUniqueChatMessages(st.liveChatMessages, dueMsgs) { it.id },
                                     isLoadingLiveChat = false,
                                 )
                             }
@@ -3437,16 +3526,14 @@ class YtPlayerController(
                             }
                             if (addedPending) {
                                 pendingReplay.sortBy { it.offsetMs?.toLong() ?: 0L }
-                                if (pendingReplay.size > 2000) {
-                                    pendingReplay.subList(2000, pendingReplay.size).clear()
+                                if (pendingReplay.size > MAX_LIVE_CHAT_REPLAY_PENDING) {
+                                    val dropped = pendingReplay.subList(MAX_LIVE_CHAT_REPLAY_PENDING, pendingReplay.size)
+                                    dropped.forEach { seenIds.remove(it.id) }
+                                    dropped.clear()
                                 }
                             }
                             _state.update { st ->
-                                val combined = if (dueNow.isEmpty()) {
-                                    st.liveChatMessages
-                                } else {
-                                    (st.liveChatMessages + dueNow).takeLast(250)
-                                }
+                                val combined = appendUniqueChatMessages(st.liveChatMessages, dueNow) { it.id }
                                 val updatedPoll = when (val pa = page.pollAction) {
                                     is AndroidLiveChatPollAction.Show -> pa.poll
                                     is AndroidLiveChatPollAction.Update -> pa.poll
@@ -3490,11 +3577,7 @@ class YtPlayerController(
                         val page = repository.fetchLiveChat(curTok, null)
                         val freshMsgs = page.messages.filter { seenIds.add(it.id) }
                         _state.update { st ->
-                            val combined = if (freshMsgs.isEmpty()) {
-                                st.liveChatMessages
-                            } else {
-                                (st.liveChatMessages + freshMsgs).takeLast(250)
-                            }
+                            val combined = appendUniqueChatMessages(st.liveChatMessages, freshMsgs) { it.id }
                             val updatedPoll = when (val pa = page.pollAction) {
                                 is AndroidLiveChatPollAction.Show -> pa.poll
                                 is AndroidLiveChatPollAction.Update -> pa.poll

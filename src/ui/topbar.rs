@@ -255,15 +255,19 @@ impl YtApp {
                     } else {
                         self.search_input.as_str()
                     };
-                    let mut popup_items = build_search_popup_items(
-                        nav_query,
-                        self.incognito_mode,
-                        &self.remote_search_history,
-                        &self.search_history,
-                        &self.search_suggestions,
-                        &self.search_history_delete_urls,
-                        &self.removed_search_history,
-                    );
+                    let mut popup_items = if search_focused || self.search_popup_open {
+                        build_search_popup_items(
+                            nav_query,
+                            self.incognito_mode,
+                            &self.remote_search_history,
+                            &self.search_history,
+                            &self.search_suggestions,
+                            &self.search_history_delete_urls,
+                            &self.removed_search_history,
+                        )
+                    } else {
+                        Vec::new()
+                    };
                     if self
                         .search_suggest_idx
                         .is_some_and(|i| i >= popup_items.len())

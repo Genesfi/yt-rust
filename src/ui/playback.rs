@@ -42,6 +42,39 @@ fn waiting_room_retry_tracks_the_remaining_delay() {
     assert_eq!(waiting_room_retry_in(Some(Duration::from_secs(60))), Duration::ZERO);
 }
 
+// A DVR quality switch can finish entirely in the seek path. Match the
+// libmpv output to the requested tracks before committing the new DVR anchor.
+fn prepare_dvr_load(
+    audio_only: bool,
+    video: String,
+    audio: Option<String>,
+    ensure_player: impl FnOnce(bool) -> bool,
+) -> Option<(String, Option<String>)> {
+    if !ensure_player(audio_only) {
+        return None;
+    }
+    Some(if audio_only {
+        (audio.unwrap_or(video), None)
+    } else {
+        (video, audio)
+    })
+}
+
+#[test]
+fn dvr_audio_round_trip_reopens_video_before_loading_both_tracks() {
+    let mut player_is_audio = false;
+    for requested in [true, false] {
+        let tracks = prepare_dvr_load(requested, "v".into(), Some("a".into()), |audio| {
+            player_is_audio = audio;
+            true
+        });
+        assert_eq!(player_is_audio, requested);
+        let expected = if requested { ("a".into(), None) } else { ("v".into(), Some("a".into())) };
+        assert_eq!(tracks, Some(expected));
+    }
+    assert!(prepare_dvr_load(false, "v".into(), Some("a".into()), |_| false).is_none());
+}
+
 impl YtApp {
     pub(super) fn live_dvr_timeline(&self) -> Option<(f64, f64)> {
         let dvr = self.active_live_dvr.as_ref()?;
@@ -85,20 +118,13 @@ impl YtApp {
         else {
             return false;
         };
-        let aud_url = if self.audio_only_mode {
-            None
-        } else {
-            dvr.audio_track_id
-                .as_deref()
-                .and_then(|aid| self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq))
-        };
-        let load_v = if self.audio_only_mode {
-            dvr.audio_track_id
-                .as_deref()
-                .and_then(|aid| self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq))
-                .unwrap_or(vid_url)
-        } else {
-            vid_url
+        let audio = dvr.audio_track_id.as_deref().and_then(|aid| {
+            self.backend.live_dvr_lcat_url(dvr.session_id, aid, clamped_sq)
+        });
+        let Some((load_v, aud_url)) = prepare_dvr_load(
+            self.audio_only_mode, vid_url, audio, |audio_only| self.ensure_active_mpv(audio_only),
+        ) else {
+            return false;
         };
         dvr.start_sq = clamped_sq;
         dvr.seek_base_secs = win.offset_secs_for_sq(clamped_sq);
@@ -641,6 +667,37 @@ impl YtApp {
         self.last_error = None;
         self.watch_started_at = Some(Instant::now());
         self.live_seek_edge_pending = next && w.is_live && !was_paused;
+        // Capture the sequence before replacing mpv resets its clock. Keep
+        // both modes on the same DVR timeline, including a rewound live.
+        if w.is_live && self.active_live_dvr.is_some() {
+            let has_audio_track = self.active_live_dvr.as_ref()
+                .is_some_and(|d| d.audio_track_id.is_some());
+            if (!next || has_audio_track)
+                && self.current_live_dvr_sq().is_some_and(|sq| self.seek_live_dvr_to_sq(sq))
+            {
+                if was_paused {
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_paused(true);
+                    }
+                }
+                log::info!("Live DVR mode switched: audio_only={next} paused={was_paused}");
+                self.toast(if next {
+                    i18n::t("playback.audio_only_on_toast")
+                } else {
+                    i18n::t("playback.video_restored_toast")
+                });
+                return;
+            }
+            // A missing track or expired window must not leave an old DVR
+            // clock attached to the HLS fallback.
+            if let Some(old) = self.active_live_dvr.take() {
+                self.backend.cancel_live_dvr(old.session_id);
+            }
+            if w.hls_url.is_none() {
+                self.reload_active_stream();
+                return;
+            }
+        }
         let start_at = (!w.is_live).then_some(pos);
         if next {
             // Cancel old video proxy sessions & retire OpenGL MpvPlayer -> switch to headless vo=null audio player.
@@ -955,6 +1012,7 @@ impl YtApp {
             return;
         }
         let req = Request::LoadRelatedChip {
+            chip_index: idx,
             video_id: w.id.clone(),
             mode,
             chip_title,
@@ -1227,11 +1285,11 @@ impl YtApp {
 
         let pointer_down = ctx.input(|i| i.pointer.primary_down());
         if !pointer_down {
-            self.snapshot_win_pip_geometry(ctx);
             let due = self
                 .win_pip_monitor_check_at
                 .is_none_or(|t| Instant::now() >= t);
             if due {
+                self.snapshot_win_pip_geometry(ctx);
                 self.ensure_pip_on_visible_monitor(ctx);
                 self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(1200));
             }
@@ -1363,6 +1421,7 @@ impl YtApp {
                 preferred_audio_id,
                 resume_secs,
                 bypass_anon,
+                ios_vod_denied: false,
             });
             self.toast(i18n::t("watch.player.reloading_stream"));
         } else if let Some(vid_id) = self.active_watch_id.clone() {
@@ -1521,6 +1580,21 @@ impl YtApp {
     }
 
     fn current_watch_as_queue_item(&self) -> Option<VideoItem> {
+        // A quick Back after Next can arrive before the new watch data.
+        if let Some(id) = self.active_watch_id.as_deref() {
+            if self.watch.as_ref().is_none_or(|w| w.id != id) {
+                if !self.incognito_mode && !self.history_paused {
+                    if let Some(item) = self.history.iter().find(|v| v.id == id) {
+                        return Some(item.clone());
+                    }
+                }
+                return Some(VideoItem {
+                    id: id.to_owned(),
+                    title: id.to_owned(),
+                    ..Default::default()
+                });
+            }
+        }
         let w = self.watch.as_ref()?;
         let dur_text = if self.playback.duration > 1.0 {
             format_duration(self.playback.duration)
@@ -1557,26 +1631,27 @@ impl YtApp {
     }
 
     pub(super) fn play_from_queue_history(&mut self, hist_idx: usize) {
-        if hist_idx >= self.queue_history.len() {
+        let current = self.current_watch_as_queue_item();
+        let Some(target) = rewind_queue_in_place(
+            &mut self.queue_history,
+            &mut self.queue,
+            current,
+            hist_idx,
+        ) else {
             return;
-        }
-        let mut tail: Vec<VideoItem> = self.queue_history.drain(hist_idx..).collect();
-        let target = tail.remove(0);
-        if let Some(cur) = self.current_watch_as_queue_item() {
-            if cur.id != target.id {
-                tail.push(cur);
-            }
-        }
-        for item in tail.into_iter().rev() {
-            self.queue.retain(|x| x.id != item.id);
-            self.queue.insert(0, item);
-        }
+        };
         self.persist_queue();
         if self.active_playing_playlist_id.is_some() {
             self.opening_from_playlist = true;
             self.update_active_playlist_last_video(&target);
         }
         self.open_video(target);
+    }
+
+    // Recommendations continue the queue timeline without becoming playlist entries.
+    pub(super) fn remember_before_recommendation(&mut self, next: &VideoItem) {
+        let current = self.current_watch_as_queue_item();
+        record_queue_transition(&mut self.queue_history, current, &next.id);
     }
 
     pub(super) fn play_next_video(&mut self) {
@@ -1593,11 +1668,16 @@ impl YtApp {
             })
             .cloned()
         {
+            self.remember_before_recommendation(&next);
             self.open_video(next);
         }
     }
 
     pub(super) fn play_previous_video(&mut self) {
+        if let Some(idx) = self.queue_history.len().checked_sub(1) {
+            self.play_from_queue_history(idx);
+            return;
+        }
         if self.playback.time_pos > 5.0 || self.history.len() < 2 {
             if let Some(m) = &self.mpv {
                 m.seek_abs(0.0);
@@ -1724,6 +1804,8 @@ impl YtApp {
             preferred_audio_id,
             resume_secs,
             bypass_anon,
+            ios_vod_denied: bypass_anon && !w.is_live && !w.is_members_only
+                && self.stream_source == "InnerTube (iOS)",
         });
         self.toast(toast_msg);
         true
@@ -2073,7 +2155,7 @@ impl YtApp {
         self.poll_adaptive_quality(is_remote_watch, is_live, is_bg_tab);
         // Background tabs aren't rendered to GL, so their `presented_frames` counter stays flat
         // while video decoding continues; never misclassify them as a frozen GPU decoder.
-        if is_bg_tab {
+        if is_bg_tab || self.playback.native_window {
             self.frame_stall_since = None;
         } else {
             self.check_frozen_video_decoder(is_live);
@@ -2147,6 +2229,7 @@ impl YtApp {
         let pos = self.playback.time_pos.max(0.0);
         if !v_url.is_empty() {
             if let Some(m) = &self.mpv {
+                log::warn!("Decoder watchdog switching to software after {:.1}s without presented frames (audio advanced {:.1}s)", elapsed.as_secs_f64(), advanced);
                 m.set_hwdec(HwdecMode::Software);
                 m.load_stream(&v_url, a_url.as_deref(), Some(pos));
                 m.set_speed(self.speed);
@@ -2499,6 +2582,25 @@ impl YtApp {
     }
 
     pub(super) fn poll_playback_and_sponsorblock(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if !self.watch_loading && self.watch.is_some()
+            && self.mpv.as_ref().is_some_and(|m| m.shared_failed())
+        {
+            // Remote reload recreates the player. Local reload normally reuses it.
+            if self.watch.as_ref().is_some_and(|w| w.id.starts_with("local:")) {
+                let pos = self.playback.time_pos;
+                let paused = self.playback.paused;
+                let old = self.mpv.take();
+                self.retire_mpv(old);
+                if !self.ensure_active_mpv(false) {
+                    return;
+                }
+                self.playback.time_pos = pos;
+                self.playback.paused = paused;
+            }
+            self.reload_active_stream();
+            return;
+        }
         self.poll_waiting_room(ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollSleepTimer);
         match self.sleep_timer {
@@ -2696,7 +2798,9 @@ impl YtApp {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::PollLiveChat);
-        if self.page == Page::Watch || (self.page == Page::Shorts && !self.shorts_grid_view) {
+        if !self.fullscreen
+            && (self.page == Page::Watch || (self.page == Page::Shorts && !self.shorts_grid_view))
+        {
             self.maybe_check_dropboard(false);
         }
 
@@ -2944,6 +3048,9 @@ impl YtApp {
                             self.autoplay_played_ids.insert(w.id.clone());
                         }
                     }
+                }
+                if let Some(next) = &picked {
+                    self.remember_before_recommendation(next);
                 }
                 picked
             };
@@ -3264,6 +3371,28 @@ fn queue_eof_ready(state: &PlaybackState, live: bool, busy: bool, queued: bool) 
     queued && !live && !busy && state.eof && state.duration > 1.0
 }
 
+fn rewind_queue_in_place(
+    history: &mut Vec<VideoItem>,
+    queue: &mut Vec<VideoItem>,
+    current: Option<VideoItem>,
+    idx: usize,
+) -> Option<VideoItem> {
+    if idx >= history.len() {
+        return None;
+    }
+    let mut tail = history.split_off(idx);
+    let target = tail.remove(0);
+    history.retain(|v| v.id != target.id);
+    queue.retain(|v| v.id != target.id);
+    for item in tail.into_iter().chain(current).rev() {
+        if item.id != target.id {
+            queue.retain(|v| v.id != item.id);
+            queue.insert(0, item);
+        }
+    }
+    Some(target)
+}
+
 fn advance_queue_in_place(
     history: &mut Vec<VideoItem>,
     queue: &mut Vec<VideoItem>,
@@ -3273,27 +3402,32 @@ fn advance_queue_in_place(
     if idx >= queue.len() {
         return None;
     }
-    if let Some(cur) = current {
-        history.retain(|x| x.id != cur.id);
-        history.push(cur);
-    }
-    let skipped: Vec<VideoItem> = queue.drain(0..idx).collect();
-    for item in skipped {
+    let next = queue.remove(idx);
+    record_queue_transition(history, current.into_iter().chain(queue.drain(..idx)), &next.id);
+    Some(next)
+}
+
+fn record_queue_transition(
+    history: &mut Vec<VideoItem>,
+    previous: impl IntoIterator<Item = VideoItem>,
+    next_id: &str,
+) {
+    for item in previous {
         history.retain(|x| x.id != item.id);
         history.push(item);
     }
-    let next = queue.remove(0);
-    history.retain(|x| x.id != next.id);
+    history.retain(|x| x.id != next_id);
     if history.len() > 40 {
-        let drop_n = history.len() - 40;
-        history.drain(0..drop_n);
+        history.drain(..history.len() - 40);
     }
-    Some(next)
 }
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{advance_queue_in_place, background_autoplay_due, queue_eof_ready};
+    use super::{
+        advance_queue_in_place, background_autoplay_due, queue_eof_ready, record_queue_transition,
+        rewind_queue_in_place,
+    };
     use std::time::Duration;
     use crate::model::VideoItem;
     use crate::mpv::PlaybackState;
@@ -3329,6 +3463,62 @@ mod queue_tests {
 
     fn ids(list: &[VideoItem]) -> Vec<&str> {
         list.iter().map(|v| v.id.as_str()).collect()
+    }
+
+    #[test]
+    fn recommendations_after_queue_end_keep_back_and_forward_order() {
+        let mut history = vec![];
+        let mut queue = vec![vid("B")];
+        let b = advance_queue_in_place(&mut history, &mut queue, Some(vid("A")), 0);
+        assert!(queue.is_empty());
+        record_queue_transition(&mut history, b, "C");
+        record_queue_transition(&mut history, Some(vid("C")), "D");
+        assert_eq!(ids(&history), vec!["A", "B", "C"]);
+
+        let c = rewind_queue_in_place(&mut history, &mut queue, Some(vid("D")), 2);
+        let b = rewind_queue_in_place(&mut history, &mut queue, c, 1);
+        assert_eq!(b.as_ref().unwrap().id, "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        assert_eq!(ids(&queue), vec!["C", "D"]);
+        let c = advance_queue_in_place(&mut history, &mut queue, b, 0).unwrap();
+        assert_eq!(c.id, "C");
+        assert_eq!(ids(&history), vec!["A", "B"]);
+        assert_eq!(ids(&queue), vec!["D"]);
+    }
+
+    #[test]
+    fn recommendations_start_history_and_remove_a_repeated_target() {
+        let mut history = vec![];
+        record_queue_transition(&mut history, Some(vid("A")), "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        record_queue_transition(&mut history, Some(vid("B")), "A");
+        assert_eq!(ids(&history), vec!["B"]);
+    }
+
+    #[test]
+    fn back_after_last_next_restores_forward_item_without_duplicating_current() {
+        let mut history = vec![];
+        let mut queue = vec![vid("B")];
+        let b = advance_queue_in_place(&mut history, &mut queue, Some(vid("A")), 0);
+        assert!(queue.is_empty());
+        let a = rewind_queue_in_place(&mut history, &mut queue, b, 0).unwrap();
+        assert_eq!(a.id, "A");
+        assert!(history.is_empty());
+        assert_eq!(ids(&queue), vec!["B"]);
+        let b = advance_queue_in_place(&mut history, &mut queue, Some(a), 0).unwrap();
+        assert_eq!(b.id, "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn rewind_keeps_intermediate_items_and_removes_stale_duplicates() {
+        let mut history = vec![vid("A"), vid("B"), vid("C")];
+        let mut queue = vec![vid("B"), vid("D"), vid("E")];
+        let b = rewind_queue_in_place(&mut history, &mut queue, Some(vid("D")), 1).unwrap();
+        assert_eq!(b.id, "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        assert_eq!(ids(&queue), vec!["C", "D", "E"]);
     }
 
     #[test]

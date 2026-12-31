@@ -485,6 +485,7 @@ impl Backend {
                                 }
                             }
                             Request::LoadHome {
+                                requested_chip,
                                 params,
                                 continuation,
                                 append,
@@ -516,10 +517,11 @@ impl Backend {
                                         if visitor_data.is_some() {
                                             cfg.visitor_data = visitor_data;
                                         }
-                                        if !append {
+                                        if !append && !items.is_empty() {
                                             *latest_home_items.lock().unwrap() = items.clone();
                                         }
                                         let _ = resp_tx.send(Response::HomeLoaded {
+                                            requested_chip,
                                             items,
                                             chips,
                                             continuation,
@@ -531,8 +533,9 @@ impl Backend {
                                         if req_epoch != auth_epoch_bg.load(Ordering::SeqCst) {
                                             continue;
                                         }
+                                        let phase = if append { "pagination: " } else { "" };
                                         let _ = resp_tx.send(Response::Error(format!(
-                                            "Home feed failed: {e:#}"
+                                            "Home feed failed: {phase}{e:#}"
                                         )));
                                     }
                                 }
@@ -1108,6 +1111,7 @@ impl Backend {
                                 });
                             }
                             Request::LoadChannel {
+                                request_id,
                                 channel_id,
                                 params,
                                 continuation,
@@ -1139,6 +1143,7 @@ impl Backend {
                                             cfg.visitor_data = visitor_data;
                                         }
                                         let _ = resp_tx.send(Response::ChannelLoaded {
+                                            request_id,
                                             channel_id,
                                             info,
                                             items,
@@ -1150,14 +1155,16 @@ impl Backend {
                                         });
                                     }
                                     Err(e) => {
-                                        let _ = resp_tx.send(Response::Error(format!(
-                                            "Channel load failed: {e:#}"
-                                        )));
+                                        let _ = resp_tx.send(Response::ChannelFailed {
+                                            request_id,
+                                            message: format!("Channel load failed: {e:#}"),
+                                        });
                                     }
                                 }
                                 wake();
                             }
                             Request::SearchChannel {
+                                request_id,
                                 channel_id,
                                 query,
                                 continuation,
@@ -1182,6 +1189,7 @@ impl Backend {
                                             ..
                                         }) => {
                                             let _ = resp_tx.send(Response::ChannelSearchLoaded {
+                                                request_id,
                                                 channel_id,
                                                 query,
                                                 items,
@@ -1190,9 +1198,10 @@ impl Backend {
                                             });
                                         }
                                         Err(e) => {
-                                            let _ = resp_tx.send(Response::Error(format!(
-                                                "Channel search failed: {e:#}"
-                                            )));
+                                            let _ = resp_tx.send(Response::ChannelFailed {
+                                                request_id,
+                                                message: format!("Channel search failed: {e:#}"),
+                                            });
                                         }
                                     }
                                     wake();
@@ -1425,7 +1434,7 @@ impl Backend {
                                     }
                                 });
                             }
-                            Request::RefreshLiveChat { video_id } => {
+                            Request::RefreshLiveChat { video_id, generation } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 tokio::spawn(async move {
@@ -1450,7 +1459,7 @@ impl Backend {
                                             poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
                                             poll_action: page.poll_action,
-                                            generation: 0,
+                                            generation,
                                         });
                                         wake();
                                     }
@@ -2990,6 +2999,7 @@ impl Backend {
                                                 po_mode,
                                                 0,
                                                 false,
+                                                false,
                                                 true,
                                                 Some((&resp_tx, &wake)),
                                                 Some(&is_superseded),
@@ -3068,9 +3078,10 @@ impl Backend {
                                             if let Some((_, play_gen)) = history_track {
                                                 cur_clone.finish_track(&video_id, play_gen);
                                             }
-                                            let _ = resp_tx.send(Response::Error(format!(
-                                                "Playback failed: {e:#}"
-                                            )));
+                                            let _ = resp_tx.send(Response::WatchFailed {
+                                                video_id,
+                                                message: format!("Playback failed: {e:#}"),
+                                            });
                                             wake();
                                         }
                                     }
@@ -3509,6 +3520,7 @@ impl Backend {
                                 preferred_audio_id,
                                 resume_secs,
                                 bypass_anon,
+                                ios_vod_denied,
                             } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
@@ -3567,9 +3579,8 @@ impl Backend {
                                     let jsc_cli = jsc.clone();
                                     let po_mode =
                                         PoTokenMode::from_u8(po_token_mode.load(Ordering::Relaxed));
-                                    if bypass_anon {
-                                        watch::mark_anon_bot_blocked();
-                                    }
+                                    // A media 403 only disqualifies this stream. Pass bypass_anon
+                                    // to recovery without suppressing native playback in other tabs.
                                     match resolve_watch_inner(
                                         &http,
                                         &data_dir,
@@ -3584,6 +3595,7 @@ impl Backend {
                                         po_mode,
                                         0,
                                         bypass_anon,
+                                        ios_vod_denied,
                                         true,
                                         Some((&resp_tx, &wake)),
                                         Some(&is_superseded),
@@ -3795,6 +3807,7 @@ impl Backend {
                                                     *latest_home_items.lock().unwrap() =
                                                         items.clone();
                                                     let _ = resp_tx.send(Response::HomeLoaded {
+                                                        requested_chip: None,
                                                         items,
                                                         chips,
                                                         continuation,
@@ -3960,6 +3973,7 @@ impl Backend {
                                                     *latest_home_items.lock().unwrap() =
                                                         items.clone();
                                                     let _ = resp_tx.send(Response::HomeLoaded {
+                                                        requested_chip: None,
                                                         items,
                                                         chips,
                                                         continuation,
@@ -4705,6 +4719,7 @@ impl Backend {
                                 });
                             }
                             Request::LoadRelatedChip {
+                                chip_index,
                                 video_id,
                                 mode,
                                 chip_title,
@@ -4747,7 +4762,11 @@ impl Backend {
                                         )
                                         .await;
                                     }
+                                    if mode == crate::model::UpNextFilterMode::Related {
+                                        innertube::rank_related(&mut items, &video_title, &channel_name);
+                                    }
                                     let _ = resp_tx.send(Response::RelatedChipLoaded {
+                                        chip_index,
                                         video_id,
                                         mode,
                                         chip_title,
@@ -4758,6 +4777,7 @@ impl Backend {
                                 });
                             }
                             Request::LoadMoreRelated {
+                                chip_index,
                                 video_id,
                                 continuation,
                             } => {
@@ -4774,6 +4794,7 @@ impl Backend {
                                     .await
                                     .unwrap_or_default();
                                     let _ = resp_tx.send(Response::MoreRelatedLoaded {
+                                        chip_index,
                                         video_id,
                                         items,
                                         next_continuation,

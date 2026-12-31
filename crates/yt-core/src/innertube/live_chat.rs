@@ -230,8 +230,6 @@ pub(super) fn collect_picker_category_hints(
     channel_ids: &mut HashSet<String>,
     youtube_ids: &mut HashSet<String>,
     locked_ids: &mut HashSet<String>,
-    has_upsell: &mut bool,
-    has_unlocked_picker_channel_cat: &mut bool,
 ) {
     match v {
         Value::Object(map) => {
@@ -239,7 +237,6 @@ pub(super) fn collect_picker_category_hints(
                 .get("emojiPickerUpsellCategoryRenderer")
                 .filter(|x| x.is_object())
             {
-                *has_upsell = true;
                 if let Some(ids) = upsell["emojiIds"].as_array() {
                     for id in ids.iter().filter_map(|x| x.as_str()) {
                         channel_ids.insert(id.to_owned());
@@ -269,9 +266,6 @@ pub(super) fn collect_picker_category_hints(
                         || title_low.contains("member")
                         || title_low.contains("channel")
                         || title_low.contains("anggota"));
-                if is_channel && !is_locked {
-                    *has_unlocked_picker_channel_cat = true;
-                }
                 if let Some(ids) = cat["emojiIds"].as_array() {
                     for id in ids.iter().filter_map(|x| x.as_str()) {
                         if is_yt_global || id.starts_with(YT_GLOBAL_EMOJI_CHANNEL_ID) {
@@ -291,8 +285,6 @@ pub(super) fn collect_picker_category_hints(
                     channel_ids,
                     youtube_ids,
                     locked_ids,
-                    has_upsell,
-                    has_unlocked_picker_channel_cat,
                 );
             }
         }
@@ -303,8 +295,6 @@ pub(super) fn collect_picker_category_hints(
                     channel_ids,
                     youtube_ids,
                     locked_ids,
-                    has_upsell,
-                    has_unlocked_picker_channel_cat,
                 );
             }
         }
@@ -789,15 +779,11 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
     let mut channel_ids = HashSet::new();
     let mut youtube_ids = HashSet::new();
     let mut locked_ids = HashSet::new();
-    let mut has_upsell = false;
-    let mut has_unlocked_picker_channel_cat = false;
     collect_picker_category_hints(
         &lc["actionPanel"],
         &mut channel_ids,
         &mut youtube_ids,
         &mut locked_ids,
-        &mut has_upsell,
-        &mut has_unlocked_picker_channel_cat,
     );
 
     let mut emotes: Vec<LiveChatEmote> = Vec::new();
@@ -822,30 +808,45 @@ pub fn parse_live_chat_response(v: &Value) -> LiveChatPage {
         &mut emotes,
     );
 
-    // Detect whether the signed-in viewer is a channel member strictly from the viewer's own
-    // input renderer badges or an explicitly unlocked channel emote category in their own picker
-    // (never from channel emotes used by other viewers in chat messages).
-    let has_input_renderer = lc["actionPanel"]
-        .get("liveChatMessageInputRenderer")
-        .is_some_and(|x| x.is_object());
-    let input_badges =
-        parse_live_chat_badges(&lc["actionPanel"]["liveChatMessageInputRenderer"]);
-    let has_channel_emotes = emotes
-        .iter()
-        .any(|e| e.category == LiveChatEmoteCategory::Channel);
-    let viewer_is_member = if input_badges.is_member
-        || (has_input_renderer
-            && has_unlocked_picker_channel_cat
-            && !has_upsell
-            && locked_ids.is_empty())
-    {
-        Some(true)
-    } else if has_upsell || has_channel_emotes {
-        Some(false)
-    } else {
-        None
-    };
-    let viewer_badge_url = input_badges.badge_url;
+    // An unlocked picker (even an empty one) is not proof of membership.
+    // Sparse continuation polls omit the composer and carry no viewer update.
+    let input = &lc["actionPanel"]["liveChatMessageInputRenderer"];
+    let member_badge = input["authorBadges"].as_array().and_then(|badges| {
+        badges
+            .iter()
+            .map(|b| &b["liveChatAuthorBadgeRenderer"])
+            .find(|badge| {
+                if badge["icon"]["iconType"] == "MEMBER" {
+                    return true;
+                }
+                // Some membership badges have only a localized label and thumbnail.
+                let label = badge["tooltip"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| badge["accessibility"]["accessibilityData"]["label"].as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let name = label
+                    .split_once('(')
+                    .map_or(label.as_str(), |(name, _)| name.trim_end());
+                matches!(
+                    name,
+                    "member"
+                        | "new member"
+                        | "anggota"
+                        | "anggota baru"
+                        | "pelanggan"
+                        | "pelanggan baru"
+                )
+            })
+    });
+    let viewer_is_member = input.is_object().then_some(member_badge.is_some());
+    let viewer_badge_url = member_badge.and_then(|badge| {
+        badge["customThumbnail"]["thumbnails"].as_array()?.last()?["url"]
+            .as_str()
+            .map(normalize_url)
+    });
 
     let mut msgs = Vec::new();
     let mut poll_action: Option<LiveChatPollAction> = None;

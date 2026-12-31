@@ -1151,6 +1151,11 @@ pub fn build_up_next_chips(channel_name: &str, related_chips: &[FeedChip]) -> Ve
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HwdecMode {
     AutoCopy,
+    D3d11va,
+    D3d11vaCopy,
+    Nvdec,
+    NvdecCopy,
+    Dxva2Copy,
     Software,
 }
 
@@ -1158,6 +1163,11 @@ impl HwdecMode {
     pub fn mpv_value(self) -> &'static str {
         match self {
             Self::AutoCopy => "auto-copy",
+            Self::D3d11va => "d3d11va",
+            Self::D3d11vaCopy => "d3d11va-copy",
+            Self::Nvdec => "nvdec",
+            Self::NvdecCopy => "nvdec-copy",
+            Self::Dxva2Copy => "dxva2-copy",
             Self::Software => "no",
         }
     }
@@ -1165,6 +1175,11 @@ impl HwdecMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::AutoCopy => crate::i18n::t("models.hwdec.auto_copy"),
+            Self::D3d11va => "D3D11VA",
+            Self::D3d11vaCopy => "D3D11VA-Copy",
+            Self::Nvdec => "NVDEC",
+            Self::NvdecCopy => "NVDEC-Copy",
+            Self::Dxva2Copy => "DXVA2-Copy",
             Self::Software => crate::i18n::t("models.hwdec.software"),
         }
     }

@@ -11,6 +11,17 @@ use std::time::{Duration, Instant};
 use eframe::glow::{self, HasContext};
 use libloading::{Library, Symbol};
 
+#[cfg(windows)]
+mod d3d11;
+#[cfg(windows)]
+static DISABLE_SHARED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+pub fn init_shared_renderer(auto: bool) {
+    DISABLE_SHARED.store(!auto, Ordering::Release);
+    log::info!("D3D11 shared automatic selection enabled={auto}");
+}
+
 pub const AMB_GRID_W: usize = 16;
 pub const AMB_GRID_H: usize = 10;
 
@@ -38,7 +49,8 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
-const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 8;
+// mpv/render.h: 8 is X11_DISPLAY, not a frame timing parameter.
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 
 const MPV_RENDER_UPDATE_FRAME: u64 = 1;
 
@@ -57,6 +69,8 @@ const OBSERVED_PROPS: &[(&str, c_int)] = &[
     ("container-fps", MPV_FORMAT_DOUBLE),
     ("frame-drop-count", MPV_FORMAT_DOUBLE),
     ("hwdec-current", MPV_FORMAT_STRING),
+    ("current-vo", MPV_FORMAT_STRING),
+    ("current-gpu-context", MPV_FORMAT_STRING),
     ("video-codec", MPV_FORMAT_STRING),
     ("audio-codec-name", MPV_FORMAT_STRING),
     ("current-ao", MPV_FORMAT_STRING),
@@ -284,6 +298,7 @@ pub struct PlaybackState {
     pub fps: f64,
     pub dropped_frames: i64,
     pub hwdec: String,
+    pub native_window: bool,
     pub video_codec: String,
     pub audio_codec: String,
     pub current_ao: String,
@@ -342,12 +357,17 @@ struct RenderWakeSignal {
 }
 
 struct RenderContextHolder {
+    #[cfg(windows)]
+    bridge: Option<d3d11::Bridge>,
     vt: Arc<MpvVtable>,
     render_ctx: *mut MpvRenderContext,
     surface: Option<GlSurface>,
     rounded_shader: RoundedShaderState,
     amb_surface: Option<GlSurface>,
     amb_interval_ms: Arc<AtomicU64>,
+    render_stats: RenderStats,
+    decoder_epoch: Arc<AtomicU64>,
+    observed: Arc<Mutex<ObservedState>>,
     amb_last_sample: Option<Instant>,
     amb_generation: u64,
     amb_smooth: Box<[[f32; 3]; AMB_GRID_W * AMB_GRID_H]>,
@@ -465,6 +485,10 @@ impl MpvRenderHandle {
 
 #[derive(Default)]
 struct ObservedState {
+    // Only the mpv event thread changes this. The render thread samples it
+    // without locking or cloning decoder names on every frame.
+    decoder_epoch: Arc<AtomicU64>,
+    requested_decoder: Option<crate::model::HwdecMode>,
     pub state: PlaybackState,
     pub core_idle: bool,
     pub est_fps: f64,
@@ -476,6 +500,7 @@ struct ObservedState {
 }
 
 enum MpvBgOp {
+    NativeWindow(bool, &'static str),
     SetDualSubtitles {
         primary: Option<String>,
         secondary: Option<String>,
@@ -484,6 +509,13 @@ enum MpvBgOp {
 }
 
 impl ObservedState {
+    fn observe_decoder(&mut self, decoder: String) {
+        if self.state.hwdec != decoder {
+            self.state.hwdec = decoder;
+            self.decoder_epoch.fetch_add(1, Ordering::Release);
+        }
+    }
+
     fn refresh_derived(&mut self) {
         self.state.fps = if self.est_fps > 0.0 {
             self.est_fps
@@ -661,6 +693,7 @@ pub fn refresh_all_audio_device_lists() {
 }
 
 pub struct MpvPlayer {
+    shared_d3d: bool,
     vt: Arc<MpvVtable>,
     handle: *mut MpvHandle,
     audio_hook: Arc<AudioReloadHook>,
@@ -708,6 +741,13 @@ unsafe extern "C" fn gl_get_proc_address(
     let fun = unsafe { &*(ctx as *const GlProcAddrFn) };
     let cname = unsafe { CStr::from_ptr(name) };
     fun(cname) as *mut c_void
+}
+
+// egui 0.37 schedules an extra settling pass for zero-delay requests.
+// mpv already notifies us for each frame. A tiny positive delay wakes the
+// window once without limiting video FPS or changing input/event repaints.
+fn request_video_repaint(ctx: &egui::Context) {
+    ctx.request_repaint_after(Duration::from_micros(1));
 }
 
 unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
@@ -901,6 +941,27 @@ impl MpvPlayer {
         Self::new_inner(data_dir, None, MpvMode::AudioOnly)
     }
 
+    #[cfg(windows)]
+    pub fn renderer_label(&self, native_window: bool) -> &'static str {
+        if self.audio_only {
+            "—"
+        } else if native_window {
+            "D3D11 (gpu-next)"
+        } else if self.shared_d3d {
+            "D3D11 shared"
+        } else {
+            "OpenGL"
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn shared_failed(&self) -> bool {
+        self.shared_d3d && DISABLE_SHARED.load(Ordering::Acquire)
+            && self.render.try_lock().is_ok_and(|r| {
+                r.as_ref().and_then(|ctx| ctx.bridge.as_ref()).is_some_and(|b| b.failed)
+            })
+    }
+
     pub fn is_audio_only(&self) -> bool {
         self.audio_only
     }
@@ -967,6 +1028,8 @@ impl MpvPlayer {
                 set_opt("cache-pause-wait", "0.6");
             } else {
                 set_opt("vo", "libmpv");
+                // Pair nonblocking render with audio-clock scheduling at presentation time.
+                set_opt("video-timing-offset", "0");
                 set_opt("secondary-sub-pos", "10");
                 // Use auto-copy hardware decode for H.264/HEVC/VP9/AV1 (GPU stall watchdog automatically falls back to SW if a driver wedges).
                 set_opt("hwdec", "auto-copy");
@@ -1045,7 +1108,9 @@ impl MpvPlayer {
                 }
             }
 
-            let observed = Arc::new(Mutex::new(ObservedState::default()));
+            let initial = ObservedState::default();
+            let decoder_epoch = initial.decoder_epoch.clone();
+            let observed = Arc::new(Mutex::new(initial));
             let bg_ops = Arc::new(Mutex::new(std::collections::VecDeque::new()));
             let presented_frames = Arc::new(AtomicU64::new(0));
             let awaiting_start_file = Arc::new(AtomicBool::new(false));
@@ -1090,6 +1155,7 @@ impl MpvPlayer {
 
             if is_audio_only {
                 return Ok(Self {
+                    shared_d3d: false,
                     vt,
                     handle,
                     audio_hook,
@@ -1130,7 +1196,7 @@ impl MpvPlayer {
                 .spawn(move || {
                     while !ws.load(Ordering::Acquire) {
                         if wd.swap(false, Ordering::AcqRel) {
-                            wake_egui.request_repaint();
+                            request_video_repaint(&wake_egui);
                         }
                         if !wd.load(Ordering::Acquire) && !ws.load(Ordering::Acquire) {
                             std::thread::park();
@@ -1182,11 +1248,34 @@ impl MpvPlayer {
             ];
 
             let mut render_ctx: *mut MpvRenderContext = std::ptr::null_mut();
-            let rrc = (vt.mpv_render_context_create)(
-                &mut render_ctx,
-                handle,
-                params.as_mut_ptr(),
-            );
+            #[cfg(windows)]
+            let bridge = if mode == MpvMode::Video
+                && !DISABLE_SHARED.load(Ordering::Acquire)
+            {
+                match d3d11::Bridge::create(&*proc_box, &vt, handle) {
+                    Ok((bridge, raw)) => {
+                        render_ctx = raw;
+                        log::info!("D3D11 shared renderer initialized");
+                        Some(bridge)
+                    }
+                    Err(err) => {
+                        log::warn!("D3D11 shared unavailable, using OpenGL: {err}");
+                        DISABLE_SHARED.store(true, Ordering::Release);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(windows)]
+            let shared_d3d = bridge.is_some();
+            #[cfg(not(windows))]
+            let shared_d3d = false;
+            let rrc = if shared_d3d {
+                0
+            } else {
+                (vt.mpv_render_context_create)(&mut render_ctx, handle, params.as_mut_ptr())
+            };
             if rrc < 0 || render_ctx.is_null() {
                 if let Ok(mut lh) = audio_hook.live_handle.lock() {
                     *lh = None;
@@ -1214,16 +1303,22 @@ impl MpvPlayer {
             );
 
             Ok(Self {
+                shared_d3d,
                 vt: vt.clone(),
                 handle,
                 audio_hook,
                 render: Arc::new(Mutex::new(Some(RenderContextHolder {
+                    #[cfg(windows)]
+                    bridge,
                     vt,
                     render_ctx,
                     surface: None,
                     rounded_shader: RoundedShaderState::Uninitialized,
                     amb_surface: None,
                     amb_interval_ms: amb_interval_ms.clone(),
+                    render_stats: RenderStats::default(),
+                    decoder_epoch,
+                    observed: observed.clone(),
                     amb_last_sample: None,
                     amb_generation: 0,
                     amb_smooth: Box::new([[0.0; 3]; AMB_GRID_W * AMB_GRID_H]),
@@ -1300,6 +1395,7 @@ impl MpvPlayer {
 
     pub fn has_fresh_frame(&self) -> bool {
         self.fresh_frame_ready.load(Ordering::Acquire)
+            || self.observed.try_lock().is_ok_and(|g| g.state.native_window && g.state.video_h > 0)
     }
 
     pub fn presented_frames(&self) -> u64 {
@@ -1596,8 +1692,27 @@ impl MpvPlayer {
         self.set_property_str("loop-file", if looped { "inf" } else { "no" });
     }
 
+    pub fn set_native_window(&self, enable: bool) {
+        if cfg!(windows) && !self.is_short && !self.audio_only {
+            let decoder = embedded_decoder(self.shared_d3d, crate::model::HwdecMode::AutoCopy);
+            self.push_bg_op(MpvBgOp::NativeWindow(enable, decoder));
+        }
+    }
+
     pub fn set_hwdec(&self, mode: crate::model::HwdecMode) {
-        self.set_property_str("hwdec", mode.mpv_value());
+        let decoder = embedded_decoder(self.shared_d3d, mode);
+        if let Ok(mut state) = self.observed.lock() {
+            state.requested_decoder = Some(mode);
+        }
+        log::info!("Decoder request {mode:?} with shared_d3d={} candidates={decoder}", self.shared_d3d);
+        if self.poll_state().native_window {
+            if mode == crate::model::HwdecMode::AutoCopy {
+                return;
+            }
+            self.push_bg_op(MpvBgOp::NativeWindow(false, decoder));
+            return;
+        }
+        self.set_property_str("hwdec", decoder);
     }
 
     pub fn set_cache_pause_wait(&self, secs: f64) {
@@ -1693,6 +1808,10 @@ impl MpvPlayer {
                         None,
                         std::ptr::null_mut(),
                     );
+                    #[cfg(windows)]
+                    if let Some(bridge) = ctx.bridge.as_mut() {
+                        bridge.release_target(gl);
+                    }
                     (ctx.vt.mpv_render_context_free)(ctx.render_ctx);
                     drop(Box::from_raw(ctx._proc_box));
                     let mut sig = Box::from_raw(ctx._wake_box);
@@ -1709,6 +1828,9 @@ impl MpvPlayer {
     fn push_bg_op(&self, op: MpvBgOp) {
         if let Ok(mut q) = self.bg_ops.lock() {
             match &op {
+                MpvBgOp::NativeWindow(..) => {
+                    q.retain(|existing| !matches!(existing, MpvBgOp::NativeWindow(..)));
+                }
                 MpvBgOp::SetDualSubtitles { .. } => {
                     q.retain(|existing| !matches!(existing, MpvBgOp::SetDualSubtitles { .. }));
                 }
@@ -1782,15 +1904,65 @@ impl Drop for MpvPlayer {
     }
 }
 
-fn mpv_raw_command_sync(vt: &MpvVtable, handle: *mut MpvHandle, args: &[&str]) {
+fn embedded_decoder(shared: bool, mode: crate::model::HwdecMode) -> &'static str {
+    use crate::model::HwdecMode::*;
+    match mode {
+        AutoCopy if shared => "d3d11va,d3d11va-copy",
+        D3d11va if shared => "d3d11va,d3d11va-copy,auto-copy",
+        D3d11va | D3d11vaCopy => "d3d11va-copy,auto-copy",
+        Nvdec if !shared => "nvdec,nvdec-copy,auto-copy",
+        Nvdec | NvdecCopy => "nvdec-copy,auto-copy",
+        Dxva2Copy => "dxva2-copy,auto-copy",
+        _ => mode.mpv_value(),
+    }
+}
+
+// Use the same mpv instance, stream and audio clock. Changing vo reconfigures
+// the video chain, so issue ordered commands on the existing mpv worker.
+fn switch_video_output(vt: &MpvVtable, handle: *mut MpvHandle, enable: bool, mode: &str) {
+    configure_output(enable, mode, |args| {
+        if !mpv_raw_command_sync(vt, handle, args) {
+            log::warn!("Video output command failed: {} {}", args[0], args[1]);
+            return false;
+        }
+        // A successful vo command can still fall back to the embedded renderer.
+        args != ["set", "vo", "gpu-next,libmpv"]
+            || mpv_raw_get_string(vt, handle, "current-vo").as_deref() == Some("gpu-next")
+    });
+}
+
+fn configure_output(enable: bool, embedded_hwdec: &str, mut cmd: impl FnMut(&[&str]) -> bool) {
+    if enable {
+        let bindings = format!("CLOSE_WIN set fullscreen no; set vo libmpv; set hwdec {embedded_hwdec}; disable-section yt-d3d\nSPACE cycle pause\nMBTN_LEFT_DBL cycle fullscreen\nf cycle fullscreen\nESC set fullscreen no");
+        let ok = cmd(&["define-section", "yt-d3d", &bindings, "force"])
+            && cmd(&["enable-section", "yt-d3d"])
+            && cmd(&["set", "input-vo-keyboard", "yes"])
+            && cmd(&["set", "gpu-api", "d3d11"])
+            && cmd(&["set", "gpu-context", "d3d11"])
+            && cmd(&["set", "d3d11va-zero-copy", "yes"])
+            && cmd(&["set", "hwdec", "d3d11va,d3d11va-copy"])
+            && cmd(&["set", "vo", "gpu-next,libmpv"]);
+        if ok {
+            log::info!("Requested native D3D11 window with zero-copy");
+            return;
+        }
+        log::warn!("Native D3D11 setup rejected, restoring embedded playback");
+    }
+    cmd(&["set", "fullscreen", "no"]);
+    cmd(&["set", "vo", "libmpv"]);
+    cmd(&["set", "hwdec", embedded_hwdec]);
+    cmd(&["disable-section", "yt-d3d"]);
+}
+
+fn mpv_raw_command_sync(vt: &MpvVtable, handle: *mut MpvHandle, args: &[&str]) -> bool {
     let cstrings: Vec<CString> = args.iter().filter_map(|s| CString::new(*s).ok()).collect();
     if cstrings.len() != args.len() {
-        return;
+        return false;
     }
     let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
     ptrs.push(std::ptr::null());
     unsafe {
-        (vt.mpv_command)(handle, ptrs.as_ptr());
+        (vt.mpv_command)(handle, ptrs.as_ptr()) >= 0
     }
 }
 
@@ -1955,6 +2127,7 @@ fn spawn_mpv_event_thread(
         .name("yt-rust-mpv-events".into())
         .spawn(move || {
             let handle = handle_addr as *mut MpvHandle;
+            let mut native_report = Instant::now();
             let initial_devices = query_audio_devices(&vt, handle);
             if let Ok(mut g) = observed.lock() {
                 g.audio_devices = initial_devices;
@@ -1971,6 +2144,9 @@ fn spawn_mpv_event_thread(
                     let next_op = bg_ops.lock().ok().and_then(|mut q| q.pop_front());
                     let Some(op) = next_op else { break };
                     match op {
+                        MpvBgOp::NativeWindow(enable, mode) => {
+                            switch_video_output(vt, handle, enable, mode);
+                        }
                         MpvBgOp::SetDualSubtitles { primary, secondary } => {
                             apply_dual_subtitles_bg(
                                 vt,
@@ -2075,6 +2251,15 @@ fn spawn_mpv_event_thread(
                             log::info!("mpv event: FILE_LOADED (video={has_video_output})");
                         }
                         file_loaded.store(true, Ordering::Release);
+                        if track_awake && has_video_output && ev.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                            let requested = observed.lock().ok().and_then(|g| g.requested_decoder);
+                            if let Some(mode) = requested.filter(|m| *m != crate::model::HwdecMode::AutoCopy) {
+                                let active = mpv_raw_get_string(&vt, handle, "hwdec-current").unwrap_or_default();
+                                if !active.is_empty() && active != mode.mpv_value() {
+                                    log::warn!("Decoder fallback: requested {mode:?} unavailable for current output or track, libmpv selected {active}");
+                                }
+                            }
+                        }
                         let tracks = query_video_tracks(&vt, handle);
                         if let Ok(mut g) = observed.lock() {
                             g.video_tracks = tracks;
@@ -2177,7 +2362,7 @@ fn spawn_mpv_event_thread(
                                 };
                             }
                             (
-                                key @ ("hwdec-current" | "video-codec" | "audio-codec-name"
+                                key @ ("hwdec-current" | "current-vo" | "current-gpu-context" | "video-codec" | "audio-codec-name"
                                 | "current-ao"),
                                 MPV_FORMAT_STRING,
                             ) => {
@@ -2190,7 +2375,20 @@ fn spawn_mpv_event_thread(
                                         .into_owned()
                                 };
                                 match key {
-                                    "hwdec-current" => g.state.hwdec = s,
+                                    "current-vo" => {
+                                        let native = s == "gpu-next";
+                                        if native != g.state.native_window {
+                                            fresh_frame_ready.store(false, Ordering::Release);
+                                        }
+                                        g.state.native_window = native;
+                                        log::info!("Video output vo={s}");
+                                        should_wake = true;
+                                    }
+                                    "current-gpu-context" => log::info!("Video GPU context={s}"),
+                                    "hwdec-current" => {
+                                        log::info!("Video decoder hwdec={s}");
+                                        g.observe_decoder(s);
+                                    }
                                     "video-codec" => g.state.video_codec = s,
                                     "audio-codec-name" => g.state.audio_codec = s,
                                     "current-ao" => {
@@ -2214,7 +2412,8 @@ fn spawn_mpv_event_thread(
                         match *name {
                             "video-params/w" => g.state.video_w = 0,
                             "video-params/h" => g.state.video_h = 0,
-                            "hwdec-current" => g.state.hwdec.clear(),
+                            "current-vo" => g.state.native_window = false,
+                            "hwdec-current" => g.observe_decoder(String::new()),
                             "video-codec" => g.state.video_codec.clear(),
                             "audio-codec-name" => g.state.audio_codec.clear(),
                             "current-ao" => g.state.current_ao.clear(),
@@ -2224,6 +2423,12 @@ fn spawn_mpv_event_thread(
                         }
                     }
                     g.refresh_derived();
+                    if g.state.native_window && !g.state.paused && native_report.elapsed() >= Duration::from_secs(30) {
+                        let s = &g.state;
+                        log::info!("Native window source={}x{}@{:.2} hwdec={} drops_total={} buffer_s={:.1} buffering={}",
+                            s.video_w, s.video_h, s.fps, s.hwdec, s.dropped_frames, s.cache_duration, s.buffering);
+                        native_report = Instant::now();
+                    }
                     want_playing = !g.core_idle && !g.state.paused && !g.state.idle;
                     want_video = want_playing && has_video_output && g.state.video_w > 0;
                 }
@@ -2291,6 +2496,100 @@ pub fn trim_process_memory() {
         }
         unsafe {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn playback_memory_sample() -> String {
+    // PROCESS_MEMORY_COUNTERS_EX from psapi.h, sizes in bytes.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        size: u32,
+        faults: u32,
+        peak_ws: usize,
+        ws: usize,
+        quotas: [usize; 4],
+        pagefile: usize,
+        peak_pagefile: usize,
+        private: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, data: *mut Counters, size: u32) -> i32;
+    }
+    let size = std::mem::size_of::<Counters>() as u32;
+    let mut data = Counters { size, ..Default::default() };
+    // The pseudo-handle belongs to this process and needs no CloseHandle.
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut data, size) } == 0 {
+        return String::new();
+    }
+    format!(" ws_mib={} private_mib={}", data.ws >> 20, data.private >> 20)
+}
+
+// Measure CPU time inside libmpv, excluding swap, GPU completion and UI layout.
+#[derive(Default)]
+struct RenderStats {
+    decoder_epoch: u64,
+    output_size: (i32, i32),
+    start: Option<Instant>,
+    previous: Option<Instant>,
+    frames: u32,
+    total: Duration,
+    peak: Duration,
+    over_16ms: u32,
+}
+
+impl RenderStats {
+    fn record(
+        &mut self,
+        start: Instant,
+        width: i32,
+        height: i32,
+        decoder_epoch: u64,
+        observed: &Mutex<ObservedState>,
+    ) {
+        let cost = start.elapsed();
+        // Keep each reporting window homogeneous, even across A -> B -> A.
+        if self.decoder_epoch != decoder_epoch
+            || self.output_size != (width, height)
+            || self.previous.is_some_and(|t| start.duration_since(t) > Duration::from_secs(2))
+        {
+            *self = Self { decoder_epoch, output_size: (width, height), ..Self::default() };
+        }
+        self.previous = Some(start);
+        let elapsed = start.duration_since(*self.start.get_or_insert(start));
+        self.frames += 1;
+        self.total += cost;
+        self.peak = self.peak.max(cost);
+        self.over_16ms += u32::from(cost >= Duration::from_millis(16));
+        if elapsed >= Duration::from_secs(30) {
+            #[cfg(windows)]
+            let memory = playback_memory_sample();
+            #[cfg(not(windows))]
+            let memory = "";
+            let Ok(guard) = observed.try_lock() else { return };
+            // A property update can race the last frame of the interval.
+            if guard.decoder_epoch.load(Ordering::Acquire) != decoder_epoch {
+                *self = Self::default();
+                return;
+            }
+            let state = guard.state.clone();
+            drop(guard);
+            let detail = format!(
+                "source={}x{}@{:.2} hwdec={} drops_total={} buffer_s={:.1} buffering={}",
+                state.video_w, state.video_h, state.fps, state.hwdec,
+                state.dropped_frames, state.cache_duration, state.buffering
+            );
+            log::info!(
+                "mpv render CPU wait+work {width}x{height} frames={} avg_ms={:.2} max_ms={:.2} at_least_16ms={} calls_s={:.1} {detail}{memory}",
+                self.frames, self.total.as_secs_f64() * 1000.0 / self.frames as f64,
+                self.peak.as_secs_f64() * 1000.0, self.over_16ms,
+                self.frames.saturating_sub(1) as f64 / elapsed.as_secs_f64()
+            );
+            *self = Self::default();
         }
     }
 }
@@ -2365,11 +2664,13 @@ fn render_into_egui(
             let read_target = std::num::NonZeroU32::new(prev_read_fbo).map(glow::NativeFramebuffer);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw_target);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read_target);
+            gl.enable(glow::SCISSOR_TEST);
             return;
         };
 
         let cur_gen = ctx.load_generation.load(Ordering::Acquire);
         if ctx.cleared_generation != cur_gen {
+            ctx.render_stats = RenderStats::default();
             gl.disable(glow::SCISSOR_TEST);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(surf.fbo));
             gl.viewport(0, 0, surf.w, surf.h);
@@ -2417,8 +2718,34 @@ fn render_into_egui(
                     data: std::ptr::null_mut(),
                 },
             ];
-            (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr());
-            if has_new_frame
+            let epoch = ctx.decoder_epoch.load(Ordering::Acquire);
+            let started = Instant::now();
+            #[cfg(windows)]
+            let shared = ctx.bridge.as_mut().map(|bridge| {
+                if bridge.failed {
+                    return -1;
+                }
+                if let Err(err) = bridge.draw(gl, &ctx.vt, ctx.render_ctx, surf) {
+                    log::warn!("D3D11 shared failed, switching to OpenGL: {err}");
+                    bridge.failed = true;
+                    DISABLE_SHARED.store(true, Ordering::Release);
+                    ctx.fresh_frame_ready.store(false, Ordering::Release);
+                    return -1;
+                }
+                0
+            });
+            #[cfg(not(windows))]
+            let shared: Option<c_int> = None;
+            let result = shared.unwrap_or_else(|| {
+                (ctx.vt.mpv_render_context_render)(ctx.render_ctx, params.as_mut_ptr())
+            });
+            if epoch == ctx.decoder_epoch.load(Ordering::Acquire) {
+                ctx.render_stats.record(started, w, h, epoch, &ctx.observed);
+            }
+            if result < 0 {
+                log::debug!("mpv render failed: {result}");
+            }
+            if result >= 0 && has_new_frame
                 && ctx.file_loaded.load(Ordering::Acquire)
                 && ctx.video_dims_ready.load(Ordering::Acquire)
             {
@@ -2433,6 +2760,7 @@ fn render_into_egui(
             let read_target = std::num::NonZeroU32::new(prev_read_fbo).map(glow::NativeFramebuffer);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw_target);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read_target);
+            gl.enable(glow::SCISSOR_TEST);
             return;
         }
 
@@ -3034,12 +3362,106 @@ mod linux_discovery_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_decoder_respects_software_and_gl() {
+        use crate::model::HwdecMode::*;
+        assert_eq!(super::embedded_decoder(true, AutoCopy), "d3d11va,d3d11va-copy");
+        assert_eq!(super::embedded_decoder(false, AutoCopy), "auto-copy");
+        assert_eq!(super::embedded_decoder(true, Software), "no");
+        assert_eq!(super::embedded_decoder(false, Nvdec), "nvdec,nvdec-copy,auto-copy");
+        assert_eq!(super::embedded_decoder(true, Nvdec), "nvdec-copy,auto-copy");
+        assert_eq!(super::embedded_decoder(false, D3d11va), "d3d11va-copy,auto-copy");
+        assert_eq!(super::embedded_decoder(true, Dxva2Copy), "dxva2-copy,auto-copy");
+    }
+
     use crate::model::EqPreset;
 
     use super::{
         AMB_GRID_H, AMB_GRID_W, build_mpv_af_chain, format_mpv_sub_back_color,
         update_smooth_amb_grid,
     };
+
+    #[test]
+    fn native_window_failure_restores_embedded_playback() {
+        for rejected in ["gpu-context", "vo", "none"] {
+            let mut commands = Vec::new();
+            super::configure_output(true, "auto-copy", |args| {
+                commands.push(args.join(" "));
+                args[1] != rejected
+            });
+            if rejected == "none" {
+                assert!(commands.contains(&"set d3d11va-zero-copy yes".to_string()));
+                assert_eq!(commands.last().unwrap(), "set vo gpu-next,libmpv");
+            } else {
+                assert!(commands.ends_with(&[
+                    "set vo libmpv".to_string(),
+                    "set hwdec auto-copy".to_string(),
+                    "disable-section yt-d3d".to_string(),
+                ]));
+            }
+        }
+        let mut commands = Vec::new();
+        super::configure_output(false, "no", |args| {
+            commands.push(args.join(" "));
+            true
+        });
+        assert!(commands.contains(&"set hwdec no".to_string()));
+    }
+
+    #[test]
+    fn render_stats_split_on_actual_decoder_changes_and_resize() {
+        let mut stats = super::RenderStats::default();
+        let state = std::sync::Mutex::new(super::ObservedState::default());
+        let epoch = state.lock().unwrap().decoder_epoch.clone();
+        let mut sample = |name: &str, width| {
+            state.lock().unwrap().observe_decoder(name.to_owned());
+            let generation = epoch.load(std::sync::atomic::Ordering::Acquire);
+            stats.record(std::time::Instant::now(), width, 360, generation, &state);
+            stats.frames
+        };
+        assert_eq!(sample("no", 640), 1);
+        assert_eq!(sample("no", 640), 2);
+        assert_eq!(sample("nvdec-copy", 640), 1);
+        assert_eq!(sample("nvdec-copy", 640), 2);
+        state.lock().unwrap().observe_decoder(String::new());
+        assert_eq!(sample("nvdec-copy", 640), 1);
+        assert_eq!(sample("nvdec-copy", 640), 2);
+        assert_eq!(sample("nvdec-copy", 800), 1);
+    }
+
+    #[test]
+    fn render_stats_discard_samples_before_a_long_pause() {
+        let mut stats = super::RenderStats::default();
+        let state = std::sync::Mutex::new(super::ObservedState::default());
+        let now = std::time::Instant::now();
+        stats.record(now - std::time::Duration::from_secs(20), 640, 360, 0, &state);
+        stats.record(now, 640, 360, 0, &state);
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.start, Some(now));
+    }
+
+    #[test]
+    fn video_wake_schedules_one_pass_without_a_settling_repaint() {
+        let ctx = egui::Context::default();
+        let pass = || {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..5 {
+            pass();
+        }
+        let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        for frame in 1..=3 {
+            super::request_video_repaint(&ctx);
+            assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), frame);
+            assert!(!pass().is_zero());
+        }
+    }
 
     #[test]
     fn tab_effect_preferences_round_trip() {

@@ -7069,6 +7069,7 @@ dependencies = [
  "sha1",
  "sha2",
  "tokio",
+ "unicode-general-category",
  "url",
 ]
 
@@ -7103,6 +7104,7 @@ dependencies = [
  "log",
  "raw-window-handle",
  "reqwest",
+ "ron",
  "rquickjs",
  "serde",
  "serde_json",
@@ -7113,6 +7115,7 @@ dependencies = [
  "tao",
  "tokio",
  "url",
+ "windows",
  "winresource",
  "wry",
  "yt-core",

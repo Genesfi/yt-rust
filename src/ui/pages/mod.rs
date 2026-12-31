@@ -93,7 +93,11 @@ impl YtApp {
                                     )
                                     .fill(fill)
                                     .corner_radius(CornerRadius::same(8));
-                                    if ui.add(btn).clicked() && !drag_blocked_click {
+                                    if ui.add(btn).clicked()
+                                        && !drag_blocked_click
+                                        && !self.home_loading
+                                        && !chip.selected
+                                    {
                                         clicked_remote = Some(idx);
                                     }
                                 }
@@ -198,18 +202,12 @@ impl YtApp {
         });
 
         if let Some(idx) = clicked_remote {
-            let (params, continuation) = if let Some(chip) = self.home_chips.get(idx) {
-                (chip.params.clone(), chip.continuation.clone())
-            } else {
-                (None, None)
-            };
-            for (i, c) in self.home_chips.iter_mut().enumerate() {
-                c.selected = i == idx;
-            }
-            self.home_items.clear();
-            self.home_continuation = None;
+            let chip = &self.home_chips[idx];
+            let params = chip.params.clone();
+            let continuation = chip.continuation.clone();
             self.home_loading = true;
             let _ = self.backend.tx.send(Request::LoadHome {
+                requested_chip: Some(idx),
                 params,
                 continuation,
                 append: false,
@@ -221,6 +219,7 @@ impl YtApp {
                 None => {
                     self.home_loading = true;
                     let _ = self.backend.tx.send(Request::LoadHome {
+                        requested_chip: None,
                         params: None,
                         continuation: None,
                         append: false,
@@ -541,6 +540,7 @@ impl YtApp {
             self.handle_grid_action(&ctx, act, |app| {
                 app.home_loading = true;
                 let _ = app.backend.tx.send(Request::LoadHome {
+                    requested_chip: None,
                     params: None,
                     continuation: cont,
                     append: true,

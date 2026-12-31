@@ -22,6 +22,9 @@ const MAX_TOTAL_CACHE_BYTES: usize = 14 * 1024 * 1024;
 const IDLE_CLEAR_SECS: u64 = 4;
 const FRESH_URL_WAIT: Duration = Duration::from_secs(6);
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+/// Browser transport for direct TV account media. The TV user agent is
+/// reserved for the player API. Keep signed media URLs byte-for-byte intact.
+pub const TV_MEDIA_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 const WEB_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -472,6 +475,7 @@ struct StreamSession {
 
 impl StreamSession {
     fn new(url: String, user_agent: String, size: u64, head_limit: usize) -> Self {
+        let prefer_range_header = user_agent == TV_MEDIA_UA;
         let num_blocks = block_count(size);
         let prefetch_ahead = if size <= SMALL_STREAM_BYTES {
             PREFETCH_AHEAD_SMALL
@@ -497,7 +501,7 @@ impl StreamSession {
             cancelled: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             forbidden: AtomicBool::new(false),
-            prefer_range_header: AtomicBool::new(false),
+            prefer_range_header: AtomicBool::new(prefer_range_header),
             notify: Notify::new(),
         }
     }
@@ -1690,9 +1694,12 @@ pub fn select_hls_master(text: &str, max_height: u32) -> Option<String> {
             .map(|f| f.round() as u32)
             .unwrap_or(30)
     };
+    let preference = crate::codec::PreferredCodec::current();
     let codec_rank = |inf: &str| -> u8 {
         let c = hls_attr(inf, "CODECS").unwrap_or_default().to_ascii_lowercase();
-        if c.contains("avc1") {
+        if preference.matches(&c) {
+            4
+        } else if c.contains("avc1") {
             3 // Hardware-decoded everywhere on Windows with minimal RAM
         } else if c.contains("vp9") || c.contains("vp09") {
             2
@@ -1864,9 +1871,12 @@ pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
             .map(|f| f.round() as u32)
             .unwrap_or(30)
     };
+    let preference = crate::codec::PreferredCodec::current();
     let codec_rank = |inf: &str| -> u8 {
         let c = hls_attr(inf, "CODECS").unwrap_or_default().to_ascii_lowercase();
-        if c.contains("avc1") {
+        if preference.matches(&c) {
+            4
+        } else if c.contains("avc1") {
             3
         } else if c.contains("vp9") || c.contains("vp09") {
             2
@@ -1969,20 +1979,15 @@ pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
                 continue;
             }
         }
-        let key = (
-            not_muxed_dubbed(inf, uri),
-            codec_rank(inf),
-            parse_fps(inf),
-            parse_bw(inf),
-        );
+        // Preserve the original Auto ordering. An explicit codec must not
+        // promote a lower-FPS track just because it matches the preference.
+        let key = |inf: &str, uri: &str| {
+            let fps = parse_fps(inf);
+            let fps_priority = if preference == crate::codec::PreferredCodec::Auto { 0 } else { fps };
+            (not_muxed_dubbed(inf, uri), fps_priority, codec_rank(inf), fps, parse_bw(inf))
+        };
         let replace = by_tier.get(&h).is_none_or(|&(einf, euri)| {
-            let ekey = (
-                not_muxed_dubbed(einf, euri),
-                codec_rank(einf),
-                parse_fps(einf),
-                parse_bw(einf),
-            );
-            key > ekey
+            key(inf, uri) > key(einf, euri)
         });
         if replace {
             by_tier.insert(h, (inf, uri));
@@ -2011,6 +2016,52 @@ pub fn select_hls_master_abr(text: &str, max_height: u32) -> Option<String> {
         out.push('\n');
     }
     Some(out)
+}
+
+/// Check that the edge actually returns bytes before handing a track to mpv.
+/// The request uses the same transport as the first proxy block.
+async fn probe_tv_media_once(http: &reqwest::Client, url: &str) -> reqwest::Result<(u16, bool)> {
+    let mut response = client_for_url(http, url)
+        .get(url)
+        .header("User-Agent", TV_MEDIA_UA)
+        .header("Range", "bytes=0-1023")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await?;
+    let status = response.status();
+    let ok = status == reqwest::StatusCode::PARTIAL_CONTENT
+        && response.chunk().await?.is_some_and(|chunk| !chunk.is_empty());
+    Ok((status.as_u16(), ok))
+}
+
+/// Fresh TV account URLs can return 403 briefly. Retry the same bounded
+/// Range request only, sharing one startup deadline across all selected tracks.
+pub async fn probe_tv_media(
+    http: &reqwest::Client,
+    url: &str,
+    deadline: tokio::time::Instant,
+) -> (u16, bool, usize) {
+    let mut status = 0;
+    let mut attempts = 0;
+    for delay_ms in [0, 200, 400, 600, 800, 1000, 1000, 1000] {
+        if delay_ms > 0 {
+            let next = tokio::time::Instant::now() + Duration::from_millis(delay_ms);
+            if next >= deadline {
+                break;
+            }
+            tokio::time::sleep_until(next).await;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        attempts += 1;
+        match tokio::time::timeout_at(deadline, probe_tv_media_once(http, url)).await {
+            Ok(Ok((403, _))) => status = 403,
+            Ok(Ok((code, ok))) => return (code, ok, attempts),
+            _ => return (0, false, attempts),
+        }
+    }
+    (status, false, attempts)
 }
 
 fn build_chunk_request_url_and_range(
@@ -3023,6 +3074,61 @@ mod tests {
         assert_eq!(parse_range("bytes=0-", 1000), Some((0, 999)));
         assert_eq!(parse_range("bytes=100-199", 1000), Some((100, 199)));
         assert_eq!(parse_range("bytes=-200", 1000), Some((800, 999)));
+    }
+
+    #[tokio::test]
+    async fn tv_media_probe_and_proxy_preserve_the_original_url() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file?itag=251&key=a%2Fb", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (index, end) in [1023, 1023, 3].into_iter().enumerate() {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                assert!(headers.starts_with("GET /file?itag=251&key=a%2Fb HTTP/1.1\r\n"));
+                assert!(headers.contains(TV_MEDIA_UA));
+                assert!(headers.to_ascii_lowercase().contains(&format!("range: bytes=0-{end}\r\n")));
+                if index == 0 {
+                    socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                    continue;
+                }
+                socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4\r\nConnection: close\r\n\r\ndata").await.unwrap();
+            }
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        assert_eq!(probe_tv_media(&http, &url, deadline).await, (206, true, 2));
+        let proxy = StreamProxy::start(http.clone()).await.unwrap();
+        let local = proxy.register_with_ua(&url, 4, TV_MEDIA_UA);
+        let response = http.get(local).timeout(Duration::from_secs(5)).send().await.unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"data");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tv_probe_respects_budget_and_stops_on_other_errors() {
+        for code in [403, 429, 206] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/file", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut socket);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let response = format!("HTTP/1.1 {code} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let budget = if code == 403 { 150 } else { 2000 };
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(budget);
+            assert_eq!(probe_tv_media(&http, &url, deadline).await, (code, false, 1));
+            server.await.unwrap();
+        }
     }
 
     #[test]
