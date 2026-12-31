@@ -957,13 +957,49 @@ use super::watch::*;
                             json!({"text": {"content": "Belum ditonton"}}),
                             json!({"text": {"content": "2 menit yang lalu"}}),
                         ]),
+                        make_lockup("NumericOwn1", "Numeric Owner", vec![
+                            json!({"text": {"content": "123"}}),
+                            json!({"text": {"content": "12K views"}}),
+                            json!({"text": {"content": "2 months ago"}}),
+                        ]),
+                        json!({
+                            "richItemRenderer": {
+                                "content": {
+                                    "lockupViewModel": {
+                                        "contentId": "ChicagoTrb1",
+                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                        "metadata": {
+                                            "lockupMetadataViewModel": {
+                                                "title": { "content": "Owner Contains Ago" },
+                                                "metadata": {
+                                                    "contentMetadataViewModel": {
+                                                        "metadataRows": [
+                                                            { "metadataParts": [{ "text": { "content": "Chicago Tribune" } }] },
+                                                            { "metadataParts": [
+                                                                { "text": { "content": "12K views" } },
+                                                                { "text": { "content": "2 months ago" } },
+                                                            ] },
+                                                        ]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "contentImage": {
+                                            "thumbnailViewModel": {
+                                                "image": { "sources": [{ "url": "https://i.ytimg.com/vi/ChicagoTrb1/hqdefault.jpg", "width": 480 }] }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }),
                     ]
                 }
             }]
         });
         let (info, page) = parse_channel_response(&resp, "UCn6SR7ydN0VY4fpStlt-VjQ");
         assert_eq!(info.name, "Channel");
-        assert_eq!(page.items.len(), 6);
+        assert_eq!(page.items.len(), 8);
 
         let id_item = &page.items[0];
         assert_eq!(id_item.channel, "");
@@ -994,6 +1030,16 @@ use super::watch::*;
         assert_eq!(zero.channel, "");
         assert_eq!(zero.views_text, "Belum ditonton");
         assert_eq!(zero.published_text, "2 menit yang lalu");
+
+        let numeric_owner = &page.items[6];
+        assert_eq!(numeric_owner.channel, "123");
+        assert_eq!(numeric_owner.views_text, "12K views");
+        assert_eq!(numeric_owner.published_text, "2 months ago");
+
+        let chicago = &page.items[7];
+        assert_eq!(chicago.channel, "Chicago Tribune");
+        assert_eq!(chicago.views_text, "12K views");
+        assert_eq!(chicago.published_text, "2 months ago");
     }
 
     #[test]

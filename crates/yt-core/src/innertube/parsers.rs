@@ -1603,18 +1603,22 @@ pub(super) fn parse_playlist_video_renderer(pvr: &Value) -> Option<VideoItem> {
     })
 }
 
-fn looks_like_view_count_text(s: &str) -> bool {
+fn has_view_keyword(s: &str) -> bool {
     let low = s.trim().to_ascii_lowercase();
-    if low.is_empty() {
-        return false;
-    }
-    if low.contains("view")
+    low.contains("view")
         || low.contains("watching")
         || low.contains("waiting")
         || low.contains("ditonton")
         || low.contains("menonton")
         || low.contains("menunggu")
-    {
+}
+
+fn looks_like_view_count_text(s: &str) -> bool {
+    let low = s.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if has_view_keyword(&low) {
         return true;
     }
     let clean: String = low
@@ -1642,13 +1646,21 @@ fn looks_like_view_count_text(s: &str) -> bool {
 
 fn looks_like_published_text(s: &str) -> bool {
     let low = s.trim().to_ascii_lowercase();
-    low.contains("ago")
-        || low.contains("yang lalu")
-        || low.contains(" lalu")
-        || low.contains("streamed")
-        || low.contains("premier")
-        || low.contains("tayang")
-        || low.contains("streaming")
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let has_digit = words.iter().any(|w| w.chars().any(|c| c.is_ascii_digit()));
+    if has_digit && (words.last() == Some(&"ago") || words.last() == Some(&"lalu")) {
+        return true;
+    }
+    matches!(
+        words[0],
+        "streamed" | "premiered" | "premieres" | "scheduled" | "streaming" | "tayang"
+    )
 }
 
 pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
@@ -1755,14 +1767,10 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
                 .collect();
             if idx == 0 && !filtered.is_empty() {
                 let first = filtered[0].trim();
-                let first_is_views = looks_like_view_count_text(first)
-                    && (filtered.len() > 1
-                        || first.to_ascii_lowercase().contains("view")
-                        || first.to_ascii_lowercase().contains("ditonton")
-                        || first.to_ascii_lowercase().contains("watching")
-                        || first.to_ascii_lowercase().contains("menonton")
-                        || first.to_ascii_lowercase().contains("waiting")
-                        || first.to_ascii_lowercase().contains("menunggu"));
+                let first_is_views = has_view_keyword(first)
+                    || (filtered.len() == 2
+                        && looks_like_view_count_text(first)
+                        && looks_like_published_text(filtered[1]));
                 if first_is_views {
                     views_text = first.to_owned();
                     for &p in &filtered[1..] {
