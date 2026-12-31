@@ -2870,24 +2870,27 @@ class YtPlayerController(
         _progressState.update { it.copy(sleepTimerRemainingMs = null) }
     }
 
-    fun shouldEnterPip(): Boolean {
+    fun shouldEnterPip(requireExpanded: Boolean = true): Boolean {
         val st = _state.value
-        return st.activeVideo != null && exoPlayer.isPlaying && !st.audioOnlyMode
+        return st.activeVideo != null &&
+            exoPlayer.isPlaying &&
+            !st.audioOnlyMode &&
+            (!requireExpanded || st.isExpanded)
     }
 
     fun pipAspectRatio(): Pair<Int, Int> {
-        val fmt = _state.value.watchData?.videoFormats?.firstOrNull { it.width > 0u && it.height > 0u }
-        return if (fmt != null) {
-            val w = fmt.width.toInt()
-            val h = fmt.height.toInt()
-            val ratio = w.toFloat() / h.toFloat()
-            when {
-                ratio > 2.35f -> 235 to 100
-                ratio < 0.45f -> 45 to 100
-                else -> w to h
-            }
+        val size = exoPlayer.videoSize
+        val (rawW, rawH) = if (size.width > 0 && size.height > 0) {
+            size.width to size.height
         } else {
-            16 to 9
+            val fmt = _state.value.watchData?.videoFormats?.firstOrNull { it.width > 0u && it.height > 0u }
+            if (fmt != null) fmt.width.toInt() to fmt.height.toInt() else 16 to 9
+        }
+        val ratio = rawW.toFloat() / rawH.toFloat()
+        return when {
+            ratio > 2.35f -> 235 to 100
+            ratio < 0.45f -> 45 to 100
+            else -> rawW to rawH
         }
     }
 
