@@ -2331,7 +2331,7 @@ impl YtApp {
                     self.with_matching_slot(&video_id, |app, is_shorts| {
                         app.transcript_loading = false;
                         app.transcript_error = error;
-                        app.transcript = cues;
+                        app.video_ai.replace_transcript(&mut app.transcript, cues);
                         app.transcript_last_active_idx = None;
                         let dur = app.playback.duration;
                         app.autocut.rebuild(&app.transcript, cfg, dur);
@@ -2485,7 +2485,7 @@ impl YtApp {
                             app.stt.detected_lang = detected_lang;
                         }
                         if !partial_cues.is_empty() && partial_cues.len() > app.transcript.len() {
-                            app.transcript = partial_cues;
+                            app.video_ai.replace_transcript(&mut app.transcript, partial_cues);
                             app.transcript_error = None;
                             app.transcript_last_active_idx = None;
                             let dur = app.playback.duration;
@@ -2534,7 +2534,7 @@ impl YtApp {
                         app.stt.detected_lang = detected_lang.clone();
                         app.stt.engine_used = Some(engine);
                         app.stt.from_cache = from_cache;
-                        app.transcript = cues;
+                        app.video_ai.replace_transcript(&mut app.transcript, cues);
                         app.transcript_error = None;
                         app.transcript_last_active_idx = None;
                         let dur = app.playback.duration;
