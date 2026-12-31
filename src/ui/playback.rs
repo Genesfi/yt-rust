@@ -1589,6 +1589,12 @@ impl YtApp {
         self.open_video(target);
     }
 
+    // Recommendations continue the queue timeline without becoming playlist entries.
+    pub(super) fn remember_before_recommendation(&mut self, next: &VideoItem) {
+        let current = self.current_watch_as_queue_item();
+        record_queue_transition(&mut self.queue_history, current, &next.id);
+    }
+
     pub(super) fn play_next_video(&mut self) {
         if let Some(next) = self.advance_queue_at(0) {
             self.maybe_refill_mix_queue();
@@ -1603,6 +1609,7 @@ impl YtApp {
             })
             .cloned()
         {
+            self.remember_before_recommendation(&next);
             self.open_video(next);
         }
     }
@@ -2961,6 +2968,9 @@ impl YtApp {
                         }
                     }
                 }
+                if let Some(next) = &picked {
+                    self.remember_before_recommendation(next);
+                }
                 picked
             };
             if let Some(next) = next_opt {
@@ -3311,27 +3321,32 @@ fn advance_queue_in_place(
     if idx >= queue.len() {
         return None;
     }
-    if let Some(cur) = current {
-        history.retain(|x| x.id != cur.id);
-        history.push(cur);
-    }
-    let skipped: Vec<VideoItem> = queue.drain(0..idx).collect();
-    for item in skipped {
+    let next = queue.remove(idx);
+    record_queue_transition(history, current.into_iter().chain(queue.drain(..idx)), &next.id);
+    Some(next)
+}
+
+fn record_queue_transition(
+    history: &mut Vec<VideoItem>,
+    previous: impl IntoIterator<Item = VideoItem>,
+    next_id: &str,
+) {
+    for item in previous {
         history.retain(|x| x.id != item.id);
         history.push(item);
     }
-    let next = queue.remove(0);
-    history.retain(|x| x.id != next.id);
+    history.retain(|x| x.id != next_id);
     if history.len() > 40 {
-        let drop_n = history.len() - 40;
-        history.drain(0..drop_n);
+        history.drain(..history.len() - 40);
     }
-    Some(next)
 }
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{advance_queue_in_place, background_autoplay_due, queue_eof_ready, rewind_queue_in_place};
+    use super::{
+        advance_queue_in_place, background_autoplay_due, queue_eof_ready, record_queue_transition,
+        rewind_queue_in_place,
+    };
     use std::time::Duration;
     use crate::model::VideoItem;
     use crate::mpv::PlaybackState;
@@ -3367,6 +3382,36 @@ mod queue_tests {
 
     fn ids(list: &[VideoItem]) -> Vec<&str> {
         list.iter().map(|v| v.id.as_str()).collect()
+    }
+
+    #[test]
+    fn recommendations_after_queue_end_keep_back_and_forward_order() {
+        let mut history = vec![];
+        let mut queue = vec![vid("B")];
+        let b = advance_queue_in_place(&mut history, &mut queue, Some(vid("A")), 0);
+        assert!(queue.is_empty());
+        record_queue_transition(&mut history, b, "C");
+        record_queue_transition(&mut history, Some(vid("C")), "D");
+        assert_eq!(ids(&history), vec!["A", "B", "C"]);
+
+        let c = rewind_queue_in_place(&mut history, &mut queue, Some(vid("D")), 2);
+        let b = rewind_queue_in_place(&mut history, &mut queue, c, 1);
+        assert_eq!(b.as_ref().unwrap().id, "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        assert_eq!(ids(&queue), vec!["C", "D"]);
+        let c = advance_queue_in_place(&mut history, &mut queue, b, 0).unwrap();
+        assert_eq!(c.id, "C");
+        assert_eq!(ids(&history), vec!["A", "B"]);
+        assert_eq!(ids(&queue), vec!["D"]);
+    }
+
+    #[test]
+    fn recommendations_start_history_and_remove_a_repeated_target() {
+        let mut history = vec![];
+        record_queue_transition(&mut history, Some(vid("A")), "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        record_queue_transition(&mut history, Some(vid("B")), "A");
+        assert_eq!(ids(&history), vec!["B"]);
     }
 
     #[test]

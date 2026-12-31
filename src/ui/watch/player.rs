@@ -1637,6 +1637,7 @@ impl YtApp {
                         if let Some(v) = self.advance_queue_at(0) {
                             self.open_video(v);
                         } else {
+                            self.remember_before_recommendation(&next_vid);
                             self.open_video(next_vid);
                         }
                     }
