@@ -1023,12 +1023,7 @@ class YtPlayerController(
         data.commentsToken?.let { loadComments(it, reset = true) }
         launchSponsorAndDeArrow(video.id)
         maybeAutoRunCuts(data)
-        if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
-            val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
-            if (chipIdx >= 0) {
-                selectUpNextChip(chipIdx)
-            }
-        }
+        restoreUpNextChip(data.isLive, data.upNextChips)
         maybeRefillQueue(_state.value)
         releaseBackgroundTransitionWakeLock()
     }
@@ -1648,6 +1643,13 @@ class YtPlayerController(
         _state.update { it.copy(autoplayEnabled = enabled) }
     }
 
+    private fun restoreUpNextChip(isLive: Boolean, chips: List<AndroidUpNextChip>) {
+        if (preferredUpNextMode == AndroidUpNextFilterMode.ALL) return
+        if (isLive && preferredUpNextMode != AndroidUpNextFilterMode.RELATED) return
+        val idx = chips.indexOfFirst { it.mode == preferredUpNextMode }
+        if (idx >= 0) selectUpNextChip(idx)
+    }
+
     fun selectUpNextChip(idx: Int) {
         val st = _state.value
         val chip = st.upNextChips.getOrNull(idx) ?: return
@@ -1679,6 +1681,7 @@ class YtPlayerController(
                     channelName = watch.channel,
                     videoTitle = watch.title,
                 )
+                if (!isActive || _state.value.activeVideo?.id != vid || _state.value.upNextActiveChipIdx != idx) return@launch
                 val filtered = rankUpNextItems(page.items, vid)
                 val eligible = filtered.filter(::isAutoplayEligible)
                 if (eligible.isNotEmpty()) {
@@ -1686,13 +1689,16 @@ class YtPlayerController(
                 }
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
-                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL
+                    val shouldReplace = filtered.isNotEmpty() || chip.mode == AndroidUpNextFilterMode.ALL ||
+                        chip.mode == AndroidUpNextFilterMode.RELATED
                     cur.copy(
                         relatedItems = if (shouldReplace) filtered else cur.relatedItems,
                         relatedContinuation = if (shouldReplace) page.continuation else cur.relatedContinuation,
                         isLoadingRelated = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingRelated = false)
@@ -1711,6 +1717,7 @@ class YtPlayerController(
         relatedJob = scope.launch {
             try {
                 val page = repository.loadMoreRelated(vid, tok)
+                if (!isActive || _state.value.upNextActiveChipIdx != st.upNextActiveChipIdx) return@launch
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) return@update cur
                     val merged = rankUpNextItems(cur.relatedItems + page.items, vid)
@@ -1728,6 +1735,8 @@ class YtPlayerController(
                         isLoadingMoreRelated = false,
                     )
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _state.update { cur ->
                     if (cur.activeVideo?.id != vid) cur else cur.copy(isLoadingMoreRelated = false)
@@ -2212,12 +2221,7 @@ class YtPlayerController(
                 data.commentsToken?.let { loadComments(it, reset = true) }
                 launchSponsorAndDeArrow(video.id)
                 maybeAutoRunCuts(data)
-                if (!data.isLive && preferredUpNextMode != AndroidUpNextFilterMode.ALL) {
-                    val chipIdx = data.upNextChips.indexOfFirst { it.mode == preferredUpNextMode }
-                    if (chipIdx >= 0) {
-                        selectUpNextChip(chipIdx)
-                    }
-                }
+                restoreUpNextChip(data.isLive, data.upNextChips)
             } catch (e: Exception) {
                 val errMsg = e.message ?: "Failed to resolve video stream"
                 val transientNet = isTransientNetworkError(errMsg)

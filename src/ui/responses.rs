@@ -2511,6 +2511,7 @@ impl YtApp {
                     self.stt_tools_status = (!status.is_empty()).then_some(status);
                 }
                 Response::RelatedChipLoaded {
+                    chip_index,
                     video_id,
                     mode,
                     chip_title,
@@ -2518,10 +2519,15 @@ impl YtApp {
                     next_continuation,
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if app.up_next_active_chip != chip_index {
+                            return;
+                        }
                         app.up_next_loading = false;
                         app.ingest_and_request_avatars(&mut items);
                         if let Some(w) = &mut app.watch {
-                            if !items.is_empty() || mode == UpNextFilterMode::All {
+                            if !items.is_empty()
+                                || matches!(mode, UpNextFilterMode::All | UpNextFilterMode::Related)
+                            {
                                 w.related = items;
                                 w.related_continuation = next_continuation;
                             }
@@ -2532,11 +2538,15 @@ impl YtApp {
                     });
                 }
                 Response::MoreRelatedLoaded {
+                    chip_index,
                     video_id,
                     mut items,
                     next_continuation,
                 } => {
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if app.up_next_active_chip != chip_index {
+                            return;
+                        }
                         app.up_next_loading = false;
                         app.ingest_and_request_avatars(&mut items);
                         if let Some(w) = &mut app.watch {
@@ -2549,7 +2559,7 @@ impl YtApp {
                                 }
                             }
                             w.related_continuation = next_continuation;
-                            if app.up_next_mode == UpNextFilterMode::All {
+                            if chip_index == 0 {
                                 app.related_base = w.related.clone();
                                 app.related_base_continuation = w.related_continuation.clone();
                             }

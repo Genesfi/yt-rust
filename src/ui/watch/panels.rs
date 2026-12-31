@@ -1731,6 +1731,7 @@ impl YtApp {
             if let Some(tok) = related_cont {
                 self.up_next_loading = true;
                 let _ = self.backend.tx.send(Request::LoadMoreRelated {
+                    chip_index: self.up_next_active_chip,
                     video_id: related_vid,
                     continuation: tok,
                 });

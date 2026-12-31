@@ -954,6 +954,7 @@ impl YtApp {
             return;
         }
         let req = Request::LoadRelatedChip {
+            chip_index: idx,
             video_id: w.id.clone(),
             mode,
             chip_title,

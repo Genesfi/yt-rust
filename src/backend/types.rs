@@ -329,6 +329,7 @@ pub enum Request {
         save_path: Option<std::path::PathBuf>,
     },
     LoadRelatedChip {
+        chip_index: usize,
         video_id: String,
         mode: UpNextFilterMode,
         chip_title: String,
@@ -339,6 +340,7 @@ pub enum Request {
         home_fallback: Vec<VideoItem>,
     },
     LoadMoreRelated {
+        chip_index: usize,
         video_id: String,
         continuation: String,
     },
@@ -810,6 +812,7 @@ pub enum Response {
         done: bool,
     },
     RelatedChipLoaded {
+        chip_index: usize,
         video_id: String,
         mode: UpNextFilterMode,
         chip_title: String,
@@ -817,6 +820,7 @@ pub enum Response {
         next_continuation: Option<String>,
     },
     MoreRelatedLoaded {
+        chip_index: usize,
         video_id: String,
         items: Vec<VideoItem>,
         next_continuation: Option<String>,
