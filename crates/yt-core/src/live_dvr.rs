@@ -737,6 +737,47 @@ pub fn resolve_dvr_display_pos(mpv_time_pos: f64, seek_base_secs: f64, total_dvr
     }
 }
 
+/// Stabilizes live / live-premiere seekbar `(position, duration)` against transient
+/// playlist reloads and segment-boundary jitter.
+/// - Preserves the last valid duration when the player briefly reports `<= 0` (avoiding
+///   jumps between sliding-window duration and full premiere duration).
+/// - Ignores minor sliding-window duration shrink (`<= 15 s`) and small backward position
+///   jitter (`<= 5 s`) while still allowing intentional larger seeks.
+pub fn stabilize_live_timeline(
+    raw_pos: f64,
+    raw_dur: f64,
+    fallback_dur: f64,
+    prev: Option<(f64, f64)>,
+) -> (f64, f64) {
+    let raw_pos = if raw_pos.is_finite() { raw_pos.max(0.0) } else { 0.0 };
+    let raw_dur = if raw_dur.is_finite() && raw_dur > 0.0 { raw_dur } else { 0.0 };
+    let fallback_dur = if fallback_dur.is_finite() && fallback_dur > 0.0 {
+        fallback_dur
+    } else {
+        0.0
+    };
+
+    let dur = if raw_dur > 0.0 {
+        match prev {
+            Some((_, prev_dur)) if prev_dur > raw_dur && (prev_dur - raw_dur) <= 15.0 => prev_dur,
+            _ => raw_dur,
+        }
+    } else if let Some((_, prev_dur)) = prev.filter(|(_, d)| *d > 0.0) {
+        prev_dur
+    } else {
+        fallback_dur
+    };
+
+    let mut pos = match prev {
+        Some((prev_pos, _)) if raw_pos < prev_pos && (prev_pos - raw_pos) <= 5.0 => prev_pos,
+        _ => raw_pos,
+    };
+    if dur > 0.0 {
+        pos = pos.clamp(0.0, dur);
+    }
+    (pos, dur)
+}
+
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -1199,6 +1240,32 @@ mod tests {
         assert_eq!(
             resolve_dvr_display_pos_with_origin(1015.0, 3_600.0, 43_200.0, 0.0, Some(1000.0)),
             3_615.0
+        );
+    }
+
+    #[test]
+    fn stabilize_live_timeline_smooths_jitter_and_allows_seeks() {
+        // Initial sample with valid sliding window duration.
+        assert_eq!(stabilize_live_timeline(120.0, 180.0, 1440.0, None), (120.0, 180.0));
+        // Momentary duration drop to 0 keeps previous duration instead of jumping to watch_dur (1440).
+        assert_eq!(
+            stabilize_live_timeline(121.0, 0.0, 1440.0, Some((120.0, 180.0))),
+            (121.0, 180.0)
+        );
+        // Minor window shrink (<= 15 s) and small backward position jitter (<= 5 s) are suppressed.
+        assert_eq!(
+            stabilize_live_timeline(118.2, 170.0, 1440.0, Some((121.0, 180.0))),
+            (121.0, 180.0)
+        );
+        // Intentional backward seek (> 5 s) updates immediately.
+        assert_eq!(
+            stabilize_live_timeline(60.0, 180.0, 1440.0, Some((121.0, 180.0))),
+            (60.0, 180.0)
+        );
+        // Position past duration clamps cleanly inside [0, dur].
+        assert_eq!(
+            stabilize_live_timeline(250.0, 180.0, 1440.0, Some((121.0, 180.0))),
+            (180.0, 180.0)
         );
     }
 }

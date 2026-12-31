@@ -1058,18 +1058,39 @@ impl YtApp {
         let mut any_interacted = false;
         let mut toggled_menu = false;
         let live_dvr_tl = self.live_dvr_timeline();
-        let dur = if let Some((_, dvr_dur)) = live_dvr_tl {
+        let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+        let watch_dur = self.watch.as_ref().map_or(0.0, |w| w.duration_secs);
+        let raw_dur = if let Some((_, dvr_dur)) = live_dvr_tl {
             dvr_dur
         } else if self.playback.duration > 0.0 {
             self.playback.duration
         } else {
-            self.watch.as_ref().map_or(0.0, |w| w.duration_secs)
+            0.0
+        };
+        let raw_pos = live_dvr_tl.map_or(self.playback.time_pos, |(p, _)| p);
+        let smooth_key = egui::Id::unique((
+            "live_premiere_timeline",
+            self.watch.as_ref().map(|w| w.id.as_str()).unwrap_or(""),
+            live_dvr_tl.is_some(),
+        ));
+        let (stable_pos, dur) = if is_live
+            && self.seeking_pos.is_none()
+            && self.pending_key_seek.is_none()
+        {
+            let prev = ctx.data(|d| d.get_temp::<(f64, f64)>(smooth_key));
+            let next = yt_core::live_dvr::stabilize_live_timeline(raw_pos, raw_dur, watch_dur, prev);
+            ctx.data_mut(|d| d.insert_temp(smooth_key, next));
+            next
+        } else {
+            if self.seeking_pos.is_some() || self.pending_key_seek.is_some() {
+                ctx.data_mut(|d| d.remove::<(f64, f64)>(smooth_key));
+            }
+            (raw_pos, if raw_dur > 0.0 { raw_dur } else { watch_dur })
         };
         let mut pos = self
             .seeking_pos
             .or_else(|| self.pending_key_seek.as_ref().map(|(_, t, _)| *t))
-            .unwrap_or_else(|| live_dvr_tl.map_or(self.playback.time_pos, |(p, _)| p));
-        let is_live = self.watch.as_ref().is_some_and(|w| w.is_live);
+            .unwrap_or(stable_pos);
         let live_behind = (dur - pos).max(0.0);
         // YouTube HLS live playback with `live_start_index=-3` naturally trails the manifest
         // tip by ~10-20s depending on segment length & multi-tab switching; treat <= 28s as
@@ -1532,6 +1553,7 @@ impl YtApp {
             }
             if bar_resp.drag_stopped() || bar_resp.clicked() {
                 if let Some(target) = self.seeking_pos.take() {
+                    ctx.data_mut(|d| d.remove::<(f64, f64)>(smooth_key));
                     let seek_to = if is_live {
                         crate::ui::playback::clamp_live_seekbar_target(target, dur)
                     } else if dur > 2.0 && target >= (dur - 0.25) {
