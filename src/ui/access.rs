@@ -214,9 +214,18 @@ impl Access<'_> {
         } else {
             y = rect.center().y - heading.size().y * 0.5;
         }
-        let text_y = y + heading.size().y + 8.0;
+        let heading_h = heading.size().y;
+        let text_y = y + heading_h + 8.0;
         p.galley(pos2(x, y), heading, Color32::WHITE);
         if compact || h > rect.height() {
+            if checking {
+                ui.ctx().request_repaint();
+                let sp_pos = pos2(x, y + heading_h + 14.0);
+                ui.place(
+                    Rect::from_center_size(sp_pos, vec2(18.0, 18.0)),
+                    egui::Spinner::new().size(15.0).color(tint),
+                );
+            }
             return false;
         }
         let sub_h = sub.size().y;
@@ -312,7 +321,7 @@ impl Access<'_> {
             }
         };
         let open_clicked = show_open && button(open, open_w, true, true, false);
-        let retry_clicked = !checking && button(retry, retry_w, !show_open, !checking, checking);
+        let retry_clicked = button(retry, retry_w, !show_open, !checking, checking);
         if let Some(id) = video_id.filter(|_| open_clicked) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
                 "https://www.youtube.com/watch?v={id}"
@@ -351,6 +360,10 @@ impl Notice {
 
     pub(super) fn access(&self) -> Option<Access<'_>> {
         restriction(&self.message)
+    }
+
+    pub(super) fn message(&self) -> &str {
+        &self.message
     }
 
     pub(super) fn matches(&self, id: Option<&str>, error: Option<&str>) -> bool {

@@ -541,7 +541,7 @@ pub enum Response {
         message: String,
     },
     WatchRestricted {
-        video_id: String,
+        data: Box<WatchData>,
         message: String,
     },
     WatchReady {

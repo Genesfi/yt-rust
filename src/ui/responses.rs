@@ -812,12 +812,18 @@ impl YtApp {
                         }
                     });
                 }
-                Response::WatchRestricted { video_id, message } => {
-                    self.with_matching_slot(&video_id, |app, _| {
-                        app.watch_loading = false;
-                        app.watch_loading_since = None;
-                        app.stream_recovering = None;
-                        app.stream_recovering_since = None;
+                Response::WatchRestricted { data, message } => {
+                    let video_id = data.id.clone();
+                    self.with_watch_target(&video_id, |app, is_shorts| {
+                        app.apply_watch_ready(
+                            data,
+                            String::new(),
+                            None,
+                            None,
+                            false,
+                            "Restricted".to_owned(),
+                            is_shorts,
+                        );
                         if let Some(mpv) = &app.mpv {
                             mpv.stop();
                         }

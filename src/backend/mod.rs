@@ -3086,31 +3086,29 @@ impl Backend {
                                                     access,
                                                     crate::ui::access::Access::Members(_)
                                                 );
-                                                if let Some(next) = innertube::fetch_next_json(
+                                                let next = innertube::fetch_next_json(
                                                     &http,
                                                     &video_id,
                                                     &cfg_clone,
                                                     sess_clone.as_ref(),
                                                 )
-                                                .await
-                                                {
+                                                .await;
+                                                if is_superseded() {
+                                                    log::info!(
+                                                        "Dropping superseded Watch result for {video_id}"
+                                                    );
+                                                    return;
+                                                }
+                                                if let Some(next) = next {
                                                     if let Some(mut data) =
                                                         innertube::watch_data_from_next(
                                                             &video_id, &next,
                                                         )
                                                     {
                                                         data.is_members_only = is_members;
-                                                        let _ = resp_tx.send(Response::WatchReady {
-                                                            data: Box::new(data),
-                                                            selected_video_url: String::new(),
-                                                            selected_audio_url: None,
-                                                            selected_format_idx: None,
-                                                            used_ytdlp: false,
-                                                            stream_source: "Restricted".to_owned(),
-                                                        });
                                                         let _ = resp_tx.send(
                                                             Response::WatchRestricted {
-                                                                video_id,
+                                                                data: Box::new(data),
                                                                 message: msg,
                                                             },
                                                         );

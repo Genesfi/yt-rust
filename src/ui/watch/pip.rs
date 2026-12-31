@@ -1411,14 +1411,14 @@ impl YtApp {
             && self.playback.video_h == 0
             && !self.playback.paused
             && !self.playback.idle;
-        if pip_has_err {
+        if let Some((access, checking)) = self.video_access_overlay() {
+            access.draw(ui, vrect, 0.0, self.active_watch_id.as_deref(), true, checking);
+        } else if pip_has_err {
             let err_msg = self
                 .last_error
                 .as_deref()
                 .unwrap_or_else(|| i18n::t("watch.pip.conn_interrupted"));
-            if let Some((access, checking)) = self.video_access_overlay() {
-                access.draw(ui, vrect, 0.0, self.active_watch_id.as_deref(), true, checking);
-            } else if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
+            if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
                 == StreamOverlayAction::Reload
             {
                 any_control_hit = true;

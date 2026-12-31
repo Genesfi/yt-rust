@@ -1350,8 +1350,22 @@ impl YtApp {
     }
 
     pub(super) fn reload_active_stream(&mut self) {
+        let recover_timeout = if self.resolving_ytdlp {
+            Duration::from_secs(48)
+        } else {
+            Duration::from_secs(36)
+        };
         if let Some(id) = self.active_watch_id.as_deref().or_else(|| self.watch.as_ref().map(|w| w.id.as_str())) {
-            if self.stream_recovering.as_deref() == Some(id) {
+            let recovering_within_deadline = self.stream_recovering.as_deref() == Some(id)
+                && self
+                    .stream_recovering_since
+                    .is_some_and(|t| t.elapsed() < recover_timeout);
+            let loading_within_deadline = self.watch_loading
+                && self.active_watch_id.as_deref() == Some(id)
+                && self
+                    .watch_loading_since
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+            if recovering_within_deadline || loading_within_deadline {
                 return;
             }
         }
@@ -1418,6 +1432,21 @@ impl YtApp {
                 preserve_paused,
                 bypass_anon
             );
+            if self.stream_source == "Restricted" {
+                // Metadata-only restricted watch lacks description/duration/captions/chapters/storyboard.
+                // Do a full Watch load while preserving access_notice so the checking card stays visible.
+                self.watch_loading = true;
+                self.watch_loading_since = Some(Instant::now());
+                self.stream_recovering = None;
+                self.stream_recovering_since = None;
+                let _ = self.backend.tx.send(Request::Watch {
+                    video_id: w.id.clone(),
+                    quality: self.preferred_quality,
+                    sync_history: !self.incognito_mode,
+                });
+                self.toast(i18n::t("watch.player.checking_access"));
+                return;
+            }
             let _ = self.backend.tx.send(Request::RecoverStream {
                 video_id: w.id.clone(),
                 quality: self.preferred_quality,
@@ -1858,7 +1887,16 @@ impl YtApp {
         {
             self.watch_loading = false;
             self.watch_loading_since = None;
-            self.fail_active_stream(i18n::t("playback.loading_timeout"));
+            if let Some(orig) = self
+                .access_notice
+                .as_ref()
+                .filter(|n| n.matches_video(self.active_watch_id.as_deref()))
+                .map(|n| n.message().to_owned())
+            {
+                self.last_error = Some(orig);
+            } else {
+                self.fail_active_stream(i18n::t("playback.loading_timeout"));
+            }
             return;
         }
         let recover_timeout = if self.resolving_ytdlp {
@@ -1871,7 +1909,19 @@ impl YtApp {
                 .stream_recovering_since
                 .is_some_and(|t| t.elapsed() >= recover_timeout)
         {
-            self.fail_active_stream(i18n::t("playback.reloading_timeout"));
+            if let Some(orig) = self
+                .access_notice
+                .as_ref()
+                .filter(|n| n.matches_video(self.active_watch_id.as_deref()))
+                .map(|n| n.message().to_owned())
+            {
+                self.stream_recovering = None;
+                self.stream_recovering_since = None;
+                self.resolving_ytdlp = false;
+                self.last_error = Some(orig);
+            } else {
+                self.fail_active_stream(i18n::t("playback.reloading_timeout"));
+            }
             return;
         }
 
@@ -2698,35 +2748,37 @@ impl YtApp {
             let mut any_bg_ao_dead = false;
             for idx in 0..bg_count {
                 let mut bg = self.bg_player_tabs.remove(idx);
-                if bg.watch.is_some() && bg.mpv.is_some() {
+                if bg.watch.is_some() && (bg.mpv.is_some() || bg.watch_loading || bg.stream_recovering.is_some()) {
                     self.swap_active_with(&mut bg);
                     let bg_was_eof = self.playback.eof;
                     self.poll_active_stream_health(true);
-                    self.sync_active_slot_history_cursor(bg_was_eof);
-                    if self.playback.paused {
-                        self.paused_since.get_or_insert_with(Instant::now);
-                    } else {
-                        self.paused_since = None;
-                        any_bg_playing = true;
-                        if cfg!(windows)
-                            && !self.watch_loading
-                            && !self.playback.idle
-                            && self.playback.current_ao == "null"
-                        {
-                            any_bg_ao_dead = true;
+                    if self.mpv.is_some() {
+                        self.sync_active_slot_history_cursor(bg_was_eof);
+                        if self.playback.paused {
+                            self.paused_since.get_or_insert_with(Instant::now);
+                        } else {
+                            self.paused_since = None;
+                            any_bg_playing = true;
+                            if cfg!(windows)
+                                && !self.watch_loading
+                                && !self.playback.idle
+                                && self.playback.current_ao == "null"
+                            {
+                                any_bg_ao_dead = true;
+                            }
                         }
-                    }
-                    if sync_resume_due {
-                        self.update_resume_from_active();
-                    }
-                    if background_autoplay_due(
-                        bg_was_eof,
-                        self.playback.eof,
-                        self.autoplay_next,
-                        self.sleep_timer == SleepTimer::EndOfVideo,
-                        self.watch_started_at.map(|t| t.elapsed()),
-                    ) {
-                        self.advance_background_queue();
+                        if sync_resume_due {
+                            self.update_resume_from_active();
+                        }
+                        if background_autoplay_due(
+                            bg_was_eof,
+                            self.playback.eof,
+                            self.autoplay_next,
+                            self.sleep_timer == SleepTimer::EndOfVideo,
+                            self.watch_started_at.map(|t| t.elapsed()),
+                        ) {
+                            self.advance_background_queue();
+                        }
                     }
                     self.swap_active_with(&mut bg);
                 }
@@ -2749,6 +2801,9 @@ impl YtApp {
         }
 
         if self.watch.is_none() || self.mpv.is_none() {
+            if self.watch_loading || self.stream_recovering.is_some() {
+                self.poll_active_stream_health(false);
+            }
             if sync_resume_due {
                 self.last_resume_sync_at = Instant::now();
             }
