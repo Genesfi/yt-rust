@@ -164,8 +164,8 @@ impl YtApp {
 
                         let (vrect, vresp) = ui.allocate_exact_size(video_size, Sense::click());
                         ui.painter().rect_filled(vrect, 11.0, Color32::BLACK);
-                        if let Some(access) = self.video_access_notice() {
-                            access.draw(ui, vrect, 11.0, None, true);
+                        if let Some((access, checking)) = self.video_access_overlay() {
+                            access.draw(ui, vrect, 11.0, self.active_watch_id.as_deref(), true, checking);
                         } else if self.audio_only_mode {
                             if let Some(w) = &self.watch {
                                 if !w.id.starts_with("local:") {
@@ -1416,8 +1416,8 @@ impl YtApp {
                 .last_error
                 .as_deref()
                 .unwrap_or_else(|| i18n::t("watch.pip.conn_interrupted"));
-            if let Some(access) = self.video_access_notice() {
-                access.draw(ui, vrect, 0.0, None, true);
+            if let Some((access, checking)) = self.video_access_overlay() {
+                access.draw(ui, vrect, 0.0, self.active_watch_id.as_deref(), true, checking);
             } else if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
                 == StreamOverlayAction::Reload
             {

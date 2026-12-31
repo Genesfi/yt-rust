@@ -1,4 +1,4 @@
-mod access;
+pub(crate) mod access;
 mod autocut_ctrl;
 mod cards;
 mod channel_sort;
@@ -1969,14 +1969,29 @@ impl YtApp {
     }
 
     fn video_access_notice(&self) -> Option<access::Access<'_>> {
-        if self.watch_loading || self.stream_recovering.is_some() || !self.is_stream_error_active() {
-            return None;
-        }
+        self.video_access_overlay()
+            .filter(|(_, checking)| !*checking)
+            .map(|(a, _)| a)
+    }
+
+    fn video_access_overlay(&self) -> Option<(access::Access<'_>, bool)> {
         let notice = self.access_notice.as_ref()?;
-        if !notice.matches(self.active_watch_id.as_deref(), self.last_error.as_deref()) {
+        let active_id = self.active_watch_id.as_deref();
+        let checking = self.watch_loading
+            || (active_id.is_some() && self.stream_recovering.as_deref() == active_id);
+        if checking {
+            if notice.matches_video(active_id) {
+                return notice.access().map(|a| (a, true));
+            }
             return None;
         }
-        access::restriction(self.last_error.as_deref()?)
+        if !self.is_stream_error_active() {
+            return None;
+        }
+        if !notice.matches(active_id, self.last_error.as_deref()) {
+            return None;
+        }
+        access::restriction(self.last_error.as_deref()?).map(|a| (a, false))
     }
 
     pub(super) fn is_stream_error_active(&self) -> bool {

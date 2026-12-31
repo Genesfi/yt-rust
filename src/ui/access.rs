@@ -3,12 +3,12 @@ use crate::{i18n, theme};
 use egui::{Color32, Rect, RichText, Stroke, pos2, vec2};
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Access<'a> {
+pub(crate) enum Access<'a> {
     Private,
     Members(Option<&'a str>),
 }
 
-pub(super) fn restriction(message: &str) -> Option<Access<'_>> {
+pub(crate) fn restriction(message: &str) -> Option<Access<'_>> {
     let lower = message.to_ascii_lowercase();
     if ![
         "members-only",
@@ -114,10 +114,27 @@ impl Access<'_> {
         radius: f32,
         video_id: Option<&str>,
         mini: bool,
+        checking: bool,
     ) -> bool {
         let (title, detail, tint) = self.copy();
         let p = ui.painter_at(rect);
+        let video_id = video_id.filter(|id| {
+            !id.is_empty()
+                && !id.starts_with("local:")
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        });
         p.rect_filled(rect, radius, Color32::from_rgb(14, 15, 19));
+        if let Some(id) = video_id {
+            let thumb_url = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
+            theme::paint_image_cover_rounded(ui, &thumb_url, rect, radius.round() as u8);
+            p.rect_filled(
+                rect,
+                radius,
+                Color32::from_rgba_unmultiplied(10, 11, 15, 192),
+            );
+        }
         let compact = mini || rect.width() < 320.0 || rect.height() < 190.0;
         let large = !compact && rect.height() >= 340.0 && rect.width() >= 490.0;
         let r = if compact {
@@ -150,6 +167,16 @@ impl Access<'_> {
             theme::regular(if large { 15.0 } else { 12.0 }),
             Color32::from_rgb(194, 197, 206),
         );
+        let hint = if !compact && matches!(self, Self::Members(_)) {
+            Some(layout(
+                i18n::t("watch.player.members_recheck_hint"),
+                theme::regular(if large { 12.5 } else { 11.0 }),
+                Color32::from_rgb(154, 160, 174),
+            ))
+        } else {
+            None
+        };
+        let hint_h = hint.as_ref().map_or(0.0, |g| 5.0 + g.size().y);
         let gap = if large { 18.0 } else { 9.0 };
         let button_h = if large { 40.0 } else { 32.0 };
         let h = 2.0 * r
@@ -158,7 +185,7 @@ impl Access<'_> {
             + if compact {
                 0.0
             } else {
-                8.0 + sub.size().y + gap + button_h
+                8.0 + sub.size().y + hint_h + gap + button_h
             };
         let x = rect.center().x;
         let mut y = rect.center().y - h * 0.5;
@@ -192,11 +219,19 @@ impl Access<'_> {
         if compact || h > rect.height() {
             return false;
         }
-        let button_y = text_y + sub.size().y + gap;
+        let sub_h = sub.size().y;
+        let button_y = text_y + sub_h + hint_h + gap;
         p.galley(pos2(x, text_y), sub, Color32::WHITE);
+        if let Some(hint_galley) = hint {
+            p.galley(pos2(x, text_y + sub_h + 5.0), hint_galley, Color32::WHITE);
+        }
 
         let open = i18n::t("watch.player.open_youtube");
-        let retry = i18n::t("watch.player.check_access");
+        let retry = if checking {
+            i18n::t("watch.player.checking_access")
+        } else {
+            i18n::t("watch.player.check_access")
+        };
         let font = theme::semibold(if large { 14.0 } else { 12.0 });
         let measure = |label: &str| {
             p.layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
@@ -204,43 +239,80 @@ impl Access<'_> {
                 .x
                 + 32.0
         };
-        let retry_w = measure(retry).min(width);
+        let retry_w = (measure(retry) + if checking { 20.0 } else { 0.0 }).min(width);
         let open_w = measure(open);
-        let video_id = video_id.filter(|id| {
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        });
         let show_open = video_id.is_some() && open_w + retry_w + 10.0 <= width;
         let total = retry_w + if show_open { open_w + 10.0 } else { 0.0 };
         let mut left = x - total * 0.5;
-        let mut button = |label: &str, w, primary| {
+        let mut button = |label: &str, w: f32, primary: bool, enabled: bool, show_spinner: bool| {
             let bounds = Rect::from_min_size(pos2(left, button_y), vec2(w, button_h));
             left += w + 10.0;
-            let fg = if primary {
+            let fg = if !enabled {
+                Color32::from_gray(210)
+            } else if primary {
                 Color32::from_gray(20)
             } else {
                 Color32::WHITE
             };
-            let bg = if primary {
+            let bg = if primary && enabled {
                 Color32::from_gray(244)
             } else {
                 Color32::from_white_alpha(22)
             };
-            ui.place(
-                bounds,
-                egui::Button::new(RichText::new(label).font(font.clone()).color(fg))
-                    .fill(bg)
-                    .corner_radius(button_h / 2.0)
-                    .stroke(Stroke::NONE)
-                    .truncate(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
+            let resp = ui.add_enabled_ui(enabled, |ui| {
+                if show_spinner {
+                    let text_rect = Rect::from_min_max(
+                        pos2(bounds.left() + 18.0, bounds.top()),
+                        bounds.right_bottom(),
+                    );
+                    let r = ui.place(
+                        bounds,
+                        egui::Button::new("")
+                            .fill(bg)
+                            .corner_radius(button_h / 2.0)
+                            .stroke(Stroke::NONE),
+                    );
+                    ui.place(
+                        Rect::from_center_size(
+                            pos2(bounds.left() + 18.0, bounds.center().y),
+                            vec2(14.0, 14.0),
+                        ),
+                        egui::Spinner::new().size(13.0).color(tint),
+                    );
+                    let mut job = egui::text::LayoutJob::simple(
+                        label.to_owned(),
+                        font.clone(),
+                        fg,
+                        (text_rect.width() - 14.0).max(1.0),
+                    );
+                    job.halign = egui::Align::Center;
+                    job.wrap.max_rows = 1;
+                    let g = p.layout_job(job);
+                    p.galley(
+                        pos2(text_rect.center().x + 4.0, bounds.center().y - g.size().y * 0.5),
+                        g,
+                        fg,
+                    );
+                    r
+                } else {
+                    ui.place(
+                        bounds,
+                        egui::Button::new(RichText::new(label).font(font.clone()).color(fg))
+                            .fill(bg)
+                            .corner_radius(button_h / 2.0)
+                            .stroke(Stroke::NONE)
+                            .truncate(),
+                    )
+                }
+            }).inner;
+            if enabled {
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+            } else {
+                false
+            }
         };
-        let open_clicked = show_open && button(open, open_w, true);
-        let retry_clicked = button(retry, retry_w, !show_open);
+        let open_clicked = show_open && button(open, open_w, true, true, false);
+        let retry_clicked = !checking && button(retry, retry_w, !show_open, !checking, checking);
         if let Some(id) = video_id.filter(|_| open_clicked) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
                 "https://www.youtube.com/watch?v={id}"
@@ -271,6 +343,14 @@ impl Notice {
             started: None,
             dismissed: false,
         })
+    }
+
+    pub(super) fn matches_video(&self, id: Option<&str>) -> bool {
+        id == Some(self.video_id.as_str())
+    }
+
+    pub(super) fn access(&self) -> Option<Access<'_>> {
+        restriction(&self.message)
     }
 
     pub(super) fn matches(&self, id: Option<&str>, error: Option<&str>) -> bool {

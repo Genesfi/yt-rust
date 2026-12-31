@@ -812,6 +812,21 @@ impl YtApp {
                         }
                     });
                 }
+                Response::WatchRestricted { video_id, message } => {
+                    self.with_matching_slot(&video_id, |app, _| {
+                        app.watch_loading = false;
+                        app.watch_loading_since = None;
+                        app.stream_recovering = None;
+                        app.stream_recovering_since = None;
+                        if let Some(mpv) = &app.mpv {
+                            mpv.stop();
+                        }
+                        app.playback.paused = true;
+                        app.playback.buffering = false;
+                        app.playback.idle = true;
+                        app.set_playback_error(&video_id, message);
+                    });
+                }
                 Response::WatchReady {
                     data,
                     selected_video_url,
@@ -886,6 +901,7 @@ impl YtApp {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
+                        app.access_notice = None;
                         let mut recovered_is_live = false;
                         if let Some(w) = app.watch.as_mut() {
                             w.video_formats = video_formats;
@@ -993,6 +1009,7 @@ impl YtApp {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
+                        app.access_notice = None;
                         app.watch_started_at = None;
                         app.buffering_since = None;
                         app.stall_since = None;

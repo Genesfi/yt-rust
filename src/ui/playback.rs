@@ -1350,6 +1350,11 @@ impl YtApp {
     }
 
     pub(super) fn reload_active_stream(&mut self) {
+        if let Some(id) = self.active_watch_id.as_deref().or_else(|| self.watch.as_ref().map(|w| w.id.as_str())) {
+            if self.stream_recovering.as_deref() == Some(id) {
+                return;
+            }
+        }
         let was_stream_error = self.is_stream_error_active();
         let preserve_paused = !was_stream_error && self.playback.paused;
         self.last_error = None;
