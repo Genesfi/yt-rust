@@ -516,7 +516,7 @@ impl Backend {
                                         if visitor_data.is_some() {
                                             cfg.visitor_data = visitor_data;
                                         }
-                                        if !append {
+                                        if !append && !items.is_empty() {
                                             *latest_home_items.lock().unwrap() = items.clone();
                                         }
                                         let _ = resp_tx.send(Response::HomeLoaded {

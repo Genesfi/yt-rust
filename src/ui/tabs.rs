@@ -834,8 +834,9 @@ impl YtApp {
         } else {
             None
         };
-        self.home_items.clear();
-        self.home_continuation = None;
+        if self.home_loading {
+            return;
+        }
         self.home_loading = true;
         let _ = self.backend.tx.send(Request::LoadHome {
             params,

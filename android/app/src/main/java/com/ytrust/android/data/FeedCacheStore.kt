@@ -19,7 +19,9 @@ internal class FeedCacheStore(private val filesDir: File) {
         if (!homeFile.exists()) return null
         val root = JSONObject(homeFile.readText())
         val itemsArr = root.optJSONArray("items") ?: return null
-        val chipsArr = root.optJSONArray("chips")
+        // Older snapshots can contain dialog actions and chip tokens as pagination.
+        val currentActions = root.optInt("homeActionVersion") == 1
+        val chipsArr = if (currentActions) root.optJSONArray("chips") else null
         val items = ArrayList<AndroidVideoItem>(itemsArr.length())
         for (i in 0 until itemsArr.length()) {
             items.add(jsonToVideo(itemsArr.getJSONObject(i)))
@@ -42,7 +44,7 @@ internal class FeedCacheStore(private val filesDir: File) {
         AndroidFeedPage(
             items = items,
             chips = chips,
-            continuation = optStr(root, "continuation"),
+            continuation = if (currentActions) optStr(root, "continuation") else null,
             isFallbackTrending = root.optBoolean("isFallbackTrending", false),
         )
     }.getOrNull()
@@ -67,6 +69,7 @@ internal class FeedCacheStore(private val filesDir: File) {
             }
             root.put("savedAtMs", System.currentTimeMillis())
             root.put("items", itemsArr)
+            root.put("homeActionVersion", 1)
             root.put("chips", chipsArr)
             root.put("continuation", page.continuation)
             root.put("isFallbackTrending", page.isFallbackTrending)

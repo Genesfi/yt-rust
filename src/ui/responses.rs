@@ -22,7 +22,20 @@ impl YtApp {
                     is_fallback_trending,
                 } => {
                     self.home_loading = false;
-                    self.home_is_fallback = is_fallback_trending;
+                    if !append {
+                        let pending = self.pending_home_chip.take();
+                        if items.is_empty() && !self.home_items.is_empty() {
+                            continue;
+                        }
+                        if !chips.is_empty() {
+                            self.home_chips = chips;
+                        } else if let Some(idx) = pending {
+                            for (i, chip) in self.home_chips.iter_mut().enumerate() {
+                                chip.selected = i == idx;
+                            }
+                        }
+                        self.home_is_fallback = is_fallback_trending;
+                    }
                     if self
                         .last_error
                         .as_deref()
@@ -32,9 +45,6 @@ impl YtApp {
                     }
                     self.ingest_resume_metadata(&mut items);
                     self.ingest_and_request_avatars(&mut items);
-                    if !chips.is_empty() {
-                        self.home_chips = chips;
-                    }
                     if append {
                         for it in items {
                             if !self.home_items.iter().any(|x| x.id == it.id) {
@@ -1962,6 +1972,7 @@ impl YtApp {
                         self.home_is_fallback = false;
                         self.home_items.clear();
                         self.home_chips.clear();
+                        self.pending_home_chip = None;
                         self.home_continuation = None;
                         self.home_loading = true;
                     }
@@ -2586,7 +2597,7 @@ impl YtApp {
                 Response::Error(msg) => {
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
-                        self.home_continuation = None;
+                        self.pending_home_chip = None;
                     } else if msg.starts_with("Shorts load failed:") {
                         self.shorts_loading = false;
                         self.shorts_sequence_loading = false;

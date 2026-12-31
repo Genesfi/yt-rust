@@ -241,6 +241,7 @@ pub struct YtApp {
 
     pub(super) home_items: Vec<VideoItem>,
     pub(super) home_chips: Vec<FeedChip>,
+    pub(super) pending_home_chip: Option<usize>,
     pub(super) home_is_fallback: bool,
     pub(super) home_continuation: Option<String>,
     pub(super) home_loading: bool,
@@ -1316,6 +1317,7 @@ impl YtApp {
             playlist_drag_active: false,
             home_items: Vec::new(),
             home_chips: Vec::new(),
+            pending_home_chip: None,
             home_is_fallback: false,
             home_continuation: None,
             home_loading: true,
@@ -1987,6 +1989,7 @@ impl YtApp {
         self.diagnostics_snapshot = None;
         self.home_items.clear();
         self.home_chips.clear();
+        self.pending_home_chip = None;
         self.home_continuation = None;
         self.home_loading = true;
         self.last_error = None;
