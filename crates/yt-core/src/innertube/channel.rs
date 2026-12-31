@@ -43,16 +43,21 @@ pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInf
     let new_vd = v["responseContext"]["visitorData"]
         .as_str()
         .map(str::to_owned);
-    let channel_name = v["metadata"]["channelMetadataRenderer"]["title"]
+    let header_channel_name = v["metadata"]["channelMetadataRenderer"]["title"]
         .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| text(&v["header"]["c4TabbedHeaderRenderer"]["title"]))
         .or_else(|| {
             v["header"]["pageHeaderRenderer"]["pageTitle"]
                 .as_str()
                 .map(str::to_owned)
-        })
+        });
+    let channel_name = header_channel_name
+        .clone()
         .unwrap_or_else(|| "Channel".to_owned());
+    let item_channel_name = header_channel_name.as_deref().unwrap_or("");
 
     let c4 = &v["header"]["c4TabbedHeaderRenderer"];
     let ph = &v["header"]["pageHeaderRenderer"]["content"]["pageHeaderViewModel"];
@@ -112,7 +117,7 @@ pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInf
 
     let mut items = Vec::new();
     let mut seen = HashSet::new();
-    collect_videos_with_channel_items(v, &mut items, &mut seen, &channel_name, channel_id);
+    collect_videos_with_channel_items(v, &mut items, &mut seen, item_channel_name, channel_id);
     for it in &mut items {
         if it.channel_avatar_url.is_none() {
             it.channel_avatar_url = avatar_url.clone();
@@ -122,9 +127,9 @@ pub(super) fn parse_channel_response(v: &Value, channel_id: &str) -> (ChannelInf
     // A sort or audience chip is not the next page of the video grid.
     let cont = find_continuation_item_token(v)
         .or_else(|| if chips.is_empty() { find_continuation(v) } else { None });
-    let posts = collect_community_posts(v, &channel_name, avatar_url.as_deref());
+    let posts = collect_community_posts(v, item_channel_name, avatar_url.as_deref());
     let home_sections =
-        collect_channel_home_sections(v, &channel_name, channel_id, avatar_url.as_deref());
+        collect_channel_home_sections(v, item_channel_name, channel_id, avatar_url.as_deref());
     (
         ChannelInfo {
             id: channel_id.to_owned(),

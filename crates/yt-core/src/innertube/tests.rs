@@ -898,6 +898,151 @@ use super::watch::*;
     }
 
     #[test]
+    fn channel_popular_continuation_preserves_localized_meta_without_placeholder_channel() {
+        let make_lockup = |id: &str, title: &str, row0: Vec<Value>| {
+            json!({
+                "richItemRenderer": {
+                    "content": {
+                        "lockupViewModel": {
+                            "contentId": id,
+                            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                            "metadata": {
+                                "lockupMetadataViewModel": {
+                                    "title": { "content": title },
+                                    "metadata": {
+                                        "contentMetadataViewModel": {
+                                            "metadataRows": [{
+                                                "metadataParts": row0
+                                            }]
+                                        }
+                                    }
+                                }
+                            },
+                            "contentImage": {
+                                "thumbnailViewModel": {
+                                    "image": { "sources": [{ "url": "https://i.ytimg.com/vi/R2Zq6HuKP1k/hqdefault.jpg", "width": 480 }] }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        };
+        // Continuation/sort responses omit `metadata` and `header`.
+        let resp = json!({
+            "onResponseReceivedActions": [{
+                "reloadContinuationItemsCommand": {
+                    "continuationItems": [
+                        make_lockup("R2Zq6HuKP1k", "ID Popular", vec![
+                            json!({"text": {"content": "138\u{00a0}rb x ditonton"}}),
+                            json!({"text": {"content": "1 tahun yang lalu"}}),
+                        ]),
+                        make_lockup("jiPy3wfycxk", "EN Popular", vec![
+                            json!({"text": {"content": "15K views"}}),
+                            json!({"text": {"content": "1 year ago"}}),
+                        ]),
+                        make_lockup("Gjz2hFBc5VU", "Compact Popular", vec![
+                            json!({"text": {"content": "5,1\u{00a0}rb"}}),
+                            json!({"text": {"content": "3 bln lalu"}}),
+                        ]),
+                        make_lockup("AbCdEfGhIjK", "Single Row With Owner", vec![
+                            json!({"text": {"content": "Creator Name"}}),
+                            json!({"text": {"content": "12K views"}}),
+                            json!({"text": {"content": "2 months ago"}}),
+                        ]),
+                        make_lockup("ZyXwVuTsRqP", "Missing Meta", vec![
+                            json!({"text": {"content": "Creator Only"}}),
+                        ]),
+                        make_lockup("NoViewsId01", "Zero Views ID", vec![
+                            json!({"text": {"content": "Belum ditonton"}}),
+                            json!({"text": {"content": "2 menit yang lalu"}}),
+                        ]),
+                        make_lockup("NumericOwn1", "Numeric Owner", vec![
+                            json!({"text": {"content": "123"}}),
+                            json!({"text": {"content": "12K views"}}),
+                            json!({"text": {"content": "2 months ago"}}),
+                        ]),
+                        json!({
+                            "richItemRenderer": {
+                                "content": {
+                                    "lockupViewModel": {
+                                        "contentId": "ChicagoTrb1",
+                                        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                                        "metadata": {
+                                            "lockupMetadataViewModel": {
+                                                "title": { "content": "Owner Contains Ago" },
+                                                "metadata": {
+                                                    "contentMetadataViewModel": {
+                                                        "metadataRows": [
+                                                            { "metadataParts": [{ "text": { "content": "Chicago Tribune" } }] },
+                                                            { "metadataParts": [
+                                                                { "text": { "content": "12K views" } },
+                                                                { "text": { "content": "2 months ago" } },
+                                                            ] },
+                                                        ]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "contentImage": {
+                                            "thumbnailViewModel": {
+                                                "image": { "sources": [{ "url": "https://i.ytimg.com/vi/ChicagoTrb1/hqdefault.jpg", "width": 480 }] }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }),
+                    ]
+                }
+            }]
+        });
+        let (info, page) = parse_channel_response(&resp, "UCn6SR7ydN0VY4fpStlt-VjQ");
+        assert_eq!(info.name, "Channel");
+        assert_eq!(page.items.len(), 8);
+
+        let id_item = &page.items[0];
+        assert_eq!(id_item.channel, "");
+        assert_eq!(id_item.views_text, "138\u{00a0}rb x ditonton");
+        assert_eq!(id_item.published_text, "1 tahun yang lalu");
+
+        let en_item = &page.items[1];
+        assert_eq!(en_item.channel, "");
+        assert_eq!(en_item.views_text, "15K views");
+        assert_eq!(en_item.published_text, "1 year ago");
+
+        let compact = &page.items[2];
+        assert_eq!(compact.channel, "");
+        assert_eq!(compact.views_text, "5,1\u{00a0}rb");
+        assert_eq!(compact.published_text, "3 bln lalu");
+
+        let single_row = &page.items[3];
+        assert_eq!(single_row.channel, "Creator Name");
+        assert_eq!(single_row.views_text, "12K views");
+        assert_eq!(single_row.published_text, "2 months ago");
+
+        let missing = &page.items[4];
+        assert_eq!(missing.channel, "Creator Only");
+        assert_eq!(missing.views_text, "");
+        assert_eq!(missing.published_text, "");
+
+        let zero = &page.items[5];
+        assert_eq!(zero.channel, "");
+        assert_eq!(zero.views_text, "Belum ditonton");
+        assert_eq!(zero.published_text, "2 menit yang lalu");
+
+        let numeric_owner = &page.items[6];
+        assert_eq!(numeric_owner.channel, "123");
+        assert_eq!(numeric_owner.views_text, "12K views");
+        assert_eq!(numeric_owner.published_text, "2 months ago");
+
+        let chicago = &page.items[7];
+        assert_eq!(chicago.channel, "Chicago Tribune");
+        assert_eq!(chicago.views_text, "12K views");
+        assert_eq!(chicago.published_text, "2 months ago");
+    }
+
+    #[test]
     fn parses_channel_search_selected_expandable_tab_only() {
         let resp = json!({
             "metadata": {
