@@ -811,6 +811,7 @@ impl YtApp {
                         let auth_epoch = self.backend.auth_epoch();
                         self.home_loading = true;
                         let _ = self.backend.tx.send(Request::LoadHome {
+                            requested_chip: None,
                             params: None,
                             continuation: None,
                             append: false,

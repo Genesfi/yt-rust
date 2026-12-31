@@ -205,9 +205,9 @@ impl YtApp {
             let chip = &self.home_chips[idx];
             let params = chip.params.clone();
             let continuation = chip.continuation.clone();
-            self.pending_home_chip = Some(idx);
             self.home_loading = true;
             let _ = self.backend.tx.send(Request::LoadHome {
+                requested_chip: Some(idx),
                 params,
                 continuation,
                 append: false,
@@ -219,6 +219,7 @@ impl YtApp {
                 None => {
                     self.home_loading = true;
                     let _ = self.backend.tx.send(Request::LoadHome {
+                        requested_chip: None,
                         params: None,
                         continuation: None,
                         append: false,
@@ -539,6 +540,7 @@ impl YtApp {
             self.handle_grid_action(&ctx, act, |app| {
                 app.home_loading = true;
                 let _ = app.backend.tx.send(Request::LoadHome {
+                    requested_chip: None,
                     params: None,
                     continuation: cont,
                     append: true,

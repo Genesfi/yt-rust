@@ -839,6 +839,7 @@ impl YtApp {
         }
         self.home_loading = true;
         let _ = self.backend.tx.send(Request::LoadHome {
+            requested_chip: None,
             params,
             continuation,
             append: false,

@@ -15,6 +15,7 @@ impl YtApp {
         while let Ok(resp) = self.backend.rx.try_recv() {
             match resp {
                 Response::HomeLoaded {
+                    requested_chip,
                     mut items,
                     chips,
                     continuation,
@@ -23,13 +24,12 @@ impl YtApp {
                 } => {
                     self.home_loading = false;
                     if !append {
-                        let pending = self.pending_home_chip.take();
                         if items.is_empty() && !self.home_items.is_empty() {
                             continue;
                         }
                         if !chips.is_empty() {
                             self.home_chips = chips;
-                        } else if let Some(idx) = pending {
+                        } else if let Some(idx) = requested_chip {
                             for (i, chip) in self.home_chips.iter_mut().enumerate() {
                                 chip.selected = i == idx;
                             }
@@ -1968,11 +1968,11 @@ impl YtApp {
                         self.remote_history_continuation = None;
                         self.history_feedback_tokens.clear();
                     }
-                    if !restored || self.home_is_fallback {
+                    // A restored profile metadata update does not start a Home request.
+                    if !restored {
                         self.home_is_fallback = false;
                         self.home_items.clear();
                         self.home_chips.clear();
-                        self.pending_home_chip = None;
                         self.home_continuation = None;
                         self.home_loading = true;
                     }
@@ -2597,12 +2597,13 @@ impl YtApp {
                 Response::Error(msg) => {
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
-                        self.pending_home_chip = None;
+                        if msg.starts_with("Home feed failed: pagination:") {
+                            self.home_continuation = None;
+                        }
                     } else if msg.starts_with("Shorts load failed:") {
                         self.shorts_loading = false;
                         self.shorts_sequence_loading = false;
                     } else {
-                        self.home_loading = false;
                         self.subs_loading = false;
                         self.all_subs_loading = false;
                         self.playlist_loading = false;
