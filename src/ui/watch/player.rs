@@ -49,6 +49,19 @@ impl YtApp {
             12.0
         };
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        if !is_sliding_short {
+            if let Some(access) = self.video_access_notice() {
+                let id = self.active_watch_id.as_deref()
+                    .or_else(|| self.watch.as_ref().map(|w| w.id.as_str()));
+                if access.draw(ui, rect, radius, id, false) {
+                    self.reload_active_stream();
+                }
+                if resp.double_clicked() && !is_shorts {
+                    self.toggle_fullscreen(ctx);
+                }
+                return open_channel;
+            }
+        }
         let use_video_ambilight = !self.playback.native_window && self.ambient_mode == crate::model::AmbientMode::VideoAmbilight
             && self.ambient_glow
             && !is_fullscreen

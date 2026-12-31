@@ -37,6 +37,7 @@ impl YtApp {
             &mut self.stream_recovering_since,
             &mut slot.stream_recovering_since,
         );
+        std::mem::swap(&mut self.access_notice, &mut slot.access_notice);
         std::mem::swap(&mut self.last_error, &mut slot.last_error);
         std::mem::swap(&mut self.net_auto_reloaded, &mut slot.net_auto_reloaded);
         std::mem::swap(&mut self.buffering_since, &mut slot.buffering_since);
@@ -1841,6 +1842,7 @@ impl YtApp {
             .as_ref()
             .map(|w| w.id.clone())
             .or_else(|| self.active_watch_id.clone());
+        self.access_notice = None;
         self.active_watch_id = Some(video_id.to_owned());
         self.watch_loading = true;
         if prev_id.as_deref() != Some(video_id) {

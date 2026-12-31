@@ -529,6 +529,10 @@ pub enum Response {
         query: String,
         suggestions: Vec<SearchSuggestion>,
     },
+    WatchFailed {
+        video_id: String,
+        message: String,
+    },
     WatchReady {
         data: Box<WatchData>,
         selected_video_url: String,

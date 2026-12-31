@@ -164,7 +164,9 @@ impl YtApp {
 
                         let (vrect, vresp) = ui.allocate_exact_size(video_size, Sense::click());
                         ui.painter().rect_filled(vrect, 11.0, Color32::BLACK);
-                        if self.audio_only_mode {
+                        if let Some(access) = self.video_access_notice() {
+                            access.draw(ui, vrect, 11.0, None, true);
+                        } else if self.audio_only_mode {
                             if let Some(w) = &self.watch {
                                 if !w.id.starts_with("local:") {
                                     let thumb_url =
@@ -1414,7 +1416,9 @@ impl YtApp {
                 .last_error
                 .as_deref()
                 .unwrap_or_else(|| i18n::t("watch.pip.conn_interrupted"));
-            if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
+            if let Some(access) = self.video_access_notice() {
+                access.draw(ui, vrect, 0.0, None, true);
+            } else if draw_stream_error_overlay(ui, vrect, 0.0, err_msg, self.net_online, false)
                 == StreamOverlayAction::Reload
             {
                 any_control_hit = true;

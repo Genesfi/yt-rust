@@ -3071,9 +3071,10 @@ impl Backend {
                                             if let Some((_, play_gen)) = history_track {
                                                 cur_clone.finish_track(&video_id, play_gen);
                                             }
-                                            let _ = resp_tx.send(Response::Error(format!(
-                                                "Playback failed: {e:#}"
-                                            )));
+                                            let _ = resp_tx.send(Response::WatchFailed {
+                                                video_id,
+                                                message: format!("Playback failed: {e:#}"),
+                                            });
                                             wake();
                                         }
                                     }
