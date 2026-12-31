@@ -542,10 +542,17 @@ impl YtApp {
                             .as_ref()
                             .and_then(|i| i.avatar_url.clone());
                         for it in &mut items {
-                            if it.channel.is_empty() && !self.channel_name.is_empty() {
+                            let owns_current = it.channel_id.is_none()
+                                || it.channel_id.as_deref() == Some(channel_id.as_str());
+                            let is_placeholder = it.channel.is_empty() || it.channel == "Channel";
+                            if is_placeholder
+                                && owns_current
+                                && !self.channel_name.is_empty()
+                                && self.channel_name != "Channel"
+                            {
                                 it.channel = self.channel_name.clone();
                             }
-                            if it.channel_avatar_url.is_none() {
+                            if it.channel_avatar_url.is_none() && owns_current {
                                 it.channel_avatar_url = ch_avatar.clone();
                             }
                         }

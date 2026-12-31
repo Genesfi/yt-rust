@@ -1603,6 +1603,54 @@ pub(super) fn parse_playlist_video_renderer(pvr: &Value) -> Option<VideoItem> {
     })
 }
 
+fn looks_like_view_count_text(s: &str) -> bool {
+    let low = s.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if low.contains("view")
+        || low.contains("watching")
+        || low.contains("waiting")
+        || low.contains("ditonton")
+        || low.contains("menonton")
+        || low.contains("menunggu")
+    {
+        return true;
+    }
+    let clean: String = low
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{FEFF}' | '\u{00A0}'
+            )
+        })
+        .collect();
+    let num = clean
+        .strip_suffix("rb")
+        .or_else(|| clean.strip_suffix("ribu"))
+        .or_else(|| clean.strip_suffix("jt"))
+        .or_else(|| clean.strip_suffix("juta"))
+        .or_else(|| clean.strip_suffix("miliar"))
+        .or_else(|| clean.strip_suffix(['k', 'm', 'b']))
+        .unwrap_or(clean.as_str())
+        .trim();
+    !num.is_empty()
+        && num.chars().any(|c| c.is_ascii_digit())
+        && num.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+}
+
+fn looks_like_published_text(s: &str) -> bool {
+    let low = s.trim().to_ascii_lowercase();
+    low.contains("ago")
+        || low.contains("yang lalu")
+        || low.contains(" lalu")
+        || low.contains("streamed")
+        || low.contains("premier")
+        || low.contains("tayang")
+        || low.contains("streaming")
+}
+
 pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     let ctype = lm["contentType"].as_str().unwrap_or_default();
     let mix_ep = &lm["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]
@@ -1706,37 +1754,45 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
                 })
                 .collect();
             if idx == 0 && !filtered.is_empty() {
-                if filtered[0].contains("view") || filtered[0].contains("watching") {
-                    views_text = filtered[0].to_owned();
+                let first = filtered[0].trim();
+                let first_is_views = looks_like_view_count_text(first)
+                    && (filtered.len() > 1
+                        || first.to_ascii_lowercase().contains("view")
+                        || first.to_ascii_lowercase().contains("ditonton")
+                        || first.to_ascii_lowercase().contains("watching")
+                        || first.to_ascii_lowercase().contains("menonton")
+                        || first.to_ascii_lowercase().contains("waiting")
+                        || first.to_ascii_lowercase().contains("menunggu"));
+                if first_is_views {
+                    views_text = first.to_owned();
                     for &p in &filtered[1..] {
                         if published_text.is_empty() {
-                            published_text = p.to_owned();
+                            published_text = p.trim().to_owned();
+                        }
+                    }
+                } else if looks_like_published_text(first) {
+                    published_text = first.to_owned();
+                    for &p in &filtered[1..] {
+                        let pt = p.trim();
+                        if views_text.is_empty() && looks_like_view_count_text(pt) {
+                            views_text = pt.to_owned();
                         }
                     }
                 } else {
-                    channel = filtered[0].to_owned();
+                    channel = first.to_owned();
+                    for &p in &filtered[1..] {
+                        let pt = p.trim();
+                        if views_text.is_empty() && looks_like_view_count_text(pt) {
+                            views_text = pt.to_owned();
+                        } else if published_text.is_empty() {
+                            published_text = pt.to_owned();
+                        }
+                    }
                 }
             } else {
                 for p in filtered {
                     let pt = p.trim();
-                    let is_views = pt.contains("view")
-                        || pt.contains("watching")
-                        || pt.contains("waiting")
-                        || (views_text.is_empty() && {
-                            let clean: String = pt
-                                .chars()
-                                .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{FEFF}'))
-                                .collect();
-                            let last = clean.chars().last().unwrap_or(' ');
-                            let num = if matches!(last, 'K' | 'k' | 'M' | 'm' | 'B' | 'b') {
-                                &clean[..clean.len() - 1]
-                            } else {
-                                clean.as_str()
-                            };
-                            !num.is_empty()
-                                && num.chars().any(|c| c.is_ascii_digit())
-                                && num.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',')
-                        });
+                    let is_views = views_text.is_empty() && looks_like_view_count_text(pt);
                     if is_views {
                         views_text = pt.to_owned();
                     } else if published_text.is_empty() {
