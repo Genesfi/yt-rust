@@ -365,9 +365,9 @@
     "channel": {
       "newest": "Terbaru",
       "oldest": "Terlama",
-      "most_views": "Paling banyak ditonton",
+      "most_views": "Populer",
       "least_views": "Paling sedikit ditonton",
-      "members": "Member",
+      "members": "Khusus member",
       "public": "Publik",
       "page_failed": "Gagal memuat halaman berikutnya.",
       "loaded_sort": "Diurutkan dari {count} video yang dimuat",

@@ -365,9 +365,9 @@
     "channel": {
       "newest": "Newest",
       "oldest": "Oldest",
-      "most_views": "Most viewed",
+      "most_views": "Popular",
       "least_views": "Least viewed",
-      "members": "Members",
+      "members": "Members only",
       "public": "Public",
       "page_failed": "Could not load the next page.",
       "loaded_sort": "Sorted across {count} loaded videos",
