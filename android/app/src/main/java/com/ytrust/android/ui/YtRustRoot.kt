@@ -4,14 +4,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,20 +31,27 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.ytrust.android.data.AndroidUpdateInfo
 import com.ytrust.android.data.AndroidUpdater
 import com.ytrust.android.data.InstallApkResult
@@ -76,8 +87,8 @@ import com.ytrust.android.ui.screens.shorts.ShortsScreen
 import com.ytrust.android.ui.screens.shorts.ShortsViewModel
 import com.ytrust.android.ui.screens.subscriptions.SubscriptionsScreen
 import com.ytrust.android.ui.screens.subscriptions.SubscriptionsViewModel
+import com.ytrust.android.ui.screens.watch.FloatingVideoMiniPlayer
 import com.ytrust.android.ui.screens.watch.WatchPlayerOverlay
-import com.ytrust.android.ui.screens.watch.YouTubeMiniPlayerBar
 import com.ytrust.android.ui.screens.you.YouScreen
 import com.ytrust.android.ui.screens.you.YouViewModel
 import com.ytrust.android.ui.theme.YtTheme
@@ -95,6 +106,7 @@ sealed interface OverlayRoute {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun YtRustRoot(
     repository: YtRepository,
@@ -377,8 +389,50 @@ fun YtRustRoot(
     val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val currentOverlay = overlayStack.lastOrNull()
     val isShortsActive = currentOverlay == null && selectedTab == BottomTab.Shorts
-    val hasMiniPlayer = playerState.activeVideo != null && !playerState.isExpanded && !isShortsActive
-    val miniPlayerHeight = if (hasMiniPlayer) 60.dp else 0.dp
+    val hasMiniPlayer = playerState.activeVideo != null && !playerState.isExpanded && !isShortsActive && !isInPipMode
+    val miniPlayerHeight = 0.dp
+    val currentController by rememberUpdatedState(playerController)
+    val currentZoomFill by rememberUpdatedState(playerState.isZoomFill)
+    val currentIsExpandedOrPip by rememberUpdatedState(playerState.isExpanded || isInPipMode)
+    val currentKeepScreenOn by rememberUpdatedState(
+        (playerState.isPlaying || playerState.isBuffering) && !playerState.audioOnlyMode,
+    )
+    val sharedVideoView = remember {
+        movableContentOf { viewMod: Modifier ->
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = if (currentIsExpandedOrPip && currentZoomFill) {
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        } else {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        }
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        player = currentController.exoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== currentController.exoPlayer) {
+                        view.player = currentController.exoPlayer
+                    }
+                    val targetResize = if (currentIsExpandedOrPip && currentZoomFill) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    if (view.resizeMode != targetResize) {
+                        view.resizeMode = targetResize
+                    }
+                    view.keepScreenOn = currentKeepScreenOn
+                },
+                modifier = viewMod,
+            )
+        }
+    }
 
     LaunchedEffect(isShortsActive) {
         if (isShortsActive) {
@@ -406,12 +460,6 @@ fun YtRustRoot(
             },
             bottomBar = {
                 Column {
-                    if (hasMiniPlayer) {
-                        YouTubeMiniPlayerBar(
-                            state = playerState,
-                            controller = playerController,
-                        )
-                    }
                     YouTubeBottomBar(
                         selectedTab = selectedTab,
                         onSelectTab = { tab ->
@@ -648,6 +696,16 @@ fun YtRustRoot(
                         }
                     }
                 }
+                if (hasMiniPlayer) {
+                    val imeBottom = with(LocalDensity.current) { WindowInsets.ime.getBottom(this).toDp() }
+                    val extraIme = (imeBottom - innerPadding.calculateBottomPadding()).coerceAtLeast(0.dp)
+                    FloatingVideoMiniPlayer(
+                        state = playerState,
+                        controller = playerController,
+                        videoView = sharedVideoView,
+                        modifier = Modifier.padding(bottom = extraIme),
+                    )
+                }
             }
         }
 
@@ -663,6 +721,7 @@ fun YtRustRoot(
                 isInPipMode = isInPipMode,
                 onEnterPip = onEnterPipRequested,
                 onVideoBoundsChanged = onVideoBoundsChanged,
+                externalVideoView = sharedVideoView,
             )
         }
 
