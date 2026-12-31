@@ -750,7 +750,7 @@ fun WatchPlayerOverlay(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { controller.retryWatch() },
+                        onClick = { controller.retryWatch(preservePosition = state.watchData?.isLive == false) },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,

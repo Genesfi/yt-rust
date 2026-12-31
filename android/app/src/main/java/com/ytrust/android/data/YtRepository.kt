@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.webkit.CookieManager
 import com.ytrust.android.player.AndroidPoTokenMinter
 import com.ytrust.android.player.AndroidTvJscSolver
+import com.ytrust.android.player.buildQualityOptions
+import com.ytrust.android.player.defaultWatchQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,6 +66,8 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.abs
+
+internal const val DIRECT_TV_SOURCE = "InnerTube (TV OAuth) Direct"
 
 class YtRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -746,15 +750,84 @@ class YtRepository(context: Context) {
         videoId: String,
         forceFallback: Boolean = false,
         allowWebViewPoToken: Boolean = true,
+        directIosDenied: Boolean = false,
     ): AndroidWatchData = withContext(Dispatchers.IO) {
         ensureInitialized()
         var primaryErr: Exception? = null
         var lastFallbackErr: Exception? = null
         var sdFallback: AndroidWatchData? = null
+        val preferred = getPreferredMaxQuality().takeIf { it > 0 } ?: 1080
+        var denied = false
+        var directTv: AndroidWatchData? = null
+        var deniedPrimary: AndroidWatchData? = null
+
+        suspend fun usable(data: AndroidWatchData): Boolean {
+            if (data.isLive || (!allowWebViewPoToken && !forceFallback)) return true
+            val choice = defaultWatchQuality(buildQualityOptions(data), preferred, data.isLive) ?: return false
+            val fmt = choice.format
+            val hls = data.hlsUrl
+            val prefersHls = data.playerClientLabel.contains("VisionOS") || data.playerClientLabel.contains("iOS")
+            if (!hls.isNullOrBlank() && (choice.isAutoHls || prefersHls ||
+                    fmt?.url?.contains(".m3u8", true) == true || fmt?.url?.contains("/manifest/hls", true) == true)) {
+                if (!forceFallback && !denied) return true
+                val height = fmt?.qualityClass ?: preferred.toUInt()
+                if (!client.hlsMediaDenied(hls, height, data.userAgent)) return true
+                denied = true
+                appendAppLog("WARN", "Fallback", "${data.playerClientLabel} HLS HTTP 403 for $videoId")
+                return false
+            }
+            if (fmt == null) return false
+            val track = data.audioTracks.firstOrNull { it.isDefault } ?: data.audioTracks.firstOrNull()
+            val audio = if (fmt.hasAudio) null else (track?.url ?: data.audioUrl)
+            if (!client.directMediaDenied(fmt.url, fmt.contentLength, audio, data.userAgent)) return true
+            denied = true
+            appendAppLog("WARN", "Fallback", "${data.playerClientLabel} direct media HTTP 403 for $videoId")
+            // A rejected proxy block doesn't tell us whether a progressive Media3
+            // request will play. Keep the signed-in VOD only as a last resort.
+            if (data.playerClientLabel == "InnerTube (TV OAuth)" && hls.isNullOrBlank() &&
+                fmt.url.startsWith("https://") && !fmt.url.contains(".m3u8") &&
+                !fmt.url.contains("/manifest/")
+            ) {
+                val muxed = data.videoFormats.filter {
+                    it.hasAudio && it.url.startsWith("https://") && !it.url.contains(".m3u8") &&
+                        !it.url.contains("/manifest/") && it.qualityClass.toInt() <= preferred
+                }
+                directTv = data.copy(
+                    playerClientLabel = DIRECT_TV_SOURCE,
+                    videoFormats = muxed.ifEmpty { data.videoFormats },
+                )
+            }
+            return false
+        }
+
+        suspend fun acceptFallback(data: AndroidWatchData): Boolean {
+            // A small range can pass even when both the proxy and Media3 got 403.
+            // Keep the alternate source instead of spending the last recovery on iOS again.
+            if (directIosDenied && sdFallback != null && !data.isLive && data.hlsUrl.isNullOrBlank() &&
+                data.playerClientLabel == "InnerTube (iOS)"
+            ) {
+                appendAppLog("INFO", "Fallback", "Skipping denied direct iOS retry for $videoId")
+                return false
+            }
+            if (!usable(data)) return false
+            val maxQ = data.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
+            if (data.isLive || maxQ > 360u || preferred <= 360 || data.videoFormats.isEmpty() || !allowWebViewPoToken) {
+                appendAppLog("INFO", "Fallback", "Selected ${data.playerClientLabel} max=${maxQ}p for $videoId")
+                return true
+            }
+            if (sdFallback == null) sdFallback = data
+            appendAppLog("INFO", "Fallback", "Keeping ${data.playerClientLabel} ${maxQ}p while checking HD for $videoId")
+            return false
+        }
+
         if (!forceFallback) {
             for (attempt in 0..1) {
                 try {
                     val primary = client.fetchWatch(videoId)
+                    if (allowWebViewPoToken && primary.playerClientLabel == "InnerTube (iOS)" && !usable(primary)) {
+                        if (denied) deniedPrimary = primary
+                        break
+                    }
                     val hasAudio = !primary.audioUrl.isNullOrBlank() || primary.audioTracks.isNotEmpty()
                     val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
                     val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
@@ -777,6 +850,33 @@ class YtRepository(context: Context) {
             }
         }
 
+        if (deniedPrimary != null || directIosDenied) {
+            val producer = try {
+                client.fetchProducerVod(videoId, preferred.toUInt())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (producer != null) {
+                // Preserve signed-in metadata, comments, chapters and recommendations.
+                val recovered = deniedPrimary?.copy(
+                    videoFormats = producer.videoFormats,
+                    audioTracks = producer.audioTracks,
+                    audioUrl = producer.audioUrl,
+                    hlsUrl = producer.hlsUrl,
+                    userAgent = producer.userAgent,
+                    playerClientLabel = producer.playerClientLabel,
+                ) ?: producer
+                val maxQ = recovered.videoFormats.maxOf { it.qualityClass }
+                appendAppLog("INFO", "Fallback", "Verified iOS Producer HLS max=${maxQ}p for $videoId")
+                if (maxQ > 360u || preferred <= 360) return@withContext recovered
+                sdFallback = recovered
+            } else {
+                appendAppLog("INFO", "Fallback", "iOS Producer HLS unavailable for $videoId")
+            }
+        }
+
         val tvLinked = runCatching { client.isTvLinked() }.getOrDefault(false)
         // Fast-path fallback: when TV OAuth is linked (matching Desktop), try TVHTML5+EJS first
         // (~0.5s) instead of blocking up to 25s waiting for a BotGuard WebView PO token.
@@ -787,16 +887,11 @@ class YtRepository(context: Context) {
                     appendAppLog("WARN", "Fallback", "TV OAuth fallback failed for $videoId: ${it.message}")
                 }
                 .getOrNull()
-            if (tvFast != null) {
-                val tvMaxQ = tvFast.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
-                if (tvMaxQ > 360u || tvFast.isLive || sdFallback == null) {
-                    return@withContext tvFast
-                }
-            }
+            if (tvFast != null && acceptFallback(tvFast)) return@withContext tvFast
         }
 
         val msg = primaryErr?.message.orEmpty()
-        val needsPoToken = forceFallback ||
+        val needsPoToken = forceFallback || denied ||
             sdFallback != null ||
             msg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
             msg.contains("Sign in to confirm", ignoreCase = true) ||
@@ -817,20 +912,18 @@ class YtRepository(context: Context) {
                 if (minted != null) {
                     runCatching {
                         val webSolved = fetchWatchViaWebFallback(videoId, minted.playerPot, minted.streamPot)
-                        val webQ = webSolved.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
-                        if (webQ > 360u || webSolved.isLive || sdFallback == null) {
-                            return@withContext webSolved
-                        }
+                        if (acceptFallback(webSolved)) return@withContext webSolved
                     }.onFailure {
                         lastFallbackErr = it as? Exception ?: Exception(it.message)
                         appendAppLog("WARN", "Fallback", "WEB+BotGuard failed for $videoId: ${it.message}")
                     }
                     runCatching {
-                        return@withContext client.fetchWatchWithPot(
+                        val refreshed = client.fetchWatchWithPot(
                             videoId,
                             minted.playerPot,
                             minted.streamPot,
                         )
+                        if (acceptFallback(refreshed)) return@withContext refreshed
                     }.onFailure {
                         lastFallbackErr = it as? Exception ?: Exception(it.message)
                         appendAppLog("WARN", "Fallback", "watch_with_pot failed for $videoId: ${it.message}")
@@ -846,9 +939,17 @@ class YtRepository(context: Context) {
                     appendAppLog("WARN", "Fallback", "TV fallback failed for $videoId: ${it.message}")
                 }
                 .getOrNull()
-            if (tvResult != null) return@withContext tvResult
+            if (tvResult != null && acceptFallback(tvResult)) return@withContext tvResult
         }
-        sdFallback?.let { return@withContext it }
+        sdFallback?.let {
+            appendAppLog("INFO", "Fallback", "Using retained ${it.playerClientLabel} for $videoId")
+            return@withContext it
+        }
+        directTv?.let {
+            appendAppLog("INFO", "Fallback", "Trying TV OAuth via Media3 after range denials for $videoId")
+            return@withContext it
+        }
+        if (denied) throw IllegalStateException("Stream returned HTTP 403. Retry to refresh playback.")
         throw (primaryErr ?: lastFallbackErr ?: IllegalStateException("Failed to resolve stream for $videoId"))
     }
 

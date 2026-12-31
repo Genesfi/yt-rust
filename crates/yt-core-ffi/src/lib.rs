@@ -351,6 +351,24 @@ impl YtAndroidClient {
         self.fetch_watch_with_pot(video_id, None, None).await
     }
 
+    /// Use only after a VOD media denial. A timeout leaves the normal fallback chain intact.
+    pub async fn fetch_producer_vod(&self, video_id: String, height: u32) -> Option<AndroidWatchData> {
+        let attempt = async {
+            let (cfg, _) = self.ensure_config().await;
+            let http = yt_core::proxy::youtube_player_client(&self.http);
+            let data = innertube::producer_vod(&http, &video_id, &cfg).await?;
+            let ua = innertube::PRODUCER_UA;
+            if probe_hls_denial(&self.http, data.hls_url.as_deref()?, height, ua).await != Some(false) {
+                return None;
+            }
+            let result = self.enrich_and_wrap_watch(
+                &video_id, data, ua.to_owned(), "InnerTube (iOS Producer)".to_owned(),
+            ).await;
+            (!result.video_formats.is_empty()).then_some(result)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(4), attempt).await.ok().flatten()
+    }
+
     pub async fn fetch_watch_with_pot(
         &self,
         video_id: String,
@@ -412,6 +430,69 @@ impl YtAndroidClient {
         };
         let label = client.label().to_owned();
         Ok(self.enrich_and_wrap_watch(&video_id, data, ua, label).await)
+    }
+
+    /// Check the selected VOD playlists and first media segments on recovery.
+    /// As with direct tracks, only a confirmed denial rules out a source.
+    pub async fn hls_media_denied(&self, url: String, height: u32, user_agent: String) -> bool {
+        let check = probe_hls_denial(&self.http, &url, height, &user_agent);
+        matches!(tokio::time::timeout(Duration::from_secs(2), check).await, Ok(Some(true)))
+    }
+
+    /// Match the proxy's range modes. A timeout or an uncertain response must
+    /// not discard a potentially usable track.
+    pub async fn direct_media_denied(
+        &self,
+        video: String,
+        size: u64,
+        audio: Option<String>,
+        user_agent: String,
+    ) -> bool {
+        let probe = |url: String, size: u64| {
+            let ua = &user_agent;
+            async move {
+                if !url.starts_with("https://") || url.contains("range=")
+                    || url.contains(".m3u8") || url.contains("/manifest/")
+                {
+                    return false;
+                }
+                let http = yt_core::proxy::client_for_url(&self.http, &url);
+                // Match the real proxy block on both tracks. Only read headers.
+                let size = size.max(yt_core::proxy::extract_clen_from_url(&url));
+                let (start, end) = yt_core::proxy::block_range(2, size);
+                let range = if start < size {
+                    format!("{start}-{end}")
+                } else {
+                    format!("0-{}", if size == 0 { 1023 } else { (size - 1).min(1023) })
+                };
+                let sep = if url.contains('?') { '&' } else { '?' };
+                let query = format!("{url}{sep}range={range}");
+                let alt = if ua == innertube::VISIONOS_UA {
+                    innertube::WEB_UA
+                } else {
+                    innertube::VISIONOS_UA
+                };
+                for (uri, agent, header) in [
+                    (query.as_str(), ua.as_str(), false),
+                    (url.as_str(), ua.as_str(), true),
+                    (url.as_str(), alt, true),
+                ] {
+                    let mut req = http.get(uri).header("User-Agent", agent);
+                    if header {
+                        req = req.header("Range", format!("bytes={range}"));
+                    }
+                    if !matches!(req.send().await, Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN) {
+                        return false;
+                    }
+                }
+                true
+            }
+        };
+        let check = async {
+            let (v, a) = tokio::join!(probe(video, size), probe(audio.unwrap_or_default(), 0));
+            v || a
+        };
+        tokio::time::timeout(Duration::from_secs(2), check).await.unwrap_or(false)
     }
 
     /// Wraps a progressive/adaptive `googlevideo.com` URL in the local chunked `&range=a-b`
@@ -1349,6 +1430,59 @@ pub fn botguard_string_to_u8(s: String) -> String {
 #[uniffi::export]
 pub fn botguard_u8_to_base64url(csv: String) -> Result<String, YtError> {
     Ok(botguard::u8_to_base64url(&csv)?)
+}
+
+async fn probe_hls_denial(
+    http: &reqwest::Client,
+    url: &str,
+    height: u32,
+    ua: &str,
+) -> Option<bool> {
+    use yt_core::proxy::{client_for_url, hls_attr, resolve_hls_url, select_hls_master};
+    let get = |url: &str| client_for_url(http, url).get(url).header("User-Agent", ua);
+    let forbidden = reqwest::StatusCode::FORBIDDEN;
+    let probe_segment = |base: String, text: String| async move {
+        let path = text.lines().map(str::trim)
+            .skip_while(|line| !line.starts_with("#EXTINF:"))
+            .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+        let res = get(&resolve_hls_url(&base, path)).send().await.ok()?;
+        if res.status() == forbidden {
+            Some(true)
+        } else {
+            res.status().is_success().then_some(false)
+        }
+    };
+    let master = get(url).send().await.ok()?;
+    if master.status() == forbidden {
+        return Some(true);
+    }
+    let text = master.error_for_status().ok()?.text().await.ok()?;
+    if text.contains("#EXTINF:") {
+        return probe_segment(url.to_owned(), text).await;
+    }
+    let selected = select_hls_master(&text, height)?;
+    let probe_track = |uri: String| async move {
+        let track = resolve_hls_url(url, &uri);
+        let res = get(&track).send().await.ok()?;
+        if res.status() == forbidden {
+            return Some(true);
+        }
+        probe_segment(track, res.error_for_status().ok()?.text().await.ok()?).await
+    };
+    let video = selected.lines().map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let audio = selected.lines().find(|line| line.starts_with("#EXT-X-MEDIA:"))
+        .and_then(|line| hls_attr(line, "URI"));
+    if let Some(audio) = audio {
+        let (v, a) = tokio::join!(probe_track(video.to_owned()), probe_track(audio));
+        match (v, a) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
+    } else {
+        probe_track(video.to_owned()).await
+    }
 }
 
 fn append_pot_param(url: &str, pot: &str) -> String {
