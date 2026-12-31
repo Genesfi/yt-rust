@@ -1653,18 +1653,53 @@ impl YtApp {
                 icon::VOLUME_2
             };
             let vol_state_id = egui::Id::unique("player_vol_hover_state");
+            let vol_scroll_pop_id = egui::Id::unique("player_vol_scroll_pop_at");
             let (prev_rect, prev_dragging) = ui
                 .ctx()
                 .data(|d| d.get_temp::<(Option<Rect>, bool)>(vol_state_id))
                 .unwrap_or((None, false));
+            let vol_scroll_pop_at = ui
+                .ctx()
+                .data(|d| d.get_temp::<Instant>(vol_scroll_pop_id));
+            let vol_scroll_pop_active = vol_scroll_pop_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(1050));
             let vol_area_hovered = prev_dragging
+                || vol_scroll_pop_active
                 || prev_rect.map_or_else(
                     || ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, vec2(34.0, 34.0))),
                     |r| ui.rect_contains_pointer(r),
                 );
+            let vol_pointer_over = prev_dragging
+                || prev_rect.map_or_else(
+                    || ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, vec2(34.0, 34.0))),
+                    |r| ui.rect_contains_pointer(r),
+                );
+            if vol_pointer_over {
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.5 {
+                    let new_vol = apply_volume_scroll(self.volume, scroll_y);
+                    self.volume = new_vol;
+                    self.muted = false;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_mute(false);
+                        mpv.set_volume(new_vol);
+                    }
+                    ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(vol_scroll_pop_id, Instant::now()));
+                    any_interacted = true;
+                }
+            }
+            let vol_scroll_pop_active = ui
+                .ctx()
+                .data(|d| d.get_temp::<Instant>(vol_scroll_pop_id))
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(1050));
+            if vol_scroll_pop_active {
+                ui.ctx().request_repaint_after(Duration::from_millis(60));
+            }
             let vol_expand_t = ui.ctx().animate_bool_with_time(
                 egui::Id::unique("player_vol_expand"),
-                vol_area_hovered,
+                vol_area_hovered || vol_scroll_pop_active,
                 0.16,
             );
             let (vol_rect, vol_resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
@@ -1680,6 +1715,8 @@ impl YtApp {
             let slider_w = 58.0 * theme::ease_out_cubic(vol_expand_t);
             let mut slider_rect_opt: Option<Rect> = None;
             let mut slider_dragging = false;
+            let mut pop_anchor: Option<(f32, f32)> = None;
+            let mut show_vol_pop = vol_scroll_pop_active;
             if slider_w > 2.0 {
                 let (srect, sresp) =
                     ui.allocate_exact_size(Vec2::new(slider_w, 24.0), Sense::click_and_drag());
@@ -1724,6 +1761,39 @@ impl YtApp {
                         }
                     }
                 }
+                if sresp.hovered() || sresp.dragged() || sresp.clicked() {
+                    show_vol_pop = true;
+                }
+                let pop_vx = tr.left()
+                    + tr.width()
+                        * if self.muted {
+                            0.0
+                        } else {
+                            (self.volume / 100.0).clamp(0.0, 1.0) as f32
+                        };
+                pop_anchor = Some((pop_vx, srect.top() - 4.0));
+            }
+            let vol_pop_t = ui.ctx().animate_bool_with_time(
+                egui::Id::unique("player_vol_pop_anim"),
+                show_vol_pop,
+                0.12,
+            );
+            if vol_pop_t > 0.01 {
+                let (ax, ay) = pop_anchor.unwrap_or((vol_rect.center().x, vol_rect.top() - 4.0));
+                let vol_pct = if self.muted {
+                    0
+                } else {
+                    self.volume.round() as i32
+                };
+                paint_volume_percent_pop(
+                    ui.ctx(),
+                    ax,
+                    ay,
+                    row_rect.left(),
+                    row_rect.right(),
+                    vol_pct,
+                    vol_pop_t * alpha,
+                );
             }
             let next_hover_rect = match slider_rect_opt {
                 Some(sr) => vol_rect.union(sr).expand2(vec2(2.0, 4.0)),
@@ -4062,4 +4132,71 @@ pub(super) fn draw_win_pip_icon(painter: &egui::Painter, center: egui::Pos2, siz
     painter.line_segment([stem, tip], stroke);
     painter.line_segment([tip, pos2(tip.x - head, tip.y)], stroke);
     painter.line_segment([tip, pos2(tip.x, tip.y + head)], stroke);
+}
+
+pub(super) fn apply_volume_scroll(current: f64, scroll_y: f32) -> f64 {
+    if scroll_y.abs() <= 0.5 {
+        return current.clamp(0.0, 100.0);
+    }
+    (current + f64::from(scroll_y) * 0.1).clamp(0.0, 100.0)
+}
+
+pub(super) fn paint_volume_percent_pop(
+    ctx: &egui::Context,
+    anchor_x: f32,
+    anchor_y: f32,
+    min_x: f32,
+    max_x: f32,
+    vol_pct: i32,
+    pop_alpha: f32,
+) {
+    let a = pop_alpha.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let eased = theme::ease_out_cubic(a);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("player_volume_percent_pop"),
+    ));
+    let text_col = Color32::from_white_alpha((255.0 * eased).round() as u8);
+    let galley = painter.layout_no_wrap(format!("{vol_pct}%"), theme::semibold(11.0), text_col);
+    let pad = vec2(6.0, 3.0);
+    let size = galley.size() + pad * 2.0;
+    let half_w = size.x * 0.5;
+    let lo = min_x + half_w + 4.0;
+    let hi = (max_x - half_w - 4.0).max(lo);
+    let cx = anchor_x.clamp(lo, hi);
+    let y_off = 5.0 * (1.0 - eased);
+    let bottom = anchor_y + y_off;
+    let pill = Rect::from_min_max(pos2(cx - half_w, bottom - size.y), pos2(cx + half_w, bottom));
+    painter.rect_filled(
+        pill,
+        6.0,
+        Color32::from_rgba_unmultiplied(18, 18, 22, (232.0 * eased).round() as u8),
+    );
+    painter.rect_stroke(
+        pill,
+        6.0,
+        Stroke::new(
+            1.0,
+            Color32::from_white_alpha((44.0 * eased).round() as u8),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(pill.min + pad, galley, text_col);
+}
+
+#[cfg(test)]
+mod volume_scroll_tests {
+    use super::apply_volume_scroll;
+
+    #[test]
+    fn scrolls_volume_and_clamps_bounds() {
+        assert_eq!(apply_volume_scroll(50.0, 50.0), 55.0);
+        assert_eq!(apply_volume_scroll(50.0, -50.0), 45.0);
+        assert_eq!(apply_volume_scroll(98.0, 50.0), 100.0);
+        assert_eq!(apply_volume_scroll(2.0, -50.0), 0.0);
+        assert_eq!(apply_volume_scroll(50.0, 0.2), 50.0);
+    }
 }
