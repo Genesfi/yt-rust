@@ -37,9 +37,21 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+  test-core:
+    name: Test (yt-core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The workspace defaults to the desktop package. Exercise the core
+      # library and bundled QuickJS solver without opting into live tests.
+      - name: Run yt-core library tests
+        run: cargo test --locked -p yt-core --lib --features jsc,rustls-tls
+
   release:
     name: Build Release (${{ matrix.label }})
-    needs: [test, test-linux]
+    needs: [test, test-linux, test-core]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
