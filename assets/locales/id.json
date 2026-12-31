@@ -744,6 +744,15 @@
       "highlights_short": "Sorotan",
       "custom_short": "Kustom"
     },
+    "ai_output_lang": {
+      "auto": "Otomatis (App)",
+      "original": "Asli",
+      "indonesian": "Indonesia",
+      "english": "English",
+      "japanese": "Jepang",
+      "korean": "Korea",
+      "spanish": "Spanyol"
+    },
     "stt_engine": {
       "gemini": "Gemini Audio (API)",
       "openai_whisper": "Whisper API (OpenAI / Groq)",
@@ -1555,6 +1564,7 @@
       "ai_tab_summary": "Ringkasan",
       "ai_tab_chapters": "Timestamp",
       "ai_tab_ask": "Tanya",
+      "ai_output_lang_tip": "Bahasa output untuk Ringkasan dan Timestamp (memakai ulang tembolok saat diganti; Tanya tetap mengikuti bahasa pertanyaan)",
       "ai_summarize": "Ringkas",
       "ai_resummarize": "Ringkas ulang",
       "ai_generate_chapters": "Buat Timestamp",

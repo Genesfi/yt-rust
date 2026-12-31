@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::ai_cut::AiOutputLanguage;
 use crate::ai_cut::{
     active_ai_language_name, call_gemini, call_openai_compatible, chunk_blocks,
     compress_transcript_for_ai, format_blocks, parse_timestamp_value, strip_code_fences,
@@ -59,6 +60,8 @@ pub struct AiSummaryResult {
     #[serde(default)]
     pub model: String,
     #[serde(default)]
+    pub language: String,
+    #[serde(default)]
     pub from_cache: bool,
 }
 
@@ -69,6 +72,8 @@ pub struct AiChaptersResult {
     pub chapters: Vec<AiChapter>,
     #[serde(default)]
     pub model: String,
+    #[serde(default)]
+    pub language: String,
     #[serde(default)]
     pub from_cache: bool,
 }
@@ -345,6 +350,8 @@ struct CachedSummary {
     video_id: String,
     #[serde(default)]
     source_lang: Option<String>,
+    #[serde(default)]
+    model_setting: String,
     result: AiSummaryResult,
 }
 
@@ -353,7 +360,14 @@ struct CachedChapters {
     video_id: String,
     #[serde(default)]
     source_lang: Option<String>,
+    #[serde(default)]
+    model_setting: String,
     result: AiChaptersResult,
+}
+
+fn model_matches(cached_model_setting: &str, cfg: &AiCutConfig) -> bool {
+    let cached = cached_model_setting.trim();
+    cached.is_empty() || cached == cfg.active_model().trim()
 }
 
 fn matching_cache_files(
@@ -394,6 +408,7 @@ fn find_original_cached_summary(
     transcript_hash: &str,
 ) -> Option<(String, AiSummaryResult)> {
     let target_key = sanitize_cache_part(&target_lang.to_ascii_lowercase());
+    let mut fallback: Option<(String, AiSummaryResult)> = None;
     for (file_lang, path) in matching_cache_files(data_dir, cfg, video_id, "summary", transcript_hash)
     {
         if file_lang == target_key {
@@ -405,16 +420,27 @@ fn find_original_cached_summary(
         let Ok(parsed) = serde_json::from_str::<CachedSummary>(&raw) else {
             continue;
         };
-        // Never translate a translation; only reuse an original analysis.
+        // Never translate a translation; only reuse an original analysis for the active model.
         if parsed.source_lang.is_some()
             || parsed.video_id != video_id
+            || !model_matches(&parsed.model_setting, cfg)
             || parsed.result.overview.trim().is_empty()
         {
             continue;
         }
-        return Some((file_lang, parsed.result));
+        let mut res = parsed.result;
+        if res.language.is_empty() {
+            res.language = file_lang.clone();
+        }
+        // Prefer an entry explicitly saved as "original" over a language-specific original.
+        if file_lang == "original" {
+            return Some((file_lang, res));
+        }
+        if fallback.is_none() {
+            fallback = Some((file_lang, res));
+        }
     }
-    None
+    fallback
 }
 
 fn find_original_cached_chapters(
@@ -425,6 +451,7 @@ fn find_original_cached_chapters(
     transcript_hash: &str,
 ) -> Option<(String, AiChaptersResult)> {
     let target_key = sanitize_cache_part(&target_lang.to_ascii_lowercase());
+    let mut fallback: Option<(String, AiChaptersResult)> = None;
     for (file_lang, path) in
         matching_cache_files(data_dir, cfg, video_id, "chapters", transcript_hash)
     {
@@ -439,13 +466,23 @@ fn find_original_cached_chapters(
         };
         if parsed.source_lang.is_some()
             || parsed.video_id != video_id
+            || !model_matches(&parsed.model_setting, cfg)
             || parsed.result.chapters.is_empty()
         {
             continue;
         }
-        return Some((file_lang, parsed.result));
+        let mut res = parsed.result;
+        if res.language.is_empty() {
+            res.language = file_lang.clone();
+        }
+        if file_lang == "original" {
+            return Some((file_lang, res));
+        }
+        if fallback.is_none() {
+            fallback = Some((file_lang, res));
+        }
     }
-    None
+    fallback
 }
 
 fn invalidate_translated_caches(
@@ -489,10 +526,16 @@ pub fn load_cached_summary(
     ))
     .ok()?;
     let parsed: CachedSummary = serde_json::from_str(&raw).ok()?;
-    if parsed.video_id != video_id || parsed.result.overview.trim().is_empty() {
+    if parsed.video_id != video_id
+        || !model_matches(&parsed.model_setting, cfg)
+        || parsed.result.overview.trim().is_empty()
+    {
         return None;
     }
     let mut res = parsed.result;
+    if res.language.is_empty() {
+        res.language = lang.to_owned();
+    }
     res.from_cache = true;
     Some(res)
 }
@@ -524,10 +567,17 @@ fn save_cached_summary_with_source(
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let language = if result.language.is_empty() {
+        lang.to_owned()
+    } else {
+        result.language.clone()
+    };
     let payload = CachedSummary {
         video_id: video_id.to_owned(),
         source_lang,
+        model_setting: cfg.active_model().trim().to_owned(),
         result: AiSummaryResult {
+            language,
             from_cache: false,
             ..result.clone()
         },
@@ -554,10 +604,16 @@ pub fn load_cached_chapters(
     ))
     .ok()?;
     let parsed: CachedChapters = serde_json::from_str(&raw).ok()?;
-    if parsed.video_id != video_id || parsed.result.chapters.is_empty() {
+    if parsed.video_id != video_id
+        || !model_matches(&parsed.model_setting, cfg)
+        || parsed.result.chapters.is_empty()
+    {
         return None;
     }
     let mut res = parsed.result;
+    if res.language.is_empty() {
+        res.language = lang.to_owned();
+    }
     res.from_cache = true;
     Some(res)
 }
@@ -589,10 +645,17 @@ fn save_cached_chapters_with_source(
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let language = if result.language.is_empty() {
+        lang.to_owned()
+    } else {
+        result.language.clone()
+    };
     let payload = CachedChapters {
         video_id: video_id.to_owned(),
         source_lang,
+        model_setting: cfg.active_model().trim().to_owned(),
         result: AiChaptersResult {
+            language,
             from_cache: false,
             ..result.clone()
         },
@@ -912,7 +975,9 @@ pub async fn summarize_transcript(
     if !cfg.has_any_provider_configured() {
         anyhow::bail!("AI provider is not configured. Add an API key in Settings -> AI & Auto-Cut.");
     }
-    let lang = active_ai_language_name();
+    let output_lang = cfg.output_language;
+    let lang = output_lang.cache_key_name();
+    let prompt_lang = output_lang.prompt_instruction();
     let transcript_hash = transcript_fingerprint(cues);
     if force_refresh {
         invalidate_translated_caches(data_dir, cfg, video_id, "summary", &transcript_hash);
@@ -922,11 +987,15 @@ pub async fn summarize_transcript(
         {
             return Ok(cached);
         }
-        // Reuse an existing original summary in another language by translating only
-        // the summary text instead of re-analyzing the full transcript.
-        if let Some((source_lang, original)) =
+        // Reuse an existing original summary in another language: return it directly
+        // for `Original`, or translate only the summary text for explicit target languages.
+        if let Some((source_lang, mut original)) =
             find_original_cached_summary(data_dir, cfg, video_id, &lang, &transcript_hash)
         {
+            if output_lang.is_original() {
+                original.from_cache = true;
+                return Ok(original);
+            }
             let payload = serde_json::json!({
                 "overview": original.overview,
                 "key_points": original.key_points,
@@ -948,6 +1017,7 @@ pub async fn summarize_transcript(
                     overview,
                     key_points,
                     model,
+                    language: lang.clone(),
                     from_cache: false,
                 };
                 save_cached_summary_with_source(
@@ -984,7 +1054,7 @@ pub async fn summarize_transcript(
              Rules:\n\
              - Base everything strictly on the transcript.\n\
              - Include 4 to 8 key points with accurate `[MM:SS]` timestamps when helpful.\n\
-             - Always write your entire response (overview and key_points) in {lang}, even if the video title or transcript is in another language."
+             - Always write your entire response (overview and key_points) in {prompt_lang}."
         );
         let user = format!(
             "Video title: {video_title}\nDuration: {dur_str}\n\nTranscript (each line starts with [seconds]):\n{formatted}"
@@ -995,7 +1065,7 @@ pub async fn summarize_transcript(
         let mut partials = Vec::new();
         let mut used_model = String::new();
         let map_system = format!(
-            "Summarize this section of a YouTube video transcript in 4-6 concise bullet points keeping accurate [MM:SS] timestamps. Always write in {lang}, even if the transcript is in another language."
+            "Summarize this section of a YouTube video transcript in 4-6 concise bullet points keeping accurate [MM:SS] timestamps. Always write in {prompt_lang}."
         );
         for (idx, chunk) in chunks.iter().enumerate() {
             let formatted = format_blocks(chunk);
@@ -1011,7 +1081,7 @@ pub async fn summarize_transcript(
         let reduce_system = format!(
             "Combine these section summaries into one final YouTube video summary. Output strict JSON ONLY:\n\
              {{\"overview\": \"2-4 sentence summary\", \"key_points\": [\"[MM:SS] concise point\", ...]}}\n\
-             Include 5 to 9 key points in chronological order. Always write your entire response (overview and key_points) in {lang}, even if the video title or transcript is in another language."
+             Include 5 to 9 key points in chronological order. Always write your entire response (overview and key_points) in {prompt_lang}."
         );
         let reduce_user = format!(
             "Video title: {video_title}\nDuration: {dur_str}\n\n{}",
@@ -1027,8 +1097,10 @@ pub async fn summarize_transcript(
         overview,
         key_points,
         model,
+        language: lang.clone(),
         from_cache: false,
     };
+    invalidate_translated_caches(data_dir, cfg, video_id, "summary", &transcript_hash);
     save_cached_summary(data_dir, cfg, video_id, &lang, &transcript_hash, &result);
     Ok(result)
 }
@@ -1050,7 +1122,9 @@ pub async fn generate_chapters_from_transcript(
     if !cfg.has_any_provider_configured() {
         anyhow::bail!("AI provider is not configured. Add an API key in Settings -> AI & Auto-Cut.");
     }
-    let lang = active_ai_language_name();
+    let output_lang = cfg.output_language;
+    let lang = output_lang.cache_key_name();
+    let prompt_lang = output_lang.prompt_instruction();
     let transcript_hash = transcript_fingerprint(cues);
     if force_refresh {
         invalidate_translated_caches(data_dir, cfg, video_id, "chapters", &transcript_hash);
@@ -1060,11 +1134,15 @@ pub async fn generate_chapters_from_transcript(
         {
             return Ok(cached);
         }
-        // Translate existing chapter titles/summaries without re-analyzing the transcript
-        // and preserve every original timestamp verbatim.
-        if let Some((source_lang, original)) =
+        // Return the existing original directly for `Original`, or translate only
+        // chapter titles/summaries while preserving every original timestamp verbatim.
+        if let Some((source_lang, mut original)) =
             find_original_cached_chapters(data_dir, cfg, video_id, &lang, &transcript_hash)
         {
+            if output_lang.is_original() {
+                original.from_cache = true;
+                return Ok(original);
+            }
             let compact: Vec<serde_json::Value> = original
                 .chapters
                 .iter()
@@ -1091,6 +1169,7 @@ pub async fn generate_chapters_from_transcript(
             let translated = AiChaptersResult {
                 chapters,
                 model,
+                language: lang.clone(),
                 from_cache: false,
             };
             save_cached_chapters_with_source(
@@ -1130,7 +1209,7 @@ pub async fn generate_chapters_from_transcript(
              - Choose natural topic transitions (typically 4 to 15 chapters per video/section).\n\
              - Keep `title` crisp (3-7 words) and `summary` concise (under 18 words).\n\
              - Do NOT output cut/skip segments — list every meaningful topic in chronological order.\n\
-             - Always write every chapter title and summary in {lang}, even if the video title or transcript is in another language."
+             - Always write every chapter title and summary in {prompt_lang}."
         );
         let user = if chunks.len() == 1 {
             format!(
@@ -1166,8 +1245,10 @@ pub async fn generate_chapters_from_transcript(
     let result = AiChaptersResult {
         chapters: deduped,
         model: used_model,
+        language: lang.clone(),
         from_cache: false,
     };
+    invalidate_translated_caches(data_dir, cfg, video_id, "chapters", &transcript_hash);
     save_cached_chapters(data_dir, cfg, video_id, &lang, &transcript_hash, &result);
     Ok(result)
 }
@@ -1351,12 +1432,14 @@ mod tests {
             overview: "Hello world".to_owned(),
             key_points: vec!["[0:10] Point".to_owned()],
             model: "gemini-2.5-flash".to_owned(),
+            language: "English".to_owned(),
             from_cache: false,
         };
         save_cached_summary(&tmp, &cfg, "vid123", "English", &hash_a, &summary);
         let loaded_s = load_cached_summary(&tmp, &cfg, "vid123", "English", &hash_a).unwrap();
         assert!(loaded_s.from_cache);
         assert_eq!(loaded_s.overview, "Hello world");
+        assert_eq!(loaded_s.language, "English");
         // Different language or refreshed transcript must miss the cache.
         assert!(load_cached_summary(&tmp, &cfg, "vid123", "Indonesian", &hash_a).is_none());
         assert!(load_cached_summary(&tmp, &cfg, "vid123", "English", &hash_b).is_none());
@@ -1368,12 +1451,14 @@ mod tests {
                 summary: "Opening".to_owned(),
             }],
             model: "gemini-2.5-flash".to_owned(),
+            language: "English".to_owned(),
             from_cache: false,
         };
         save_cached_chapters(&tmp, &cfg, "vid123", "English", &hash_a, &chapters);
         let loaded_c = load_cached_chapters(&tmp, &cfg, "vid123", "English", &hash_a).unwrap();
         assert!(loaded_c.from_cache);
         assert_eq!(loaded_c.chapters.len(), 1);
+        assert_eq!(loaded_c.language, "English");
         assert!(load_cached_chapters(&tmp, &cfg, "vid123", "Indonesian", &hash_a).is_none());
         assert!(load_cached_chapters(&tmp, &cfg, "vid123", "English", &hash_b).is_none());
 
@@ -1395,12 +1480,14 @@ mod tests {
             overview: "English overview".to_owned(),
             key_points: vec!["[0:10] First".to_owned()],
             model: "gemini-2.5-flash".to_owned(),
+            language: "English".to_owned(),
             from_cache: false,
         };
         let id_summary = AiSummaryResult {
             overview: "Ringkasan Indonesia".to_owned(),
             key_points: vec!["[0:10] Pertama".to_owned()],
             model: "gemini-2.5-flash".to_owned(),
+            language: "Indonesian".to_owned(),
             from_cache: false,
         };
         save_cached_summary(&tmp, &cfg, "vid999", "English", hash_a, &orig_summary);
@@ -1450,6 +1537,7 @@ mod tests {
                 },
             ],
             model: "gemini-2.5-flash".to_owned(),
+            language: "English".to_owned(),
             from_cache: false,
         };
         save_cached_chapters(&tmp, &cfg, "vid999", "English", hash_a, &orig_chapters);
@@ -1457,6 +1545,69 @@ mod tests {
             find_original_cached_chapters(&tmp, &cfg, "vid999", "Indonesian", hash_a).unwrap();
         assert_eq!(ch_src, "english");
         assert_eq!(ch_picked.chapters.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn output_language_prefers_original_and_ties_cache_to_model_setting() {
+        let tmp = std::env::temp_dir().join(format!(
+            "yt_rust_video_ai_model_lang_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let legacy: AiCutConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.output_language, AiOutputLanguage::Auto);
+        assert_eq!(AiOutputLanguage::Original.cache_key_name(), "original");
+        assert!(AiOutputLanguage::Original.is_original());
+        assert_eq!(AiOutputLanguage::Indonesian.cache_key_name(), "Indonesian");
+        assert_eq!(AiOutputLanguage::English.cache_key_name(), "English");
+
+        let mut cfg_a = AiCutConfig::default();
+        cfg_a.gemini_model = "gemini-2.5-flash".to_owned();
+        let mut cfg_b = cfg_a.clone();
+        cfg_b.gemini_model = "gemini-2.5-pro".to_owned();
+        let hash = "1234567890abcdef";
+
+        save_cached_summary(
+            &tmp,
+            &cfg_a,
+            "vid_model",
+            "English",
+            hash,
+            &AiSummaryResult {
+                overview: "English summary".to_owned(),
+                key_points: vec![],
+                model: "gemini-2.5-flash".to_owned(),
+                language: "English".to_owned(),
+                from_cache: false,
+            },
+        );
+        save_cached_summary(
+            &tmp,
+            &cfg_a,
+            "vid_model",
+            "original",
+            hash,
+            &AiSummaryResult {
+                overview: "Ringkasan asli".to_owned(),
+                key_points: vec![],
+                model: "gemini-2.5-flash".to_owned(),
+                language: "original".to_owned(),
+                from_cache: false,
+            },
+        );
+
+        // Explicitly saved "original" entry is preferred over another original language entry.
+        let (src, picked) =
+            find_original_cached_summary(&tmp, &cfg_a, "vid_model", "Japanese", hash).unwrap();
+        assert_eq!(src, "original");
+        assert_eq!(picked.overview, "Ringkasan asli");
+
+        // Changing the active model must miss both direct load and original reuse.
+        assert!(load_cached_summary(&tmp, &cfg_b, "vid_model", "original", hash).is_none());
+        assert!(find_original_cached_summary(&tmp, &cfg_b, "vid_model", "Japanese", hash).is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
