@@ -668,6 +668,7 @@ pub struct YtApp {
     pub(super) pip_queue_open: bool,
 
     pub(super) status_toast: Option<(String, Instant)>,
+    access_notice: Option<access::Notice>,
     pub(super) last_error: Option<String>,
     pub(super) playlist_modal_video: Option<VideoItem>,
     pub(super) playlist_modal_opened_at: Option<Instant>,
@@ -1735,6 +1736,7 @@ impl YtApp {
             pip_pre_queue_pos: None,
             pip_queue_open: false,
             status_toast: None,
+            access_notice: None,
             last_error: None,
             playlist_modal_video: None,
             playlist_modal_opened_at: None,
@@ -1920,8 +1922,54 @@ impl YtApp {
             || msg.starts_with("Sign in to ")
     }
 
+    fn draw_access_toast(&mut self, ctx: &egui::Context, has_player: bool) {
+        let watch_visible = self.page == Page::Watch && !self.watch_scrolled_into_pip;
+        let mini_visible = has_player && !watch_visible && self.page != Page::Shorts;
+        let now = Instant::now();
+        let active = self.access_notice.as_mut().and_then(|notice| {
+            notice.show_if_needed(
+                self.active_watch_id.as_deref(), self.last_error.as_deref(),
+                watch_visible || self.page == Page::Shorts, now,
+            )
+        });
+        if self.fullscreen || self.page == Page::Shorts {
+            return;
+        }
+        let target = if let Some(notice) = active {
+            Some((self.active_player_tab, notice))
+        } else {
+            let active_tab = self.active_player_tab;
+            self.bg_player_tabs.iter_mut().enumerate().find_map(|(idx, slot)| {
+                let notice = slot.access_notice.as_mut()?.show_if_needed(
+                    slot.active_watch_id.as_deref(), slot.last_error.as_deref(), false, now,
+                )?;
+                Some((tabs::visual_tab_for_bg_index(active_tab, idx), notice))
+            })
+        };
+        if let Some((tab, notice)) = target {
+            if notice.draw(ctx, mini_visible, now) {
+                if self.page != Page::Watch {
+                    self.prev_page = self.page;
+                }
+                self.switch_player_tab_to(tab);
+                self.page = Page::Watch;
+                self.watch_scrolled_into_pip = false;
+                self.scroll_watch_to_top = true;
+            }
+        }
+    }
+
+    fn set_playback_error(&mut self, video_id: &str, message: String) {
+        self.access_notice = access::Notice::new(video_id, &message);
+        self.last_error = Some(message);
+    }
+
     fn video_access_notice(&self) -> Option<access::Access<'_>> {
         if self.watch_loading || self.stream_recovering.is_some() || !self.is_stream_error_active() {
+            return None;
+        }
+        let notice = self.access_notice.as_ref()?;
+        if !notice.matches(self.active_watch_id.as_deref(), self.last_error.as_deref()) {
             return None;
         }
         access::restriction(self.last_error.as_deref()?)
@@ -4622,6 +4670,7 @@ impl eframe::App for YtApp {
                         self.draw_win_pip_view(ui, &ctx);
                     });
                 self.draw_toast_snackbar(&ctx);
+        self.draw_access_toast(&ctx, has_video_player);
                 return;
             }
         }
@@ -4692,7 +4741,7 @@ impl eframe::App for YtApp {
                         && !self.watch_scrolled_into_pip
                         && self.watch.is_some();
                     // Access restrictions stay with the video, including in the mini player.
-                    let restricted = can_reload_stream && access::restriction(&err).is_some();
+                    let restricted = self.video_access_notice().is_some();
                     if !covered_by_player && !restricted {
                         let info = classify_stream_notice(&err, self.net_online);
                         let (bg_fill, border_col, text_col, btn_fill, btn_text) = match info.kind {

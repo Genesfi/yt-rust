@@ -759,6 +759,15 @@ impl YtApp {
                         self.hover_preview_loading_id = None;
                     }
                 }
+                Response::WatchFailed { video_id, message } => {
+                    self.with_watch_target(&video_id, |app, _| {
+                        if app.watch_loading && app.active_watch_id.as_deref() == Some(&video_id) {
+                            app.watch_loading = false;
+                            app.watch_loading_since = None;
+                            app.set_playback_error(&video_id, message);
+                        }
+                    });
+                }
                 Response::WatchReady {
                     data,
                     selected_video_url,
@@ -950,7 +959,7 @@ impl YtApp {
                         app.playback.paused = true;
                         app.playback.buffering = false;
                         app.playback.idle = true;
-                        app.last_error = Some(message);
+                        app.set_playback_error(&video_id, message);
                     });
                 }
                 Response::CommentsLoaded {
@@ -1747,7 +1756,7 @@ impl YtApp {
                                 dl.status = i18n::t("pages.downloads.status_failed").to_owned();
                                 dl.error = Some(err.clone());
                             }
-                            self.last_error = Some(i18n::tf(
+                            self.toast(i18n::tf(
                                 "playback.download_failed",
                                 &[("title", &title), ("err", &err)],
                             ));

@@ -1405,6 +1405,8 @@
       "upcoming_live": "Siaran live mendatang",
       "check_now": "Cek sekarang",
       "retry_connection": "Coba Ulang Koneksi",
+      "private_toast": "Akses terbatas",
+      "members_toast": "Perlu keanggotaan channel",
       "private_title": "Video pribadi",
       "private_detail": "Gunakan akun yang diundang oleh pemilik video.",
       "members_title": "Khusus member",

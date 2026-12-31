@@ -10,18 +10,6 @@ pub(super) enum Access<'a> {
 
 pub(super) fn restriction(message: &str) -> Option<Access<'_>> {
     let lower = message.to_ascii_lowercase();
-    if [
-        "private video",
-        "video is private",
-        "video ini pribadi",
-        "video pribadi",
-        "video privat",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
-    {
-        return Some(Access::Private);
-    }
     if ![
         "members-only",
         "members only",
@@ -36,6 +24,18 @@ pub(super) fn restriction(message: &str) -> Option<Access<'_>> {
     .iter()
     .any(|s| lower.contains(s))
     {
+        if [
+            "private video",
+            "video is private",
+            "video ini pribadi",
+            "video pribadi",
+            "video privat",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+        {
+            return Some(Access::Private);
+        }
         return None;
     }
     // Extract only the named tier, never the surrounding backend error or links.
@@ -46,7 +46,9 @@ pub(super) fn restriction(message: &str) -> Option<Access<'_>> {
             let name = message[start..].split_once(" (")?.0.trim();
             (!name.is_empty()
                 && name.chars().count() <= 48
-                && !name.contains(['\n', '\r', ':', '/']))
+                && !name.contains(['\n', '\r'])
+                && !name.contains("://")
+                && !name.starts_with("www."))
             .then_some(name)
         });
     Some(Access::Members(tier))
@@ -248,9 +250,182 @@ impl Access<'_> {
     }
 }
 
+use std::time::{Duration, Instant};
+
+const TOAST_DURATION: Duration = Duration::from_secs(4);
+
+#[derive(Debug, Clone)]
+pub(super) struct Notice {
+    video_id: String,
+    message: String,
+    started: Option<Instant>,
+    dismissed: bool,
+}
+
+impl Notice {
+    pub(super) fn new(video_id: &str, message: &str) -> Option<Self> {
+        restriction(message)?;
+        Some(Self {
+            video_id: video_id.to_owned(),
+            message: message.to_owned(),
+            started: None,
+            dismissed: false,
+        })
+    }
+
+    pub(super) fn matches(&self, id: Option<&str>, error: Option<&str>) -> bool {
+        id == Some(self.video_id.as_str()) && error == Some(self.message.as_str())
+    }
+
+    // The clock starts once the player is out of view, not at the initial error.
+    pub(super) fn show_if_needed(
+        &mut self,
+        id: Option<&str>,
+        error: Option<&str>,
+        visible: bool,
+        now: Instant,
+    ) -> Option<&mut Self> {
+        if !self.matches(id, error) || self.dismissed {
+            return None;
+        }
+        if visible {
+            self.dismissed = self.started.is_some();
+            return None;
+        }
+        let started = *self.started.get_or_insert(now);
+        (now.saturating_duration_since(started) < TOAST_DURATION).then_some(self)
+    }
+
+    pub(super) fn draw(&mut self, ctx: &egui::Context, mini_visible: bool, now: Instant) -> bool {
+        let Some(access) = restriction(&self.message) else {
+            return false;
+        };
+        let (title, _, tint) = access.copy();
+        let detail = match access {
+            Access::Private => i18n::t("watch.player.private_toast"),
+            Access::Members(_) => i18n::t("watch.player.members_toast"),
+        };
+        let screen = ctx.content_rect().shrink(16.0);
+        let size = vec2(screen.width().clamp(1.0, 304.0), 68.0);
+        let mut bounds = Rect::from_min_size(screen.max - size, size);
+        if mini_visible {
+            if let Some(pip) = ctx.memory(|m| m.area_rect(egui::Id::unique("mini_player"))) {
+                if pip.expand(10.0).intersects(bounds) {
+                    if pip.top() - size.y - 10.0 >= screen.top() {
+                        bounds = bounds.translate(vec2(0.0, pip.top() - 10.0 - bounds.bottom()));
+                    } else if pip.left() - size.x - 10.0 >= screen.left() {
+                        bounds = bounds.translate(vec2(pip.left() - 10.0 - bounds.right(), 0.0));
+                    }
+                }
+            }
+        }
+        let elapsed = now.saturating_duration_since(self.started.unwrap_or(now));
+        ctx.request_repaint_after(TOAST_DURATION.saturating_sub(elapsed));
+        let response = egui::Area::new(egui::Id::unique("video_access_toast"))
+            .order(egui::Order::Foreground)
+            .movable(false)
+            .fixed_pos(bounds.min)
+            .show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                let p = ui.painter_at(rect);
+                let fill = if response.hovered() {
+                    Color32::from_rgb(39, 40, 46)
+                } else {
+                    Color32::from_rgb(25, 26, 31)
+                };
+                p.rect_filled(rect, 15.0, fill);
+                p.rect_stroke(
+                    rect,
+                    15.0,
+                    Stroke::new(1.0, tint.gamma_multiply(0.3)),
+                    egui::StrokeKind::Inside,
+                );
+                access.badge(&p, pos2(rect.left() + 33.0, rect.center().y), 19.0, tint);
+                let left = rect.left() + 65.0;
+                let width = (rect.width() - 104.0).max(1.0);
+                for (text, font, color, y) in [
+                    (
+                        title,
+                        theme::semibold(14.0),
+                        Color32::WHITE,
+                        rect.top() + 15.0,
+                    ),
+                    (
+                        detail,
+                        theme::regular(12.0),
+                        Color32::from_gray(195),
+                        rect.top() + 36.0,
+                    ),
+                ] {
+                    let mut job =
+                        egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+                    job.wrap.max_rows = 1;
+                    p.galley(pos2(left, y), p.layout_job(job), color);
+                }
+                theme::draw_icon_centered(
+                    &p,
+                    pos2(rect.right() - 21.0, rect.center().y),
+                    theme::icon::CHEVRON_RIGHT,
+                    16.0,
+                    tint,
+                );
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(i18n::t("watch.pip.back_to_player"))
+            });
+        self.dismissed = response.inner.clicked();
+        self.dismissed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn toast_is_bound_to_one_failure_and_shown_once_for_four_seconds() {
+        let now = Instant::now();
+        let msg = Some("Private video");
+        let id = Some("a");
+        let mut toast = Notice::new("a", msg.unwrap()).unwrap();
+        assert!(toast.show_if_needed(id, msg, true, now).is_none());
+        assert!(toast.show_if_needed(Some("b"), msg, false, now).is_none());
+        assert!(
+            toast
+                .show_if_needed(id, Some("Download failed"), false, now)
+                .is_none()
+        );
+        let start = now + Duration::from_secs(8);
+        assert!(toast.show_if_needed(id, msg, false, start).is_some());
+        assert!(
+            toast
+                .show_if_needed(id, msg, false, start + Duration::from_millis(3999))
+                .is_some()
+        );
+        assert!(
+            toast
+                .show_if_needed(id, msg, false, start + TOAST_DURATION)
+                .is_none()
+        );
+        assert!(
+            toast
+                .show_if_needed(id, msg, true, start + TOAST_DURATION)
+                .is_none()
+        );
+        assert!(
+            toast
+                .show_if_needed(id, msg, false, start + TOAST_DURATION)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn tier_names_are_not_error_messages() {
+        for tier in ["Private Video Club", "VIP/Gold", "Gold: VIP"] {
+            let raw = format!("members-only on level: {tier} (or any higher level)");
+            assert_eq!(restriction(&raw), Some(Access::Members(Some(tier))));
+        }
+    }
+
     #[test]
     fn access_notices_preserve_tier_without_leaking_backend_text() {
         let raw = "Stream recovery failed: UNPLAYABLE: This video is available to this channel's members on level: Singham Galileo (or any higher level). Join this channel to get access to members-only content.";
