@@ -2685,24 +2685,17 @@ fn draw_video_card_row(
                     ui.vertical(|ui| {
                         let text_w = (card_w - 72.0).max(90.0);
                         ui.set_max_width(text_w);
-                        let display_title = if item.is_upcoming {
-                            clamp_two_lines(ui, card_title, theme::semibold(13.8), text_w - 2.0)
-                        } else {
-                            card_title.to_owned()
-                        };
                         let title_tip = if is_da_title {
                             format!("{card_title}\n\nDeArrow · Original: {}", item.title)
                         } else {
                             card_title.to_owned()
                         };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(display_title)
-                                    .font(theme::semibold(13.8))
-                                    .color(theme::text()),
-                            )
-                            .wrap(),
-                        )
+                        ui.add(two_line_label(
+                            card_title,
+                            theme::semibold(13.8),
+                            theme::text(),
+                            text_w - 2.0,
+                        ))
                         .on_hover_text(title_tip);
                         ui.add_space(2.0);
                         let ch_lbl = ui.add(
