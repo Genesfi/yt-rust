@@ -351,6 +351,24 @@ impl YtAndroidClient {
         self.fetch_watch_with_pot(video_id, None, None).await
     }
 
+    /// Use only after a VOD media denial. A timeout leaves the normal fallback chain intact.
+    pub async fn fetch_producer_vod(&self, video_id: String, height: u32) -> Option<AndroidWatchData> {
+        let attempt = async {
+            let (cfg, _) = self.ensure_config().await;
+            let http = yt_core::proxy::youtube_player_client(&self.http);
+            let data = innertube::producer_vod(&http, &video_id, &cfg).await?;
+            let ua = innertube::PRODUCER_UA;
+            if probe_hls_denial(&self.http, data.hls_url.as_deref()?, height, ua).await != Some(false) {
+                return None;
+            }
+            let result = self.enrich_and_wrap_watch(
+                &video_id, data, ua.to_owned(), "InnerTube (iOS Producer)".to_owned(),
+            ).await;
+            (!result.video_formats.is_empty()).then_some(result)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(4), attempt).await.ok().flatten()
+    }
+
     pub async fn fetch_watch_with_pot(
         &self,
         video_id: String,
@@ -1428,7 +1446,11 @@ async fn probe_hls_denial(
             .skip_while(|line| !line.starts_with("#EXTINF:"))
             .find(|line| !line.is_empty() && !line.starts_with('#'))?;
         let res = get(&resolve_hls_url(&base, path)).send().await.ok()?;
-        Some(res.status() == forbidden)
+        if res.status() == forbidden {
+            Some(true)
+        } else {
+            res.status().is_success().then_some(false)
+        }
     };
     let master = get(url).send().await.ok()?;
     if master.status() == forbidden {
@@ -1453,7 +1475,11 @@ async fn probe_hls_denial(
         .and_then(|line| hls_attr(line, "URI"));
     if let Some(audio) = audio {
         let (v, a) = tokio::join!(probe_track(video.to_owned()), probe_track(audio));
-        Some(v == Some(true) || a == Some(true))
+        match (v, a) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
     } else {
         probe_track(video.to_owned()).await
     }

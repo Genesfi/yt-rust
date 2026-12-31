@@ -759,6 +759,7 @@ class YtRepository(context: Context) {
         val preferred = getPreferredMaxQuality().takeIf { it > 0 } ?: 1080
         var denied = false
         var directTv: AndroidWatchData? = null
+        var deniedPrimary: AndroidWatchData? = null
 
         suspend fun usable(data: AndroidWatchData): Boolean {
             if (data.isLive || (!allowWebViewPoToken && !forceFallback)) return true
@@ -823,7 +824,10 @@ class YtRepository(context: Context) {
             for (attempt in 0..1) {
                 try {
                     val primary = client.fetchWatch(videoId)
-                    if (allowWebViewPoToken && primary.playerClientLabel == "InnerTube (iOS)" && !usable(primary)) break
+                    if (allowWebViewPoToken && primary.playerClientLabel == "InnerTube (iOS)" && !usable(primary)) {
+                        if (denied) deniedPrimary = primary
+                        break
+                    }
                     val hasAudio = !primary.audioUrl.isNullOrBlank() || primary.audioTracks.isNotEmpty()
                     val maxQ = primary.videoFormats.maxOfOrNull { it.qualityClass } ?: 0u
                     val isSdCapped = !primary.isLive && primary.videoFormats.isNotEmpty() && maxQ <= 360u &&
@@ -843,6 +847,33 @@ class YtRepository(context: Context) {
                     }
                     break
                 }
+            }
+        }
+
+        if (deniedPrimary != null || directIosDenied) {
+            val producer = try {
+                client.fetchProducerVod(videoId, preferred.toUInt())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (producer != null) {
+                // Preserve signed-in metadata, comments, chapters and recommendations.
+                val recovered = deniedPrimary?.copy(
+                    videoFormats = producer.videoFormats,
+                    audioTracks = producer.audioTracks,
+                    audioUrl = producer.audioUrl,
+                    hlsUrl = producer.hlsUrl,
+                    userAgent = producer.userAgent,
+                    playerClientLabel = producer.playerClientLabel,
+                ) ?: producer
+                val maxQ = recovered.videoFormats.maxOf { it.qualityClass }
+                appendAppLog("INFO", "Fallback", "Verified iOS Producer HLS max=${maxQ}p for $videoId")
+                if (maxQ > 360u || preferred <= 360) return@withContext recovered
+                sdFallback = recovered
+            } else {
+                appendAppLog("INFO", "Fallback", "iOS Producer HLS unavailable for $videoId")
             }
         }
 
