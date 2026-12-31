@@ -3358,8 +3358,8 @@ class YtPlayerController(
         val videoId = _state.value.activeVideo?.id ?: return
         liveChatJob = scope.launch {
             var token: String? = initialContinuation
-            val seenIds = HashSet<String>().apply {
-                if (!reset) _state.value.liveChatMessages.forEach { add(it.id) }
+            val seenIds = LiveChatSeenIds().apply {
+                if (!reset) seed(_state.value.liveChatMessages.map { it.id })
             }
             val pendingReplay = mutableListOf<AndroidLiveChatMessage>()
             var lastReplayPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -3401,7 +3401,7 @@ class YtPlayerController(
                             pendingReplay.subList(0, dueCount).clear()
                             _state.update { st ->
                                 st.copy(
-                                    liveChatMessages = (st.liveChatMessages + dueMsgs).takeLast(250),
+                                    liveChatMessages = appendUniqueChatMessages(st.liveChatMessages, dueMsgs) { it.id },
                                     isLoadingLiveChat = false,
                                 )
                             }
@@ -3437,16 +3437,14 @@ class YtPlayerController(
                             }
                             if (addedPending) {
                                 pendingReplay.sortBy { it.offsetMs?.toLong() ?: 0L }
-                                if (pendingReplay.size > 2000) {
-                                    pendingReplay.subList(2000, pendingReplay.size).clear()
+                                if (pendingReplay.size > MAX_LIVE_CHAT_REPLAY_PENDING) {
+                                    val dropped = pendingReplay.subList(MAX_LIVE_CHAT_REPLAY_PENDING, pendingReplay.size)
+                                    dropped.forEach { seenIds.remove(it.id) }
+                                    dropped.clear()
                                 }
                             }
                             _state.update { st ->
-                                val combined = if (dueNow.isEmpty()) {
-                                    st.liveChatMessages
-                                } else {
-                                    (st.liveChatMessages + dueNow).takeLast(250)
-                                }
+                                val combined = appendUniqueChatMessages(st.liveChatMessages, dueNow) { it.id }
                                 val updatedPoll = when (val pa = page.pollAction) {
                                     is AndroidLiveChatPollAction.Show -> pa.poll
                                     is AndroidLiveChatPollAction.Update -> pa.poll
@@ -3490,11 +3488,7 @@ class YtPlayerController(
                         val page = repository.fetchLiveChat(curTok, null)
                         val freshMsgs = page.messages.filter { seenIds.add(it.id) }
                         _state.update { st ->
-                            val combined = if (freshMsgs.isEmpty()) {
-                                st.liveChatMessages
-                            } else {
-                                (st.liveChatMessages + freshMsgs).takeLast(250)
-                            }
+                            val combined = appendUniqueChatMessages(st.liveChatMessages, freshMsgs) { it.id }
                             val updatedPoll = when (val pa = page.pollAction) {
                                 is AndroidLiveChatPollAction.Show -> pa.poll
                                 is AndroidLiveChatPollAction.Update -> pa.poll
