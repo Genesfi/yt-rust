@@ -2297,6 +2297,53 @@ use super::watch::*;
     }
 
     #[test]
+    fn live_chat_viewer_requires_own_membership_badge() {
+        let parse = |input: Value| parse_live_chat_response(&json!({
+            "continuationContents": {"liveChatContinuation": {
+                "actionPanel": {"liveChatMessageInputRenderer": input}
+            }}
+        }));
+        for ids in [json!([]), json!(["UC123/free"])] {
+            let page = parse(json!({"pickers": [{"emojiPickerCategoryRenderer": {
+                "categoryId": "UC123", "emojiIds": ids, "isLocked": false
+            }}]}));
+            assert_eq!(page.viewer_is_member, Some(false));
+            assert!(page.viewer_badge_url.is_none());
+        }
+        for tip in ["Moderator", "Not a member", "Members only chat"] {
+            let page = parse(json!({"authorBadges": [{"liveChatAuthorBadgeRenderer": {
+                "tooltip": tip, "customThumbnail": {"thumbnails": [{"url": "https://example.com/other"}]}
+            }}]}));
+            assert_eq!(page.viewer_is_member, Some(false));
+            assert!(page.viewer_badge_url.is_none());
+        }
+        for badge in [
+            json!({"icon": {"iconType": "MEMBER"}}),
+            json!({"tooltip": "Anggota (2 bulan)"}),
+            json!({"accessibility": {"accessibilityData": {"label": "Pelanggan (1 tahun)"}}}),
+        ] {
+            let page = parse(json!({"authorBadges": [{"liveChatAuthorBadgeRenderer": badge}]}));
+            assert_eq!(page.viewer_is_member, Some(true));
+        }
+    }
+
+    #[test]
+    fn live_chat_other_author_does_not_set_viewer_membership_on_sparse_poll() {
+        let page = parse_live_chat_response(&json!({
+            "continuationContents": {"liveChatContinuation": {
+                "actions": [{"addChatItemAction": {"item": {"liveChatTextMessageRenderer": {
+                    "id": "other", "authorName": {"simpleText": "Other"},
+                    "message": {"runs": [{"text": "Hi"}]},
+                    "authorBadges": [{"liveChatAuthorBadgeRenderer": {"icon": {"iconType": "MEMBER"}}}]
+                }}}}]
+            }}
+        }));
+        assert_eq!(page.viewer_is_member, None);
+        assert!(page.viewer_badge_url.is_none());
+        assert!(page.messages[0].is_member);
+    }
+
+    #[test]
     fn parses_live_chat_catalog_emojis_member_badges_and_view_selector() {
         let v = json!({
             "continuationContents": {

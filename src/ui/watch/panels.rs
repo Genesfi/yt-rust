@@ -2812,6 +2812,7 @@ impl YtApp {
                                     {
                                         let _ = self.backend.tx.send(
                                             Request::RefreshLiveChat {
+                                                generation: self.live_chat_generation,
                                                 video_id: chat_vid.clone(),
                                             },
                                         );

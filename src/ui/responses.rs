@@ -1223,10 +1223,7 @@ impl YtApp {
                     }
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
                         // Drop late responses from before a seek, tab reset, or view switch.
-                        if generation != 0 && generation != app.live_chat_generation {
-                            return;
-                        }
-                        if app.live_chat_is_replay && generation == 0 {
+                        if generation != app.live_chat_generation {
                             return;
                         }
                         app.live_chat_in_flight = false;
@@ -1246,11 +1243,12 @@ impl YtApp {
                         if !view_options.is_empty() {
                             app.live_chat_view_options = view_options;
                         }
-                        if viewer_is_member.is_some() {
-                            app.live_chat_viewer_is_member = viewer_is_member;
-                        }
-                        if viewer_badge_url.is_some() {
-                            app.live_chat_viewer_badge_url = viewer_badge_url;
+                        // Polls without a composer carry no update. Replace both
+                        // fields together so an old badge image cannot survive.
+                        if let Some(member) = viewer_is_member {
+                            let confirmed = member && app.signed_in;
+                            app.live_chat_viewer_is_member = Some(confirmed);
+                            app.live_chat_viewer_badge_url = if confirmed { viewer_badge_url } else { None };
                         }
                         app.live_chat_is_replay |= is_replay;
                         for em in emotes {
@@ -1638,6 +1636,7 @@ impl YtApp {
                                 && !self.live_chat_is_replay
                             {
                                 let _ = self.backend.tx.send(Request::RefreshLiveChat {
+                                    generation: self.live_chat_generation,
                                     video_id: w.id.clone(),
                                 });
                             }
@@ -1977,6 +1976,11 @@ impl YtApp {
                     restored,
                 } => {
                     let was_signed_in = self.signed_in;
+                    if !restored || !was_signed_in
+                        || (channel_id.is_some() && channel_id != self.account_channel_id)
+                    {
+                        self.reset_chat_viewer();
+                    }
                     self.signed_in = true;
                     self.signing_in = false;
                     if !restored {

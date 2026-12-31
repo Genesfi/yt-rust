@@ -177,6 +177,7 @@ pub enum Request {
     },
     RefreshLiveChat {
         video_id: String,
+        generation: u64,
     },
     SendLiveChat {
         video_id: String,
