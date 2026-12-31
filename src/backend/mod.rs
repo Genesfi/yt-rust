@@ -4705,6 +4705,7 @@ impl Backend {
                                 });
                             }
                             Request::LoadRelatedChip {
+                                chip_index,
                                 video_id,
                                 mode,
                                 chip_title,
@@ -4747,7 +4748,11 @@ impl Backend {
                                         )
                                         .await;
                                     }
+                                    if mode == crate::model::UpNextFilterMode::Related {
+                                        innertube::rank_related(&mut items, &video_title, &channel_name);
+                                    }
                                     let _ = resp_tx.send(Response::RelatedChipLoaded {
+                                        chip_index,
                                         video_id,
                                         mode,
                                         chip_title,
@@ -4758,6 +4763,7 @@ impl Backend {
                                 });
                             }
                             Request::LoadMoreRelated {
+                                chip_index,
                                 video_id,
                                 continuation,
                             } => {
@@ -4774,6 +4780,7 @@ impl Backend {
                                     .await
                                     .unwrap_or_default();
                                     let _ = resp_tx.send(Response::MoreRelatedLoaded {
+                                        chip_index,
                                         video_id,
                                         items,
                                         next_continuation,

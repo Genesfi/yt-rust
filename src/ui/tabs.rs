@@ -1602,35 +1602,30 @@ impl YtApp {
         }
         self.related_base = data.related.clone();
         self.related_base_continuation = data.related_continuation.clone();
-        self.up_next_active_chip = usize::MAX;
+        self.up_next_active_chip = 0;
         self.up_next_loading = false;
-        let auto_chip_req = if !is_shorts && !data.is_live && self.up_next_mode != UpNextFilterMode::All
+        let auto_chip_req = if !is_shorts
+            && self.up_next_mode != UpNextFilterMode::All
+            && (!data.is_live || self.up_next_mode == UpNextFilterMode::Related)
         {
-            let matching_chip = data.related_chips.iter().find(|c| {
-                UpNextFilterMode::classify_chip(&c.title, &data.channel) == Some(self.up_next_mode)
-            });
-            let chip_title = matching_chip
-                .map(|c| c.title.clone())
-                .unwrap_or_else(|| match self.up_next_mode {
-                    UpNextFilterMode::All => i18n::t("common.all").to_owned(),
-                    UpNextFilterMode::FromChannel => i18n::tf(
-                        "playback.upnext_from",
-                        &[("channel", &data.channel)],
-                    ),
-                    UpNextFilterMode::Related => i18n::t("playback.upnext_related").to_owned(),
-                    UpNextFilterMode::ForYou => i18n::t("playback.upnext_for_you").to_owned(),
-                });
-            let cont = matching_chip.and_then(|c| c.continuation.clone());
-            Some(Request::LoadRelatedChip {
-                video_id: data.id.clone(),
-                mode: self.up_next_mode,
-                chip_title,
-                continuation: cont,
-                channel_name: data.channel.clone(),
-                video_title: data.title.clone(),
-                base_related: self.related_base.clone(),
-                home_fallback: self.home_items.clone(),
-            })
+            crate::model::build_up_next_chips(&data.channel, &data.related_chips)
+                .into_iter()
+                .enumerate()
+                .find(|(_, chip)| chip.mode == self.up_next_mode)
+                .map(|(chip_index, chip)| {
+                    self.up_next_active_chip = chip_index;
+                    Request::LoadRelatedChip {
+                        chip_index,
+                        video_id: data.id.clone(),
+                        mode: chip.mode,
+                        chip_title: chip.title,
+                        continuation: chip.continuation,
+                        channel_name: data.channel.clone(),
+                        video_title: data.title.clone(),
+                        base_related: self.related_base.clone(),
+                        home_fallback: self.home_items.clone(),
+                    }
+                })
         } else {
             None
         };

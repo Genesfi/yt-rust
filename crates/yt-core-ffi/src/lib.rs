@@ -539,6 +539,9 @@ impl YtAndroidClient {
             )
             .await;
         }
+        if mode == AndroidUpNextFilterMode::Related {
+            innertube::rank_related(&mut items, &video_title, &channel_name);
+        }
         Ok(AndroidRelatedPage {
             items: items.into_iter().map(Into::into).collect(),
             continuation: next_continuation,

@@ -2204,7 +2204,7 @@ private fun LazyListScope.upNextRelatedSection(
                 }
             }
         }
-        related.isEmpty() -> {
+        related.isEmpty() && state.relatedContinuation == null -> {
             item(key = "up_next_empty") {
                 val colors = YtTheme.colors
                 Text(
@@ -2230,7 +2230,7 @@ private fun LazyListScope.upNextRelatedSection(
             if (state.relatedContinuation != null) {
                 item(key = "up_next_load_more") {
                     val colors = YtTheme.colors
-                    LaunchedEffect(related.size, state.relatedContinuation) {
+                    LaunchedEffect(state.upNextActiveChipIdx, related.size, state.relatedContinuation) {
                         onLoadMore()
                     }
                     Box(
@@ -2245,6 +2245,10 @@ private fun LazyListScope.upNextRelatedSection(
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(22.dp),
                             )
+                        } else if (related.isEmpty()) {
+                            TextButton(onClick = onLoadMore) {
+                                Text("Load more", color = colors.linkBlue)
+                            }
                         }
                     }
                 }
