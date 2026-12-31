@@ -419,7 +419,10 @@ fun YtRustRoot(
                             overlayStack.clear()
                             topBarScrollBehavior.state.heightOffset = 0f
                             if (playerState.isExpanded) playerController.minimize()
-                            if (tab == BottomTab.Shorts) playerController.exoPlayer.pause()
+                            if (tab == BottomTab.Shorts) {
+                                playerController.exoPlayer.pause()
+                                shortsVm.onShortsTabSelected()
+                            }
                             selectedTab = tab
                         },
                         unseenNotificationCount = unseenNotifications,

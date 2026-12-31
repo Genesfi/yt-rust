@@ -295,6 +295,14 @@ class ShortsViewModel(
         }
     }
 
+    // Only explicit bottom navigation leaves a channel sequence. Swiping
+    // and returning from an overlay must keep the channel's position.
+    fun onShortsTabSelected() {
+        if (feedSource is ShortsFeedSource.ChannelShorts) {
+            loadFeed(AndroidShortsFeedMode.RECOMMENDED)
+        }
+    }
+
     fun switchMode(mode: AndroidShortsFeedMode) {
         if (_state.value.mode == mode && !_state.value.isSeeded && _state.value.items.isNotEmpty()) return
         loadFeed(mode)
