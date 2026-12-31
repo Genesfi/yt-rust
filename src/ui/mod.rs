@@ -4670,7 +4670,6 @@ impl eframe::App for YtApp {
                         self.draw_win_pip_view(ui, &ctx);
                     });
                 self.draw_toast_snackbar(&ctx);
-        self.draw_access_toast(&ctx, has_video_player);
                 return;
             }
         }
@@ -5040,6 +5039,7 @@ impl eframe::App for YtApp {
         self.draw_update_modals(&ctx);
         crate::diag::set_ui_subphase(crate::diag::UiSubPhase::ToastAndNav);
         self.draw_toast_snackbar(&ctx);
+        self.draw_access_toast(&ctx, has_video_player);
         self.record_nav_transition();
     }
 }
