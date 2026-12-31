@@ -64,6 +64,31 @@ Desktop powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https:
 ### Lightweight Performance & Memory Footprint
 - **~200–300 MB Typical Working Set (1–2 Tabs)**: Native Rust/`egui` + event-driven async `libmpv` architecture without an embedded Chromium/Electron browser — keeping normal 1–2 tab playback and Shorts around ~200–300 MB Working Set (and ~235 MB avg / ~530 MB peak Working Set even under heavier 5-tab multi-tabbing, trimming back down to ~100–170 MB when idle or switching tabs) via lazy `libmpv` initialization, automatic `vid=no` decoder suspension when minimized/hidden in tray, in background tabs, or while watching Shorts (audio continues cleanly), bounded decoder/demuxer/proxy/texture budgets (`4 MiB` Shorts demuxer + `demuxer-cache-dir` disk spill, `10 MiB` proxy cache, `14 MiB` / `6 MiB` nav-trimmed texture cache), oversized thumbnail downscaling, and automatic OS working-set trimming.
 
+#### Real-World Resource Benchmark (Windows, `v0.3.9`)
+- **Date:** 2027-01-01 01:14 (elapsed: **7291.7s**, **2149** samples; target interval **2s**, effective avg **~3.4s** including WMI/PDH query overhead)
+- **Binary:** `yt-rust-v0.3.9-windows-x86_64` (`0.3.9`)
+- **System:** 12th Gen Intel(R) Core(TM) i5-12500H (16 logical cores) · 39.7 GB RAM · Microsoft Windows 11 Home Single Language
+
+| Metric | Min | Avg | P95 | Peak |
+| :--- | ---: | ---: | ---: | ---: |
+| **Main Private Working Set** *(Task Manager)* | 35.1 MB | 231 MB | 288 MB | 411 MB |
+| **Main Working Set** *(incl. shared DLLs)* | 48 MB | 280.7 MB | 337.6 MB | 545.8 MB |
+| **Main Private Bytes** *(Commit)* | 614.1 MB | 788 MB | 1036.1 MB | 1383.5 MB |
+| **Process Tree Private Working Set** *(incl. helpers/WebView2)* | 35.1 MB | 231 MB | 288 MB | 411 MB |
+| **Process Tree Working Set** *(incl. helpers/WebView2)* | 44.3 MB | 280.4 MB | 337.7 MB | 504.2 MB |
+| **Process Tree Private Bytes** *(Commit)* | 615.6 MB | 787.8 MB | 1036.1 MB | 1304.8 MB |
+| **Main / Process Tree CPU** *(normalized to all cores)* | 0% | 1.2% | 3.5% | 8.6% |
+| **GPU 3D Engine** *(best-effort)* | 0% | —* | 9.1% | —* |
+| **Threads (main)** | 82 | 89.5 | 130 | 190 |
+| **Handles (main)** | 1125 | 1198.1 | 1516 | 2002 |
+
+- **Video Playback Breakdown:** `1280x720@24.00` (**83.3%**, 1791 samples) · `1920x1080@60.00` (**16.7%**, 358 samples)
+- **Hardware Decoder (`hwdec`):** `d3d11va`
+- **Render Frame Time (CPU wait+work):** avg **1.2 ms** · peak **2.4 ms**
+- **Demuxer Buffer:** avg **185.8 s** · peak **336.2 s**
+
+<sub>* **Private Working Set (PWS)** matches Windows Task Manager *Processes → Memory*; **Working Set (WS)** adds shared DLL/mapped pages; **Private Bytes (Commit)** measures committed private memory (not directly comparable to PWS). `Main` and `Process Tree` WS/Private Bytes were read from two separate `Get-Process` snapshots inside each loop iteration, so transient spikes/trims can cause `Tree` WS/Commit peaks (504.2 / 1304.8 MB) to sit slightly below `Main` peaks (545.8 / 1383.5 MB); PWS came from a single PDH snapshot so both rows match identically. Raw Windows PDH GPU 3D avg/peak counters hit a counter-overflow spike during this run and are omitted above (P95 remained `9.1%`).</sub>
+
 ### Multi-Tab Player, Mini-Player & Smart Playback
 - **Up to 8 Concurrent Player Tabs**: Open multiple videos across a scrollable tab strip (`+ New Tab` or middle-click any video card), control play/pause or mute on background tabs, middle-click or click `×` to close tabs, and switch tabs instantaneously while hidden tabs automatically release video decoder RAM (`vid=no`) and empty tabs consume 0 MB `libmpv` RAM.
 - **Session Resume**: Crash-safe persistence (`last_watch.json`) restores watched tabs at their exact timestamps on startup or via clickable Home **Continue watching** cards.
