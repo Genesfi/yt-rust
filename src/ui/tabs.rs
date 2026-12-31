@@ -705,6 +705,8 @@ impl YtApp {
             self.live_chat_in_flight = false;
             self.live_chat_draft.clear();
             self.live_chat_emotes.clear();
+            self.live_chat_viewer_is_member = None;
+            self.live_chat_viewer_badge_url = None;
             self.live_chat_view_options.clear();
             self.live_chat_poll = None;
             self.transcript.clear();
@@ -1578,6 +1580,8 @@ impl YtApp {
             });
         }
         if !is_shorts {
+            self.live_chat_viewer_is_member = None;
+            self.live_chat_viewer_badge_url = None;
             if let Some(chat_tok) = data.live_chat_token.clone() {
                 self.live_chat_token = Some(chat_tok.clone());
                 self.live_chat_replay_initial_token = Some(chat_tok.clone());

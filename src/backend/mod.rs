@@ -1425,7 +1425,7 @@ impl Backend {
                                     }
                                 });
                             }
-                            Request::RefreshLiveChat { video_id } => {
+                            Request::RefreshLiveChat { video_id, generation } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
                                 tokio::spawn(async move {
@@ -1450,7 +1450,7 @@ impl Backend {
                                             poll_interval_ms: page.poll_interval_ms,
                                             is_replay: page.is_replay,
                                             poll_action: page.poll_action,
-                                            generation: 0,
+                                            generation,
                                         });
                                         wake();
                                     }

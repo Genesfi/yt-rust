@@ -1948,7 +1948,23 @@ impl YtApp {
         }
     }
 
+    // Account changes invalidate in-flight polls and explicit chat refreshes,
+    // including those owned by a background player.
+    fn reset_chat_viewer(&mut self) {
+        self.live_chat_viewer_is_member = None;
+        self.live_chat_viewer_badge_url = None;
+        self.live_chat_generation = self.live_chat_generation.wrapping_add(1);
+        self.live_chat_in_flight = false;
+        for slot in self.bg_player_tabs.iter_mut().chain(std::iter::once(&mut self.shorts_slot)) {
+            slot.live_chat_viewer_is_member = None;
+            slot.live_chat_viewer_badge_url = None;
+            slot.live_chat_generation = slot.live_chat_generation.wrapping_add(1);
+            slot.live_chat_in_flight = false;
+        }
+    }
+
     fn reset_signed_out_state(&mut self) {
+        self.reset_chat_viewer();
         self.signed_in = false;
         self.signing_in = false;
         self.account_name = None;
