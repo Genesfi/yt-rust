@@ -751,7 +751,7 @@ pub fn publish_age_minutes(published: &str) -> Option<u64> {
         if unit.starts_with("second") || unit.starts_with("sec") || unit.starts_with("detik") {
             return Some(0);
         }
-        if unit.starts_with("minute") || unit.starts_with("min") || unit.starts_with("menit") {
+        if unit.starts_with("minute") || matches!(unit, "min" | "mins" | "min.") || unit.starts_with("menit") {
             return Some(n.max(1));
         }
         if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with("jam") {

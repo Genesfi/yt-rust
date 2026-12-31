@@ -878,6 +878,14 @@ use super::watch::*;
                 }
             }
         });
+        let (_, page) = parse_channel_response(&ch, "UCtest");
+        assert!(page.continuation.is_none());
+        let mut paged = ch.clone();
+        paged["contents"] = json!({"continuationItemRenderer":{
+            "continuationEndpoint":{"continuationCommand":{"token":"PAGE_TWO"}}
+        }});
+        let (_, page) = parse_channel_response(&paged, "UCtest");
+        assert_eq!(page.continuation.as_deref(), Some("PAGE_TWO"));
         let chips = collect_chips(&ch);
         assert_eq!(chips.len(), 3);
         assert_eq!(chips[0].title, "Latest");
