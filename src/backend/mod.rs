@@ -2467,8 +2467,13 @@ impl Backend {
                                         });
                                     }
                                     Err(e) => {
+                                        let prefix = if append {
+                                            "Search failed: pagination:"
+                                        } else {
+                                            "Search failed:"
+                                        };
                                         let _ = resp_tx.send(Response::Error(format!(
-                                            "Search failed: {e:#}"
+                                            "{prefix} {e:#}"
                                         )));
                                     }
                                 }

@@ -695,22 +695,25 @@ impl YtApp {
                                     .or_insert_with(|| url.clone());
                             }
                         }
+                        let mut added_any = !append;
                         if append {
                             for ch in channels {
                                 if !self.search_channels.iter().any(|x| x.id == ch.id) {
                                     self.search_channels.push(ch);
+                                    added_any = true;
                                 }
                             }
                             for it in items {
                                 if !self.search_items.iter().any(|x| x.id == it.id) {
                                     self.search_items.push(it);
+                                    added_any = true;
                                 }
                             }
                         } else {
                             self.search_channels = channels;
                             self.search_items = items;
                         }
-                        self.search_continuation = continuation;
+                        self.search_continuation = if added_any { continuation } else { None };
                     }
                 }
                 Response::SearchSuggestions { query, suggestions } => {
@@ -2654,6 +2657,11 @@ impl YtApp {
                         self.home_loading = false;
                         if msg.starts_with("Home feed failed: pagination:") {
                             self.home_continuation = None;
+                        }
+                    } else if msg.starts_with("Search failed:") {
+                        self.search_loading = false;
+                        if msg.starts_with("Search failed: pagination:") {
+                            self.search_continuation = None;
                         }
                     } else if msg.starts_with("Shorts load failed:") {
                         self.shorts_loading = false;

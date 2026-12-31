@@ -411,7 +411,10 @@ pub fn parse_search_results(v: &Value) -> SearchResultPage {
     collect_videos(primary_root, &mut items, &mut seen_videos);
 
     let chips = collect_chips(v);
-    let cont = find_continuation(primary_root).or_else(|| find_continuation(v));
+    let cont = find_continuation_item_token(primary_root)
+        .or_else(|| find_continuation_item_token(v))
+        .or_else(|| if chips.is_empty() { find_continuation(primary_root) } else { None })
+        .or_else(|| if chips.is_empty() { find_continuation(v) } else { None });
     SearchResultPage {
         channels,
         items,

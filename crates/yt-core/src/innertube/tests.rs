@@ -886,6 +886,38 @@ use super::watch::*;
         }});
         let (_, page) = parse_channel_response(&paged, "UCtest");
         assert_eq!(page.continuation.as_deref(), Some("PAGE_TWO"));
+        let search_resp = json!({
+            "contents": {
+                "twoColumnSearchResultsRenderer": {
+                    "primaryContents": {
+                        "sectionListRenderer": {
+                            "subMenu": {
+                                "searchSubMenuRenderer": {
+                                    "groups": [{
+                                        "chipCloudChipRenderer": {
+                                            "navigationEndpoint": {
+                                                "continuationCommand": { "token": "WRONG_CHIP_TOK" }
+                                            }
+                                        }
+                                    }]
+                                }
+                            },
+                            "contents": [{
+                                "continuationItemRenderer": {
+                                    "continuationEndpoint": {
+                                        "continuationCommand": { "token": "REAL_SEARCH_PAGE_2" }
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(
+            parse_search_results(&search_resp).continuation.as_deref(),
+            Some("REAL_SEARCH_PAGE_2")
+        );
         let chips = collect_chips(&ch);
         assert_eq!(chips.len(), 3);
         assert_eq!(chips[0].title, "Latest");
