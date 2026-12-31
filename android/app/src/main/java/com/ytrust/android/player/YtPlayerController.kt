@@ -325,6 +325,7 @@ class YtPlayerController(
     private var isBoostedByAutoCut: Boolean = false
     private var cutBadgeClearAtMs: Long = 0L
     private var appInForeground: Boolean = true
+    private var backgroundFromPip: Boolean = false
     private var inPipMode: Boolean = false
     private var attachedSubUrl: String? = null
     private var streamFetchStartedMs: Long = 0L
@@ -1916,6 +1917,24 @@ class YtPlayerController(
         return (st.queueIndex - 1 in st.queue.indices) || backHistory.isNotEmpty() || exoPlayer.currentPosition > 4000L
     }
 
+    fun continueInBackgroundAudioFromPip() {
+        if (_state.value.activeVideo == null) return
+        backgroundFromPip = true
+        appInForeground = false
+        inPipMode = false
+        updateVideoTrackDisable()
+        syncProgressNow()
+    }
+
+    fun isBackgroundFromPip(): Boolean = backgroundFromPip
+
+    fun clearBackgroundFromPip() {
+        backgroundFromPip = false
+    }
+
+    fun shouldKeepBackgroundAlive(): Boolean =
+        _state.value.backgroundPlaybackEnabled || backgroundFromPip
+
     fun onAppForegroundState(inForeground: Boolean, isPipMode: Boolean) {
         appInForeground = inForeground
         inPipMode = isPipMode
@@ -1943,7 +1962,7 @@ class YtPlayerController(
 
     private fun updateVideoTrackDisable() {
         val st = _state.value
-        val shouldDisable = st.audioOnlyMode || (!appInForeground && !inPipMode && st.backgroundPlaybackEnabled)
+        val shouldDisable = st.audioOnlyMode || (!appInForeground && !inPipMode && (st.backgroundPlaybackEnabled || backgroundFromPip))
         val data = st.watchData
         val selectedOpt = st.qualities.firstOrNull { it.id == st.selectedQualityId }
         val fmt = selectedOpt?.format

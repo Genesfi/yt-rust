@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
                 CMD_PREV -> playerController.playPreviousInQueue()
                 CMD_TOGGLE -> playerController.togglePlayPause()
                 CMD_NEXT -> playerController.playNextInQueue()
+                CMD_BG_AUDIO -> switchPipToBackgroundAudio()
             }
         }
     }
@@ -195,7 +196,8 @@ class MainActivity : ComponentActivity() {
             playerController.expand()
         }
         isInPipModeState.value = isInPictureInPictureMode
-        playerController.onAppForegroundState(inForeground = true, isPipMode = isInPictureInPictureMode)
+        val inFg = isInPictureInPictureMode || !playerController.isBackgroundFromPip()
+        playerController.onAppForegroundState(inForeground = inFg, isPipMode = isInPictureInPictureMode)
         updatePictureInPictureParams(
             isPlaying = playerController.state.value.isPlaying,
             autoEnter = playerController.shouldEnterPip(requireExpanded = true) && !isInPictureInPictureMode,
@@ -226,32 +228,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun switchPipToBackgroundAudio() {
+        if (playerController.state.value.activeVideo == null) return
+        playerController.continueInBackgroundAudioFromPip()
+        if (isInPictureInPictureMode) {
+            moveTaskToBack(true)
+        }
+    }
+
     private fun buildPipParams(isPlaying: Boolean, autoEnter: Boolean): PictureInPictureParams {
         val (w, h) = playerController.pipAspectRatio()
+        val prevAction = pipRemoteAction(
+            iconRes = android.R.drawable.ic_media_previous,
+            title = "Previous",
+            command = CMD_PREV,
+            requestCode = 1,
+        )
+        val toggleAction = pipRemoteAction(
+            iconRes = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            title = if (isPlaying) "Pause" else "Play",
+            command = CMD_TOGGLE,
+            requestCode = 2,
+        )
+        val nextAction = pipRemoteAction(
+            iconRes = android.R.drawable.ic_media_next,
+            title = "Next",
+            command = CMD_NEXT,
+            requestCode = 3,
+        )
+        val bgAudioAction = pipRemoteAction(
+            iconRes = R.drawable.ic_pip_headphones,
+            title = "Background audio",
+            command = CMD_BG_AUDIO,
+            requestCode = 4,
+        )
+        val actions = if (maxNumPictureInPictureActions >= 4) {
+            listOf(prevAction, toggleAction, nextAction, bgAudioAction)
+        } else {
+            listOf(bgAudioAction, toggleAction, nextAction)
+        }
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(w, h))
-            .setActions(
-                listOf(
-                    pipRemoteAction(
-                        iconRes = android.R.drawable.ic_media_previous,
-                        title = "Previous",
-                        command = CMD_PREV,
-                        requestCode = 1,
-                    ),
-                    pipRemoteAction(
-                        iconRes = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                        title = if (isPlaying) "Pause" else "Play",
-                        command = CMD_TOGGLE,
-                        requestCode = 2,
-                    ),
-                    pipRemoteAction(
-                        iconRes = android.R.drawable.ic_media_next,
-                        title = "Next",
-                        command = CMD_NEXT,
-                        requestCode = 3,
-                    ),
-                ),
-            )
+            .setActions(actions)
         pipSourceRect?.takeIf { !it.isEmpty && autoEnter }?.let { rect ->
             builder.setSourceRectHint(rect)
         }
@@ -295,14 +313,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (!isInPictureInPictureMode) {
+            playerController.clearBackgroundFromPip()
+        }
         playerController.onAppForegroundState(inForeground = true, isPipMode = isInPictureInPictureMode)
     }
 
     override fun onStop() {
         super.onStop()
-        val bgEnabled = playerController.state.value.backgroundPlaybackEnabled
+        val keepAlive = playerController.shouldKeepBackgroundAlive()
         playerController.onAppForegroundState(inForeground = false, isPipMode = isInPictureInPictureMode)
-        if (!isChangingConfigurations && !isInPictureInPictureMode && !bgEnabled) {
+        if (!isChangingConfigurations && !isInPictureInPictureMode && !keepAlive) {
             playerController.exoPlayer.pause()
         }
     }
@@ -310,7 +331,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         runCatching { unregisterReceiver(pipReceiver) }
-        if (isFinishing && (!playerController.state.value.backgroundPlaybackEnabled || !playerController.exoPlayer.isPlaying)) {
+        if (isFinishing && (!playerController.shouldKeepBackgroundAlive() || !playerController.exoPlayer.isPlaying)) {
             playerController.closePlayer()
             val repo = (application as YtRustApp).repository
             repo.tvJscSolver.release()
@@ -324,5 +345,6 @@ class MainActivity : ComponentActivity() {
         private const val CMD_PREV = "prev"
         private const val CMD_TOGGLE = "toggle"
         private const val CMD_NEXT = "next"
+        private const val CMD_BG_AUDIO = "bg_audio"
     }
 }
