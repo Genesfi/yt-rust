@@ -44,18 +44,48 @@ fn words(title: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn extract_related_topic_query(title: &str, channel: &str) -> String {
-    let mut terms: Vec<_> = words(title).collect();
+    const LIMIT: usize = 12;
+    let mut terms = Vec::new();
+    let mut depth = 0usize;
+    // Each chunk ends with a delimiter, so its words use the preceding depth.
+    for chunk in title.split_inclusive(['[', ']', '(', ')', '【', '】', '（', '）']) {
+        terms.extend(words(chunk).map(|word| (word, depth > 0)));
+        match chunk.chars().next_back() {
+            Some('[' | '(' | '【' | '（') => depth += 1,
+            Some(']' | ')' | '】' | '）') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
     if terms.len() > 7 {
-        terms.retain(|t| !FILLER.contains(&t.to_ascii_lowercase().as_str()));
+        terms.retain(|(word, subject)| {
+            *subject || !FILLER.contains(&word.to_ascii_lowercase().as_str())
+        });
     }
     if terms.is_empty() {
         return channel.trim().to_owned();
     }
-    // Bound long searches while keeping subjects at either end of a title.
-    if terms.len() > 12 {
-        terms.drain(6..terms.len() - 6);
+    let mut indices: Vec<_> = (0..terms.len()).collect();
+    if terms.len() > LIMIT {
+        // Reserve both ends, then bracketed subjects, then fill from both
+        // edges. Restore title order before sending the query to search.
+        indices.sort_by_key(|&i| {
+            let edge = i.min(terms.len() - 1 - i);
+            if edge == 0 {
+                0
+            } else if terms[i].1 {
+                1
+            } else {
+                edge + 1
+            }
+        });
+        indices.truncate(LIMIT);
+        indices.sort_unstable();
     }
-    terms.join(" ")
+    indices
+        .into_iter()
+        .map(|i| terms[i].0)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn keywords(title: &str) -> Vec<String> {
@@ -139,6 +169,18 @@ mod tests {
             extract_related_topic_query("【原神】 C++ (日本語)", ""),
             "原神 C++ 日本語"
         );
+    }
+
+    #[test]
+    fn long_search_keeps_middle_subject_and_both_ends() {
+        let title = "Exploring secret mechanics during another weekend [Path of Exile 2] challenge highlights versus bosses using builds";
+        let query = extract_related_topic_query(title, "");
+        assert!(query.contains("Path of Exile 2"), "{query}");
+        assert!(query.starts_with("Exploring secret"));
+        assert!(query.ends_with("using builds"));
+        let nested = title.replace("[Path of Exile 2]", "【(The Last of Us)】");
+        assert!(extract_related_topic_query(&nested, "").contains("The Last of Us"));
+        assert_eq!(query.split_whitespace().count(), 12);
     }
 
     #[test]
