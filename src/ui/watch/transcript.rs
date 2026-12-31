@@ -533,16 +533,33 @@ impl YtApp {
                                             .font(theme::medium(11.0))
                                             .color(ai_accent),
                                         );
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(i18n::t("common.cancel"))
-                                                        .font(theme::medium(10.5)),
-                                                )
-                                                .fill(theme::chip())
-                                                .corner_radius(6),
-                                            )
-                                            .clicked()
+                                        let (rect, raw_resp) =
+                                            ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                                        let hovered = raw_resp.hovered();
+                                        if hovered {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            6.0,
+                                            if hovered {
+                                                theme::chip_hover()
+                                            } else {
+                                                theme::chip()
+                                            },
+                                        );
+                                        theme::draw_icon_centered(
+                                            ui.painter(),
+                                            rect.center(),
+                                            icon::X,
+                                            11.0,
+                                            if hovered {
+                                                theme::text()
+                                            } else {
+                                                theme::text_dim()
+                                            },
+                                        );
+                                        if raw_resp.on_hover_text(i18n::t("common.cancel")).clicked()
                                         {
                                             cancel_ai_cut = true;
                                         }
