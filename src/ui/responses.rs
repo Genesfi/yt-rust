@@ -822,6 +822,27 @@ impl YtApp {
                         }
                     });
                 }
+                Response::WatchRestricted { data, message } => {
+                    let video_id = data.id.clone();
+                    self.with_watch_target(&video_id, |app, is_shorts| {
+                        app.apply_watch_ready(
+                            data,
+                            String::new(),
+                            None,
+                            None,
+                            false,
+                            "Restricted".to_owned(),
+                            is_shorts,
+                        );
+                        if let Some(mpv) = &app.mpv {
+                            mpv.stop();
+                        }
+                        app.playback.paused = true;
+                        app.playback.buffering = false;
+                        app.playback.idle = true;
+                        app.set_playback_error(&video_id, message);
+                    });
+                }
                 Response::WatchReady {
                     data,
                     selected_video_url,
@@ -896,6 +917,7 @@ impl YtApp {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
+                        app.access_notice = None;
                         let mut recovered_is_live = false;
                         if let Some(w) = app.watch.as_mut() {
                             w.video_formats = video_formats;
@@ -1004,6 +1026,7 @@ impl YtApp {
                         app.stream_recovering = None;
                         app.stream_recovering_since = None;
                         app.resolving_ytdlp = false;
+                        app.access_notice = None;
                         app.watch_started_at = None;
                         app.buffering_since = None;
                         app.stall_since = None;

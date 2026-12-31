@@ -230,3 +230,20 @@ use super::watch::*;
         assert!(!cursor.is_tracking("vidA"));
         assert!(cursor.is_tracking("vidB"));
     }
+
+    #[test]
+    fn hard_unplayable_error_matches_indonesian_and_alternate_restrictions() {
+        for msg in [
+            "UNPLAYABLE: Members only",
+            "Join this channel to get access to members-only content.",
+            "This video is available to this channel's members on level: VIP (or any higher level).",
+            "Video ini khusus member",
+            "Hanya tersedia untuk member",
+            "Video pribadi",
+            "Private video",
+        ] {
+            assert!(is_hard_unplayable_error(msg), "expected hard error for: {msg}");
+        }
+        assert!(!is_hard_unplayable_error("HTTP 403"));
+        assert!(!is_hard_unplayable_error("connection timed out"));
+    }

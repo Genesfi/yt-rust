@@ -3083,9 +3083,48 @@ impl Backend {
                                             if let Some((_, play_gen)) = history_track {
                                                 cur_clone.finish_track(&video_id, play_gen);
                                             }
+                                            let msg = format!("Playback failed: {e:#}");
+                                            if let Some(access) =
+                                                crate::ui::access::restriction(&msg)
+                                            {
+                                                let is_members = matches!(
+                                                    access,
+                                                    crate::ui::access::Access::Members(_)
+                                                );
+                                                let next = innertube::fetch_next_json(
+                                                    &http,
+                                                    &video_id,
+                                                    &cfg_clone,
+                                                    sess_clone.as_ref(),
+                                                )
+                                                .await;
+                                                if is_superseded() {
+                                                    log::info!(
+                                                        "Dropping superseded Watch result for {video_id}"
+                                                    );
+                                                    return;
+                                                }
+                                                if let Some(next) = next {
+                                                    if let Some(mut data) =
+                                                        innertube::watch_data_from_next(
+                                                            &video_id, &next,
+                                                        )
+                                                    {
+                                                        data.is_members_only = is_members;
+                                                        let _ = resp_tx.send(
+                                                            Response::WatchRestricted {
+                                                                data: Box::new(data),
+                                                                message: msg,
+                                                            },
+                                                        );
+                                                        wake();
+                                                        return;
+                                                    }
+                                                }
+                                            }
                                             let _ = resp_tx.send(Response::WatchFailed {
                                                 video_id,
-                                                message: format!("Playback failed: {e:#}"),
+                                                message: msg,
                                             });
                                             wake();
                                         }
