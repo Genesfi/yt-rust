@@ -144,6 +144,7 @@ pub enum Request {
         preferred_audio_id: Option<String>,
         resume_secs: f64,
         bypass_anon: bool,
+        ios_vod_denied: bool,
     },
     LoadComments {
         video_id: String,

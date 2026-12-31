@@ -2999,6 +2999,7 @@ impl Backend {
                                                 po_mode,
                                                 0,
                                                 false,
+                                                false,
                                                 true,
                                                 Some((&resp_tx, &wake)),
                                                 Some(&is_superseded),
@@ -3519,6 +3520,7 @@ impl Backend {
                                 preferred_audio_id,
                                 resume_secs,
                                 bypass_anon,
+                                ios_vod_denied,
                             } => {
                                 let cfg_clone = cfg.clone();
                                 let sess_clone = session.clone();
@@ -3577,9 +3579,8 @@ impl Backend {
                                     let jsc_cli = jsc.clone();
                                     let po_mode =
                                         PoTokenMode::from_u8(po_token_mode.load(Ordering::Relaxed));
-                                    if bypass_anon {
-                                        watch::mark_anon_bot_blocked();
-                                    }
+                                    // A media 403 only disqualifies this stream. Pass bypass_anon
+                                    // to recovery without suppressing native playback in other tabs.
                                     match resolve_watch_inner(
                                         &http,
                                         &data_dir,
@@ -3594,6 +3595,7 @@ impl Backend {
                                         po_mode,
                                         0,
                                         bypass_anon,
+                                        ios_vod_denied,
                                         true,
                                         Some((&resp_tx, &wake)),
                                         Some(&is_superseded),

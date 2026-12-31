@@ -1420,6 +1420,7 @@ impl YtApp {
                 preferred_audio_id,
                 resume_secs,
                 bypass_anon,
+                ios_vod_denied: false,
             });
             self.toast(i18n::t("watch.player.reloading_stream"));
         } else if let Some(vid_id) = self.active_watch_id.clone() {
@@ -1802,6 +1803,8 @@ impl YtApp {
             preferred_audio_id,
             resume_secs,
             bypass_anon,
+            ios_vod_denied: bypass_anon && !w.is_live && !w.is_members_only
+                && self.stream_source == "InnerTube (iOS)",
         });
         self.toast(toast_msg);
         true

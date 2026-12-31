@@ -81,7 +81,7 @@ pub(super) fn apply_ytdlp_streams(
     quality: PreferredQuality,
     proxy: Option<&StreamProxy>,
     prefetch_blocks: usize,
-) -> (String, Option<String>, Option<usize>) {
+) -> (String, Option<String>, Option<usize>, String) {
     let ua = yt.user_agent.as_deref().unwrap_or("");
     let wrap_yt = |url: &str, len: u64| -> String {
         let is_hls = url.contains(".m3u8") || url.contains("/manifest/hls");
@@ -119,10 +119,11 @@ pub(super) fn apply_ytdlp_streams(
             } else {
                 None
             };
+            let source = yt.origins.selected(&data.id, &hls, None);
             let proxied = proxy
                 .map(|p| p.register_hls(&hls, quality.max_height(), true))
                 .unwrap_or(hls);
-            return (proxied, None, hint_idx);
+            return (proxied, None, hint_idx, source);
         }
     }
     let fmt_idx = pick_format_index_for_duration(
@@ -130,6 +131,16 @@ pub(super) fn apply_ytdlp_streams(
         quality.max_height(),
         data.duration_secs,
     );
+    // Use the actual app selection, not yt-dlp's requested_formats or a local proxy URL.
+    let (raw_video, raw_audio) = match fmt_idx {
+        Some(idx) => {
+            let fmt = &data.video_formats[idx];
+            let audio = if fmt.has_audio { None } else { data.audio_url.as_deref() };
+            (fmt.url.as_str(), audio)
+        }
+        None => (yt.video_url.as_str(), yt.audio_url.as_deref()),
+    };
+    let source = yt.origins.selected(&data.id, raw_video, raw_audio);
     let (v_url, a_url) = if let Some(idx) = fmt_idx {
         let fmt = &data.video_formats[idx];
         let v = wrap_yt(&fmt.url, fmt.content_length);
@@ -155,7 +166,7 @@ pub(super) fn apply_ytdlp_streams(
                 .map(|u| wrap_yt(u, yt.audio_content_length)),
         )
     };
-    (v_url, a_url, fmt_idx)
+    (v_url, a_url, fmt_idx, source)
 }
 
 pub(super) async fn anon_visitor_data(
@@ -466,6 +477,212 @@ pub(super) fn summarize_probe_url(url: &str) -> String {
     )
 }
 
+async fn probe_first_vod_segment(
+    http: &reqwest::Client,
+    playlist_url: &str,
+    text: &str,
+    ua: &str,
+) -> Option<()> {
+    let segment = text.lines().map(str::trim)
+        .skip_while(|line| !line.starts_with("#EXTINF:"))
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let segment = reqwest::Url::parse(playlist_url).ok()?.join(segment).ok()?;
+    let response = crate::proxy::client_for_url(http, segment.as_str())
+        .get(segment.clone())
+        .header("User-Agent", ua)
+        .send().await.ok()?;
+    if !response.status().is_success() {
+        log::warn!(
+            "VOD HLS preflight: segment HTTP {} ({})",
+            response.status().as_u16(),
+            summarize_probe_url(segment.as_str())
+        );
+        return None;
+    }
+    Some(())
+}
+
+// Some iOS VODs return direct tracks without a manifest. Registering one
+// starts proxy prefetch immediately, so check the selected raw tracks first.
+// Only reject confirmed denials. A timeout must not discard a usable stream.
+async fn ios_direct_blocked(
+    http: &reqwest::Client,
+    video: &str,
+    audio: Option<&str>,
+    video_len: u64,
+    audio_len: u64,
+) -> bool {
+    let blocked = |url: &str, len: u64| {
+        let url = url.to_owned();
+        async move {
+            if is_hls_replay_url(&url) {
+                return false;
+            }
+            let client = crate::proxy::client_for_url(http, &url);
+            let sep = if url.contains('?') { '&' } else { '?' };
+            // Request the same range as the proxy but stop as soon as headers arrive.
+            // A tiny read can succeed even when a full media block is denied.
+            let size = if len == 0 { crate::proxy::extract_clen_from_url(&url) } else { len };
+            let (start, end) = crate::proxy::block_range(2, size);
+            let range = if start < size {
+                format!("{start}-{end}")
+            } else {
+                format!("0-{}", if size == 0 { 1023 } else { (size - 1).min(1023) })
+            };
+            let query = format!("{url}{sep}range={range}");
+            // Match the range forms already supported by the playback proxy.
+            for (uri, ua, header) in [
+                (query.as_str(), innertube::VISIONOS_UA, false),
+                (url.as_str(), innertube::VISIONOS_UA, true),
+                (url.as_str(), innertube::WEB_UA, true),
+            ] {
+                let mut request = client.get(uri).header("User-Agent", ua);
+                if header {
+                    request = request.header(reqwest::header::RANGE, format!("bytes={range}"));
+                }
+                if !matches!(request.send().await, Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN) {
+                    return false;
+                }
+            }
+            true
+        }
+    };
+    let check = async {
+        if let Some(audio) = audio {
+            let (v, a) = tokio::join!(blocked(video, video_len), blocked(audio, audio_len));
+            v || a
+        } else {
+            blocked(video, video_len).await
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), check).await.unwrap_or(false)
+}
+
+async fn verified_vod_master(
+    http: &reqwest::Client,
+    url: &str,
+    target_height: u32,
+) -> Option<String> {
+    // Match the desktop proxy's quality and audio selection. A readable
+    // master alone does not mean the CDN will serve the selected segments.
+    let ua = innertube::VISIONOS_UA;
+    let attempt = async {
+        let master = innertube::fetch_hls_master_text_with_ua(
+            &crate::proxy::client_for_url(http, url), url, ua,
+        ).await?;
+        if master.contains("#EXTINF:") {
+            probe_first_vod_segment(http, url, &master, ua).await?;
+        } else {
+            let selected = crate::proxy::select_hls_master(&master, target_height)?;
+            let base = reqwest::Url::parse(url).ok()?;
+            let probe_track = |uri: &str| {
+                let playlist = base.join(uri);
+                async move {
+                    let playlist = playlist.ok()?;
+                    let url = playlist.as_str();
+                    let text = innertube::fetch_hls_master_text_with_ua(
+                        &crate::proxy::client_for_url(http, url), url, ua,
+                    ).await?;
+                    probe_first_vod_segment(http, url, &text, ua).await
+                }
+            };
+            let video_uri = selected.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+            let audio_uri = selected.lines()
+                .find(|line| line.starts_with("#EXT-X-MEDIA:"))
+                .and_then(|line| crate::proxy::hls_attr(line, "URI"));
+            let video = probe_track(video_uri);
+            if let Some(audio_uri) = audio_uri {
+                let (video, audio) = tokio::join!(video, probe_track(&audio_uri));
+                video?;
+                audio?;
+            } else {
+                video.await?;
+            }
+        }
+        Some(master)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), attempt)
+        .await.ok().flatten()
+}
+
+async fn probe_ios_vod_hls(
+    http: &reqwest::Client,
+    url: &str,
+    target_height: u32,
+    proxy: Option<&StreamProxy>,
+) -> bool {
+    let Some(master) = verified_vod_master(http, url, target_height).await else {
+        return false;
+    };
+    if let Some(proxy) = proxy {
+        proxy.cache_hls_master(url, master);
+    }
+    true
+}
+
+// Recovery from an already open stream may have no format metadata.
+fn retry_quality_floor(target: u32, original: Option<u32>) -> u32 {
+    target.min(original.unwrap_or(720).max(720))
+}
+
+fn keep_as_backup(target: u32, available: u32, recovery_floor: Option<u32>) -> bool {
+    (target > 360 && available <= 360) || recovery_floor.is_some_and(|floor| available < floor)
+}
+
+// Only retry the VisionOS player. Reuse the existing metadata and signed-in
+// token pair, and verify the actual rendition before registering any stream.
+#[allow(clippy::too_many_arguments)]
+async fn retry_visionos_hls(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    pot: &crate::potoken::PoTokens,
+    next: Option<&serde_json::Value>,
+    target_h: u32,
+    min_height: u32,
+    proxy: Option<&StreamProxy>,
+) -> anyhow::Result<Response> {
+    let gl = if cfg.gl.is_empty() { "US" } else { &cfg.gl };
+    let player = innertube::player_visionos(
+        http, video_id, cfg.visitor_data.as_deref(), gl, Some(&pot.player),
+    ).await.map_err(|_| anyhow::anyhow!("player unavailable"))?;
+    let mut data = innertube::build_watch_data(video_id, player, next.cloned());
+    anyhow::ensure!(!data.is_live && !data.is_members_only && data.duration_secs <= 7200.0,
+        "ineligible VOD");
+    let hls = data.hls_url.as_deref()
+        .and_then(|url| yt_core::botguard::apply_pot_to_hls_url(url, &pot.stream))
+        .ok_or_else(|| anyhow::anyhow!("no HLS manifest"))?;
+    let master = verified_vod_master(http, &hls, target_h).await
+        .ok_or_else(|| anyhow::anyhow!("HLS preflight failed"))?;
+    let (formats, audio) = innertube::parse_hls_master_variants(&master, &hls);
+    let idx = pick_format_index(&formats, target_h)
+        .ok_or_else(|| anyhow::anyhow!("no HLS variants"))?;
+    let max_h = formats.iter().map(|f| f.quality_class()).max().unwrap_or(0);
+    anyhow::ensure!(formats[idx].quality_class() >= min_height, "HLS capped at {max_h}p");
+    data.video_formats = formats;
+    data.audio_url = audio.first().map(|t| t.url.clone());
+    data.audio_content_length = 0;
+    data.audio_tracks = audio;
+    data.hls_url = Some(hls.clone());
+    let selected_video_url = if let Some(proxy) = proxy {
+        proxy.cache_hls_master(&hls, master);
+        proxy.register_hls(&hls, target_h, false)
+    } else {
+        hls
+    };
+    log::info!("VisionOS + PO HLS recovered {video_id} (max={max_h}p)");
+    Ok(Response::WatchReady {
+        selected_video_url,
+        selected_audio_url: None,
+        selected_format_idx: Some(idx),
+        data: Box::new(data),
+        used_ytdlp: false,
+        stream_source: "InnerTube (VisionOS) + PO HLS".to_owned(),
+    })
+}
+
 // A valid player response can still point at a missing HLS master (#83).
 // Keep the old streams intact until the replacement has passed preflight.
 async fn recover_visionos_vod(
@@ -504,11 +721,7 @@ async fn recover_visionos_vod(
                     return None;
                 }
             }
-            let segment = text.lines().skip_while(|line| !line.starts_with("#EXTINF:"))
-                .map(str::trim).find(|line| !line.is_empty() && !line.starts_with('#'))?;
-            let segment = reqwest::Url::parse(&playlist).ok()?.join(segment).ok()?;
-            crate::proxy::client_for_url(http, segment.as_str()).get(segment)
-                .header("User-Agent", ua).send().await.ok()?.status().is_success().then_some(())
+            probe_first_vod_segment(http, &playlist, &text, ua).await
         };
         if variant.has_audio {
             check_media(variant.url.clone()).await?;
@@ -1057,14 +1270,13 @@ pub(super) fn select_and_wrap_watch(
     )
 }
 
-pub(super) fn select_and_wrap_watch_height(
+fn wrap_selected_format(
     data: &WatchData,
-    max_height: u32,
-    hint_non_4k: bool,
+    idx: usize,
     proxy: Option<&StreamProxy>,
     ua: Option<&str>,
     prefetch_blocks: usize,
-) -> Option<(String, Option<String>, Option<usize>, String, Option<String>)> {
+) -> (String, Option<String>, Option<usize>, String, Option<String>) {
     let wrap = |url: &str, len: u64| -> String {
         let is_hls = url.contains(".m3u8") || url.contains("/manifest/hls");
         match proxy {
@@ -1082,6 +1294,39 @@ pub(super) fn select_and_wrap_watch_height(
             _ => url.to_owned(),
         }
     };
+    let fmt = &data.video_formats[idx];
+    let raw_v = fmt.url.clone();
+    let raw_a = if fmt.has_audio {
+        None
+    } else {
+        data.audio_url.clone()
+    };
+    let v_url = wrap(&raw_v, fmt.content_length);
+    let a_url = raw_a
+        .as_deref()
+        .map(|u| wrap(u, data.audio_content_length));
+    (v_url, a_url, Some(idx), raw_v, raw_a)
+}
+
+pub(super) fn tv_vp9_alternative(formats: &[VideoFormat], idx: usize) -> Option<usize> {
+    let base = formats.get(idx)?;
+    if base.has_audio || base.codec_family() != "H.264" {
+        return None;
+    }
+    formats.iter().position(|f| {
+        !f.has_audio && f.width == base.width && f.height == base.height && f.fps == base.fps
+            && f.codec_family() == "VP9" && !f.mime.contains("vp9.2") && !f.mime.contains("vp09.02")
+    })
+}
+
+pub(super) fn select_and_wrap_watch_height(
+    data: &WatchData,
+    max_height: u32,
+    hint_non_4k: bool,
+    proxy: Option<&StreamProxy>,
+    ua: Option<&str>,
+    prefetch_blocks: usize,
+) -> Option<(String, Option<String>, Option<usize>, String, Option<String>)> {
     if data.is_live {
         if let Some(hls) = data.hls_url.clone() {
             let hint_idx = if hint_non_4k {
@@ -1098,18 +1343,7 @@ pub(super) fn select_and_wrap_watch_height(
     if let Some(idx) =
         pick_format_index_for_duration(&data.video_formats, max_height, data.duration_secs)
     {
-        let fmt = &data.video_formats[idx];
-        let raw_v = fmt.url.clone();
-        let raw_a = if fmt.has_audio {
-            None
-        } else {
-            data.audio_url.clone()
-        };
-        let v_url = wrap(&raw_v, fmt.content_length);
-        let a_url = raw_a
-            .as_deref()
-            .map(|u| wrap(u, data.audio_content_length));
-        return Some((v_url, a_url, Some(idx), raw_v, raw_a));
+        return Some(wrap_selected_format(data, idx, proxy, ua, prefetch_blocks));
     }
     if let Some(hls) = data.hls_url.clone() {
         let proxied = if let Some(p) = proxy {
@@ -1134,7 +1368,11 @@ pub(super) fn max_watch_height(data: &WatchData) -> u32 {
 }
 
 pub(super) fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Option<&'static str> {
-    if stream_source.contains("TVHTML5") {
+    if stream_source.contains("TVHTML5 Samsung") {
+        Some(crate::proxy::TV_MEDIA_UA)
+    } else if stream_source.contains("TVHTML5 Legacy") {
+        Some(innertube::TvProfile::Legacy.user_agent())
+    } else if stream_source.contains("TVHTML5") {
         Some(innertube::TV_UA)
     } else if stream_source.contains("WEB_SAFARI") {
         Some(innertube::WEB_SAFARI_UA)
@@ -1188,7 +1426,49 @@ pub(super) async fn probe_and_wrap_solved_watch(
         }
     }
     // Select unproxied raw URLs first so preflight HTTP 403s do not trigger speculative proxy prefetches.
-    if let Some((_, _, _, raw_v, raw_a)) =
+    if ua == crate::proxy::TV_MEDIA_UA && !data.is_live {
+        if let Some(idx) = pick_format_index_for_duration(
+            &data.video_formats, quality.max_height(), data.duration_secs,
+        ) {
+            let base = &data.video_formats[idx];
+            let preferred = tv_vp9_alternative(&data.video_formats, idx).unwrap_or(idx);
+            let started = tokio::time::Instant::now();
+            let deadline = started + std::time::Duration::from_secs(6);
+            let probe = async |url: &str| {
+                let (status, ok, attempts) = crate::proxy::probe_tv_media(http, url, deadline).await;
+                log::info!(
+                    "TV media Range probe status={status} received={ok} attempts={attempts} elapsed_ms={} ({})",
+                    started.elapsed().as_millis(),
+                    summarize_probe_url(url)
+                );
+                ok
+            };
+            let (video_ok, audio_ok) = tokio::join!(
+                probe(&data.video_formats[preferred].url),
+                async {
+                    if base.has_audio {
+                        true
+                    } else if let Some(audio) = data.audio_url.as_deref() {
+                        probe(audio).await
+                    } else {
+                        false
+                    }
+                }
+            );
+            let selected = if audio_ok && video_ok {
+                Some(preferred)
+            } else if audio_ok && preferred != idx && probe(&base.url).await {
+                Some(idx)
+            } else {
+                None
+            };
+            if let Some(idx) = selected {
+                let (video, audio, _, _, _) =
+                    wrap_selected_format(data, idx, proxy, Some(ua), prefetch_blocks);
+                return Some((video, audio, Some(idx)));
+            }
+        }
+    } else if let Some((_, _, _, raw_v, raw_a)) =
         select_and_wrap_watch(data, quality, None, Some(ua), 0)
     {
         let ok = match raw_a.as_deref() {
@@ -1352,7 +1632,7 @@ pub(super) fn anon_recently_bot_blocked() -> bool {
         .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(90))
 }
 
-pub(super) fn mark_anon_bot_blocked() {
+fn mark_anon_bot_blocked() {
     if let Ok(mut g) = ANON_BOT_BLOCKED_AT.lock() {
         *g = Some(std::time::Instant::now());
     }
@@ -1489,6 +1769,10 @@ async fn finish_auth_player_attempt(
     }
 }
 
+fn tv_reload_requested(message: &str) -> bool {
+    message.contains("UNPLAYABLE") && message.contains("The page needs to be reloaded")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_tv_auth_stage(
     http: &reqwest::Client,
@@ -1503,24 +1787,32 @@ async fn run_tv_auth_stage(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
     tv_bearer: Option<&str>,
+    compat_min_height: Option<u32>,
     next_json: &Option<serde_json::Value>,
 ) -> AuthStageOutcome {
-    let tv_attempts: Vec<(bool, Option<&str>, &'static str)> = match (tv_bearer, session.is_some())
-    {
-        (Some(b), true) => vec![
-            (false, Some(b), "TVHTML5+jsc OAuth"),
-            (true, None, "TVHTML5+jsc cookies"),
-        ],
-        (Some(b), false) => vec![(false, Some(b), "TVHTML5+jsc OAuth")],
-        (None, true) => vec![(true, None, "TVHTML5+jsc cookies")],
-        (None, false) => Vec::new(),
-    };
+    use innertube::TvProfile;
+    let tv_bearer = tv_bearer.filter(|token| !token.is_empty());
+    let mut attempts = Vec::new();
+    if let Some(token) = tv_bearer {
+        attempts.push((false, Some(token), "TVHTML5+jsc OAuth", TvProfile::Standard));
+        // Test the linked TV account only after a standard TV reload response.
+        attempts.push((false, Some(token), "TVHTML5 Samsung OAuth", TvProfile::SamsungTizen));
+    }
+    if session.is_some() {
+        attempts.push((true, None, "TVHTML5+jsc cookies", TvProfile::Standard));
+    }
+    attempts.push((tv_bearer.is_none(), tv_bearer, "TVHTML5 Legacy+jsc", TvProfile::Legacy));
     let mut sd_fallback: Option<Response> = None;
     let mut saw_transport_err = false;
     let mut saw_non_transport_fail = false;
 
-    for (use_cookies, bearer_opt, tv_label) in tv_attempts {
-        let res = innertube::watch_tv_solved(
+    let mut reload_requested = false;
+    for (use_cookies, bearer_opt, tv_label, profile) in attempts {
+        let compatibility = profile != TvProfile::Standard;
+        if compatibility && !(compat_min_height.is_some() && reload_requested) {
+            continue;
+        }
+        let request = innertube::watch_tv_solved(
             http,
             video_id,
             cfg,
@@ -1534,8 +1826,41 @@ async fn run_tv_auth_stage(
             next_json.clone(),
             use_cookies,
             bearer_opt,
-        )
-        .await;
+            profile,
+        );
+        let res = if compatibility {
+            match tokio::time::timeout(std::time::Duration::from_secs(2), request).await {
+                Ok(Ok(data)) if !data.is_live && max_watch_height(&data) >= compat_min_height.unwrap_or(720) => Ok(data),
+                Ok(Ok(_)) => {
+                    log::info!("{tv_label} for {video_id} returned no suitable HD VOD");
+                    continue;
+                }
+                Ok(Err(err)) => {
+                    let message = err.to_string();
+                    let reason = if tv_reload_requested(&message) {
+                        "reload requested"
+                    } else if is_transient_network_err(&err) {
+                        "network"
+                    } else if message.contains("no playable video formats") {
+                        "no formats"
+                    } else {
+                        "player unavailable"
+                    };
+                    log::info!("{tv_label} failed for {video_id} ({reason})");
+                    continue;
+                }
+                Err(_) => {
+                    log::info!("{tv_label} player timed out for {video_id}");
+                    continue;
+                }
+            }
+        } else {
+            let result = request.await;
+            reload_requested |= result.as_ref().is_err_and(|err| {
+                tv_reload_requested(&err.to_string())
+            });
+            result
+        };
         match finish_auth_player_attempt(
             http,
             video_id,
@@ -1548,7 +1873,11 @@ async fn run_tv_auth_stage(
             po_mode,
             prefetch_blocks,
             next_json,
-            innertube::TV_UA,
+            if profile == TvProfile::SamsungTizen {
+                crate::proxy::TV_MEDIA_UA
+            } else {
+                profile.user_agent()
+            },
             tv_label,
             false,
             false,
@@ -1596,6 +1925,9 @@ pub(super) async fn resolve_web_native(
     strict_auth: bool,
     prefetch_blocks: usize,
     allow_potoken: bool,
+    retry_min_height: Option<u32>,
+    hd_ready: &tokio::sync::Notify,
+    fallback_tokens: &OnceLock<(String, crate::potoken::PoTokens)>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> (
     Option<Response>,
@@ -1737,7 +2069,7 @@ pub(super) async fn resolve_web_native(
             return (None, next_json, None, None);
         }
 
-        match run_tv_auth_stage(
+        let tv_stage = run_tv_auth_stage(
             attempt_http,
             video_id,
             quality,
@@ -1750,10 +2082,19 @@ pub(super) async fn resolve_web_native(
             po_mode,
             prefetch_blocks,
             tv_bearer.as_deref(),
+            retry_min_height.filter(|_| attempt == 0),
             &next_json,
-        )
-        .await
-        {
+        );
+        // Do not delay a prepared HD fallback for a persistent TV denial.
+        let outcome = tokio::select! {
+            biased;
+            result = tv_stage => result,
+            _ = hd_ready.notified(), if retry_min_height.is_some() => {
+                log::info!("HD fallback ready during TV checks for {video_id}");
+                return (None, next_json, None, None);
+            }
+        };
+        match outcome {
             AuthStageOutcome::Ready(resp) | AuthStageOutcome::WaitingRoom(resp) => {
                 return (Some(resp), next_json, None, None);
             }
@@ -1784,6 +2125,23 @@ pub(super) async fn resolve_web_native(
             && (!auth_transport_only || po_mode == PoTokenMode::On)
         {
             auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
+        }
+        if let Some(min_height) = retry_min_height
+            && !is_cancelled()
+            && let Some(pot) = auth_pot.as_ref()
+        {
+            // yt-dlp is already in flight. Bound the extra work on slow networks.
+            let retry = retry_visionos_hls(
+                http, video_id, cfg, pot, next_json.as_ref(), target_h, min_height, proxy,
+            );
+            match tokio::time::timeout(std::time::Duration::from_secs(2), retry).await {
+                Ok(Ok(resp)) => return (Some(resp), next_json, None, None),
+                Ok(Err(err)) => log::info!("VisionOS + PO retry for {video_id}: {err}"),
+                Err(_) => log::info!("VisionOS + PO retry timed out for {video_id}"),
+            }
+            if is_cancelled() {
+                return (None, next_json, None, None);
+            }
         }
         let auth_vd = cfg.visitor_data.as_deref().unwrap_or("");
         for use_safari in [false, true] {
@@ -1955,6 +2313,7 @@ pub(super) async fn resolve_web_native(
             next_json.clone(),
             false,
             None,
+            innertube::TvProfile::Standard,
         )
         .await
         {
@@ -2020,11 +2379,25 @@ pub(super) async fn resolve_web_native(
             anon_pot = Some(p);
         }
     }
+    // Reuse the paired anonymous visitor and tokens only for this video's
+    // cookie-free requests. Never wait for the parallel resolver or mint again.
+    let shared = if anon_pot.is_none() && !strict_auth {
+        fallback_tokens.get()
+    } else {
+        None
+    };
+    if let Some((visitor, tokens)) = shared {
+        vd = Some(visitor.clone());
+        anon_pot = Some(tokens.clone());
+        log::info!("Reusing anonymous PO pair for native WEB recovery of {video_id}");
+    }
     let attempt_vd = match vd {
         Some(v) => v,
         None => anon_visitor_data(http, cfg, session).await,
     };
-    for use_safari in [false, true] {
+    // Prefer Safari HLS when the same anonymous pair is already in use by yt-dlp.
+    let safari_first = shared.is_some();
+    for use_safari in [safari_first, !safari_first] {
         let (ua, res) = if use_safari {
             (
                 innertube::WEB_SAFARI_UA,
@@ -2063,7 +2436,7 @@ pub(super) async fn resolve_web_native(
             Ok(mut data) => {
                 let mut upgraded_hls = populate_hls_variants_if_needed(http, &mut data, ua).await;
                 let max_h = max_watch_height(&data);
-                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                let is_sd_capped = !data.is_live && keep_as_backup(target_h, max_h, retry_min_height);
                 let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
                 if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch_with_pot_fallback(
                     http,
@@ -2202,6 +2575,7 @@ pub(super) async fn resolve_watch_with_height(
         po_mode,
         prefetch_blocks,
         false,
+        false,
         allow_ytdlp,
         fallback_notify,
         None,
@@ -2224,12 +2598,14 @@ pub(super) async fn resolve_watch_inner(
     po_mode: PoTokenMode,
     prefetch_blocks: usize,
     force_skip_anon: bool,
+    mut ios_vod_denied: bool,
     allow_ytdlp: bool,
     fallback_notify: Option<(&crossbeam_channel::Sender<Response>, &Arc<dyn Fn() + Send + Sync>)>,
     cancel_check: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> anyhow::Result<Response> {
     let target_h = height_override.unwrap_or_else(|| quality.max_height());
     let mut blocked_hint = po_mode == PoTokenMode::On || force_skip_anon;
+    let mut original_height = None;
     let mut strict_auth = false;
     let mut sd_fallback: Option<Response> = None;
     let mut short_replay_fallback: Option<Response> = None;
@@ -2276,7 +2652,41 @@ pub(super) async fn resolve_watch_inner(
                     client.label().to_owned()
                 };
 
-                if use_hls_master {
+                if !use_hls_master && client == innertube::PlayerClient::Ios && !data.is_live
+                    && let Some((_, _, Some(idx), video, audio)) =
+                        select_and_wrap_watch_height(&data, target_h, false, None, None, 0)
+                    && ios_direct_blocked(
+                        http, &video, audio.as_deref(), data.video_formats[idx].content_length,
+                        data.audio_content_length,
+                    ).await
+                {
+                    blocked_hint = true;
+                    ios_vod_denied = !data.is_members_only;
+                    original_height = Some(data.video_formats[idx].quality_class());
+                    log::warn!("iOS direct tracks for {video_id} returned HTTP 403 before proxy registration; trying native fallbacks");
+                }
+
+                let ios_hls_failed = if client == innertube::PlayerClient::Ios && !data.is_live
+                    && let Some(hls) = data.hls_url.as_deref()
+                    {
+                    !probe_ios_vod_hls(http, hls, target_h, proxy).await
+                } else {
+                    false
+                };
+                // Verify the alternative before replacing any of the original tracks.
+                let recovered = if (ios_hls_failed || (original_height.is_some() && ios_vod_denied))
+                    && !cancel_check.is_some_and(|cancelled| cancelled())
+                {
+                    let ok = recover_visionos_vod(http, &mut data, target_h, None, async {
+                        innertube::producer_vod(&yt_http, video_id, cfg).await?.hls_url
+                    }).await.is_some();
+                    log::info!("iOS Producer HLS for {video_id}: verified={ok}");
+                    ok
+                } else {
+                    false
+                };
+
+                if use_hls_master || recovered {
                     if data.is_live {
                         if let (Some(p), Some(dvr)) =
                             (proxy, data.live_dvr.as_ref().filter(|d| d.is_dvr_enabled))
@@ -2334,9 +2744,14 @@ pub(super) async fn resolve_watch_inner(
                         }
                     }
                     if let Some(hls) = data.hls_url.clone() {
-                        let hls_alive = upgraded_from_hls
-                            || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await;
-                        let selected = if hls_alive {
+                        let hls_alive = if client == innertube::PlayerClient::Ios && !data.is_live {
+                            !ios_hls_failed
+                        } else {
+                            upgraded_from_hls || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await
+                        };
+                        let selected = if recovered {
+                            Some((hls, "InnerTube (iOS Producer) HLS".to_owned()))
+                        } else if hls_alive {
                             Some((hls, source_label.clone()))
                         } else if client == innertube::PlayerClient::VisionOs
                             && !cancel_check.is_some_and(|cancelled| cancelled())
@@ -2353,7 +2768,7 @@ pub(super) async fn resolve_watch_inner(
                         };
                         if let Some((hls, source_label)) = selected {
                             let max_h = max_watch_height(&data);
-                            let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                            let is_sd_capped = !data.is_live && keep_as_backup(target_h, max_h, original_height.map(|h| h.min(target_h)));
                             let short_replay = if !data.is_live
                                 && data.duration_secs.is_finite()
                                 && data.duration_secs > 2.0 * 3600.0
@@ -2432,7 +2847,8 @@ pub(super) async fn resolve_watch_inner(
                             );
                         }
                     }
-                } else if let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
+                } else if original_height.is_none()
+                    && let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
                     &data,
                     target_h,
                     quality != PreferredQuality::Best4K,
@@ -2505,6 +2921,8 @@ pub(super) async fn resolve_watch_inner(
             }
         }
     } else if skip_anon {
+        let reason = if force_skip_anon { "stream recovery" } else { "IP cooldown" };
+        log::info!("Skipping anonymous player for {video_id} ({reason})");
         blocked_hint = true;
     }
 
@@ -2513,7 +2931,19 @@ pub(super) async fn resolve_watch_inner(
         anyhow::bail!("Partial replay {video_id} skipped for background prefetch");
     }
 
-    let (web_res, next_json, minted_pot, hard_err) = resolve_web_native(
+    // After an iOS VOD denial, prepare the fallback while Safari and TV are
+    // still being checked. Keep ordinary playback and prefetch native-first.
+    let overlap = ios_vod_denied
+        && session.is_some()
+        && allow_ytdlp
+        && !strict_auth
+        && sd_fallback.is_none()
+        && expected_replay_secs.is_none()
+        && po_mode == PoTokenMode::Auto;
+    let recovery_floor = overlap.then(|| retry_quality_floor(target_h, original_height));
+    let hd_ready = tokio::sync::Notify::new();
+    let fallback_tokens = OnceLock::new();
+    let native = resolve_web_native(
         &yt_http,
         http,
         data_dir,
@@ -2530,9 +2960,54 @@ pub(super) async fn resolve_watch_inner(
         strict_auth,
         prefetch_blocks,
         allow_ytdlp,
+        recovery_floor,
+        &hd_ready,
+        &fallback_tokens,
         cancel_check,
-    )
-    .await;
+    );
+    let early = async {
+        if cancel_check.is_some_and(|cancelled| cancelled()) {
+            return None;
+        }
+        log::info!("Preparing yt-dlp alongside Safari/TV after iOS denial for {video_id}");
+        let started = std::time::Instant::now();
+        // The parallel path only runs in Auto mode after a confirmed denial.
+        // Mint once here instead of asking the yt-dlp wrapper to do it eagerly.
+        let pair = mint_po_tokens_if_needed(http, cfg, session, potoken, video_id).await;
+        if cancel_check.is_some_and(|cancelled| cancelled()) {
+            return None;
+        }
+        if let Some(tokens) = pair.as_ref() {
+            let _ = fallback_tokens.set(tokens.clone());
+        }
+        let result = resolve_ytdlp_with_potoken(
+            http, data_dir, video_id, target_h, cfg, session, potoken, po_mode, false, false, pair,
+        ).await;
+        log::info!("Parallel yt-dlp for {video_id} finished in {}ms (ok={})",
+            started.elapsed().as_millis(), result.is_ok());
+        Some(result)
+    };
+    tokio::pin!(early);
+    // Native results retain priority. Keep an in-flight fallback for reuse only if needed.
+    let mut finished = None;
+    let (web_res, next_json, minted_pot, hard_err) = if overlap {
+        tokio::pin!(native);
+        tokio::select! {
+            biased;
+            result = &mut native => result,
+            result = &mut early => {
+                if let Some(Ok(yt)) = &result {
+                    if ytdlp::max_stream_height(yt) >= target_h.clamp(720, 1080).max(recovery_floor.unwrap_or(720)) {
+                        hd_ready.notify_one();
+                    }
+                }
+                finished = Some(result);
+                native.await
+            }
+        }
+    } else {
+        native.await
+    };
     if cancel_check.is_some_and(|cancelled| cancelled()) {
         anyhow::bail!("Stream resolve superseded for {video_id}");
     }
@@ -2594,7 +3069,7 @@ pub(super) async fn resolve_watch_inner(
     };
     match web_res {
         Some(Response::WatchReady { ref data, .. })
-            if !data.is_live && target_h > 360 && max_watch_height(data) <= 360 =>
+            if !data.is_live && keep_as_backup(target_h, max_watch_height(data), recovery_floor) =>
         {
             if sd_fallback.is_none() {
                 sd_fallback = web_res;
@@ -2656,21 +3131,25 @@ pub(super) async fn resolve_watch_inner(
         });
         wake();
     }
-    let yt = match resolve_ytdlp_with_potoken(
-        http,
-        data_dir,
-        video_id,
-        target_h,
-        cfg,
-        session,
-        potoken,
-        po_mode,
-        blocked_hint,
-        strict_auth,
-        minted_pot,
-    )
-    .await
-    {
+    let prepared = if overlap {
+        match finished {
+            Some(result) => result,
+            None => early.await,
+        }
+    } else {
+        None
+    };
+    let resolved = match prepared {
+        Some(result) => result,
+        None => resolve_ytdlp_with_potoken(
+            http, data_dir, video_id, target_h, cfg, session, potoken, po_mode,
+            blocked_hint, strict_auth, minted_pot,
+        ).await,
+    };
+    if cancel_check.is_some_and(|cancelled| cancelled()) {
+        anyhow::bail!("Stream resolve superseded for {video_id}");
+    }
+    let yt = match resolved {
         Ok(yt) => yt,
         Err(err) => {
             if let Some(fallback) = sd_fallback {
@@ -2685,7 +3164,7 @@ pub(super) async fn resolve_watch_inner(
         potoken.close_if_running();
     }
     log::info!(
-        "yt-dlp fallback resolved {video_id} (source={}, max={}p, formats={})",
+        "yt-dlp fallback resolved {video_id} (strategy={}, max={}p, formats={})",
         yt.source_label,
         yt_max_h,
         yt.video_formats.len()
@@ -2696,7 +3175,6 @@ pub(super) async fn resolve_watch_inner(
             return Ok(fallback);
         }
     }
-    let yt_source_label = yt.source_label.clone();
     let next_opt = next_json.and_then(|v| innertube::watch_data_from_next(video_id, &v));
     let mut data = next_opt.unwrap_or_else(|| WatchData {
         id: video_id.to_owned(),
@@ -2759,7 +3237,7 @@ pub(super) async fn resolve_watch_inner(
     if data.duration_secs <= 0.0 {
         data.duration_secs = yt.duration_secs;
     }
-    let (selected_video_url, selected_audio_url, fmt_idx) =
+    let (selected_video_url, selected_audio_url, fmt_idx, yt_source_label) =
         apply_ytdlp_streams(&mut data, yt, quality, proxy, prefetch_blocks);
     Ok(Response::WatchReady {
         selected_video_url,
@@ -2826,6 +3304,35 @@ mod tests {
     use super::is_anon_ip_bot_block;
 
     #[test]
+    fn recovery_keeps_lower_quality_until_hd_fallback_finishes() {
+        use super::keep_as_backup;
+        assert!(keep_as_backup(1080, 720, Some(1080)));
+        assert!(!keep_as_backup(1080, 1080, Some(1080)));
+        assert!(!keep_as_backup(1080, 720, Some(720)));
+        assert!(!keep_as_backup(1080, 720, None));
+        assert!(keep_as_backup(1080, 360, None));
+        assert!(!keep_as_backup(360, 360, None));
+    }
+
+    #[test]
+    fn tv_compatibility_is_limited_to_reload_errors() {
+        assert!(super::tv_reload_requested("UNPLAYABLE: The page needs to be reloaded."));
+        assert!(!super::tv_reload_requested("LOGIN_REQUIRED: Sign in"));
+        assert!(!super::tv_reload_requested("UNPLAYABLE: Private video"));
+        assert!(!super::tv_reload_requested("network timeout"));
+    }
+
+    #[test]
+    fn visionos_retry_respects_requested_and_known_quality() {
+        use super::retry_quality_floor;
+        assert_eq!(retry_quality_floor(2160, Some(1080)), 1080);
+        assert_eq!(retry_quality_floor(1080, Some(720)), 720);
+        assert_eq!(retry_quality_floor(480, Some(1080)), 480);
+        assert_eq!(retry_quality_floor(1080, None), 720);
+        assert_eq!(retry_quality_floor(1080, Some(360)), 720);
+    }
+
+    #[test]
     fn preferred_codec_preserves_quality_fps_and_audio_layout() {
         use yt_core::codec::PreferredCodec::*;
         let format = |height, fps, codec: &str, has_audio| super::VideoFormat {
@@ -2877,6 +3384,84 @@ mod tests {
         assert!(!super::replay_duration_is_short(short_secs, 7200.0));
         assert!(!super::replay_duration_is_short(short_secs, 7220.0));
         assert_eq!(super::hls_media_duration("#EXTM3U\n"), None);
+    }
+
+    #[test]
+    fn proxy_denials_do_not_imply_an_ip_block() {
+        assert!(!is_anon_ip_bot_block("proxy chunk 3 HTTP 403"));
+        assert!(!is_anon_ip_bot_block("HLS media segment HTTP 403"));
+    }
+
+    #[tokio::test]
+    async fn ios_vod_preflight_requires_the_selected_video_and_audio_segments() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const MASTER: &str = concat!(
+            "#EXTM3U\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"ok\",NAME=\"Original\",URI=\"audio.m3u8\"\n",
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"blocked\",NAME=\"Original\",URI=\"blocked-audio.m3u8\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,AUDIO=\"ok\"\nlow.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO=\"ok\"\nblocked-video.m3u8\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO=\"blocked\"\nhigh.m3u8\n"
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let master_url = format!("http://{}/master.m3u8", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = listener.accept() {
+                let mut lines = BufReader::new(&socket).lines().map_while(Result::ok);
+                let request = lines.next().unwrap_or_default();
+                let mut late_range = false;
+                for line in lines {
+                    late_range |= line.eq_ignore_ascii_case("Range: bytes=589824-1114111");
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let path = request.split_whitespace().nth(1).unwrap_or_default();
+                let (status, body) = match path {
+                    "/late" if late_range => ("403 Forbidden", String::new()),
+                    "/late?range=589824-1114111" => ("403 Forbidden", String::new()),
+                    "/range-only?range=0-1023" => ("403 Forbidden", String::new()),
+                    p if p.starts_with("/denied") => ("403 Forbidden", String::new()),
+                    "/master.m3u8" => ("200 OK", MASTER.to_owned()),
+                    path if path.ends_with(".m3u8") => {
+                        let name = path.trim_start_matches('/').trim_end_matches(".m3u8");
+                        ("200 OK", format!("#EXTM3U\n#EXTINF:4,\n{name}.ts\n#EXT-X-ENDLIST\n"))
+                    }
+                    "/blocked-video.ts" | "/blocked-audio.ts" => ("403 Forbidden", String::new()),
+                    _ => ("200 OK", "segment".to_owned()),
+                };
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                if path == "/done" {
+                    break;
+                }
+            }
+        });
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut results = Vec::new();
+        for height in [360, 720, 1080] {
+            results.push(super::probe_ios_vod_hls(&http, &master_url, height, None).await);
+        }
+        let base = master_url.trim_end_matches("/master.m3u8");
+        let ok = format!("{base}/ok");
+        let denied = format!("{base}/denied");
+        let range_only = format!("{base}/range-only");
+        assert!(!super::ios_direct_blocked(&http, &ok, Some(&range_only), 0, 0).await);
+        assert!(super::ios_direct_blocked(&http, &denied, None, 0, 0).await);
+        assert!(super::ios_direct_blocked(&http, &ok, Some(&denied), 0, 0).await);
+        let late = format!("{base}/late");
+        assert!(!super::ios_direct_blocked(&http, &late, None, 512, 0).await);
+        assert!(super::ios_direct_blocked(&http, &late, None, 2_000_000, 0).await);
+        assert!(super::ios_direct_blocked(&http, &ok, Some(&late), 0, 2_000_000).await);
+        let done = reqwest::Url::parse(&master_url).unwrap().join("done").unwrap();
+        http.get(done).send().await.unwrap();
+        server.join().unwrap();
+        assert_eq!(results, [true, false, false]);
     }
 
     #[tokio::test]

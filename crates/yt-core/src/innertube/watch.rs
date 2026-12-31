@@ -463,9 +463,10 @@ pub async fn watch_tv_solved(
     next: Option<Value>,
     use_cookies: bool,
     tv_bearer: Option<&str>,
+    profile: TvProfile,
 ) -> anyhow::Result<WatchData> {
     let js_player = jsc.player_tv(http).await?;
-    let mut player = player_tv(
+    let mut player = player_tv_profile(
         http,
         video_id,
         cfg,
@@ -473,13 +474,14 @@ pub async fn watch_tv_solved(
         visitor_data,
         js_player.sts,
         tv_bearer,
+        profile,
     )
     .await?;
     jsc.solve_streaming_data(&js_player, &mut player["streamingData"], None)
         .await?;
     let mut data = build_watch_data(video_id, player, next);
     if let Some(dvr) = data.live_dvr.as_mut() {
-        dvr.user_agent = TV_UA.to_owned();
+        dvr.user_agent = profile.user_agent().to_owned();
     }
     anyhow::ensure!(
         !data.video_formats.is_empty() || data.hls_url.is_some() || data.live_dvr.is_some(),
@@ -1515,13 +1517,85 @@ pub(super) async fn player_ios(
     gl: &str,
     po_player: Option<&str>,
 ) -> anyhow::Result<Value> {
-    const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    apple_player(http, video_id, visitor_data, gl, po_player, false).await
+}
+
+pub const PRODUCER_UA: &str =
+    "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+/// Anonymous HLS recovery for VODs where regular iOS returned unusable media.
+/// Never reuse another client's PO token or mix its direct tracks with HLS.
+pub async fn producer_vod(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+) -> Option<WatchData> {
+    let gl = if cfg.gl.is_empty() { "US" } else { &cfg.gl };
+    let player = apple_player(http, video_id, cfg.visitor_data.as_deref(), gl, None, true)
+        .await.ok()?;
+    producer_data(video_id, player)
+}
+
+fn producer_data(video_id: &str, player: Value) -> Option<WatchData> {
+    check_playability(&player).ok()?;
+    if player["videoDetails"]["videoId"].as_str()? != video_id
+        || player["videoDetails"]["isLive"].as_bool() == Some(true)
+        || !player["streamingData"]["hlsManifestUrl"].as_str()?.starts_with("https://")
+    {
+        return None;
+    }
+    let mut data = build_watch_data(video_id, player, None);
+    if data.is_live || data.is_members_only || data.hls_url.is_none() {
+        return None;
+    }
+    data.video_formats.clear();
+    data.audio_url = None;
+    data.audio_tracks.clear();
+    data.audio_content_length = 0;
+    Some(data)
+}
+
+#[cfg(test)]
+#[test]
+fn producer_accepts_only_matching_playable_vod_with_secure_hls() {
+    let mut p = json!({
+        "videoDetails": {"videoId":"example","isLive":false},
+        "playabilityStatus":{"status":"OK"},
+        "streamingData":{"hlsManifestUrl":"https://example.org/master.m3u8"}
+    });
+    assert!(producer_data("example", p.clone()).is_some());
+    assert!(producer_data("other", p.clone()).is_none());
+    p["videoDetails"]["isLive"] = json!(true);
+    assert!(producer_data("example", p.clone()).is_none());
+    p["videoDetails"]["isLive"] = json!(false);
+    p["playabilityStatus"]["status"] = json!("LOGIN_REQUIRED");
+    assert!(producer_data("example", p.clone()).is_none());
+    p["playabilityStatus"]["status"] = json!("OK");
+    p["streamingData"]["hlsManifestUrl"] = json!("http://example.org/master");
+    assert!(producer_data("example", p.clone()).is_none());
+    p["streamingData"] = json!({});
+    assert!(producer_data("example", p).is_none());
+}
+
+async fn apple_player(
+    http: &reqwest::Client,
+    video_id: &str,
+    visitor_data: Option<&str>,
+    gl: &str,
+    po_player: Option<&str>,
+    producer: bool,
+) -> anyhow::Result<Value> {
+    let (name, id, version, ua) = if producer {
+        ("IOS_PRODUCER", "92", "0.147.945", PRODUCER_UA)
+    } else {
+        ("IOS", "5", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+    };
     let mut client = json!({
-        "clientName": "IOS",
-        "clientVersion": "20.10.4",
+        "clientName": name,
+        "clientVersion": version,
         "deviceMake": "Apple",
         "deviceModel": "iPhone16,2",
-        "userAgent": IOS_UA,
+        "userAgent": ua,
         "osName": "iPhone",
         "osVersion": "18.3.2.22D82",
         "hl": "en",
@@ -1541,9 +1615,9 @@ pub(super) async fn player_ios(
     }
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", IOS_UA)
-        .header("X-YouTube-Client-Name", "5")
-        .header("X-YouTube-Client-Version", "20.10.4")
+        .header("User-Agent", ua)
+        .header("X-YouTube-Client-Name", id)
+        .header("X-YouTube-Client-Version", version)
         .header("Origin", ORIGIN)
         .timeout(Duration::from_secs(14))
         .json(&body);
@@ -1583,6 +1657,66 @@ pub(super) fn select_best_player_response(
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("All InnerTube player clients failed")))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TvProfile {
+    Standard,
+    SamsungTizen,
+    Legacy,
+}
+
+impl TvProfile {
+    pub fn user_agent(self) -> &'static str {
+        match self {
+            Self::Standard => TV_UA,
+            Self::SamsungTizen => "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+            Self::Legacy => "Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1",
+        }
+    }
+
+    fn version(self) -> &'static str {
+        match self {
+            Self::Standard => TV_CLIENT_VERSION,
+            Self::SamsungTizen => "5.20251120",
+            Self::Legacy => "5.20260901",
+        }
+    }
+
+    fn client_context(self, gl: &str) -> Value {
+        let mut client = json!({
+            "clientName": "TVHTML5",
+            "clientVersion": self.version(),
+            "userAgent": self.user_agent(),
+            "hl": "en",
+            "gl": gl,
+        });
+        if self == Self::SamsungTizen {
+            client["deviceMake"] = json!("Samsung");
+            client["deviceModel"] = json!("UKS9800");
+            client["osName"] = json!("Tizen");
+            client["osVersion"] = json!("2.4.0");
+        }
+        client
+    }
+}
+
+#[test]
+fn tizen_context_is_isolated_from_other_tv_profiles() {
+    let client = TvProfile::SamsungTizen.client_context("ID");
+    assert_eq!(client["clientName"], "TVHTML5");
+    assert_eq!(client["clientVersion"], "5.20251120");
+    assert_eq!(client["gl"], "ID");
+    assert_eq!(client["deviceMake"], "Samsung");
+    assert_eq!(client["deviceModel"], "UKS9800");
+    assert_eq!(client["osName"], "Tizen");
+    assert_eq!(client["osVersion"], "2.4.0");
+    assert_eq!(client["userAgent"], TvProfile::SamsungTizen.user_agent());
+    for profile in [TvProfile::Standard, TvProfile::Legacy] {
+        let other = profile.client_context("ID");
+        assert!(other.get("deviceModel").is_none());
+        assert_ne!(other["userAgent"], client["userAgent"]);
+    }
+}
+
 pub async fn player_tv(
     http: &reqwest::Client,
     video_id: &str,
@@ -1592,14 +1726,22 @@ pub async fn player_tv(
     sts: u32,
     tv_bearer: Option<&str>,
 ) -> anyhow::Result<Value> {
+    player_tv_profile(http, video_id, cfg, session, visitor_data, sts, tv_bearer, TvProfile::Standard).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn player_tv_profile(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    session: Option<&Session>,
+    visitor_data: &str,
+    sts: u32,
+    tv_bearer: Option<&str>,
+    profile: TvProfile,
+) -> anyhow::Result<Value> {
     let gl = if cfg.gl.is_empty() { "US" } else { cfg.gl.as_str() };
-    let mut client = json!({
-        "clientName": "TVHTML5",
-        "clientVersion": TV_CLIENT_VERSION,
-        "userAgent": TV_UA,
-        "hl": "en",
-        "gl": gl,
-    });
+    let mut client = profile.client_context(gl);
     if tv_bearer.is_none() && !visitor_data.is_empty() {
         client["visitorData"] = json!(visitor_data);
     }
@@ -1616,9 +1758,9 @@ pub async fn player_tv(
     });
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", TV_UA)
+        .header("User-Agent", profile.user_agent())
         .header("X-YouTube-Client-Name", "7")
-        .header("X-YouTube-Client-Version", TV_CLIENT_VERSION)
+        .header("X-YouTube-Client-Version", profile.version())
         .header("Origin", ORIGIN)
         .timeout(Duration::from_secs(14))
         .json(&body);
@@ -1827,7 +1969,7 @@ pub(super) fn is_preferred_player_response(v: &Value) -> bool {
     }
 }
 
-pub(super) async fn player_visionos(
+pub async fn player_visionos(
     http: &reqwest::Client,
     video_id: &str,
     visitor_data: Option<&str>,
