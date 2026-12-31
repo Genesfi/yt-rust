@@ -2400,7 +2400,7 @@ impl YtApp {
                     self.with_matching_slot(&video_id, |app, is_shorts| {
                         app.transcript_loading = false;
                         app.transcript_error = error;
-                        app.transcript = cues;
+                        app.video_ai.replace_transcript(&mut app.transcript, cues);
                         app.transcript_last_active_idx = None;
                         let dur = app.playback.duration;
                         app.autocut.rebuild(&app.transcript, cfg, dur);
@@ -2464,6 +2464,61 @@ impl YtApp {
                         self.toast(msg);
                     }
                 }
+                Response::VideoSummaryReady {
+                    request_id,
+                    summary,
+                    error,
+                } => {
+                    self.with_matching_video_ai_slot(
+                        |ai| ai.summary_req_id == Some(request_id),
+                        |app| {
+                            app.video_ai.summary_req_id = None;
+                            app.video_ai.summary_loading = false;
+                            app.video_ai.summary_error = error.clone();
+                            if let Some(res) = summary {
+                                app.video_ai.summary = Some(res);
+                            }
+                        },
+                    );
+                }
+                Response::VideoChaptersReady {
+                    request_id,
+                    chapters,
+                    error,
+                } => {
+                    self.with_matching_video_ai_slot(
+                        |ai| ai.chapters_req_id == Some(request_id),
+                        |app| {
+                            app.video_ai.chapters_req_id = None;
+                            app.video_ai.chapters_loading = false;
+                            app.video_ai.chapters_error = error.clone();
+                            if let Some(res) = chapters {
+                                app.video_ai.chapters = Some(res);
+                            }
+                        },
+                    );
+                }
+                Response::VideoAiAnswerReady {
+                    request_id,
+                    answer,
+                    model,
+                    error,
+                } => {
+                    self.with_matching_video_ai_slot(
+                        |ai| ai.ask_req_id == Some(request_id),
+                        |app| {
+                            app.video_ai.ask_req_id = None;
+                            app.video_ai.ask_loading = false;
+                            app.video_ai.ask_error = error.clone();
+                            if let Some(text) = answer {
+                                app.video_ai
+                                    .ask_messages
+                                    .push(crate::video_ai::AiChatMessage::assistant(text));
+                                app.video_ai.ask_model_used = Some(model);
+                            }
+                        },
+                    );
+                }
                 Response::AiModelsLoaded {
                     provider,
                     models,
@@ -2499,7 +2554,7 @@ impl YtApp {
                             app.stt.detected_lang = detected_lang;
                         }
                         if !partial_cues.is_empty() && partial_cues.len() > app.transcript.len() {
-                            app.transcript = partial_cues;
+                            app.video_ai.replace_transcript(&mut app.transcript, partial_cues);
                             app.transcript_error = None;
                             app.transcript_last_active_idx = None;
                             let dur = app.playback.duration;
@@ -2548,7 +2603,7 @@ impl YtApp {
                         app.stt.detected_lang = detected_lang.clone();
                         app.stt.engine_used = Some(engine);
                         app.stt.from_cache = from_cache;
-                        app.transcript = cues;
+                        app.video_ai.replace_transcript(&mut app.transcript, cues);
                         app.transcript_error = None;
                         app.transcript_last_active_idx = None;
                         let dur = app.playback.duration;

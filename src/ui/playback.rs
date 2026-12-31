@@ -855,7 +855,7 @@ impl YtApp {
             if let Some(cached) = crate::stt::load_cached_stt(&self.backend.data_dir, &w.id) {
                 let srt_path =
                     crate::stt::write_stt_srt(&self.backend.data_dir, &w.id, &cached.cues);
-                self.transcript = cached.cues;
+                self.video_ai.replace_transcript(&mut self.transcript, cached.cues);
                 self.transcript_error = None;
                 self.transcript_last_active_idx = None;
                 self.stt.detected_lang = cached.detected_lang.clone();
@@ -872,7 +872,7 @@ impl YtApp {
                 }
                 return;
             }
-            self.transcript.clear();
+            self.video_ai.replace_transcript(&mut self.transcript, Vec::new());
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
             self.transcript_error = None;
@@ -916,7 +916,7 @@ impl YtApp {
         self.next_stt_job_id = self.next_stt_job_id.wrapping_add(1).max(1);
         let job_id = self.next_stt_job_id;
         if self.stt.is_partial || force_refresh {
-            self.transcript.clear();
+            self.video_ai.replace_transcript(&mut self.transcript, Vec::new());
             self.transcript_last_active_idx = None;
             self.cancel_autocut_transition(true);
             self.autocut.reset_for_new_video();
@@ -2670,6 +2670,7 @@ impl YtApp {
                     self.shorts_slot.comments.clear();
                     self.shorts_slot.comment_emotes.clear();
                     self.shorts_slot.transcript.clear();
+                    self.shorts_slot.video_ai.reset_for_new_video();
                     self.shorts_slot.related_base.clear();
                     self.shorts_slot.sponsor_segments.clear();
                     self.shorts_slot.sponsor_unskipped.clear();

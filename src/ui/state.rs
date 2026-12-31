@@ -4,11 +4,67 @@ use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
 use crate::stt::SttRuntime;
+use crate::video_ai::{AiChaptersResult, AiChatMessage, AiSummaryResult, VideoAiTab};
 use crate::model::{
     ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
     PlaylistHistoryEntry, SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
 };
 use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
+
+#[derive(Clone, Debug, Default)]
+pub struct VideoAiRuntime {
+    pub active_tab: VideoAiTab,
+    pub summary: Option<AiSummaryResult>,
+    pub summary_loading: bool,
+    pub summary_req_id: Option<u64>,
+    pub summary_error: Option<String>,
+    pub chapters: Option<AiChaptersResult>,
+    pub chapters_loading: bool,
+    pub chapters_req_id: Option<u64>,
+    pub chapters_error: Option<String>,
+    pub ask_messages: Vec<AiChatMessage>,
+    pub ask_draft: String,
+    pub ask_loading: bool,
+    pub ask_req_id: Option<u64>,
+    pub ask_error: Option<String>,
+    pub ask_model_used: Option<String>,
+}
+
+impl VideoAiRuntime {
+    /// Summary and chapter requests use a snapshot of the cues. Retire their
+    /// IDs on revision so late responses cannot repopulate stale results.
+    pub(super) fn replace_transcript(
+        &mut self,
+        current: &mut Vec<TranscriptCue>,
+        next: Vec<TranscriptCue>,
+    ) {
+        if *current != next {
+            self.clear_analysis();
+            *current = next;
+        }
+    }
+
+    fn clear_analysis(&mut self) {
+        self.summary = None;
+        self.summary_loading = false;
+        self.summary_req_id = None;
+        self.summary_error = None;
+        self.chapters = None;
+        self.chapters_loading = false;
+        self.chapters_req_id = None;
+        self.chapters_error = None;
+    }
+
+    pub fn reset_for_new_video(&mut self) {
+        self.clear_analysis();
+        self.ask_messages.clear();
+        self.ask_draft.clear();
+        self.ask_loading = false;
+        self.ask_req_id = None;
+        self.ask_error = None;
+        self.ask_model_used = None;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -445,6 +501,7 @@ pub(crate) struct PlayerSlot {
     pub transcript_last_active_idx: Option<usize>,
     pub transcript_caption_idx: usize,
     pub autocut: AutoCutRuntime,
+    pub video_ai: VideoAiRuntime,
     pub stt: SttRuntime,
     pub used_ytdlp: bool,
     pub stream_source: String,
@@ -569,6 +626,7 @@ impl PlayerSlot {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             autocut: AutoCutRuntime::default(),
+            video_ai: VideoAiRuntime::default(),
             stt: SttRuntime::default(),
             used_ytdlp: false,
             stream_source: String::new(),
@@ -700,6 +758,7 @@ impl PlayerSlot {
         self.transcript_last_active_idx = None;
         self.transcript_caption_idx = 0;
         self.autocut.reset_for_new_video();
+        self.video_ai.reset_for_new_video();
         self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.comments.clear();
@@ -815,5 +874,59 @@ impl PlayerSlot {
                 self.mpv = Some(player);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod video_ai_tests {
+    use super::*;
+
+    fn cue(text: &str, start_secs: f64) -> TranscriptCue {
+        TranscriptCue { text: text.into(), start_secs, end_secs: start_secs + 1.0 }
+    }
+
+    #[test]
+    fn changed_cues_retire_analysis_requests_and_preserve_chat() {
+        let mut cues = vec![cue("hello", 0.0)];
+        for next in [
+            vec![cue("halo", 0.0)],
+            vec![cue("halo", 0.0), cue("lagi", 1.0)],
+            vec![cue("halo", 0.0), cue("lagi", 1.5)],
+            vec![],
+        ] {
+            let mut ai = VideoAiRuntime {
+                summary: Some(Default::default()),
+                chapters: Some(Default::default()),
+                summary_req_id: Some(1),
+                chapters_req_id: Some(2),
+                summary_loading: true,
+                chapters_loading: true,
+                ask_messages: vec![AiChatMessage::user("question")],
+                ask_draft: "draft".into(),
+                ..Default::default()
+            };
+            ai.replace_transcript(&mut cues, next.clone());
+            assert_eq!(cues, next);
+            assert!(ai.summary.is_none() && ai.chapters.is_none());
+            assert!(ai.summary_req_id.is_none() && ai.chapters_req_id.is_none());
+            assert!(!ai.summary_loading && !ai.chapters_loading);
+            assert_eq!(ai.ask_messages.len(), 1);
+            assert_eq!(ai.ask_draft, "draft");
+        }
+    }
+
+    #[test]
+    fn identical_cues_keep_results_and_pending_requests() {
+        let mut cues = vec![cue("hello", 0.0)];
+        let mut ai = VideoAiRuntime {
+            summary: Some(Default::default()),
+            chapters_req_id: Some(7),
+            chapters_loading: true,
+            ..Default::default()
+        };
+        ai.replace_transcript(&mut cues, vec![cue("hello", 0.0)]);
+        assert!(ai.summary.is_some());
+        assert_eq!(ai.chapters_req_id, Some(7));
+        assert!(ai.chapters_loading);
     }
 }

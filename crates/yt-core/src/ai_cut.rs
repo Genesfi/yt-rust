@@ -476,7 +476,7 @@ pub fn compress_transcript_for_ai(cues: &[TranscriptCue]) -> Vec<(f64, f64, Stri
     blocks
 }
 
-fn format_blocks(blocks: &[(f64, f64, String)]) -> String {
+pub(crate) fn format_blocks(blocks: &[(f64, f64, String)]) -> String {
     let mut out = String::with_capacity(blocks.len() * 48);
     for (start, _end, text) in blocks {
         let s = start.round() as u64;
@@ -489,7 +489,10 @@ fn format_blocks(blocks: &[(f64, f64, String)]) -> String {
     out
 }
 
-fn chunk_blocks(blocks: &[(f64, f64, String)], max_chars: usize) -> Vec<Vec<(f64, f64, String)>> {
+pub(crate) fn chunk_blocks(
+    blocks: &[(f64, f64, String)],
+    max_chars: usize,
+) -> Vec<Vec<(f64, f64, String)>> {
     if blocks.is_empty() {
         return Vec::new();
     }
@@ -520,7 +523,7 @@ fn chunk_blocks(blocks: &[(f64, f64, String)], max_chars: usize) -> Vec<Vec<(f64
     chunks
 }
 
-fn active_ai_language_name() -> String {
+pub(crate) fn active_ai_language_name() -> String {
     let info = crate::i18n::active_locale_info();
     let name = info.name.trim();
     if name.is_empty() {
@@ -878,17 +881,28 @@ pub fn is_rotatable_http_error(status: reqwest::StatusCode, msg: &str) -> bool {
         || low.contains("quota")
 }
 
-async fn call_gemini(
+pub(crate) async fn call_gemini(
     http: &reqwest::Client,
     api_key: &str,
     model: &str,
     system: &str,
     user: &str,
+    json_mode: bool,
 ) -> Result<String, AiCallError> {
     let model = model.trim().trim_start_matches("models/");
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     );
+    let generation_config = if json_mode {
+        json!({
+            "temperature": 0.15,
+            "responseMimeType": "application/json"
+        })
+    } else {
+        json!({
+            "temperature": 0.35
+        })
+    };
     let body = json!({
         "systemInstruction": {
             "parts": [{ "text": system }]
@@ -897,10 +911,7 @@ async fn call_gemini(
             "role": "user",
             "parts": [{ "text": user }]
         }],
-        "generationConfig": {
-            "temperature": 0.15,
-            "responseMimeType": "application/json"
-        }
+        "generationConfig": generation_config
     });
     let resp = http
         .post(&url)
@@ -950,13 +961,14 @@ async fn call_gemini(
     Ok(content.to_owned())
 }
 
-async fn call_openai_compatible(
+pub(crate) async fn call_openai_compatible(
     http: &reqwest::Client,
     base_url: &str,
     api_key: &str,
     model: &str,
     system: &str,
     user: &str,
+    temperature: f32,
 ) -> Result<String, AiCallError> {
     let base = base_url.trim().trim_end_matches('/');
     let url = if base.ends_with("/chat/completions") {
@@ -966,7 +978,7 @@ async fn call_openai_compatible(
     };
     let body = json!({
         "model": model.trim(),
-        "temperature": 0.15,
+        "temperature": temperature,
         "max_tokens": 4096,
         "messages": [
             { "role": "system", "content": system },
@@ -1183,7 +1195,7 @@ pub async fn analyze_transcript_for_cuts(
             let (provider, model_id) = &candidates[idx];
             let res = match provider {
                 AiProvider::Gemini => {
-                    call_gemini(http, &cfg.gemini_api_key, model_id, &system, &user).await
+                    call_gemini(http, &cfg.gemini_api_key, model_id, &system, &user, true).await
                 }
                 AiProvider::OpenAiCompatible => {
                     call_openai_compatible(
@@ -1193,6 +1205,7 @@ pub async fn analyze_transcript_for_cuts(
                         model_id,
                         &system,
                         &user,
+                        0.15,
                     )
                     .await
                 }

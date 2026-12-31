@@ -25,6 +25,7 @@ use crate::ai_cut::AiCutConfig;
 use crate::audio_viz::AudioSpectrumHandle;
 use crate::autocut::{AutoCutConfig, AutoCutRuntime};
 use crate::stt::{SttConfig, SttRuntime};
+use crate::ui::state::VideoAiRuntime;
 use crate::backend::{Backend, DownloadControlAction, Request};
 use crate::i18n;
 use crate::innertube;
@@ -358,11 +359,13 @@ pub struct YtApp {
     pub(super) transcript_last_active_idx: Option<usize>,
     pub(super) transcript_caption_idx: usize,
     pub(super) autocut: AutoCutRuntime,
+    pub(super) video_ai: VideoAiRuntime,
     pub(super) autocut_config: AutoCutConfig,
     pub(super) ai_cut_config: AiCutConfig,
     pub(super) stt: SttRuntime,
     pub(super) stt_config: SttConfig,
     pub(super) next_stt_job_id: u64,
+    pub(super) next_video_ai_req_id: u64,
     pub(super) stt_tools_downloading: bool,
     pub(super) stt_tools_status: Option<String>,
     pub(super) stt_tools_error: Option<String>,
@@ -1428,11 +1431,13 @@ impl YtApp {
             transcript_last_active_idx: None,
             transcript_caption_idx: 0,
             autocut: AutoCutRuntime::default(),
+            video_ai: VideoAiRuntime::default(),
             autocut_config,
             ai_cut_config,
             stt: SttRuntime::default(),
             stt_config,
             next_stt_job_id: 0,
+            next_video_ai_req_id: 0,
             stt_tools_downloading: false,
             stt_tools_status: None,
             stt_tools_error: None,

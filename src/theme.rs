@@ -1146,6 +1146,31 @@ pub fn draw_seekbar_tag_icon(
     painter.circle_filled(egui::pos2(c.x - s * 0.06, bar_y), (s * 0.12).max(1.7), color);
 }
 
+/// Crisp vector scissors icon (not present in the subsetted lucide.ttf font).
+pub fn draw_scissors_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
+    let stroke = Stroke::new((s * 0.115).max(1.2), color);
+    let r = (s * 0.15).max(1.7);
+    let top_ring = egui::pos2(c.x - s * 0.25, c.y - s * 0.23);
+    let bot_ring = egui::pos2(c.x - s * 0.25, c.y + s * 0.23);
+    painter.circle_stroke(top_ring, r, stroke);
+    painter.circle_stroke(bot_ring, r, stroke);
+    // Crossed blades
+    painter.line_segment(
+        [
+            egui::pos2(top_ring.x + r * 0.72, top_ring.y + r * 0.62),
+            egui::pos2(c.x + s * 0.36, c.y + s * 0.29),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(bot_ring.x + r * 0.72, bot_ring.y - r * 0.62),
+            egui::pos2(c.x + s * 0.36, c.y - s * 0.29),
+        ],
+        stroke,
+    );
+}
+
 /// Camera screenshot icon with optional DropBoard live cyan/blue status dot.
 pub fn draw_camera_icon(
     painter: &egui::Painter,

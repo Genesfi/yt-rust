@@ -5018,6 +5018,127 @@ impl Backend {
                                     wake();
                                 });
                             }
+                            Request::SummarizeVideo {
+                                request_id,
+                                video_id,
+                                video_title,
+                                video_duration,
+                                cues,
+                                config,
+                                force_refresh,
+                            } => {
+                                tokio::spawn(async move {
+                                    match crate::video_ai::summarize_transcript(
+                                        &http,
+                                        &data_dir,
+                                        &config,
+                                        &video_id,
+                                        &video_title,
+                                        video_duration,
+                                        &cues,
+                                        force_refresh,
+                                    )
+                                    .await
+                                    {
+                                        Ok(summary) => {
+                                            let _ = resp_tx.send(Response::VideoSummaryReady {
+                                                request_id,
+                                                summary: Some(summary),
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::VideoSummaryReady {
+                                                request_id,
+                                                summary: None,
+                                                error: Some(format!("{e:#}")),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::GenerateVideoChapters {
+                                request_id,
+                                video_id,
+                                video_title,
+                                video_duration,
+                                cues,
+                                config,
+                                force_refresh,
+                            } => {
+                                tokio::spawn(async move {
+                                    match crate::video_ai::generate_chapters_from_transcript(
+                                        &http,
+                                        &data_dir,
+                                        &config,
+                                        &video_id,
+                                        &video_title,
+                                        video_duration,
+                                        &cues,
+                                        force_refresh,
+                                    )
+                                    .await
+                                    {
+                                        Ok(chapters) => {
+                                            let _ = resp_tx.send(Response::VideoChaptersReady {
+                                                request_id,
+                                                chapters: Some(chapters),
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::VideoChaptersReady {
+                                                request_id,
+                                                chapters: None,
+                                                error: Some(format!("{e:#}")),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
+                            Request::AskVideoAi {
+                                request_id,
+                                video_title,
+                                video_duration,
+                                cues,
+                                config,
+                                history,
+                                question,
+                            } => {
+                                tokio::spawn(async move {
+                                    match crate::video_ai::ask_transcript(
+                                        &http,
+                                        &config,
+                                        &video_title,
+                                        video_duration,
+                                        &cues,
+                                        &history,
+                                        &question,
+                                    )
+                                    .await
+                                    {
+                                        Ok((answer, model)) => {
+                                            let _ = resp_tx.send(Response::VideoAiAnswerReady {
+                                                request_id,
+                                                answer: Some(answer),
+                                                model,
+                                                error: None,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            let _ = resp_tx.send(Response::VideoAiAnswerReady {
+                                                request_id,
+                                                answer: None,
+                                                model: config.active_model().to_owned(),
+                                                error: Some(format!("{e:#}")),
+                                            });
+                                        }
+                                    }
+                                    wake();
+                                });
+                            }
                             Request::FetchAiModels { config } => {
                                 tokio::spawn(async move {
                                     let provider = config.provider;

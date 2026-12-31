@@ -100,6 +100,7 @@ impl YtApp {
             &mut slot.transcript_caption_idx,
         );
         std::mem::swap(&mut self.autocut, &mut slot.autocut);
+        std::mem::swap(&mut self.video_ai, &mut slot.video_ai);
         std::mem::swap(&mut self.stt, &mut slot.stt);
         std::mem::swap(&mut self.used_ytdlp, &mut slot.used_ytdlp);
         std::mem::swap(&mut self.stream_source, &mut slot.stream_source);
@@ -720,6 +721,7 @@ impl YtApp {
             self.sponsor_unskipped.clear();
             self.last_sponsor_skip = None;
             self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
             crate::ui::watch::clear_transcript_row_cache(&self.egui_ctx);
             if self.page == Page::Watch {
                 self.page = self.prev_page;
@@ -1244,6 +1246,35 @@ impl YtApp {
         None
     }
 
+    /// Routes an in-flight Video AI response strictly to the slot whose pending
+    /// request ID matches, avoiding cross-tab misdelivery and stale post-reset updates.
+    pub(super) fn with_matching_video_ai_slot<R>(
+        &mut self,
+        predicate: impl Fn(&crate::ui::state::VideoAiRuntime) -> bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        if predicate(&self.video_ai) {
+            return Some(f(self));
+        }
+        if let Some(bg_idx) = self
+            .bg_player_tabs
+            .iter()
+            .position(|s| predicate(&s.video_ai))
+        {
+            return Some(self.with_background_slot(bg_idx, f));
+        }
+        if predicate(&self.shorts_slot.video_ai) {
+            let mut slot = Box::new(PlayerSlot::new(1.0));
+            std::mem::swap(&mut self.shorts_slot, &mut slot);
+            self.swap_active_with(&mut slot);
+            let out = f(self);
+            self.swap_active_with(&mut slot);
+            std::mem::swap(&mut self.shorts_slot, &mut slot);
+            return Some(out);
+        }
+        None
+    }
+
     pub(super) fn apply_watch_ready(
         &mut self,
         mut data: Box<WatchData>,
@@ -1308,6 +1339,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         self.used_ytdlp = used_ytdlp;
         self.stream_source = stream_source;
 
@@ -1727,6 +1759,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         self.stt.cancel_and_reset();
         self.used_ytdlp = false;
         self.stream_source.clear();
@@ -1910,6 +1943,7 @@ impl YtApp {
         self.transcript_caption_idx = 0;
         self.cancel_autocut_transition(true);
         self.autocut.reset_for_new_video();
+            self.video_ai.reset_for_new_video();
         self.stt.cancel_and_reset();
         self.player_menu = PlayerMenu::None;
         self.last_pointer_move = Instant::now();

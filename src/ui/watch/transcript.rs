@@ -11,6 +11,10 @@ use crate::theme::{self, icon};
 use crate::ui::cards::icon_circle_button;
 use crate::ui::state::{Page, SettingsTab};
 use crate::ui::{HudIcon, YtApp, format_duration};
+use crate::video_ai::{
+    AnswerSegment, VideoAiTab, format_chapters_as_text, format_summary_as_text, format_timestamp,
+    parse_answer_segments,
+};
 
 #[derive(Clone, Default)]
 struct TranscriptRowCache {
@@ -24,6 +28,54 @@ pub(in crate::ui) fn clear_transcript_row_cache(ctx: &egui::Context) {
     let cache_id = egui::Id::unique("watch_transcript_row_cache");
     ctx.data_mut(|d| {
         d.remove_temp::<TranscriptRowCache>(cache_id);
+    });
+}
+
+fn render_ai_text_with_timestamps(
+    ui: &mut egui::Ui,
+    text: &str,
+    text_color: Color32,
+    ts_color: Color32,
+    font_size: f32,
+    seek_out: &mut Option<f64>,
+) {
+    let segs = parse_answer_segments(text);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        for seg in segs {
+            match seg {
+                AnswerSegment::Text(t) => {
+                    for line in t.split_inclusive(' ') {
+                        ui.label(
+                            RichText::new(line)
+                                .font(theme::regular(font_size))
+                                .color(text_color),
+                        );
+                    }
+                }
+                AnswerSegment::Timestamp { label, secs } => {
+                    let resp = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("[{label}]"))
+                                    .font(theme::semibold(font_size))
+                                    .color(ts_color),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text(i18n::tf(
+                            "watch.transcript.ai_jump_to",
+                            &[("time", &label)],
+                        ));
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        *seek_out = Some(secs);
+                    }
+                }
+            }
+        }
     });
 }
 
@@ -198,6 +250,11 @@ impl YtApp {
                     let mut toggle_autocut: Option<bool> = None;
                     let mut toggle_ai_cut: Option<bool> = None;
                     let mut trigger_ai_analyze: Option<bool> = None;
+                    let mut trigger_summary: Option<bool> = None;
+                    let mut trigger_chapters: Option<bool> = None;
+                    let mut trigger_ask: Option<String> = None;
+                    let mut clear_ask = false;
+                    let mut copy_toast: Option<(&'static str, String)> = None;
                     let mut open_ai_settings = false;
                     let mut config_changed = false;
                     let mut ai_segments_changed = false;
@@ -207,38 +264,58 @@ impl YtApp {
                         ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
                         let est = self.autocut.silence_saved_secs;
                         let lbl = if est >= 5.0 {
-                            format!(
-                                "{} {}",
-                                icon::SPARKLES,
-                                i18n::tf(
-                                    "watch.transcript.autocut_badge",
-                                    &[("saved", &format_duration(est))],
-                                )
+                            i18n::tf(
+                                "watch.transcript.autocut_badge",
+                                &[("saved", &format_duration(est))],
                             )
                         } else {
-                            format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.autocut_title"))
+                            i18n::t("watch.transcript.autocut_title").to_owned()
                         };
-                        let cut_btn = egui::Button::new(
-                            RichText::new(lbl)
-                                .font(theme::semibold(11.0))
-                                .color(if self.autocut.enabled {
-                                    Color32::from_rgb(14, 20, 18)
-                                } else {
-                                    theme::text()
-                                }),
-                        )
-                        .fill(if self.autocut.enabled {
+                        let fg = if self.autocut.enabled {
+                            Color32::from_rgb(14, 20, 18)
+                        } else {
+                            theme::text()
+                        };
+                        let fill = if self.autocut.enabled {
                             accent
                         } else {
                             theme::chip()
-                        })
-                        .corner_radius(7);
+                        };
+                        let galley = ui.painter().layout_no_wrap(lbl, theme::semibold(11.0), fg);
+                        let icon_sz = 12.0;
+                        let pad_x = 8.0;
+                        let gap = 5.0;
+                        let btn_size = vec2(
+                            pad_x + icon_sz + gap + galley.size().x + pad_x,
+                            22.0_f32.max(galley.size().y + 6.0),
+                        );
+                        let (btn_rect, raw_resp) = ui.allocate_exact_size(btn_size, Sense::click());
                         let hover_tip = if self.autocut.enabled {
                             i18n::t("watch.transcript.silence_on_tip")
                         } else {
                             i18n::t("watch.transcript.silence_off_tip")
                         };
-                        let resp = ui.add(cut_btn).on_hover_text(hover_tip);
+                        let resp = raw_resp.on_hover_text(hover_tip);
+                        let draw_fill = if resp.hovered() && !self.autocut.enabled {
+                            theme::chip_hover()
+                        } else {
+                            fill
+                        };
+                        ui.painter().rect_filled(btn_rect, 7.0, draw_fill);
+                        theme::draw_scissors_icon(
+                            ui.painter(),
+                            pos2(btn_rect.left() + pad_x + icon_sz * 0.5, btn_rect.center().y),
+                            icon_sz,
+                            fg,
+                        );
+                        ui.painter().galley(
+                            pos2(
+                                btn_rect.left() + pad_x + icon_sz + gap,
+                                btn_rect.center().y - galley.size().y * 0.5,
+                            ),
+                            galley,
+                            fg,
+                        );
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -246,7 +323,7 @@ impl YtApp {
                             toggle_autocut = Some(!self.autocut.enabled);
                         }
 
-                        // AI Cut pill (Storytelling / Skip Donations / Custom)
+                        // AI Assistant pill (AI Cut / Summary / Timestamps / Ask)
                         let has_ai = !self.autocut.ai_segments.is_empty();
                         let ai_lbl = if self.autocut.ai_loading {
                             format!("{} {}", icon::SPARKLES, i18n::t("watch.transcript.ai_cutting"))
@@ -374,6 +451,39 @@ impl YtApp {
                             .inner_margin(Margin::same(8))
                             .show(ui, |ui| {
                                 ui.set_width((ui.available_width() - 4.0).max(80.0));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    for tab in VideoAiTab::ALL {
+                                        let active = self.video_ai.active_tab == tab;
+                                        let tab_lbl = i18n::t(match tab {
+                                            VideoAiTab::Cut => "watch.transcript.ai_tab_cut",
+                                            VideoAiTab::Summary => "watch.transcript.ai_tab_summary",
+                                            VideoAiTab::Chapters => "watch.transcript.ai_tab_chapters",
+                                            VideoAiTab::Ask => "watch.transcript.ai_tab_ask",
+                                        });
+                                        let r = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(tab_lbl)
+                                                    .font(theme::semibold(10.5))
+                                                    .color(if active {
+                                                        Color32::from_rgb(18, 14, 28)
+                                                    } else {
+                                                        theme::text()
+                                                    }),
+                                            )
+                                            .fill(if active { ai_accent } else { theme::chip() })
+                                            .corner_radius(6),
+                                        );
+                                        if r.clicked() {
+                                            self.video_ai.active_tab = tab;
+                                        }
+                                    }
+                                });
+                                ui.add_space(5.0);
+
+                                let configured = self.ai_cut_config.has_any_provider_configured();
+                                match self.video_ai.active_tab {
+                                    VideoAiTab::Cut => {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                                     for preset in AiCutPreset::ALL {
@@ -642,11 +752,472 @@ impl YtApp {
                                             }
                                         });
                                 }
+                                    } // end VideoAiTab::Cut
+                                    VideoAiTab::Summary => {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                                            if self.video_ai.summary_loading {
+                                                ui.spinner();
+                                                ui.label(
+                                                    RichText::new(i18n::tf(
+                                                        "watch.transcript.analyzing_with",
+                                                        &[("model", self.ai_cut_config.active_model())],
+                                                    ))
+                                                    .font(theme::medium(11.0))
+                                                    .color(ai_accent),
+                                                );
+                                            } else {
+                                                let has_res = self.video_ai.summary.is_some();
+                                                let lbl = i18n::t(if has_res {
+                                                    "watch.transcript.ai_resummarize"
+                                                } else {
+                                                    "watch.transcript.ai_summarize"
+                                                });
+                                                let btn = egui::Button::new(
+                                                    RichText::new(format!("{} {lbl}", icon::SPARKLES))
+                                                        .font(theme::semibold(11.0))
+                                                        .color(if configured {
+                                                            Color32::from_rgb(18, 14, 28)
+                                                        } else {
+                                                            theme::text_dim()
+                                                        }),
+                                                )
+                                                .fill(if configured { ai_accent } else { theme::chip() })
+                                                .corner_radius(7);
+                                                if ui.add_enabled(configured, btn).clicked() {
+                                                    trigger_summary = Some(has_res);
+                                                }
+                                                if let Some(res) = &self.video_ai.summary {
+                                                    let copy_btn = egui::Button::new(
+                                                        RichText::new(i18n::t("watch.transcript.ai_copy"))
+                                                            .font(theme::medium(10.5))
+                                                            .color(theme::text()),
+                                                    )
+                                                    .fill(theme::chip())
+                                                    .corner_radius(7);
+                                                    if ui.add(copy_btn).clicked() {
+                                                        copy_toast = Some((
+                                                            i18n::t("watch.transcript.ai_summary_copied"),
+                                                            format_summary_as_text(res),
+                                                        ));
+                                                    }
+                                                }
+                                                let key_lbl = if configured {
+                                                    format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.api_short"))
+                                                } else {
+                                                    format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.set_api_key"))
+                                                };
+                                                let key_btn = egui::Button::new(
+                                                    RichText::new(key_lbl)
+                                                        .font(theme::medium(10.5))
+                                                        .color(theme::text_dim()),
+                                                )
+                                                .fill(theme::chip())
+                                                .corner_radius(7);
+                                                if ui.add(key_btn).clicked() {
+                                                    open_ai_settings = true;
+                                                }
+                                            }
+                                        });
+                                        if let Some(err) = &self.video_ai.summary_error {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(err)
+                                                    .font(theme::regular(10.5))
+                                                    .color(Color32::from_rgb(255, 128, 128)),
+                                            );
+                                        } else if !configured {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(i18n::t("watch.transcript.add_api_key_hint"))
+                                                    .font(theme::regular(10.5))
+                                                    .color(theme::text_dim()),
+                                            );
+                                        }
+                                        if let Some(res) = &self.video_ai.summary {
+                                            ui.add_space(5.0);
+                                            let cache_tag = if res.from_cache {
+                                                i18n::t("watch.transcript.cached_tag")
+                                            } else {
+                                                ""
+                                            };
+                                            ui.label(
+                                                RichText::new(format!("{}{}", res.model, cache_tag))
+                                                    .font(theme::regular(10.0))
+                                                    .color(theme::text_dim()),
+                                            );
+                                            ui.add_space(4.0);
+                                            ScrollArea::vertical()
+                                                .id_salt("video_ai_summary_scroll")
+                                                .max_height(210.0)
+                                                .show(ui, |ui| {
+                                                    if !res.overview.is_empty() {
+                                                        render_ai_text_with_timestamps(
+                                                            ui,
+                                                            &res.overview,
+                                                            theme::text(),
+                                                            ai_accent,
+                                                            11.0,
+                                                            &mut ai_preview_seek,
+                                                        );
+                                                    }
+                                                    if !res.key_points.is_empty() {
+                                                        ui.add_space(6.0);
+                                                        for pt in &res.key_points {
+                                                            ui.horizontal_top(|ui| {
+                                                                ui.label(
+                                                                    RichText::new("•")
+                                                                        .font(theme::semibold(11.0))
+                                                                        .color(ai_accent),
+                                                                );
+                                                                render_ai_text_with_timestamps(
+                                                                    ui,
+                                                                    pt,
+                                                                    theme::text(),
+                                                                    ai_accent,
+                                                                    10.5,
+                                                                    &mut ai_preview_seek,
+                                                                );
+                                                            });
+                                                            ui.add_space(2.0);
+                                                        }
+                                                    }
+                                                });
+                                        }
+                                    }
+                                    VideoAiTab::Chapters => {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                                            if self.video_ai.chapters_loading {
+                                                ui.spinner();
+                                                ui.label(
+                                                    RichText::new(i18n::tf(
+                                                        "watch.transcript.analyzing_with",
+                                                        &[("model", self.ai_cut_config.active_model())],
+                                                    ))
+                                                    .font(theme::medium(11.0))
+                                                    .color(ai_accent),
+                                                );
+                                            } else {
+                                                let has_res = self.video_ai.chapters.is_some();
+                                                let lbl = i18n::t(if has_res {
+                                                    "watch.transcript.ai_regenerate"
+                                                } else {
+                                                    "watch.transcript.ai_generate_chapters"
+                                                });
+                                                let btn = egui::Button::new(
+                                                    RichText::new(format!("{} {lbl}", icon::SPARKLES))
+                                                        .font(theme::semibold(11.0))
+                                                        .color(if configured {
+                                                            Color32::from_rgb(18, 14, 28)
+                                                        } else {
+                                                            theme::text_dim()
+                                                        }),
+                                                )
+                                                .fill(if configured { ai_accent } else { theme::chip() })
+                                                .corner_radius(7);
+                                                if ui.add_enabled(configured, btn).clicked() {
+                                                    trigger_chapters = Some(has_res);
+                                                }
+                                                if let Some(res) = &self.video_ai.chapters {
+                                                    let copy_btn = egui::Button::new(
+                                                        RichText::new(i18n::t("watch.transcript.ai_copy"))
+                                                            .font(theme::medium(10.5))
+                                                            .color(theme::text()),
+                                                    )
+                                                    .fill(theme::chip())
+                                                    .corner_radius(7);
+                                                    if ui.add(copy_btn).clicked() {
+                                                        copy_toast = Some((
+                                                            i18n::t("watch.transcript.ai_chapters_copied"),
+                                                            format_chapters_as_text(&res.chapters),
+                                                        ));
+                                                    }
+                                                }
+                                                let key_lbl = if configured {
+                                                    format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.api_short"))
+                                                } else {
+                                                    format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.set_api_key"))
+                                                };
+                                                let key_btn = egui::Button::new(
+                                                    RichText::new(key_lbl)
+                                                        .font(theme::medium(10.5))
+                                                        .color(theme::text_dim()),
+                                                )
+                                                .fill(theme::chip())
+                                                .corner_radius(7);
+                                                if ui.add(key_btn).clicked() {
+                                                    open_ai_settings = true;
+                                                }
+                                            }
+                                        });
+                                        if let Some(err) = &self.video_ai.chapters_error {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(err)
+                                                    .font(theme::regular(10.5))
+                                                    .color(Color32::from_rgb(255, 128, 128)),
+                                            );
+                                        } else if !configured {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(i18n::t("watch.transcript.add_api_key_hint"))
+                                                    .font(theme::regular(10.5))
+                                                    .color(theme::text_dim()),
+                                            );
+                                        }
+                                        if let Some(res) = &self.video_ai.chapters {
+                                            ui.add_space(5.0);
+                                            let cache_tag = if res.from_cache {
+                                                i18n::t("watch.transcript.cached_tag")
+                                            } else {
+                                                ""
+                                            };
+                                            let count_str = res.chapters.len().to_string();
+                                            ui.label(
+                                                RichText::new(i18n::tf(
+                                                    "watch.transcript.ai_topics_count",
+                                                    &[
+                                                        ("count", count_str.as_str()),
+                                                        ("model", res.model.as_str()),
+                                                        ("cache", cache_tag),
+                                                    ],
+                                                ))
+                                                .font(theme::regular(10.0))
+                                                .color(theme::text_dim()),
+                                            );
+                                            ui.add_space(4.0);
+                                            ScrollArea::vertical()
+                                                .id_salt("video_ai_chapters_scroll")
+                                                .max_height(210.0)
+                                                .show(ui, |ui| {
+                                                    for ch in &res.chapters {
+                                                        ui.horizontal_top(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            let ts_resp = ui
+                                                                .add(
+                                                                    egui::Label::new(
+                                                                        RichText::new(format_timestamp(ch.start))
+                                                                            .font(theme::semibold(10.5))
+                                                                            .color(ai_accent),
+                                                                    )
+                                                                    .sense(Sense::click()),
+                                                                )
+                                                                .on_hover_text(i18n::t("watch.transcript.jump_segment_tip"));
+                                                            if ts_resp.hovered() {
+                                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                                            }
+                                                            if ts_resp.clicked() {
+                                                                ai_preview_seek = Some(ch.start);
+                                                            }
+                                                            ui.vertical(|ui| {
+                                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                                ui.label(
+                                                                    RichText::new(&ch.title)
+                                                                        .font(theme::semibold(10.5))
+                                                                        .color(theme::text()),
+                                                                );
+                                                                if !ch.summary.is_empty() {
+                                                                    ui.label(
+                                                                        RichText::new(&ch.summary)
+                                                                            .font(theme::regular(10.0))
+                                                                            .color(theme::text_dim()),
+                                                                    );
+                                                                }
+                                                            });
+                                                        });
+                                                        ui.add_space(3.0);
+                                                    }
+                                                });
+                                        }
+                                    }
+                                    VideoAiTab::Ask => {
+                                        if configured && self.video_ai.ask_messages.is_empty() {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                                for prompt_key in [
+                                                    "watch.transcript.ai_quick_summarize",
+                                                    "watch.transcript.ai_quick_takeaways",
+                                                    "watch.transcript.ai_quick_topics",
+                                                    "watch.transcript.ai_quick_conclusion",
+                                                ] {
+                                                    let prompt = i18n::t(prompt_key);
+                                                    let chip = egui::Button::new(
+                                                        RichText::new(prompt)
+                                                            .font(theme::regular(10.0))
+                                                            .color(theme::text()),
+                                                    )
+                                                    .fill(theme::chip())
+                                                    .corner_radius(6);
+                                                    if ui.add(chip).clicked() {
+                                                        trigger_ask = Some(prompt.to_owned());
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(5.0);
+                                        }
+                                        if !self.video_ai.ask_messages.is_empty() {
+                                            ScrollArea::vertical()
+                                                .id_salt("video_ai_ask_scroll")
+                                                .max_height(190.0)
+                                                .stick_to_bottom(true)
+                                                .show(ui, |ui| {
+                                                    for msg in &self.video_ai.ask_messages {
+                                                        let is_user = msg.role != "assistant";
+                                                        Frame::new()
+                                                            .fill(if is_user {
+                                                                Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+                                                            } else {
+                                                                Color32::from_rgba_unmultiplied(168, 132, 255, 18)
+                                                            })
+                                                            .corner_radius(6)
+                                                            .inner_margin(Margin::same(6))
+                                                            .show(ui, |ui| {
+                                                                ui.set_width((ui.available_width() - 4.0).max(60.0));
+                                                                ui.label(
+                                                                    RichText::new(if is_user {
+                                                                        i18n::t("watch.transcript.ai_you")
+                                                                    } else {
+                                                                        "AI"
+                                                                    })
+                                                                        .font(theme::semibold(9.5))
+                                                                        .color(if is_user { theme::text_dim() } else { ai_accent }),
+                                                                );
+                                                                if is_user {
+                                                                    ui.label(
+                                                                        RichText::new(&msg.content)
+                                                                            .font(theme::regular(10.5))
+                                                                            .color(theme::text()),
+                                                                    );
+                                                                } else {
+                                                                    render_ai_text_with_timestamps(
+                                                                        ui,
+                                                                        &msg.content,
+                                                                        theme::text(),
+                                                                        ai_accent,
+                                                                        10.5,
+                                                                        &mut ai_preview_seek,
+                                                                    );
+                                                                }
+                                                            });
+                                                        ui.add_space(4.0);
+                                                    }
+                                                });
+                                            ui.add_space(5.0);
+                                        }
+                                        let input_resp = ui.add(
+                                            egui::TextEdit::multiline(&mut self.video_ai.ask_draft)
+                                                .desired_rows(2)
+                                                .desired_width(f32::INFINITY)
+                                                .hint_text(i18n::t("watch.transcript.ai_ask_hint")),
+                                        );
+                                        let enter_send = input_resp.has_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                                        ui.add_space(4.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                                            if self.video_ai.ask_loading {
+                                                ui.spinner();
+                                                ui.label(
+                                                    RichText::new(i18n::t("watch.transcript.ai_thinking"))
+                                                        .font(theme::medium(10.5))
+                                                        .color(ai_accent),
+                                                );
+                                            } else {
+                                                let can_send = configured
+                                                    && !self.video_ai.ask_draft.trim().is_empty();
+                                                let send_btn = egui::Button::new(
+                                                    RichText::new(format!(
+                                                        "{} {}",
+                                                        icon::SPARKLES,
+                                                        i18n::t("watch.transcript.ai_ask_btn")
+                                                    ))
+                                                        .font(theme::semibold(11.0))
+                                                        .color(if can_send {
+                                                            Color32::from_rgb(18, 14, 28)
+                                                        } else {
+                                                            theme::text_dim()
+                                                        }),
+                                                )
+                                                .fill(if can_send { ai_accent } else { theme::chip() })
+                                                .corner_radius(7);
+                                                if ui.add_enabled(can_send, send_btn).clicked()
+                                                    || (enter_send && can_send)
+                                                {
+                                                    let q = self.video_ai.ask_draft.trim().to_owned();
+                                                    trigger_ask = Some(q);
+                                                }
+                                                if !self.video_ai.ask_messages.is_empty() {
+                                                    let clr_btn = egui::Button::new(
+                                                        RichText::new(i18n::t("watch.transcript.ai_clear"))
+                                                            .font(theme::medium(10.5))
+                                                            .color(theme::text_dim()),
+                                                    )
+                                                    .fill(theme::chip())
+                                                    .corner_radius(7);
+                                                    if ui.add(clr_btn).clicked() {
+                                                        clear_ask = true;
+                                                    }
+                                                }
+                                                let key_lbl = if configured {
+                                                    format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.api_short"))
+                                                } else {
+                                                    format!("{} {}", icon::SETTINGS, i18n::t("watch.transcript.set_api_key"))
+                                                };
+                                                let key_btn = egui::Button::new(
+                                                    RichText::new(key_lbl)
+                                                        .font(theme::medium(10.5))
+                                                        .color(theme::text_dim()),
+                                                )
+                                                .fill(theme::chip())
+                                                .corner_radius(7);
+                                                if ui.add(key_btn).clicked() {
+                                                    open_ai_settings = true;
+                                                }
+                                            }
+                                        });
+                                        if let Some(err) = &self.video_ai.ask_error {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(err)
+                                                    .font(theme::regular(10.5))
+                                                    .color(Color32::from_rgb(255, 128, 128)),
+                                            );
+                                        } else if let Some(m) = &self.video_ai.ask_model_used {
+                                            ui.add_space(3.0);
+                                            ui.label(
+                                                RichText::new(m)
+                                                    .font(theme::regular(10.0))
+                                                    .color(theme::text_dim()),
+                                            );
+                                        }
+                                    }
+                                }
                             });
                     }
 
                     if let Some(force) = trigger_ai_analyze {
                         self.request_ai_cut(force);
+                    }
+                    if let Some(force) = trigger_summary {
+                        self.request_video_summary(force);
+                    }
+                    if let Some(force) = trigger_chapters {
+                        self.request_video_chapters(force);
+                    }
+                    if let Some(q) = trigger_ask {
+                        self.request_video_ai_ask(q);
+                    }
+                    if clear_ask {
+                        self.video_ai.ask_messages.clear();
+                        self.video_ai.ask_req_id = None;
+                        self.video_ai.ask_loading = false;
+                        self.video_ai.ask_error = None;
+                        self.video_ai.ask_model_used = None;
+                    }
+                    if let Some((msg, text)) = copy_toast {
+                        ui.ctx().copy_text(text);
+                        self.toast(msg);
                     }
                     if let Some(next) = toggle_ai_cut {
                         self.set_ai_cut_enabled(next);
