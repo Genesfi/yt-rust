@@ -16,13 +16,16 @@ pub struct VideoAiRuntime {
     pub active_tab: VideoAiTab,
     pub summary: Option<AiSummaryResult>,
     pub summary_loading: bool,
+    pub summary_req_id: Option<u64>,
     pub summary_error: Option<String>,
     pub chapters: Option<AiChaptersResult>,
     pub chapters_loading: bool,
+    pub chapters_req_id: Option<u64>,
     pub chapters_error: Option<String>,
     pub ask_messages: Vec<AiChatMessage>,
     pub ask_draft: String,
     pub ask_loading: bool,
+    pub ask_req_id: Option<u64>,
     pub ask_error: Option<String>,
     pub ask_model_used: Option<String>,
 }
@@ -31,13 +34,16 @@ impl VideoAiRuntime {
     pub fn reset_for_new_video(&mut self) {
         self.summary = None;
         self.summary_loading = false;
+        self.summary_req_id = None;
         self.summary_error = None;
         self.chapters = None;
         self.chapters_loading = false;
+        self.chapters_req_id = None;
         self.chapters_error = None;
         self.ask_messages.clear();
         self.ask_draft.clear();
         self.ask_loading = false;
+        self.ask_req_id = None;
         self.ask_error = None;
         self.ask_model_used = None;
     }

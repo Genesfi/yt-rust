@@ -379,6 +379,7 @@ pub enum Request {
         force_refresh: bool,
     },
     SummarizeVideo {
+        request_id: u64,
         video_id: String,
         video_title: String,
         video_duration: f64,
@@ -387,6 +388,7 @@ pub enum Request {
         force_refresh: bool,
     },
     GenerateVideoChapters {
+        request_id: u64,
         video_id: String,
         video_title: String,
         video_duration: f64,
@@ -395,7 +397,7 @@ pub enum Request {
         force_refresh: bool,
     },
     AskVideoAi {
-        video_id: String,
+        request_id: u64,
         video_title: String,
         video_duration: f64,
         cues: Vec<TranscriptCue>,
@@ -807,17 +809,17 @@ pub enum Response {
         error: Option<String>,
     },
     VideoSummaryReady {
-        video_id: String,
+        request_id: u64,
         summary: Option<crate::video_ai::AiSummaryResult>,
         error: Option<String>,
     },
     VideoChaptersReady {
-        video_id: String,
+        request_id: u64,
         chapters: Option<crate::video_ai::AiChaptersResult>,
         error: Option<String>,
     },
     VideoAiAnswerReady {
-        video_id: String,
+        request_id: u64,
         answer: Option<String>,
         model: String,
         error: Option<String>,

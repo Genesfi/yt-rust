@@ -215,6 +215,7 @@ pub fn parse_answer_segments(text: &str) -> Vec<AnswerSegment> {
 fn try_parse_timestamp_at(bytes: &[u8], start: usize) -> (Option<String>, Option<f64>, usize) {
     let mut i = start;
     let mut parts: [u64; 3] = [0; 3];
+    let mut widths: [usize; 3] = [0; 3];
     let mut count = 0usize;
 
     loop {
@@ -232,6 +233,7 @@ fn try_parse_timestamp_at(bytes: &[u8], start: usize) -> (Option<String>, Option
             return (None, None, i.max(start + 1));
         };
         parts[count] = val;
+        widths[count] = i - d_start;
         count += 1;
         if i < bytes.len() && bytes[i] == b':' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()
         {
@@ -248,12 +250,12 @@ fn try_parse_timestamp_at(bytes: &[u8], start: usize) -> (Option<String>, Option
         return (None, None, i);
     }
     let (h, m, s) = if count == 3 {
-        if parts[1] >= 60 || parts[2] >= 60 {
+        if widths[1] != 2 || widths[2] != 2 || parts[1] >= 60 || parts[2] >= 60 {
             return (None, None, i);
         }
         (parts[0], parts[1], parts[2])
     } else {
-        if parts[1] >= 60 || parts[0] > 999 {
+        if widths[1] != 2 || parts[1] >= 60 || parts[0] > 999 {
             return (None, None, i);
         }
         (0, parts[0], parts[1])
@@ -267,10 +269,35 @@ fn cache_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("ai_assistant")
 }
 
-fn cache_key(cfg: &AiCutConfig, video_id: &str, kind: &str) -> String {
-    let lang = active_ai_language_name();
+/// Computes a deterministic 64-bit FNV-1a fingerprint over transcript cues so
+/// disk cache entries are invalidated whenever STT refreshes or captions change.
+pub fn transcript_fingerprint(cues: &[TranscriptCue]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&mut hash, &(cues.len() as u64).to_le_bytes());
+    for cue in cues {
+        mix(&mut hash, &cue.start_secs.to_bits().to_le_bytes());
+        mix(&mut hash, &cue.end_secs.to_bits().to_le_bytes());
+        mix(&mut hash, cue.text.trim().as_bytes());
+        mix(&mut hash, &[0xff]);
+    }
+    format!("{hash:016x}")
+}
+
+fn cache_key(
+    cfg: &AiCutConfig,
+    video_id: &str,
+    kind: &str,
+    lang: &str,
+    transcript_hash: &str,
+) -> String {
     let base = format!(
-        "{video_id}_{kind}_{}_{}",
+        "{video_id}_{kind}_{}_{}_{transcript_hash}",
         cfg.provider.label().to_ascii_lowercase(),
         lang.to_ascii_lowercase()
     );
@@ -285,8 +312,18 @@ fn cache_key(cfg: &AiCutConfig, video_id: &str, kind: &str) -> String {
         .collect()
 }
 
-fn cache_path(data_dir: &Path, cfg: &AiCutConfig, video_id: &str, kind: &str) -> PathBuf {
-    cache_dir(data_dir).join(format!("{}.json", cache_key(cfg, video_id, kind)))
+fn cache_path(
+    data_dir: &Path,
+    cfg: &AiCutConfig,
+    video_id: &str,
+    kind: &str,
+    lang: &str,
+    transcript_hash: &str,
+) -> PathBuf {
+    cache_dir(data_dir).join(format!(
+        "{}.json",
+        cache_key(cfg, video_id, kind, lang, transcript_hash)
+    ))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -305,8 +342,18 @@ pub fn load_cached_summary(
     data_dir: &Path,
     cfg: &AiCutConfig,
     video_id: &str,
+    lang: &str,
+    transcript_hash: &str,
 ) -> Option<AiSummaryResult> {
-    let raw = std::fs::read_to_string(cache_path(data_dir, cfg, video_id, "summary")).ok()?;
+    let raw = std::fs::read_to_string(cache_path(
+        data_dir,
+        cfg,
+        video_id,
+        "summary",
+        lang,
+        transcript_hash,
+    ))
+    .ok()?;
     let parsed: CachedSummary = serde_json::from_str(&raw).ok()?;
     if parsed.video_id != video_id || parsed.result.overview.trim().is_empty() {
         return None;
@@ -320,12 +367,14 @@ pub fn save_cached_summary(
     data_dir: &Path,
     cfg: &AiCutConfig,
     video_id: &str,
+    lang: &str,
+    transcript_hash: &str,
     result: &AiSummaryResult,
 ) {
     if result.overview.trim().is_empty() {
         return;
     }
-    let path = cache_path(data_dir, cfg, video_id, "summary");
+    let path = cache_path(data_dir, cfg, video_id, "summary", lang, transcript_hash);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -345,8 +394,18 @@ pub fn load_cached_chapters(
     data_dir: &Path,
     cfg: &AiCutConfig,
     video_id: &str,
+    lang: &str,
+    transcript_hash: &str,
 ) -> Option<AiChaptersResult> {
-    let raw = std::fs::read_to_string(cache_path(data_dir, cfg, video_id, "chapters")).ok()?;
+    let raw = std::fs::read_to_string(cache_path(
+        data_dir,
+        cfg,
+        video_id,
+        "chapters",
+        lang,
+        transcript_hash,
+    ))
+    .ok()?;
     let parsed: CachedChapters = serde_json::from_str(&raw).ok()?;
     if parsed.video_id != video_id || parsed.result.chapters.is_empty() {
         return None;
@@ -360,12 +419,14 @@ pub fn save_cached_chapters(
     data_dir: &Path,
     cfg: &AiCutConfig,
     video_id: &str,
+    lang: &str,
+    transcript_hash: &str,
     result: &AiChaptersResult,
 ) {
     if result.chapters.is_empty() {
         return;
     }
-    let path = cache_path(data_dir, cfg, video_id, "chapters");
+    let path = cache_path(data_dir, cfg, video_id, "chapters", lang, transcript_hash);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -523,8 +584,19 @@ pub fn select_relevant_blocks(
         if hits == 0 {
             break;
         }
-        // Include immediate neighbors so quoted statements keep surrounding context.
-        for neighbor in idx.saturating_sub(1)..=(idx + 1).min(blocks.len() - 1) {
+        // Always try to include the matching block before its neighbors so an
+        // adjacent block cannot consume the remaining budget and displace it.
+        if !chosen[idx] {
+            let cost = blocks[idx].2.len() + 12;
+            if used + cost <= max_chars {
+                chosen[idx] = true;
+                used += cost;
+            }
+        }
+        for neighbor in [idx.checked_sub(1), (idx + 1 < blocks.len()).then_some(idx + 1)]
+            .into_iter()
+            .flatten()
+        {
             if !chosen[neighbor] {
                 let cost = blocks[neighbor].2.len() + 12;
                 if used + cost <= max_chars {
@@ -637,8 +709,12 @@ pub async fn summarize_transcript(
     if !cfg.has_any_provider_configured() {
         anyhow::bail!("AI provider is not configured. Add an API key in Settings -> AI & Auto-Cut.");
     }
+    let lang = active_ai_language_name();
+    let transcript_hash = transcript_fingerprint(cues);
     if !force_refresh {
-        if let Some(cached) = load_cached_summary(data_dir, cfg, video_id) {
+        if let Some(cached) =
+            load_cached_summary(data_dir, cfg, video_id, &lang, &transcript_hash)
+        {
             return Ok(cached);
         }
     }
@@ -648,7 +724,6 @@ pub async fn summarize_transcript(
         anyhow::bail!("Transcript had no usable text");
     }
     let chunks = chunk_blocks(&blocks, max_chunk_chars(cfg));
-    let lang = active_ai_language_name();
     let dur_str = format_timestamp(video_duration);
 
     let (raw, model) = if chunks.len() == 1 {
@@ -704,7 +779,7 @@ pub async fn summarize_transcript(
         model,
         from_cache: false,
     };
-    save_cached_summary(data_dir, cfg, video_id, &result);
+    save_cached_summary(data_dir, cfg, video_id, &lang, &transcript_hash, &result);
     Ok(result)
 }
 
@@ -725,8 +800,12 @@ pub async fn generate_chapters_from_transcript(
     if !cfg.has_any_provider_configured() {
         anyhow::bail!("AI provider is not configured. Add an API key in Settings -> AI & Auto-Cut.");
     }
+    let lang = active_ai_language_name();
+    let transcript_hash = transcript_fingerprint(cues);
     if !force_refresh {
-        if let Some(cached) = load_cached_chapters(data_dir, cfg, video_id) {
+        if let Some(cached) =
+            load_cached_chapters(data_dir, cfg, video_id, &lang, &transcript_hash)
+        {
             return Ok(cached);
         }
     }
@@ -741,7 +820,6 @@ pub async fn generate_chapters_from_transcript(
         blocks.last().map(|b| b.1).unwrap_or(0.0)
     };
     let chunks = chunk_blocks(&blocks, max_chunk_chars(cfg));
-    let lang = active_ai_language_name();
     let mut all_chapters = Vec::new();
     let mut used_model = String::new();
 
@@ -794,7 +872,7 @@ pub async fn generate_chapters_from_transcript(
         model: used_model,
         from_cache: false,
     };
-    save_cached_chapters(data_dir, cfg, video_id, &result);
+    save_cached_chapters(data_dir, cfg, video_id, &lang, &transcript_hash, &result);
     Ok(result)
 }
 
@@ -895,7 +973,7 @@ mod tests {
     #[test]
     fn parses_inline_timestamps_into_clickable_segments() {
         let segs = parse_answer_segments(
-            "Starts at [0:42], continues around (12:05), ends at 1:02:03. Ignore 99:99 and v1:20.",
+            "Starts at [0:42], continues around (12:05), ends at 1:02:03. Ignore 99:99, v1:20, 16:9, 2:1, and 1:2:3.",
         );
         let ts: Vec<(String, f64)> = segs
             .iter()
@@ -934,6 +1012,24 @@ mod tests {
     }
 
     #[test]
+    fn selects_matching_block_before_neighbors_when_budget_is_tight() {
+        // Reserve 3 intro + 3 outro blocks (6 * 22 = 132 chars) and leave room for exactly 1 more block.
+        let blocks: Vec<(f64, f64, String)> = (0..12)
+            .map(|i| {
+                let text = if i == 6 {
+                    "targetxyz!".to_owned()
+                } else {
+                    "0123456789".to_owned()
+                };
+                (i as f64 * 10.0, i as f64 * 10.0 + 9.0, text)
+            })
+            .collect();
+        let block_cost = 10 + 12;
+        let selected = select_relevant_blocks(&blocks, "targetxyz", 7 * block_cost);
+        assert!(selected.iter().any(|b| b.2 == "targetxyz!"));
+    }
+
+    #[test]
     fn caches_and_reloads_summary_and_chapters() {
         let tmp = std::env::temp_dir().join(format!(
             "yt_rust_video_ai_test_{}",
@@ -941,6 +1037,19 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&tmp);
         let cfg = AiCutConfig::default();
+        let cues_a = vec![TranscriptCue {
+            start_secs: 0.0,
+            end_secs: 5.0,
+            text: "First transcript version".to_owned(),
+        }];
+        let cues_b = vec![TranscriptCue {
+            start_secs: 0.0,
+            end_secs: 5.0,
+            text: "Refreshed STT transcript".to_owned(),
+        }];
+        let hash_a = transcript_fingerprint(&cues_a);
+        let hash_b = transcript_fingerprint(&cues_b);
+        assert_ne!(hash_a, hash_b);
 
         let summary = AiSummaryResult {
             overview: "Hello world".to_owned(),
@@ -948,10 +1057,13 @@ mod tests {
             model: "gemini-2.5-flash".to_owned(),
             from_cache: false,
         };
-        save_cached_summary(&tmp, &cfg, "vid123", &summary);
-        let loaded_s = load_cached_summary(&tmp, &cfg, "vid123").unwrap();
+        save_cached_summary(&tmp, &cfg, "vid123", "English", &hash_a, &summary);
+        let loaded_s = load_cached_summary(&tmp, &cfg, "vid123", "English", &hash_a).unwrap();
         assert!(loaded_s.from_cache);
         assert_eq!(loaded_s.overview, "Hello world");
+        // Different language or refreshed transcript must miss the cache.
+        assert!(load_cached_summary(&tmp, &cfg, "vid123", "Indonesian", &hash_a).is_none());
+        assert!(load_cached_summary(&tmp, &cfg, "vid123", "English", &hash_b).is_none());
 
         let chapters = AiChaptersResult {
             chapters: vec![AiChapter {
@@ -962,10 +1074,12 @@ mod tests {
             model: "gemini-2.5-flash".to_owned(),
             from_cache: false,
         };
-        save_cached_chapters(&tmp, &cfg, "vid123", &chapters);
-        let loaded_c = load_cached_chapters(&tmp, &cfg, "vid123").unwrap();
+        save_cached_chapters(&tmp, &cfg, "vid123", "English", &hash_a, &chapters);
+        let loaded_c = load_cached_chapters(&tmp, &cfg, "vid123", "English", &hash_a).unwrap();
         assert!(loaded_c.from_cache);
         assert_eq!(loaded_c.chapters.len(), 1);
+        assert!(load_cached_chapters(&tmp, &cfg, "vid123", "Indonesian", &hash_a).is_none());
+        assert!(load_cached_chapters(&tmp, &cfg, "vid123", "English", &hash_b).is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

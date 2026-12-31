@@ -4993,6 +4993,7 @@ impl Backend {
                                 });
                             }
                             Request::SummarizeVideo {
+                                request_id,
                                 video_id,
                                 video_title,
                                 video_duration,
@@ -5015,14 +5016,14 @@ impl Backend {
                                     {
                                         Ok(summary) => {
                                             let _ = resp_tx.send(Response::VideoSummaryReady {
-                                                video_id,
+                                                request_id,
                                                 summary: Some(summary),
                                                 error: None,
                                             });
                                         }
                                         Err(e) => {
                                             let _ = resp_tx.send(Response::VideoSummaryReady {
-                                                video_id,
+                                                request_id,
                                                 summary: None,
                                                 error: Some(format!("{e:#}")),
                                             });
@@ -5032,6 +5033,7 @@ impl Backend {
                                 });
                             }
                             Request::GenerateVideoChapters {
+                                request_id,
                                 video_id,
                                 video_title,
                                 video_duration,
@@ -5054,14 +5056,14 @@ impl Backend {
                                     {
                                         Ok(chapters) => {
                                             let _ = resp_tx.send(Response::VideoChaptersReady {
-                                                video_id,
+                                                request_id,
                                                 chapters: Some(chapters),
                                                 error: None,
                                             });
                                         }
                                         Err(e) => {
                                             let _ = resp_tx.send(Response::VideoChaptersReady {
-                                                video_id,
+                                                request_id,
                                                 chapters: None,
                                                 error: Some(format!("{e:#}")),
                                             });
@@ -5071,7 +5073,7 @@ impl Backend {
                                 });
                             }
                             Request::AskVideoAi {
-                                video_id,
+                                request_id,
                                 video_title,
                                 video_duration,
                                 cues,
@@ -5093,7 +5095,7 @@ impl Backend {
                                     {
                                         Ok((answer, model)) => {
                                             let _ = resp_tx.send(Response::VideoAiAnswerReady {
-                                                video_id,
+                                                request_id,
                                                 answer: Some(answer),
                                                 model,
                                                 error: None,
@@ -5101,7 +5103,7 @@ impl Backend {
                                         }
                                         Err(e) => {
                                             let _ = resp_tx.send(Response::VideoAiAnswerReady {
-                                                video_id,
+                                                request_id,
                                                 answer: None,
                                                 model: config.active_model().to_owned(),
                                                 error: Some(format!("{e:#}")),

@@ -1148,6 +1148,8 @@ impl YtApp {
                     }
                     if clear_ask {
                         self.video_ai.ask_messages.clear();
+                        self.video_ai.ask_req_id = None;
+                        self.video_ai.ask_loading = false;
                         self.video_ai.ask_error = None;
                         self.video_ai.ask_model_used = None;
                     }

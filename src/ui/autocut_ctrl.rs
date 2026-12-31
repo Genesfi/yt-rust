@@ -107,6 +107,11 @@ impl YtApp {
         }
     }
 
+    fn alloc_video_ai_req_id(&mut self) -> u64 {
+        self.next_video_ai_req_id = self.next_video_ai_req_id.wrapping_add(1).max(1);
+        self.next_video_ai_req_id
+    }
+
     pub(super) fn request_video_summary(&mut self, force_refresh: bool) {
         let Some(w) = self.watch.clone() else {
             return;
@@ -128,9 +133,12 @@ impl YtApp {
         } else {
             w.duration_secs
         };
+        let request_id = self.alloc_video_ai_req_id();
         self.video_ai.summary_loading = true;
+        self.video_ai.summary_req_id = Some(request_id);
         self.video_ai.summary_error = None;
         let _ = self.backend.tx.send(Request::SummarizeVideo {
+            request_id,
             video_id: w.id.clone(),
             video_title: w.title.clone(),
             video_duration: duration,
@@ -162,9 +170,12 @@ impl YtApp {
         } else {
             w.duration_secs
         };
+        let request_id = self.alloc_video_ai_req_id();
         self.video_ai.chapters_loading = true;
+        self.video_ai.chapters_req_id = Some(request_id);
         self.video_ai.chapters_error = None;
         let _ = self.backend.tx.send(Request::GenerateVideoChapters {
+            request_id,
             video_id: w.id.clone(),
             video_title: w.title.clone(),
             video_duration: duration,
@@ -194,12 +205,14 @@ impl YtApp {
         if self.video_ai.ask_loading {
             return;
         }
+        let request_id = self.alloc_video_ai_req_id();
         let history = self.video_ai.ask_messages.clone();
         self.video_ai
             .ask_messages
             .push(crate::video_ai::AiChatMessage::user(trimmed.clone()));
         self.video_ai.ask_draft.clear();
         self.video_ai.ask_loading = true;
+        self.video_ai.ask_req_id = Some(request_id);
         self.video_ai.ask_error = None;
         let duration = if self.playback.duration > 1.0 {
             self.playback.duration
@@ -207,7 +220,7 @@ impl YtApp {
             w.duration_secs
         };
         let _ = self.backend.tx.send(Request::AskVideoAi {
-            video_id: w.id.clone(),
+            request_id,
             video_title: w.title.clone(),
             video_duration: duration,
             cues: self.transcript.clone(),

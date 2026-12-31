@@ -2396,47 +2396,59 @@ impl YtApp {
                     }
                 }
                 Response::VideoSummaryReady {
-                    video_id,
+                    request_id,
                     summary,
                     error,
                 } => {
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
-                        app.video_ai.summary_loading = false;
-                        app.video_ai.summary_error = error.clone();
-                        if let Some(res) = summary {
-                            app.video_ai.summary = Some(res);
-                        }
-                    });
+                    self.with_matching_video_ai_slot(
+                        |ai| ai.summary_req_id == Some(request_id),
+                        |app| {
+                            app.video_ai.summary_req_id = None;
+                            app.video_ai.summary_loading = false;
+                            app.video_ai.summary_error = error.clone();
+                            if let Some(res) = summary {
+                                app.video_ai.summary = Some(res);
+                            }
+                        },
+                    );
                 }
                 Response::VideoChaptersReady {
-                    video_id,
+                    request_id,
                     chapters,
                     error,
                 } => {
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
-                        app.video_ai.chapters_loading = false;
-                        app.video_ai.chapters_error = error.clone();
-                        if let Some(res) = chapters {
-                            app.video_ai.chapters = Some(res);
-                        }
-                    });
+                    self.with_matching_video_ai_slot(
+                        |ai| ai.chapters_req_id == Some(request_id),
+                        |app| {
+                            app.video_ai.chapters_req_id = None;
+                            app.video_ai.chapters_loading = false;
+                            app.video_ai.chapters_error = error.clone();
+                            if let Some(res) = chapters {
+                                app.video_ai.chapters = Some(res);
+                            }
+                        },
+                    );
                 }
                 Response::VideoAiAnswerReady {
-                    video_id,
+                    request_id,
                     answer,
                     model,
                     error,
                 } => {
-                    self.with_matching_slot(&video_id, |app, _is_shorts| {
-                        app.video_ai.ask_loading = false;
-                        app.video_ai.ask_error = error.clone();
-                        if let Some(text) = answer {
-                            app.video_ai
-                                .ask_messages
-                                .push(crate::video_ai::AiChatMessage::assistant(text));
-                            app.video_ai.ask_model_used = Some(model);
-                        }
-                    });
+                    self.with_matching_video_ai_slot(
+                        |ai| ai.ask_req_id == Some(request_id),
+                        |app| {
+                            app.video_ai.ask_req_id = None;
+                            app.video_ai.ask_loading = false;
+                            app.video_ai.ask_error = error.clone();
+                            if let Some(text) = answer {
+                                app.video_ai
+                                    .ask_messages
+                                    .push(crate::video_ai::AiChatMessage::assistant(text));
+                                app.video_ai.ask_model_used = Some(model);
+                            }
+                        },
+                    );
                 }
                 Response::AiModelsLoaded {
                     provider,
