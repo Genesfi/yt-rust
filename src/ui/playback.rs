@@ -1521,6 +1521,21 @@ impl YtApp {
     }
 
     fn current_watch_as_queue_item(&self) -> Option<VideoItem> {
+        // A quick Back after Next can arrive before the new watch data.
+        if let Some(id) = self.active_watch_id.as_deref() {
+            if self.watch.as_ref().is_none_or(|w| w.id != id) {
+                if !self.incognito_mode && !self.history_paused {
+                    if let Some(item) = self.history.iter().find(|v| v.id == id) {
+                        return Some(item.clone());
+                    }
+                }
+                return Some(VideoItem {
+                    id: id.to_owned(),
+                    title: id.to_owned(),
+                    ..Default::default()
+                });
+            }
+        }
         let w = self.watch.as_ref()?;
         let dur_text = if self.playback.duration > 1.0 {
             format_duration(self.playback.duration)
@@ -1557,20 +1572,15 @@ impl YtApp {
     }
 
     pub(super) fn play_from_queue_history(&mut self, hist_idx: usize) {
-        if hist_idx >= self.queue_history.len() {
+        let current = self.current_watch_as_queue_item();
+        let Some(target) = rewind_queue_in_place(
+            &mut self.queue_history,
+            &mut self.queue,
+            current,
+            hist_idx,
+        ) else {
             return;
-        }
-        let mut tail: Vec<VideoItem> = self.queue_history.drain(hist_idx..).collect();
-        let target = tail.remove(0);
-        if let Some(cur) = self.current_watch_as_queue_item() {
-            if cur.id != target.id {
-                tail.push(cur);
-            }
-        }
-        for item in tail.into_iter().rev() {
-            self.queue.retain(|x| x.id != item.id);
-            self.queue.insert(0, item);
-        }
+        };
         self.persist_queue();
         if self.active_playing_playlist_id.is_some() {
             self.opening_from_playlist = true;
@@ -1598,6 +1608,10 @@ impl YtApp {
     }
 
     pub(super) fn play_previous_video(&mut self) {
+        if let Some(idx) = self.queue_history.len().checked_sub(1) {
+            self.play_from_queue_history(idx);
+            return;
+        }
         if self.playback.time_pos > 5.0 || self.history.len() < 2 {
             if let Some(m) = &self.mpv {
                 m.seek_abs(0.0);
@@ -3266,6 +3280,28 @@ fn queue_eof_ready(state: &PlaybackState, live: bool, busy: bool, queued: bool) 
     queued && !live && !busy && state.eof && state.duration > 1.0
 }
 
+fn rewind_queue_in_place(
+    history: &mut Vec<VideoItem>,
+    queue: &mut Vec<VideoItem>,
+    current: Option<VideoItem>,
+    idx: usize,
+) -> Option<VideoItem> {
+    if idx >= history.len() {
+        return None;
+    }
+    let mut tail = history.split_off(idx);
+    let target = tail.remove(0);
+    history.retain(|v| v.id != target.id);
+    queue.retain(|v| v.id != target.id);
+    for item in tail.into_iter().chain(current).rev() {
+        if item.id != target.id {
+            queue.retain(|v| v.id != item.id);
+            queue.insert(0, item);
+        }
+    }
+    Some(target)
+}
+
 fn advance_queue_in_place(
     history: &mut Vec<VideoItem>,
     queue: &mut Vec<VideoItem>,
@@ -3295,7 +3331,7 @@ fn advance_queue_in_place(
 
 #[cfg(test)]
 mod queue_tests {
-    use super::{advance_queue_in_place, background_autoplay_due, queue_eof_ready};
+    use super::{advance_queue_in_place, background_autoplay_due, queue_eof_ready, rewind_queue_in_place};
     use std::time::Duration;
     use crate::model::VideoItem;
     use crate::mpv::PlaybackState;
@@ -3331,6 +3367,32 @@ mod queue_tests {
 
     fn ids(list: &[VideoItem]) -> Vec<&str> {
         list.iter().map(|v| v.id.as_str()).collect()
+    }
+
+    #[test]
+    fn back_after_last_next_restores_forward_item_without_duplicating_current() {
+        let mut history = vec![];
+        let mut queue = vec![vid("B")];
+        let b = advance_queue_in_place(&mut history, &mut queue, Some(vid("A")), 0);
+        assert!(queue.is_empty());
+        let a = rewind_queue_in_place(&mut history, &mut queue, b, 0).unwrap();
+        assert_eq!(a.id, "A");
+        assert!(history.is_empty());
+        assert_eq!(ids(&queue), vec!["B"]);
+        let b = advance_queue_in_place(&mut history, &mut queue, Some(a), 0).unwrap();
+        assert_eq!(b.id, "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn rewind_keeps_intermediate_items_and_removes_stale_duplicates() {
+        let mut history = vec![vid("A"), vid("B"), vid("C")];
+        let mut queue = vec![vid("B"), vid("D"), vid("E")];
+        let b = rewind_queue_in_place(&mut history, &mut queue, Some(vid("D")), 1).unwrap();
+        assert_eq!(b.id, "B");
+        assert_eq!(ids(&history), vec!["A"]);
+        assert_eq!(ids(&queue), vec!["C", "D", "E"]);
     }
 
     #[test]

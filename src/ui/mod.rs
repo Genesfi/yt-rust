@@ -3797,6 +3797,12 @@ impl YtApp {
                     self.page = Page::Watch;
                     self.watch_scrolled_into_pip = false;
                     self.scroll_watch_to_top = true;
+                } else if let Some(idx) = self.queue_history.iter().rposition(|v| v.id == video_id) {
+                    self.play_from_queue_history(idx);
+                } else if let Some(idx) = self.queue.iter().position(|v| v.id == video_id) {
+                    if let Some(item) = self.advance_queue_at(idx) {
+                        self.open_video(item);
+                    }
                 } else if !video_id.is_empty() && !video_id.starts_with("local:") {
                     self.open_video_id(&video_id);
                 } else if self.watch.is_some() {
