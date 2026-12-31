@@ -363,6 +363,14 @@
       "no_results": "No search results found."
     },
     "channel": {
+      "newest": "Newest",
+      "oldest": "Oldest",
+      "most_views": "Most viewed",
+      "least_views": "Least viewed",
+      "public": "Public",
+      "loaded_sort": "Sorted across {count} loaded videos",
+      "load_all": "Load all",
+      "stop_loading": "Stop loading",
       "results_in_channel": "Results in channel for \"{query}\"",
       "clear_search_tip": "Clear channel search",
       "search_tip": "Search channel",

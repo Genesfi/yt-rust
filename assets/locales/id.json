@@ -363,6 +363,14 @@
       "no_results": "Tidak ada hasil pencarian."
     },
     "channel": {
+      "newest": "Terbaru",
+      "oldest": "Terlama",
+      "most_views": "Paling banyak ditonton",
+      "least_views": "Paling sedikit ditonton",
+      "public": "Publik",
+      "loaded_sort": "Diurutkan dari {count} video yang dimuat",
+      "load_all": "Muat semua",
+      "stop_loading": "Hentikan",
       "results_in_channel": "Hasil di channel untuk \"{query}\"",
       "clear_search_tip": "Hapus pencarian channel",
       "search_tip": "Cari di channel",

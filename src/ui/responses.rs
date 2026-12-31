@@ -496,7 +496,7 @@ impl YtApp {
                         {
                             self.channel_info = Some(info);
                         }
-                        if !chips.is_empty() {
+                        if !append && !chips.is_empty() {
                             self.channel_chips = chips;
                         }
                         let ch_avatar = self
@@ -534,7 +534,12 @@ impl YtApp {
                             self.channel_posts = posts;
                             self.channel_home_sections = home_sections;
                         }
-                        self.channel_continuation = if added_any { continuation } else { None };
+                        let repeated = append && continuation == self.channel_continuation;
+                        self.channel_continuation = if added_any && !repeated { continuation } else { None };
+                        if self.channel_continuation.is_none() {
+                            self.channel_sort.load_all = false;
+                        }
+                        self.channel_sort.apply(&mut self.channel_items);
                     }
                 }
                 Response::MixQueueLoaded {
@@ -2584,6 +2589,10 @@ impl YtApp {
                     }
                 }
                 Response::Error(msg) => {
+                    if msg.starts_with("Channel load failed:") {
+                        self.channel_sort.load_all = false;
+                        self.channel_continuation = None;
+                    }
                     if msg.starts_with("Home feed failed:") {
                         self.home_loading = false;
                         self.home_continuation = None;
@@ -2598,7 +2607,9 @@ impl YtApp {
                         self.remote_history_loading = false;
                         self.trending_loading = false;
                         self.shorts_loading = false;
-                        self.channel_loading = false;
+                        if msg.starts_with("Channel load failed:") || !self.channel_sort.load_all {
+                            self.channel_loading = false;
+                        }
                         self.search_loading = false;
                         self.watch_loading = false;
                         self.watch_loading_since = None;

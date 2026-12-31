@@ -1,0 +1,332 @@
+//! Channel ordering is separate from YouTube's audience filter chips.
+use crate::model::{FeedChip, VideoItem};
+use crate::{i18n, theme};
+use egui::{Color32, RichText};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Order {
+    #[default]
+    Latest,
+    Oldest,
+    Most,
+    Least,
+}
+
+impl Order {
+    pub(super) fn from_chip(title: &str) -> Option<Self> {
+        match title.trim().to_ascii_lowercase().as_str() {
+            "latest" | "newest" | "most recent" | "terbaru" => Some(Self::Latest),
+            "oldest" | "terlama" => Some(Self::Oldest),
+            "popular" | "most popular" | "most viewed" | "populer" | "terpopuler" => {
+                Some(Self::Most)
+            }
+            "least popular" | "least viewed" => Some(Self::Least),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        i18n::t(match self {
+            Self::Latest => "pages.channel.newest",
+            Self::Oldest => "pages.channel.oldest",
+            Self::Most => "pages.channel.most_views",
+            Self::Least => "pages.channel.least_views",
+        })
+    }
+
+    fn sort(self, items: &mut [VideoItem]) {
+        items.sort_by_cached_key(|item| {
+            let value = match self {
+                Self::Most | Self::Least => views(&item.views_text),
+                Self::Latest | Self::Oldest => upload_age(&item.published_text),
+            };
+            // Stable ties preserve YouTube ordering. Missing counts are not zero views.
+            let key = value.map(|n| match self {
+                Self::Most | Self::Oldest => u64::MAX - n,
+                _ => n,
+            });
+            (key.is_none(), key)
+        });
+    }
+}
+
+fn upload_age(raw: &str) -> Option<u64> {
+    // Lockup cards sometimes use compact forms such as "2mo ago".
+    for word in raw.split_whitespace() {
+        let Some(i) = word.find(|c: char| !c.is_ascii_digit()) else {
+            continue;
+        };
+        let Ok(n) = word[..i].parse::<u64>() else {
+            continue;
+        };
+        let scale = match &word[i..] {
+            "s" => 0,
+            "m" | "min" => 1,
+            "h" => 60,
+            "d" => 1440,
+            "w" => 7 * 1440,
+            "mo" => 30 * 1440,
+            "y" => 365 * 1440,
+            _ => continue,
+        };
+        return n.checked_mul(scale);
+    }
+    crate::innertube::publish_age_minutes(raw)
+}
+
+fn views(raw: &str) -> Option<u64> {
+    let text = raw
+        .trim()
+        .trim_matches(['\u{200e}', '\u{200f}'])
+        .to_ascii_lowercase();
+    if text.starts_with("no views") || text.starts_with("belum ditonton") {
+        return Some(0);
+    }
+    let end = text
+        .find(|c: char| !c.is_ascii_digit() && c != ',' && c != '.')
+        .unwrap_or(text.len());
+    let (number, tail) = text.split_at(end);
+    let unit = tail.split_whitespace().next().unwrap_or("");
+    let multiplier = match unit {
+        "k" | "rb" | "ribu" => 1_000,
+        "m" if tail.contains("ditonton") => 1_000_000_000,
+        "m" | "jt" | "juta" => 1_000_000,
+        "b" | "miliar" => 1_000_000_000,
+        _ => 1,
+    };
+    if multiplier == 1 {
+        number.replace([',', '.'], "").parse().ok()
+    } else {
+        let n = number.replace(',', ".").parse::<f64>().ok()?;
+        Some((n * multiplier as f64).round() as u64)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ChannelSort {
+    choice: Option<Order>,
+    local: bool,
+    pub load_all: bool,
+}
+
+impl ChannelSort {
+    pub(super) fn apply(&self, items: &mut [VideoItem]) {
+        if self.local {
+            if let Some(order) = self.choice {
+                order.sort(items);
+            }
+        }
+    }
+
+    fn current(&self, chips: &[FeedChip]) -> Order {
+        self.choice
+            .or_else(|| {
+                chips
+                    .iter()
+                    .filter(|c| c.selected)
+                    .find_map(|c| Order::from_chip(&c.title))
+            })
+            .unwrap_or_default()
+    }
+
+    // Prefer exact server order when possible. A sort endpoint may reset
+    // Members only / Public, so retain filtered results and sort them locally.
+    fn choose(&mut self, order: Order, chips: &[FeedChip]) -> Option<usize> {
+        let filtered = chips
+            .iter()
+            .any(|c| c.selected && Order::from_chip(&c.title).is_none());
+        let remote = chips.iter().position(|c| {
+            !filtered
+                && Order::from_chip(&c.title) == Some(order)
+                && (c.params.is_some() || c.continuation.is_some())
+        });
+        self.choice = Some(order);
+        self.local = remote.is_none();
+        self.load_all = false;
+        remote
+    }
+
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        chips: &[FeedChip],
+        items: &mut [VideoItem],
+        loading: bool,
+        more: bool,
+    ) -> Option<usize> {
+        let mut clicked = None;
+        let current = self.current(chips);
+        let filters: Vec<_> = chips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| Order::from_chip(&c.title).is_none())
+            .collect();
+        ui.add_enabled_ui(!loading, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for order in [Order::Latest, Order::Oldest, Order::Most, Order::Least] {
+                    if pill(ui, order.label(), current == order, false)
+                        && current != order
+                        && !loading
+                    {
+                        clicked = self.choose(order, chips);
+                        self.apply(items);
+                    }
+                }
+                if !filters.is_empty() {
+                    ui.separator();
+                    for (idx, chip) in filters {
+                        let label = match chip.title.as_str() {
+                            "Members only" | "Members-only" => i18n::t("cards.members_only"),
+                            "Public" => i18n::t("pages.channel.public"),
+                            _ => &chip.title,
+                        };
+                        if pill(ui, label, chip.selected, true) && !loading {
+                            self.choice = Some(current);
+                            self.local = true;
+                            self.load_all = false;
+                            clicked = Some(idx);
+                        }
+                    }
+                }
+            });
+        });
+        if self.local && more {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let count = items.len().to_string();
+                ui.label(
+                    RichText::new(i18n::tf("pages.channel.loaded_sort", &[("count", &count)]))
+                        .font(theme::regular(12.0))
+                        .color(theme::text_dim()),
+                );
+                let action = if self.load_all {
+                    i18n::t("pages.channel.stop_loading")
+                } else {
+                    i18n::t("pages.channel.load_all")
+                };
+                if ui
+                    .link(
+                        RichText::new(action)
+                            .font(theme::semibold(12.0))
+                            .color(theme::yt_blue()),
+                    )
+                    .clicked()
+                {
+                    self.load_all = !self.load_all;
+                }
+            });
+        }
+        ui.add_space(12.0);
+        clicked
+    }
+}
+
+fn pill(ui: &mut egui::Ui, label: &str, selected: bool, filter: bool) -> bool {
+    let (bg, fg) = match (selected, filter) {
+        (true, true) => (theme::yt_blue().gamma_multiply(0.16), theme::yt_blue()),
+        (true, false) => (
+            theme::text(),
+            if theme::is_dark() {
+                Color32::from_gray(17)
+            } else {
+                Color32::WHITE
+            },
+        ),
+        (false, true) => (Color32::TRANSPARENT, theme::text()),
+        (false, false) => (theme::chip(), theme::text()),
+    };
+    let border = if filter {
+        egui::Stroke::new(
+            1.0,
+            if selected {
+                theme::yt_blue()
+            } else {
+                theme::border()
+            },
+        )
+    } else {
+        egui::Stroke::NONE
+    };
+    let label = RichText::new(label).font(theme::semibold(12.5)).color(fg);
+    ui.add(
+        egui::Button::new(label)
+            .min_size(egui::vec2(0.0, 32.0))
+            .fill(bg)
+            .stroke(border)
+            .corner_radius(if filter { 16 } else { 9 }),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn video(id: &str, count: &str, age: &str) -> VideoItem {
+        VideoItem {
+            id: id.into(),
+            views_text: count.into(),
+            published_text: age.into(),
+            ..Default::default()
+        }
+    }
+    fn ids(items: &[VideoItem]) -> Vec<&str> {
+        items.iter().map(|v| v.id.as_str()).collect()
+    }
+    #[test]
+    fn views_in_both_locales_and_missing_counts() {
+        assert_eq!(views("1,2 jt x ditonton"), Some(1_200_000));
+        assert_eq!(views("1.5M views"), Some(1_500_000));
+        assert_eq!(views("1,5 M x ditonton"), Some(1_500_000_000));
+        assert_eq!(views("1,234 views"), Some(1234));
+        assert_eq!(views("1.234 x ditonton"), Some(1234));
+        let mut items = [
+            video("hidden", "", ""),
+            video("a", "52 rb x ditonton", ""),
+            video("b", "0 views", ""),
+            video("c", "2.3K views", ""),
+        ];
+        Order::Most.sort(&mut items);
+        assert_eq!(ids(&items), ["a", "c", "b", "hidden"]);
+        Order::Least.sort(&mut items);
+        assert_eq!(ids(&items), ["b", "c", "a", "hidden"]);
+    }
+    #[test]
+    fn upload_time_is_stable_and_reapplied_to_new_pages() {
+        let mut state = ChannelSort::default();
+        assert_eq!(state.choose(Order::Oldest, &[]), None);
+        let mut items = vec![
+            video("a", "", "7 jam yang lalu"),
+            video("b", "", "2 minggu lalu"),
+            video("unknown", "", ""),
+        ];
+        state.apply(&mut items);
+        assert_eq!(ids(&items), ["b", "a", "unknown"]);
+        items.extend([video("c", "", "2mo ago"), video("d", "", "7 hours ago")]);
+        state.apply(&mut items);
+        assert_eq!(ids(&items), ["c", "b", "a", "d", "unknown"]);
+        Order::Latest.sort(&mut items);
+        assert_eq!(ids(&items), ["a", "d", "b", "c", "unknown"]);
+    }
+    #[test]
+    fn prefer_native_sort_unless_it_would_replace_a_visibility_filter() {
+        let mut chips = [
+            FeedChip {
+                title: "Popular".into(),
+                continuation: Some("popular".into()),
+                ..Default::default()
+            },
+            FeedChip {
+                title: "Members only".into(),
+                ..Default::default()
+            },
+        ];
+        let mut state = ChannelSort::default();
+        assert_eq!(state.choose(Order::Most, &chips), Some(0));
+        assert!(!state.local);
+        chips[1].selected = true;
+        assert_eq!(state.choose(Order::Most, &chips), None);
+        assert!(state.local);
+    }
+}

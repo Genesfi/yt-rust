@@ -105,6 +105,20 @@ impl YtApp {
                     }
             }) || self.channel_tab_params.as_deref() == Some("EgZzaG9ydHPyBgUKA5oBAA%3D%3D")
                 || (!items.is_empty() && items.iter().all(|it| it.is_short())));
+        let video_tab = info.tabs.iter().find(|t| match (&tab_params, &t.params) {
+            (Some(cur), Some(p)) => cur == p,
+            (None, _) => t.selected,
+            _ => false,
+        });
+        let sortable = search_active.is_empty()
+            && !active_is_posts
+            && self.channel_home_sections.is_empty()
+            && (active_is_shorts || video_tab.map_or_else(
+                || tab_params.as_deref().is_none_or(|p| {
+                    p.starts_with("EgZ2aWRlb3") || p.starts_with("EgdzdHJlYW1z")
+                }),
+                |tab| matches!(tab.title.to_ascii_lowercase().as_str(), "videos" | "video" | "live" | "streams"),
+            ));
         let items: Vec<VideoItem> = items
             .into_iter()
             .filter(|it| {
@@ -170,7 +184,7 @@ impl YtApp {
                         }
                         ui.add_space(4.0);
                         if let Some(cid) = self.channel_id.clone() {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 crate::ui::cards::draw_subscribe_bell_button(
                                     ui,
                                     cid.clone(),
@@ -186,12 +200,9 @@ impl YtApp {
                                     };
                                     self.draw_folder_button(ui, member, false);
                                 }
-                                if self
-                                    .channel_items
-                                    .iter()
+                                if items.iter()
                                     .any(|it| it.playlist_browse_id.is_none())
                                 {
-                                    let items_snap = self.channel_items.clone();
                                     if ui
                                         .add(
                                             egui::Button::new(
@@ -208,7 +219,7 @@ impl YtApp {
                                         )
                                         .clicked()
                                     {
-                                        self.play_all(&items_snap, false, None);
+                                        self.play_all(&items, false, None);
                                     }
                                     let sh_label = crate::i18n::t("common.shuffle");
                                     let sh_text_w = ui.fonts_mut(|f| {
@@ -251,7 +262,7 @@ impl YtApp {
                                         theme::text(),
                                     );
                                     if sh_resp.clicked() {
-                                        self.play_all(&items_snap, true, None);
+                                        self.play_all(&items, true, None);
                                     }
                                 }
                             });
@@ -278,7 +289,11 @@ impl YtApp {
             );
             ui.set_clip_rect(page_clip.intersect(below_tab_rect));
 
-            if search_active.is_empty() && !self.channel_chips.is_empty() {
+            if sortable {
+                clicked_channel_chip = self.channel_sort.controls(
+                    ui, &self.channel_chips, &mut self.channel_items, loading, cont.is_some(),
+                );
+            } else if search_active.is_empty() && !self.channel_chips.is_empty() {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (idx, chip) in self.channel_chips.iter().enumerate() {
@@ -488,6 +503,7 @@ impl YtApp {
                                     self.channel_search_active.clear();
                                     self.channel_tab_params = tab.params.clone();
                                     self.channel_chips.clear();
+                                    self.channel_sort = Default::default();
                                     self.channel_items.clear();
                                     self.channel_posts.clear();
                                     self.channel_home_sections.clear();
@@ -542,6 +558,7 @@ impl YtApp {
                                     }
                                 } else if let Some(cid) = self.channel_id.clone() {
                                     self.channel_search_active = q.clone();
+                                    self.channel_sort = Default::default();
                                     self.channel_items.clear();
                                     self.channel_continuation = None;
                                     self.channel_loading = true;
@@ -567,6 +584,7 @@ impl YtApp {
             self.channel_search_active.clear();
             if let Some(cid) = self.channel_id.clone() {
                 self.channel_chips.clear();
+                self.channel_sort = Default::default();
                 self.channel_items.clear();
                 self.channel_posts.clear();
                 self.channel_home_sections.clear();
@@ -616,25 +634,38 @@ impl YtApp {
                 self.channel_id.clone(),
                 self.channel_chips.get(chip_idx).cloned(),
             ) {
-                for (i, c) in self.channel_chips.iter_mut().enumerate() {
-                    c.selected = i == chip_idx;
+                // Clicking the active audience filter again returns to the tab.
+                let reset = sortable && chip.selected
+                    && crate::ui::channel_sort::Order::from_chip(&chip.title).is_none();
+                if reset {
+                    self.channel_chips.clear();
+                } else {
+                    for (i, c) in self.channel_chips.iter_mut().enumerate() {
+                        c.selected = i == chip_idx;
+                    }
                 }
                 self.channel_items.clear();
                 self.channel_continuation = None;
                 self.channel_loading = true;
                 let _ = self.backend.tx.send(Request::LoadChannel {
                     channel_id: cid,
-                    params: chip.params,
-                    continuation: chip.continuation,
+                    params: if reset { tab_params.clone() } else { chip.params },
+                    continuation: if reset { None } else { chip.continuation },
                     append: false,
                 });
             }
         }
 
-        if cont.is_some() && !loading && grid_action.is_none() {
+        // Never append the previous filter's page after starting a replacement request.
+        if (self.channel_loading || cont.is_none())
+            && matches!(grid_action, Some(crate::ui::cards::GridAction::LoadMore))
+        {
+            grid_action = None;
+        }
+        if cont.is_some() && !self.channel_loading && grid_action.is_none() {
             let remaining = scroll_out.content_size.y
                 - (scroll_out.state.clamped_offset().y + scroll_out.inner_rect.height());
-            if remaining < 450.0 {
+            if remaining < 450.0 || (sortable && self.channel_sort.load_all) {
                 grid_action = Some(crate::ui::cards::GridAction::LoadMore);
             }
         }
@@ -672,6 +703,7 @@ impl YtApp {
                 self.channel_search_active.clear();
                 self.channel_tab_params = posts_tab.params.clone();
                 self.channel_chips.clear();
+                self.channel_sort = Default::default();
                 self.channel_items.clear();
                 self.channel_posts.clear();
                 self.channel_home_sections.clear();

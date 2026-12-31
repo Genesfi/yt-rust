@@ -1,5 +1,6 @@
 mod autocut_ctrl;
 mod cards;
+mod channel_sort;
 mod emoji;
 mod pages;
 mod playback;
@@ -279,6 +280,7 @@ pub struct YtApp {
     pub(super) channel_name: String,
     pub(super) channel_info: Option<ChannelInfo>,
     pub(super) channel_tab_params: Option<String>,
+    channel_sort: channel_sort::ChannelSort,
     pub(super) channel_chips: Vec<FeedChip>,
     pub(super) channel_items: Vec<VideoItem>,
     pub(super) channel_posts: Vec<CommunityPost>,
@@ -1349,6 +1351,7 @@ impl YtApp {
             channel_name: String::new(),
             channel_info: None,
             channel_tab_params: None,
+            channel_sort: Default::default(),
             channel_chips: Vec::new(),
             channel_items: Vec::new(),
             channel_posts: Vec::new(),
@@ -1979,6 +1982,7 @@ impl YtApp {
         self.last_suggest_query.clear();
         self.search_suggest_idx = None;
         self.search_history_synced_at = None;
+        self.channel_sort = Default::default();
         self.channel_items.clear();
         self.channel_posts.clear();
         self.channel_home_sections.clear();
@@ -2602,6 +2606,7 @@ impl YtApp {
         self.channel_info = None;
         self.channel_tab_params = None;
         self.channel_chips.clear();
+        self.channel_sort = Default::default();
         self.channel_items.clear();
         self.channel_posts.clear();
         self.channel_home_sections.clear();
