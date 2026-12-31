@@ -367,6 +367,7 @@
       "oldest": "Oldest",
       "most_views": "Most viewed",
       "least_views": "Least viewed",
+      "members": "Members",
       "public": "Public",
       "loaded_sort": "Sorted across {count} loaded videos",
       "load_all": "Load all",

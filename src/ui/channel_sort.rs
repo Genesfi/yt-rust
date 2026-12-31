@@ -13,7 +13,7 @@ pub(super) enum Order {
 }
 
 impl Order {
-    pub(super) fn from_chip(title: &str) -> Option<Self> {
+    fn from_chip(title: &str) -> Option<Self> {
         match title.trim().to_ascii_lowercase().as_str() {
             "latest" | "newest" | "most recent" | "terbaru" => Some(Self::Latest),
             "oldest" | "terlama" => Some(Self::Oldest),
@@ -102,9 +102,35 @@ fn views(raw: &str) -> Option<u64> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChannelAction {
+    Chip(usize),
+    ResetAudience,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Audience {
+    Members,
+    Public,
+}
+
+fn audience(title: &str) -> Option<Audience> {
+    match title.trim().to_ascii_lowercase().as_str() {
+        "members" | "member" | "members only" | "members-only" | "khusus pelanggan"
+        | "khusus anggota" | "khusus member" => Some(Audience::Members),
+        "public" | "publik" => Some(Audience::Public),
+        _ => None,
+    }
+}
+
+fn all(title: &str) -> bool {
+    title.trim().eq_ignore_ascii_case("all") || title.trim().eq_ignore_ascii_case("semua")
+}
+
 #[derive(Default)]
 pub(super) struct ChannelSort {
     choice: Option<Order>,
+    audience: Option<Audience>,
     local: bool,
     pub load_all: bool,
 }
@@ -129,12 +155,30 @@ impl ChannelSort {
             .unwrap_or_default()
     }
 
+    fn selected_audience(&self, chips: &[FeedChip]) -> Option<Audience> {
+        self.audience.or_else(|| {
+            chips
+                .iter()
+                .filter(|c| c.selected)
+                .find_map(|c| audience(&c.title))
+        })
+    }
+
+    fn filter(&mut self, chips: &[FeedChip], idx: Option<usize>) -> ChannelAction {
+        self.choice = Some(self.current(chips));
+        self.local = true;
+        self.load_all = false;
+        self.audience = idx.and_then(|i| audience(&chips[i].title));
+        idx.map_or(ChannelAction::ResetAudience, ChannelAction::Chip)
+    }
+
     // Prefer exact server order when possible. A sort endpoint may reset
     // Members only / Public, so retain filtered results and sort them locally.
     fn choose(&mut self, order: Order, chips: &[FeedChip]) -> Option<usize> {
-        let filtered = chips
-            .iter()
-            .any(|c| c.selected && Order::from_chip(&c.title).is_none());
+        let filtered = self.audience.is_some()
+            || chips
+                .iter()
+                .any(|c| c.selected && !all(&c.title) && Order::from_chip(&c.title).is_none());
         let remote = chips.iter().position(|c| {
             !filtered
                 && Order::from_chip(&c.title) == Some(order)
@@ -153,13 +197,14 @@ impl ChannelSort {
         items: &mut [VideoItem],
         loading: bool,
         more: bool,
-    ) -> Option<usize> {
+    ) -> Option<ChannelAction> {
+        let active = self.selected_audience(chips);
         let mut clicked = None;
         let current = self.current(chips);
         let filters: Vec<_> = chips
             .iter()
             .enumerate()
-            .filter(|(_, c)| Order::from_chip(&c.title).is_none())
+            .filter(|(_, c)| !all(&c.title) && Order::from_chip(&c.title).is_none())
             .collect();
         ui.add_enabled_ui(!loading, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -169,23 +214,38 @@ impl ChannelSort {
                         && current != order
                         && !loading
                     {
-                        clicked = self.choose(order, chips);
+                        clicked = self.choose(order, chips).map(ChannelAction::Chip);
                         self.apply(items);
                     }
                 }
-                if !filters.is_empty() {
-                    ui.separator();
+                let has_audience =
+                    active.is_some() || filters.iter().any(|(_, c)| audience(&c.title).is_some());
+                if has_audience || !filters.is_empty() {
+                    if ui.available_size_before_wrap().x < 220.0 {
+                        ui.end_row();
+                    } else {
+                        ui.separator();
+                    }
+                    if has_audience
+                        && pill(ui, i18n::t("common.all"), active.is_none(), true)
+                        && active.is_some()
+                    {
+                        clicked = Some(self.filter(chips, None));
+                    }
                     for (idx, chip) in filters {
-                        let label = match chip.title.as_str() {
-                            "Members only" | "Members-only" => i18n::t("cards.members_only"),
-                            "Public" => i18n::t("pages.channel.public"),
-                            _ => &chip.title,
+                        let kind = audience(&chip.title);
+                        let label = match kind {
+                            Some(Audience::Members) => i18n::t("pages.channel.members"),
+                            Some(Audience::Public) => i18n::t("pages.channel.public"),
+                            None => &chip.title,
                         };
-                        if pill(ui, label, chip.selected, true) && !loading {
-                            self.choice = Some(current);
-                            self.local = true;
-                            self.load_all = false;
-                            clicked = Some(idx);
+                        let selected = if kind.is_some() {
+                            active == kind
+                        } else {
+                            chip.selected
+                        };
+                        if pill(ui, label, selected, true) && !selected {
+                            clicked = Some(self.filter(chips, Some(idx)));
                         }
                     }
                 }
@@ -309,6 +369,33 @@ mod tests {
         Order::Latest.sort(&mut items);
         assert_eq!(ids(&items), ["a", "d", "b", "c", "unknown"]);
     }
+    #[test]
+    fn all_resets_either_audience_even_if_response_drops_the_chips() {
+        for title in [
+            "Members only",
+            "Public",
+            "Khusus pelanggan",
+            "Khusus anggota",
+            "Member",
+            "Publik",
+        ] {
+            assert!(audience(title).is_some());
+            let chips = [FeedChip {
+                title: title.into(),
+                ..Default::default()
+            }];
+            let mut state = ChannelSort::default();
+            state.choose(Order::Least, &chips);
+            assert_eq!(state.filter(&chips, Some(0)), ChannelAction::Chip(0));
+            assert_eq!(state.selected_audience(&[]), audience(title));
+            state.load_all = true;
+            assert_eq!(state.filter(&[], None), ChannelAction::ResetAudience);
+            assert_eq!(state.selected_audience(&[]), None);
+            assert_eq!(state.current(&[]), Order::Least);
+            assert!(state.local && !state.load_all);
+        }
+    }
+
     #[test]
     fn prefer_native_sort_unless_it_would_replace_a_visibility_filter() {
         let mut chips = [

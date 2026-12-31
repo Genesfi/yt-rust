@@ -8,6 +8,7 @@ use crate::model::{ChannelInfo, VideoItem};
 use crate::theme::{self, icon};
 use crate::ui::cards::{draw_avatar, draw_thumbnail, icon_circle_button};
 use crate::ui::YtApp;
+use crate::ui::channel_sort::ChannelAction;
 use super::settings::settings_pill_btn;
 
 impl YtApp {
@@ -68,7 +69,7 @@ impl YtApp {
         };
 
         let mut grid_action: Option<crate::ui::cards::GridAction> = None;
-        let mut clicked_channel_chip: Option<usize> = None;
+        let mut clicked_channel_chip = None;
         let mut open_post_video: Option<VideoItem> = None;
         let mut open_home_short: Option<(VideoItem, Vec<VideoItem>)> = None;
         let mut open_home_channel: Option<(String, String)> = None;
@@ -318,7 +319,7 @@ impl YtApp {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if resp.clicked() && !chip.selected {
-                            clicked_channel_chip = Some(idx);
+                            clicked_channel_chip = Some(ChannelAction::Chip(idx));
                         }
                     }
                 });
@@ -629,31 +630,31 @@ impl YtApp {
         sticky.scroll_y = cur_scroll_y;
         ctx.data_mut(|d| d.insert_temp(sticky_id, sticky));
 
-        if let Some(chip_idx) = clicked_channel_chip {
-            if let (Some(cid), Some(chip)) = (
-                self.channel_id.clone(),
-                self.channel_chips.get(chip_idx).cloned(),
-            ) {
-                // Clicking the active audience filter again returns to the tab.
-                let reset = sortable && chip.selected
-                    && crate::ui::channel_sort::Order::from_chip(&chip.title).is_none();
-                if reset {
+        if let (Some(action), Some(cid)) = (clicked_channel_chip, self.channel_id.as_ref()) {
+            let (params, continuation) = match action {
+                ChannelAction::ResetAudience => {
+                    // Reload the tab itself. A filter continuation can only return
+                    // more of the restricted audience, even when no All chip exists.
                     self.channel_chips.clear();
-                } else {
-                    for (i, c) in self.channel_chips.iter_mut().enumerate() {
-                        c.selected = i == chip_idx;
-                    }
+                    (tab_params.clone(), None)
                 }
-                self.channel_items.clear();
-                self.channel_continuation = None;
-                self.channel_loading = true;
-                let _ = self.backend.tx.send(Request::LoadChannel {
-                    channel_id: cid,
-                    params: if reset { tab_params.clone() } else { chip.params },
-                    continuation: if reset { None } else { chip.continuation },
-                    append: false,
-                });
-            }
+                ChannelAction::Chip(idx) => {
+                    for (i, c) in self.channel_chips.iter_mut().enumerate() {
+                        c.selected = i == idx;
+                    }
+                    let chip = &self.channel_chips[idx];
+                    (chip.params.clone(), chip.continuation.clone())
+                }
+            };
+            self.channel_items.clear();
+            self.channel_continuation = None;
+            self.channel_loading = true;
+            let _ = self.backend.tx.send(Request::LoadChannel {
+                channel_id: cid.clone(),
+                params,
+                continuation,
+                append: false,
+            });
         }
 
         // Never append the previous filter's page after starting a replacement request.

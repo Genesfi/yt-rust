@@ -2212,7 +2212,7 @@ fn draw_short_portrait_card(
         if item.is_members_only {
             let text_col = Color32::from_rgb(72, 232, 148);
             let galley = ui.painter().layout_no_wrap(
-                "Members only".to_owned(),
+                i18n::t("cards.members_only").to_owned(),
                 theme::semibold(10.0),
                 text_col,
             );
@@ -2632,7 +2632,7 @@ fn draw_video_card_row(
                 if item.is_members_only {
                     let green = Color32::from_rgb(72, 232, 148);
                     let galley = ui.painter().layout_no_wrap(
-                        "Members only".to_owned(),
+                        i18n::t("cards.members_only").to_owned(),
                         theme::semibold(10.0),
                         green,
                     );
