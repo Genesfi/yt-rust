@@ -1517,13 +1517,85 @@ pub(super) async fn player_ios(
     gl: &str,
     po_player: Option<&str>,
 ) -> anyhow::Result<Value> {
-    const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+    apple_player(http, video_id, visitor_data, gl, po_player, false).await
+}
+
+pub const PRODUCER_UA: &str =
+    "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+/// Anonymous HLS recovery for VODs where regular iOS returned unusable media.
+/// Never reuse another client's PO token or mix its direct tracks with HLS.
+pub async fn producer_vod(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+) -> Option<WatchData> {
+    let gl = if cfg.gl.is_empty() { "US" } else { &cfg.gl };
+    let player = apple_player(http, video_id, cfg.visitor_data.as_deref(), gl, None, true)
+        .await.ok()?;
+    producer_data(video_id, player)
+}
+
+fn producer_data(video_id: &str, player: Value) -> Option<WatchData> {
+    check_playability(&player).ok()?;
+    if player["videoDetails"]["videoId"].as_str()? != video_id
+        || player["videoDetails"]["isLive"].as_bool() == Some(true)
+        || !player["streamingData"]["hlsManifestUrl"].as_str()?.starts_with("https://")
+    {
+        return None;
+    }
+    let mut data = build_watch_data(video_id, player, None);
+    if data.is_live || data.is_members_only || data.hls_url.is_none() {
+        return None;
+    }
+    data.video_formats.clear();
+    data.audio_url = None;
+    data.audio_tracks.clear();
+    data.audio_content_length = 0;
+    Some(data)
+}
+
+#[cfg(test)]
+#[test]
+fn producer_accepts_only_matching_playable_vod_with_secure_hls() {
+    let mut p = json!({
+        "videoDetails": {"videoId":"example","isLive":false},
+        "playabilityStatus":{"status":"OK"},
+        "streamingData":{"hlsManifestUrl":"https://example.org/master.m3u8"}
+    });
+    assert!(producer_data("example", p.clone()).is_some());
+    assert!(producer_data("other", p.clone()).is_none());
+    p["videoDetails"]["isLive"] = json!(true);
+    assert!(producer_data("example", p.clone()).is_none());
+    p["videoDetails"]["isLive"] = json!(false);
+    p["playabilityStatus"]["status"] = json!("LOGIN_REQUIRED");
+    assert!(producer_data("example", p.clone()).is_none());
+    p["playabilityStatus"]["status"] = json!("OK");
+    p["streamingData"]["hlsManifestUrl"] = json!("http://example.org/master");
+    assert!(producer_data("example", p.clone()).is_none());
+    p["streamingData"] = json!({});
+    assert!(producer_data("example", p).is_none());
+}
+
+async fn apple_player(
+    http: &reqwest::Client,
+    video_id: &str,
+    visitor_data: Option<&str>,
+    gl: &str,
+    po_player: Option<&str>,
+    producer: bool,
+) -> anyhow::Result<Value> {
+    let (name, id, version, ua) = if producer {
+        ("IOS_PRODUCER", "92", "0.147.945", PRODUCER_UA)
+    } else {
+        ("IOS", "5", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+    };
     let mut client = json!({
-        "clientName": "IOS",
-        "clientVersion": "20.10.4",
+        "clientName": name,
+        "clientVersion": version,
         "deviceMake": "Apple",
         "deviceModel": "iPhone16,2",
-        "userAgent": IOS_UA,
+        "userAgent": ua,
         "osName": "iPhone",
         "osVersion": "18.3.2.22D82",
         "hl": "en",
@@ -1543,9 +1615,9 @@ pub(super) async fn player_ios(
     }
     let mut req = http
         .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", IOS_UA)
-        .header("X-YouTube-Client-Name", "5")
-        .header("X-YouTube-Client-Version", "20.10.4")
+        .header("User-Agent", ua)
+        .header("X-YouTube-Client-Name", id)
+        .header("X-YouTube-Client-Version", version)
         .header("Origin", ORIGIN)
         .timeout(Duration::from_secs(14))
         .json(&body);

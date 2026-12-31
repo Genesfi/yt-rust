@@ -2652,7 +2652,41 @@ pub(super) async fn resolve_watch_inner(
                     client.label().to_owned()
                 };
 
-                if use_hls_master {
+                if !use_hls_master && client == innertube::PlayerClient::Ios && !data.is_live
+                    && let Some((_, _, Some(idx), video, audio)) =
+                        select_and_wrap_watch_height(&data, target_h, false, None, None, 0)
+                    && ios_direct_blocked(
+                        http, &video, audio.as_deref(), data.video_formats[idx].content_length,
+                        data.audio_content_length,
+                    ).await
+                {
+                    blocked_hint = true;
+                    ios_vod_denied = !data.is_members_only;
+                    original_height = Some(data.video_formats[idx].quality_class());
+                    log::warn!("iOS direct tracks for {video_id} returned HTTP 403 before proxy registration; trying native fallbacks");
+                }
+
+                let ios_hls_failed = if client == innertube::PlayerClient::Ios && !data.is_live
+                    && let Some(hls) = data.hls_url.as_deref()
+                    {
+                    !probe_ios_vod_hls(http, hls, target_h, proxy).await
+                } else {
+                    false
+                };
+                // Verify the alternative before replacing any of the original tracks.
+                let recovered = if (ios_hls_failed || (original_height.is_some() && ios_vod_denied))
+                    && !cancel_check.is_some_and(|cancelled| cancelled())
+                {
+                    let ok = recover_visionos_vod(http, &mut data, target_h, None, async {
+                        innertube::producer_vod(&yt_http, video_id, cfg).await?.hls_url
+                    }).await.is_some();
+                    log::info!("iOS Producer HLS for {video_id}: verified={ok}");
+                    ok
+                } else {
+                    false
+                };
+
+                if use_hls_master || recovered {
                     if data.is_live {
                         if let (Some(p), Some(dvr)) =
                             (proxy, data.live_dvr.as_ref().filter(|d| d.is_dvr_enabled))
@@ -2711,11 +2745,13 @@ pub(super) async fn resolve_watch_inner(
                     }
                     if let Some(hls) = data.hls_url.clone() {
                         let hls_alive = if client == innertube::PlayerClient::Ios && !data.is_live {
-                            probe_ios_vod_hls(http, &hls, target_h, proxy).await
+                            !ios_hls_failed
                         } else {
                             upgraded_from_hls || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await
                         };
-                        let selected = if hls_alive {
+                        let selected = if recovered {
+                            Some((hls, "InnerTube (iOS Producer) HLS".to_owned()))
+                        } else if hls_alive {
                             Some((hls, source_label.clone()))
                         } else if client == innertube::PlayerClient::VisionOs
                             && !cancel_check.is_some_and(|cancelled| cancelled())
@@ -2732,7 +2768,7 @@ pub(super) async fn resolve_watch_inner(
                         };
                         if let Some((hls, source_label)) = selected {
                             let max_h = max_watch_height(&data);
-                            let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                            let is_sd_capped = !data.is_live && keep_as_backup(target_h, max_h, original_height.map(|h| h.min(target_h)));
                             let short_replay = if !data.is_live
                                 && data.duration_secs.is_finite()
                                 && data.duration_secs > 2.0 * 3600.0
@@ -2811,19 +2847,8 @@ pub(super) async fn resolve_watch_inner(
                             );
                         }
                     }
-                } else if client == innertube::PlayerClient::Ios && !data.is_live
-                    && let Some((_, _, Some(idx), video, audio)) =
-                        select_and_wrap_watch_height(&data, target_h, false, None, None, 0)
-                    && ios_direct_blocked(
-                        http, &video, audio.as_deref(), data.video_formats[idx].content_length,
-                        data.audio_content_length,
-                    ).await
-                {
-                    blocked_hint = true;
-                    ios_vod_denied = !data.is_members_only;
-                    original_height = Some(data.video_formats[idx].quality_class());
-                    log::warn!("iOS direct tracks for {video_id} returned HTTP 403 before proxy registration; trying native fallbacks");
-                } else if let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
+                } else if original_height.is_none()
+                    && let Some((v_url, a_url, idx, _, _)) = select_and_wrap_watch_height(
                     &data,
                     target_h,
                     quality != PreferredQuality::Best4K,
