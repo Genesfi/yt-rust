@@ -232,6 +232,14 @@ fn collect_chip_bar(v: &Value, home: bool) -> Vec<FeedChip> {
                         let Some(title) = title.filter(|t| !t.is_empty()) else {
                             continue;
                         };
+                        // YouTube may include a Custom feed entry before All even
+                        // when its Home UI omits it. Keep this workaround Home-only.
+                        if home
+                            && (title.trim().eq_ignore_ascii_case("Custom feed")
+                                || chip["isHidden"].as_bool() == Some(true))
+                        {
+                            continue;
+                        }
                         let selected = chip["isSelected"]
                             .as_bool()
                             .or_else(|| chip["selected"].as_bool())
