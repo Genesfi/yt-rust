@@ -549,8 +549,41 @@ class YtPlayerController(
                 val data = _state.value.watchData
                 if (vid == null || data == null || data.id != vid || exoPlayer.currentMediaItem?.mediaId != vid) return
                 val canRecoverFresh = recoveryAttemptedForVideoId != vid
-                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
-                    if (behindLiveWindowRetriesForVideo < 3) {
+                val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" ||
+                    playingTrimmedHlsProxy ||
+                    _state.value.audioOnlyMode ||
+                    playingBackgroundAudioOnlySource
+                val selectedOption = _state.value.qualities.firstOrNull {
+                    it.id == _state.value.selectedQualityId
+                }
+                val errorMessage = error.localizedMessage ?: error.message ?: error.errorCodeName
+                val decision = decidePlayerErrorAction(
+                    PlayerErrorContext(
+                        errorCode = error.errorCode,
+                        errorCodeName = error.errorCodeName,
+                        errorMessage = errorMessage,
+                        isBehindLiveWindow = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
+                        behindLiveWindowRetries = behindLiveWindowRetriesForVideo,
+                        canRecoverFresh = canRecoverFresh,
+                        httpStatusCode = httpError?.responseCode,
+                        isLocalProxy = local,
+                        isLive = data.isLive,
+                        hasHlsUrl = !data.hlsUrl.isNullOrBlank(),
+                        alreadyOnHls = alreadyOnHls,
+                        playingLiveDvrDash = playingLiveDvrDash,
+                        isIosClient = data.playerClientLabel == "InnerTube (iOS)",
+                        isDirectTvSource = data.playerClientLabel == DIRECT_TV_SOURCE,
+                        directRetryAttempted = retryDirectFor == vid,
+                        hasActiveProxyUrls = activeProxyUrls.isNotEmpty(),
+                        hasSelectedQualityOption = selectedOption != null,
+                        autoplayCandidate = autoplayCandidate,
+                        autoplayEnabled = _state.value.autoplayEnabled,
+                        consecutiveAutoplaySkips = consecutiveAutoplaySkips,
+                        isUnplayableOrMembers = isUnplayableOrMembersError(error.localizedMessage ?: error.message),
+                    ),
+                )
+                when (decision) {
+                    PlayerErrorDecision.RetryBehindLiveWindow -> {
                         behindLiveWindowRetriesForVideo++
                         val nowElapsed = SystemClock.elapsedRealtime()
                         lastSeekAtElapsedMs = nowElapsed
@@ -562,40 +595,28 @@ class YtPlayerController(
                         exoPlayer.seekToDefaultPosition()
                         exoPlayer.prepare()
                         exoPlayer.playWhenReady = true
-                        return
                     }
-                    if (canRecoverFresh) {
-                        recoverExpiredOrStalledStream(vid, forceFallback = false)
-                        return
-                    }
-                }
-                // Media3 groups I/O errors in 2xxx and parser errors in 3xxx.
-                val streamFailure = error.errorCode in 2000..3999
 
-                val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" ||
-                    playingTrimmedHlsProxy ||
-                    _state.value.audioOnlyMode ||
-                    playingBackgroundAudioOnlySource
-                if (playingLiveDvrDash && !data.hlsUrl.isNullOrBlank()) {
-                    val causeMsg = error.cause?.message ?: error.message.orEmpty()
-                    AndroidDiagnostics.recordRebuffer(
-                        repository,
-                        vid,
-                        "LiveDvr DASH->HLS fallback: code=${error.errorCodeName} cause=$causeMsg",
-                    )
-                    liveDvrFallbackIds.add(vid)
-                    playingLiveDvrDash = false
-                    selectQuality("auto_hls", isAutoStepDown = true)
-                } else if (!data.hlsUrl.isNullOrBlank() && !alreadyOnHls) {
-                    selectQuality("auto_hls", isAutoStepDown = true)
-                } else if (local && httpError?.responseCode == 403 && !data.isLive &&
-                    data.hlsUrl.isNullOrBlank() && data.playerClientLabel == "InnerTube (iOS)" &&
-                    retryDirectFor != vid && activeProxyUrls.isNotEmpty()
-                ) {
-                    // A short probe may work even when the local block reader fails.
-                    // Let Media3 request the original tracks normally once for this item.
-                    val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
-                    if (option != null) {
+                    PlayerErrorDecision.FallbackLiveDvrToHls -> {
+                        val causeMsg = error.cause?.message ?: error.message.orEmpty()
+                        AndroidDiagnostics.recordRebuffer(
+                            repository,
+                            vid,
+                            "LiveDvr DASH->HLS fallback: code=${error.errorCodeName} cause=$causeMsg",
+                        )
+                        liveDvrFallbackIds.add(vid)
+                        playingLiveDvrDash = false
+                        selectQuality("auto_hls", isAutoStepDown = true)
+                    }
+
+                    PlayerErrorDecision.FallbackToAutoHls -> {
+                        selectQuality("auto_hls", isAutoStepDown = true)
+                    }
+
+                    PlayerErrorDecision.RetryDirectMedia3 -> {
+                        // A short probe may work even when the local block reader fails.
+                        // Let Media3 request the original tracks normally once for this item.
+                        val option = selectedOption ?: return
                         retryDirectFor = vid
                         hasStartedPlaybackForVideo = false
                         val pos = exoPlayer.currentPosition.takeIf { it > 0L } ?: _progressState.value.positionMs
@@ -603,34 +624,29 @@ class YtPlayerController(
                         clearQueuedNextMediaItem()
                         _state.update { it.copy(isBuffering = true, watchError = null) }
                         prepareStream(data, option, pos)
-                    } else if (canRecoverFresh) {
-                        recoverExpiredOrStalledStream(vid, forceFallback = true)
-                    } else {
-                        releaseBackgroundTransitionWakeLock()
-                        _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
                     }
-                } else if (data.playerClientLabel == DIRECT_TV_SOURCE && httpError?.responseCode == 403) {
-                    // All other sources were already exhausted. Do not retry the same
-                    // URLs or let autoplay skip the current item.
-                    releaseBackgroundTransitionWakeLock()
-                    _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
-                } else if (canRecoverFresh && streamFailure) {
-                    val directIosDenied = !local && httpError?.responseCode == 403 &&
-                        retryDirectFor == vid && data.playerClientLabel == "InnerTube (iOS)" &&
-                        !data.isLive && data.hlsUrl.isNullOrBlank()
-                    recoverExpiredOrStalledStream(vid, forceFallback = true, directIosDenied = directIosDenied)
-                } else if (autoplayCandidate && _state.value.autoplayEnabled &&
-                    consecutiveAutoplaySkips < 5 && isUnplayableOrMembersError(error.localizedMessage ?: error.message)
-                ) {
-                    recordUnplayableVideo(vid)
-                    advanceAfterAutoplayFailure(vid, showToast = true)
-                } else {
-                    releaseBackgroundTransitionWakeLock()
-                    _state.update {
-                        it.copy(
-                            isBuffering = false,
-                            watchError = "Playback error: ${error.localizedMessage ?: error.errorCodeName}",
+
+                    is PlayerErrorDecision.RecoverStream -> {
+                        recoverExpiredOrStalledStream(
+                            vid,
+                            forceFallback = decision.forceFallback,
+                            directIosDenied = decision.directIosDenied,
                         )
+                    }
+
+                    PlayerErrorDecision.AdvanceAutoplay -> {
+                        recordUnplayableVideo(vid)
+                        advanceAfterAutoplayFailure(vid, showToast = true)
+                    }
+
+                    is PlayerErrorDecision.ShowError -> {
+                        releaseBackgroundTransitionWakeLock()
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                watchError = decision.message,
+                            )
+                        }
                     }
                 }
             }
@@ -716,39 +732,35 @@ class YtPlayerController(
                         recentRebuffersElapsed.clear()
                     } else if (exoPlayer.playbackState == Player.STATE_BUFFERING && bufferingStartedElapsedMs > 0L) {
                         val stalledFor = nowElapsed - bufferingStartedElapsedMs
-                        val stallThresholdMs = if (posMs == 0L) 10_000L else 9_000L
-                        if (stalledFor >= stallThresholdMs && _state.value.watchData?.isLive != true) {
+                        val isLiveStream = _state.value.watchData?.isLive == true
+                        val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                        val plan = decideBufferingStallPlan(
+                            isLive = isLiveStream,
+                            stalledForMs = stalledFor,
+                            positionMs = posMs,
+                            bufferedAheadMs = bufPos - posMs,
+                            canRecoverFresh = recoveryAttemptedForVideoId != active.id,
+                            autoStepDownCount = autoStepDownCountForVideo,
+                        )
+                        if (plan != BufferingRecoveryPlan.None) {
                             bufferingStartedElapsedMs = nowElapsed
-                            val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                            val bufAhead = bufPos - posMs
                             AndroidDiagnostics.recordBufferingStall(
                                 appContext,
                                 repository,
                                 active.id,
                                 "stalled ${stalledFor}ms at ${posMs}ms (buf=${bufPos}ms)",
                             )
-                            val canRecover = recoveryAttemptedForVideoId != active.id
-                            if (canRecover && (posMs == 0L || bufAhead >= 2_000L || autoStepDownCountForVideo >= 1)) {
-                                // Startup stall, PTS/buffer desync, or repeated stall -> switch to TV OAuth / WEB+BotGuard
-                                // instead of stepping the same throttled stream down to 240p/144p.
-                                recoverExpiredOrStalledStream(active.id, forceFallback = true)
-                            } else if (autoStepDownCountForVideo < 1 && tryStepDownQuality(minQualityClass = 480u)) {
-                                autoStepDownCountForVideo++
-                            } else if (canRecover) {
-                                recoverExpiredOrStalledStream(active.id, forceFallback = true)
-                            } else {
-                                tryStepDownQuality(minQualityClass = 360u)
-                            }
+                            applyBufferingRecoveryPlan(active.id, plan)
                         }
-                    } else if (recentRebuffersElapsed.size >= 4 && _state.value.watchData?.isLive != true) {
+                    } else if (recentRebuffersElapsed.size >= REBUFFER_BURST_COUNT && _state.value.watchData?.isLive != true) {
+                        val plan = decideRebufferBurstPlan(
+                            isLive = false,
+                            recentRebufferCount = recentRebuffersElapsed.size,
+                            canRecoverFresh = recoveryAttemptedForVideoId != active.id,
+                            autoStepDownCount = autoStepDownCountForVideo,
+                        )
                         recentRebuffersElapsed.clear()
-                        if (autoStepDownCountForVideo < 1 && tryStepDownQuality(minQualityClass = 480u)) {
-                            autoStepDownCountForVideo++
-                        } else if (recoveryAttemptedForVideoId != active.id) {
-                            recoverExpiredOrStalledStream(active.id, forceFallback = true)
-                        } else {
-                            tryStepDownQuality(minQualityClass = 360u)
-                        }
+                        applyBufferingRecoveryPlan(active.id, plan)
                     }
 
                     // SponsorBlock monitoring & Undo pill expiry
@@ -893,6 +905,29 @@ class YtPlayerController(
                 iter.remove()
             } else {
                 break
+            }
+        }
+    }
+
+    private fun applyBufferingRecoveryPlan(videoId: String, plan: BufferingRecoveryPlan) {
+        when (plan) {
+            BufferingRecoveryPlan.None -> Unit
+            BufferingRecoveryPlan.RecoverStream -> {
+                recoverExpiredOrStalledStream(videoId, forceFallback = true)
+            }
+
+            is BufferingRecoveryPlan.StepDownThenRecover -> {
+                if (tryStepDownQuality(minQualityClass = plan.minQualityClass)) {
+                    autoStepDownCountForVideo++
+                } else if (plan.canRecoverFresh) {
+                    recoverExpiredOrStalledStream(videoId, forceFallback = true)
+                } else {
+                    tryStepDownQuality(minQualityClass = plan.fallbackMinQualityClass)
+                }
+            }
+
+            is BufferingRecoveryPlan.StepDownOnly -> {
+                tryStepDownQuality(minQualityClass = plan.minQualityClass)
             }
         }
     }
