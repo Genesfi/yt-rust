@@ -517,12 +517,14 @@ async fn probe_first_vod_segment(
 // Some iOS VODs return direct tracks without a manifest. Registering one
 // starts proxy prefetch immediately, so check the selected raw tracks first.
 // Only reject confirmed denials. A timeout must not discard a usable stream.
-async fn ios_direct_blocked(
+async fn direct_tracks_blocked(
     http: &reqwest::Client,
     video: &str,
     audio: Option<&str>,
     video_len: u64,
     audio_len: u64,
+    primary_ua: &str,
+    fallback_ua: &str,
 ) -> bool {
     let blocked = |url: &str, len: u64| {
         let url = url.to_owned();
@@ -544,9 +546,9 @@ async fn ios_direct_blocked(
             let query = format!("{url}{sep}range={range}");
             // Match the range forms already supported by the playback proxy.
             for (uri, ua, header) in [
-                (query.as_str(), innertube::VISIONOS_UA, false),
-                (url.as_str(), innertube::VISIONOS_UA, true),
-                (url.as_str(), innertube::WEB_UA, true),
+                (query.as_str(), primary_ua, false),
+                (url.as_str(), primary_ua, true),
+                (url.as_str(), fallback_ua, true),
             ] {
                 let mut request = client.get(uri).header("User-Agent", ua);
                 if header {
@@ -568,6 +570,25 @@ async fn ios_direct_blocked(
         }
     };
     tokio::time::timeout(std::time::Duration::from_secs(2), check).await.unwrap_or(false)
+}
+
+async fn ios_direct_blocked(
+    http: &reqwest::Client,
+    video: &str,
+    audio: Option<&str>,
+    video_len: u64,
+    audio_len: u64,
+) -> bool {
+    direct_tracks_blocked(
+        http,
+        video,
+        audio,
+        video_len,
+        audio_len,
+        innertube::VISIONOS_UA,
+        innertube::WEB_UA,
+    )
+    .await
 }
 
 async fn verified_vod_master(
@@ -796,6 +817,19 @@ async fn probe_android_vr_vod_data(
         None => probe_url_ok(http, &raw_v, ua).await,
     };
     if !ok {
+        return None;
+    }
+    if direct_tracks_blocked(
+        http,
+        &raw_v,
+        raw_a.as_deref(),
+        video.content_length,
+        vr_data.audio_content_length,
+        ua,
+        innertube::VISIONOS_UA,
+    )
+    .await
+    {
         return None;
     }
     let max_h = max_watch_height(&vr_data);
@@ -2191,7 +2225,12 @@ pub(super) async fn resolve_web_native(
             po_mode,
             prefetch_blocks,
             tv_bearer.as_deref(),
-            retry_min_height.filter(|_| attempt == 0),
+            retry_min_height
+                .or_else(|| {
+                    (allow_potoken && !strict_auth && po_mode != PoTokenMode::Off)
+                        .then(|| target_h.min(720))
+                })
+                .filter(|_| attempt == 0),
             &next_json,
         );
         // Do not delay a prepared HD fallback for a persistent TV denial.
@@ -2415,7 +2454,7 @@ pub(super) async fn resolve_web_native(
             vd = Some(anon_visitor_data(http, cfg, session).await);
         }
         let attempt_vd = vd.as_deref().unwrap_or("");
-        if let Ok(mut data) = innertube::watch_tv_solved(
+        match innertube::watch_tv_solved(
             http,
             video_id,
             cfg,
@@ -2429,46 +2468,63 @@ pub(super) async fn resolve_web_native(
         )
         .await
         {
-            let upgraded_hls =
-                populate_hls_variants_if_needed(http, &mut data, innertube::TV_UA).await;
-            let max_h = max_watch_height(&data);
-            let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
-            let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
-            if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
-                http,
-                &data,
-                quality,
-                proxy,
-                innertube::TV_UA,
-                attempt_prefetch,
-            )
-            .await
-            {
-                let resp = Response::WatchReady {
-                    selected_video_url: v_url,
-                    selected_audio_url: a_url,
-                    selected_format_idx: idx,
-                    data: Box::new(data),
-                    used_ytdlp: false,
-                    stream_source: if upgraded_hls {
-                        "InnerTube (TVHTML5+jsc HLS)".to_owned()
+            Ok(mut data) => {
+                let upgraded_hls =
+                    populate_hls_variants_if_needed(http, &mut data, innertube::TV_UA).await;
+                let max_h = max_watch_height(&data);
+                let is_sd_capped = !data.is_live && target_h > 360 && max_h <= 360;
+                let attempt_prefetch = if is_sd_capped { 0 } else { prefetch_blocks };
+                if let Some((v_url, a_url, idx)) = probe_and_wrap_solved_watch(
+                    http,
+                    &data,
+                    quality,
+                    proxy,
+                    innertube::TV_UA,
+                    attempt_prefetch,
+                )
+                .await
+                {
+                    let resp = Response::WatchReady {
+                        selected_video_url: v_url,
+                        selected_audio_url: a_url,
+                        selected_format_idx: idx,
+                        data: Box::new(data),
+                        used_ytdlp: false,
+                        stream_source: if upgraded_hls {
+                            "InnerTube (TVHTML5+jsc HLS)".to_owned()
+                        } else {
+                            "InnerTube (TVHTML5+jsc)".to_owned()
+                        },
+                    };
+                    if is_sd_capped {
+                        log::warn!(
+                            "TVHTML5+jsc anon for {video_id} only returned {max_h}p; keeping as SD fallback"
+                        );
+                        if sd_fallback.is_none() {
+                            sd_fallback = Some(resp);
+                        }
                     } else {
-                        "InnerTube (TVHTML5+jsc)".to_owned()
-                    },
-                };
-                if is_sd_capped {
-                    if sd_fallback.is_none() {
-                        sd_fallback = Some(resp);
+                        if po_mode == PoTokenMode::Auto {
+                            potoken.close_if_running();
+                        }
+                        log::info!("TVHTML5+jsc anon resolved {video_id} (max={max_h}p)");
+                        return (Some(resp), next_json, None, None);
                     }
                 } else {
-                    if po_mode == PoTokenMode::Auto {
-                        potoken.close_if_running();
-                    }
-                    log::info!("TVHTML5+jsc anon resolved {video_id} (max={max_h}p)");
-                    return (Some(resp), next_json, None, None);
+                    log::warn!(
+                        "TVHTML5+jsc anon stream for {video_id} (fmts={}, max={}p, hls={}) failed preflight",
+                        data.video_formats.len(),
+                        max_h,
+                        data.hls_url.is_some(),
+                    );
                 }
             }
+            Err(e) => {
+                log::warn!("TVHTML5+jsc anon player for {video_id} failed: {e:#}");
+            }
         }
+    } else if po_mode != PoTokenMode::On {
+        log::info!("Skipping TVHTML5+jsc anon for {video_id} (IP cooldown)");
     }
 
     if is_cancelled() {
@@ -3639,11 +3695,13 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            for stream in listener.incoming().take(5) {
+            for stream in listener.incoming().take(20) {
                 let mut socket = stream.unwrap();
                 let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
                 let request = lines.next().unwrap();
+                let mut late_range = false;
                 for line in lines {
+                    late_range |= line.eq_ignore_ascii_case("Range: bytes=589824-1114111");
                     if line.is_empty() {
                         break;
                     }
@@ -3651,6 +3709,8 @@ mod tests {
                 let path = request.split_whitespace().nth(1).unwrap_or_default();
                 let (status, body) = match path {
                     p if p.starts_with("/denied") => ("403 Forbidden", ""),
+                    "/late" if late_range => ("403 Forbidden", ""),
+                    "/late?range=589824-1114111" => ("403 Forbidden", ""),
                     "/done" => ("200 OK", "ok"),
                     _ => ("200 OK", "media"),
                 };
@@ -3689,6 +3749,33 @@ mod tests {
                 &http,
                 &mut data,
                 denied_vr,
+                crate::model::PreferredQuality::P1080,
+                1080,
+                None,
+                0,
+            )
+            .await
+            .is_none()
+        );
+        assert!(data.hls_url.is_some());
+        let late_vr = crate::innertube::build_watch_data(
+            "2dSyXRzXVqY",
+            serde_json::json!({
+                "videoDetails": {"title": "VR Title"},
+                "streamingData": {
+                    "adaptiveFormats": [
+                        {"itag": 137, "url": format!("{base}/late"), "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080, "contentLength": "2000000"},
+                        {"itag": 140, "url": format!("{base}/ok-a"), "mimeType": "audio/mp4; codecs=\"mp4a\""}
+                    ]
+                }
+            }),
+            None,
+        );
+        assert!(
+            super::probe_android_vr_vod_data(
+                &http,
+                &mut data,
+                late_vr,
                 crate::model::PreferredQuality::P1080,
                 1080,
                 None,
