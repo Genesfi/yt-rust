@@ -6,6 +6,13 @@ permissions:
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to scan (leave empty for latest release)'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   virustotal:
@@ -13,11 +20,24 @@ jobs:
     permissions:
       contents: write # required to update the release body
     steps:
+      - name: Resolve release ID
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          if [ -n "$TAG_NAME" ]; then
+            RID=$(gh release view "$TAG_NAME" --json databaseId --jq .databaseId)
+          else
+            RID=$(gh release view --json databaseId --jq .databaseId)
+          fi
+          echo "id=$RID" >> "$GITHUB_OUTPUT"
       - name: VirusTotal Scan
         uses: crazy-max/ghaction-virustotal@v5
         with:
           vt_api_key: ${{ secrets.VT_API_KEY }}
           update_release_body: true
+          release_id: ${{ steps.release.outputs.id }}
           files: |
             \.exe$
             \.zip$
