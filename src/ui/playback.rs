@@ -1460,7 +1460,9 @@ impl YtApp {
             self.toast(i18n::t("watch.player.reloading_stream"));
         } else if let Some(vid_id) = self.active_watch_id.clone() {
             if !vid_id.starts_with("local:") {
+                let retry_link_start = self.link_start;
                 self.open_video_id(&vid_id);
+                self.link_start = retry_link_start;
                 self.toast(i18n::t("playback.reloading_video"));
             }
         }

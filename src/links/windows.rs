@@ -120,7 +120,8 @@ impl Integration {
             .filter(|(name, _, _)| browser(name).is_some())
             .map(|(name, label, _)| (name.to_string(), label.to_string()))
             .collect();
-        let preferred = configured_browser().or_else(|| {
+        let saved_browser = configured_browser();
+        let preferred = saved_browser.clone().or_else(|| {
             let path = PathBuf::from(association("https", ASSOCSTR_EXECUTABLE)?);
             Some(path.file_name()?.to_str()?.to_ascii_lowercase())
         });
@@ -138,6 +139,15 @@ impl Integration {
             last_checked_at: None,
         };
         this.refresh_status();
+        if this.registered
+            && !this.selected.is_empty()
+            && saved_browser.as_deref() != Some(this.selected.as_str())
+        {
+            // Keep open_browser() aligned with the validated fallback displayed in Settings.
+            if let Err(err) = this.save_prefs() {
+                log::warn!("Failed to persist fallback forwarding browser: {err}");
+            }
+        }
         this
     }
 

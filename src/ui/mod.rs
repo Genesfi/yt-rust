@@ -2964,10 +2964,14 @@ impl YtApp {
                     if let Some(mpv) = &self.mpv {
                         mpv.set_paused(true);
                     }
+                    if self.watch_loading {
+                        self.start_paused = true;
+                    }
                     self.open_video_in_second_tab(ctx, video);
                 } else {
                     self.open_video(video);
                 }
+                self.force_start_from_zero = false;
                 self.link_start = start;
             }
             Target::Short(id) => {
