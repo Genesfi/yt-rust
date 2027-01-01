@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -99,6 +102,62 @@ fun ShortsShelfSection(
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact single-row horizontal Shorts shelf used in Search so regular videos stay visible below.
+ */
+@Composable
+fun ShortsHorizontalShelfSection(
+    shorts: List<AndroidVideoItem>,
+    onShortClick: (AndroidVideoItem) -> Unit,
+    onMoreClick: (AndroidVideoItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (shorts.isEmpty()) return
+    val colors = YtTheme.colors
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 14.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Whatshot,
+                contentDescription = null,
+                tint = colors.ytRed,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Shorts",
+                color = colors.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(shorts, key = { "hs_${it.id}" }) { item ->
+                ShortsGridCard(
+                    item = item,
+                    onClick = { onShortClick(item) },
+                    onMoreClick = { onMoreClick(item) },
+                    modifier = Modifier.width(142.dp),
+                )
             }
         }
     }
