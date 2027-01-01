@@ -1682,10 +1682,16 @@ impl YtApp {
         self.open_video(target);
     }
 
-    // Recommendations continue the queue timeline without becoming playlist entries.
+    // Recommendations continue an active queue or playlist timeline without creating a queue from standalone playback.
     pub(super) fn remember_before_recommendation(&mut self, next: &VideoItem) {
         let current = self.current_watch_as_queue_item();
-        record_queue_transition(&mut self.queue_history, current, &next.id);
+        record_recommendation_if_in_queue(
+            &mut self.queue_history,
+            &self.queue,
+            self.active_playing_playlist_id.is_some(),
+            current,
+            &next.id,
+        );
     }
 
     pub(super) fn play_next_video(&mut self) {
@@ -3483,11 +3489,24 @@ fn record_queue_transition(
     }
 }
 
+fn record_recommendation_if_in_queue(
+    history: &mut Vec<VideoItem>,
+    queue: &[VideoItem],
+    in_playlist: bool,
+    current: Option<VideoItem>,
+    next_id: &str,
+) {
+    if queue.is_empty() && history.is_empty() && !in_playlist {
+        return;
+    }
+    record_queue_transition(history, current, next_id);
+}
+
 #[cfg(test)]
 mod queue_tests {
     use super::{
         advance_queue_in_place, background_autoplay_due, queue_eof_ready, record_queue_transition,
-        rewind_queue_in_place,
+        record_recommendation_if_in_queue, rewind_queue_in_place,
     };
     use std::time::Duration;
     use crate::model::VideoItem;
@@ -3554,6 +3573,20 @@ mod queue_tests {
         assert_eq!(ids(&history), vec!["A"]);
         record_queue_transition(&mut history, Some(vid("B")), "A");
         assert_eq!(ids(&history), vec!["B"]);
+    }
+
+    #[test]
+    fn standalone_recommendation_does_not_create_queue_history() {
+        let mut history = vec![];
+        let queue = vec![];
+        record_recommendation_if_in_queue(&mut history, &queue, false, Some(vid("A")), "B");
+        assert!(history.is_empty());
+
+        record_recommendation_if_in_queue(&mut history, &queue, true, Some(vid("A")), "B");
+        assert_eq!(ids(&history), vec!["A"]);
+
+        record_recommendation_if_in_queue(&mut history, &queue, false, Some(vid("B")), "C");
+        assert_eq!(ids(&history), vec!["A", "B"]);
     }
 
     #[test]
