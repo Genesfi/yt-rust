@@ -619,7 +619,7 @@ async fn verified_vod_master(
         .await.ok().flatten()
 }
 
-async fn probe_ios_vod_hls(
+async fn probe_selected_vod_hls(
     http: &reqwest::Client,
     url: &str,
     target_height: u32,
@@ -1503,7 +1503,12 @@ pub(super) async fn probe_and_wrap_solved_watch(
     }
     if let Some(hls) = data.hls_url.clone() {
         // Avoid returning a 403-blocked HLS manifest without falling through to PO / yt-dlp.
-        if !probe_url_ok(http, &hls, ua).await {
+        let usable = if !data.is_live && proxy.is_some() {
+            probe_selected_vod_hls(http, &hls, quality.max_height(), proxy).await
+        } else {
+            probe_url_ok(http, &hls, ua).await
+        };
+        if !usable {
             return None;
         }
         let idx = (quality != PreferredQuality::Best4K)
@@ -2681,7 +2686,7 @@ pub(super) async fn resolve_watch_inner(
                 let ios_hls_failed = if client == innertube::PlayerClient::Ios && !data.is_live
                     && let Some(hls) = data.hls_url.as_deref()
                     {
-                    !probe_ios_vod_hls(http, hls, target_h, proxy).await
+                    !probe_selected_vod_hls(http, hls, target_h, proxy).await
                 } else {
                     false
                 };
@@ -2758,6 +2763,8 @@ pub(super) async fn resolve_watch_inner(
                     if let Some(hls) = data.hls_url.clone() {
                         let hls_alive = if client == innertube::PlayerClient::Ios && !data.is_live {
                             !ios_hls_failed
+                        } else if !data.is_live && !upgraded_from_hls && proxy.is_some() {
+                            probe_selected_vod_hls(http, &hls, target_h, proxy).await
                         } else {
                             upgraded_from_hls || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await
                         };
@@ -2768,13 +2775,22 @@ pub(super) async fn resolve_watch_inner(
                         } else if client == innertube::PlayerClient::VisionOs
                             && !cancel_check.is_some_and(|cancelled| cancelled())
                         {
-                            recover_visionos_vod(
+                            let ios = recover_visionos_vod(
                                 http, &mut data, target_h, None,
                                 innertube::ios_vod_manifest(&yt_http, video_id, cfg),
-                            ).await.map(|url| {
+                            ).await;
+                            if let Some(url) = ios {
                                 log::info!("iOS HLS recovered {video_id} after VisionOS preflight failed");
-                                (url, format!("{} HLS", innertube::PlayerClient::Ios.label()))
-                            })
+                                Some((url, format!("{} HLS", innertube::PlayerClient::Ios.label())))
+                            } else if !data.is_live && !data.is_members_only
+                                && !cancel_check.is_some_and(|cancelled| cancelled())
+                            {
+                                recover_visionos_vod(http, &mut data, target_h, None, async {
+                                    innertube::producer_vod(&yt_http, video_id, cfg).await?.hls_url
+                                }).await.map(|url| (url, "InnerTube (iOS Producer) HLS".to_owned()))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         };
@@ -2855,7 +2871,7 @@ pub(super) async fn resolve_watch_inner(
                             }
                         } else {
                             log::warn!(
-                                "{source_label} HLS manifest for {video_id} failed preflight; falling back to WEB+jsc"
+                                "{source_label} manifest for {video_id} failed preflight; falling back to WEB+jsc"
                             );
                         }
                     }
@@ -3405,13 +3421,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ios_vod_preflight_requires_the_selected_video_and_audio_segments() {
+    async fn vod_preflight_requires_the_selected_video_and_audio_segments() {
         use std::io::{BufRead, BufReader, Write};
 
         const MASTER: &str = concat!(
             "#EXTM3U\n",
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"ok\",NAME=\"Original\",URI=\"audio.m3u8\"\n",
             "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"blocked\",NAME=\"Original\",URI=\"blocked-audio.m3u8\"\n",
+            "#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=256x144,AUDIO=\"ok\"\nmissing.m3u8\n",
             "#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360,AUDIO=\"ok\"\nlow.m3u8\n",
             "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO=\"ok\"\nblocked-video.m3u8\n",
             "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO=\"blocked\"\nhigh.m3u8\n"
@@ -3435,6 +3452,7 @@ mod tests {
                     "/late?range=589824-1114111" => ("403 Forbidden", String::new()),
                     "/range-only?range=0-1023" => ("403 Forbidden", String::new()),
                     p if p.starts_with("/denied") => ("403 Forbidden", String::new()),
+                    "/missing.m3u8" => ("404 Not Found", String::new()),
                     "/master.m3u8" => ("200 OK", MASTER.to_owned()),
                     path if path.ends_with(".m3u8") => {
                         let name = path.trim_start_matches('/').trim_end_matches(".m3u8");
@@ -3456,8 +3474,10 @@ mod tests {
 
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let mut results = Vec::new();
+        // The first rendition is gone. A working 360p selection must still play.
+        assert!(!super::probe_url_ok(&http, &master_url, "test").await);
         for height in [360, 720, 1080] {
-            results.push(super::probe_ios_vod_hls(&http, &master_url, height, None).await);
+            results.push(super::probe_selected_vod_hls(&http, &master_url, height, None).await);
         }
         let base = master_url.trim_end_matches("/master.m3u8");
         let ok = format!("{base}/ok");
