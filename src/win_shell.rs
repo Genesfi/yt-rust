@@ -205,6 +205,7 @@ mod imp {
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const IDI_APPLICATION: *const u16 = 32512 as *const u16;
+    const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
 
     const NIM_ADD: u32 = 0x0000_0000;
@@ -459,6 +460,8 @@ mod imp {
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
         fn CreateIconIndirect(info: *const IconInfo) -> Hicon;
         fn DestroyIcon(icon: Hicon) -> i32;
         fn RegisterWindowMessageW(name: *const u16) -> u32;
@@ -1622,7 +1625,11 @@ mod imp {
 
         pub fn restore_main_window(&self) {
             unsafe {
-                ShowWindow(self.app_hwnd, SW_RESTORE);
+                if IsIconic(self.app_hwnd) != 0 {
+                    ShowWindow(self.app_hwnd, SW_RESTORE);
+                } else if IsWindowVisible(self.app_hwnd) == 0 {
+                    ShowWindow(self.app_hwnd, SW_SHOW);
+                }
                 SetForegroundWindow(self.app_hwnd);
             }
         }

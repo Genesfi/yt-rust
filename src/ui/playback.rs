@@ -1526,10 +1526,16 @@ impl YtApp {
     }
 
     pub(super) fn restore_from_tray(&mut self, ctx: &egui::Context) {
+        let was_hidden = self.hidden_to_tray;
+        let was_minimized = self.was_minimized;
         self.hidden_to_tray = false;
         self.was_minimized = false;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        if was_hidden {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
+        if was_minimized {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
         ctx.send_viewport_cmd(ViewportCommand::Focus);
         if let Some(ws) = &self.win_shell {
             ws.restore_main_window();

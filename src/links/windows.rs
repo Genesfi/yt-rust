@@ -12,6 +12,8 @@ use windows_sys::Win32::{
 };
 
 pub const BOOKMARKLET: &str = "javascript:(()=>{if(['youtube.com','www.youtube.com','m.youtube.com','youtu.be'].includes(location.hostname))location.href='ytrust://open?url='+encodeURIComponent(location.href)})()";
+pub const DEFAULT_APPS_URI: &str =
+    "ms-settings:defaultapps?registeredAppUser=YT-Rust%20Links";
 
 const APP: &str = "YT-Rust Links";
 const CLIENT: &str = r"Software\Clients\StartMenuInternet\YTRustLinks";
@@ -106,6 +108,9 @@ pub struct Integration {
     pub selected: String,
     pub new_tab: bool,
     pub registered: bool,
+    pub http_active: bool,
+    pub https_active: bool,
+    pub last_checked_at: Option<std::time::Instant>,
 }
 
 impl Integration {
@@ -123,18 +128,42 @@ impl Integration {
             .filter(|s| choices.iter().any(|(key, _)| key == s))
             .or_else(|| choices.first().map(|(key, _)| key.clone()))
             .unwrap_or_default();
-        let registered = USER
+        let mut this = Self {
+            choices,
+            selected,
+            new_tab: new_tab(),
+            registered: false,
+            http_active: false,
+            https_active: false,
+            last_checked_at: None,
+        };
+        this.refresh_status();
+        this
+    }
+
+    pub fn refresh_status(&mut self) {
+        self.registered = USER
             .open(REGISTERED)
             .and_then(|k| k.get_string(APP))
             .ok()
             .as_deref()
             == Some(CAPABILITIES);
-        Self {
-            choices,
-            selected,
-            new_tab: new_tab(),
-            registered,
+        self.http_active = handles_http();
+        self.https_active = handles_https();
+        self.last_checked_at = Some(std::time::Instant::now());
+    }
+
+    pub fn save_prefs(&self) -> anyhow::Result<()> {
+        if !self.registered {
+            return Ok(());
         }
+        anyhow::ensure!(browser(&self.selected).is_some(), "Browser unavailable");
+        check_ownership()?;
+        let client = USER.create(CLIENT)?;
+        client.set_string(OWNER, APP)?;
+        client.set_string("Browser", &self.selected)?;
+        client.set_u32("NewTab", self.new_tab.into())?;
+        Ok(())
     }
 
     pub fn register(&mut self) -> anyhow::Result<()> {
@@ -175,8 +204,8 @@ impl Integration {
             urls.set_string(scheme, PROG_ID)?;
         }
         USER.create(REGISTERED)?.set_string(APP, CAPABILITIES)?;
-        self.registered = true;
         notify_shell();
+        self.refresh_status();
         Ok(())
     }
 
@@ -185,6 +214,7 @@ impl Integration {
         for scheme in ["https", "http"] {
             if association(scheme, ASSOCSTR_PROGID).is_none_or(|s| s.eq_ignore_ascii_case(PROG_ID))
             {
+                self.refresh_status();
                 return Ok(false);
             }
         }
@@ -195,8 +225,8 @@ impl Integration {
             }
         }
         USER.create(REGISTERED)?.remove_value(APP)?;
-        self.registered = false;
         notify_shell();
+        self.refresh_status();
         Ok(true)
     }
 }
@@ -274,6 +304,10 @@ pub unsafe fn receive(lp: isize) -> Option<Target> {
 }
 
 // Explicit "Open in browser" actions must not go through the HTTP handler again.
+pub fn handles_http() -> bool {
+    association("http", ASSOCSTR_PROGID).is_some_and(|s| s.eq_ignore_ascii_case(PROG_ID))
+}
+
 pub fn handles_https() -> bool {
     association("https", ASSOCSTR_PROGID).is_some_and(|s| s.eq_ignore_ascii_case(PROG_ID))
 }
