@@ -17,20 +17,30 @@ use super::player::{
 
 impl YtApp {
     pub(in crate::ui) fn draw_mini_player(&mut self, ctx: &egui::Context) {
-        if self.watch.is_some() {
-            self.draw_mini_player_inner(ctx, None);
+        let media_tabs = self.mini_pip_media_tabs();
+        let Some(target_tab) =
+            super::super::tabs::pick_mini_pip_tab(self.active_player_tab, self.mini_pip_tab, &media_tabs)
+        else {
+            return;
+        };
+        if target_tab == self.active_player_tab && self.watch.is_some() {
+            let action = self.draw_mini_player_inner(ctx, None, &media_tabs);
+            if let MiniPlayerAction::SelectTab(next_tab) = action {
+                self.mini_pip_tab = Some(next_tab);
+                self.mini_player_dismissed = false;
+                self.sync_background_tab_video_decoders();
+            }
             return;
         }
-        if let Some(bg_idx) = self.bg_player_tabs.iter().position(|b| b.watch.is_some()) {
-            let tab_idx = self.tab_index_for_bg_slot(bg_idx);
+        if let Some(bg_idx) = self.bg_slot_index_for_tab(target_tab) {
             let mut bg = self.bg_player_tabs.remove(bg_idx);
             self.swap_active_with(&mut bg);
-            let action = self.draw_mini_player_inner(ctx, Some(tab_idx));
+            let action = self.draw_mini_player_inner(ctx, Some(target_tab), &media_tabs);
             self.swap_active_with(&mut bg);
             self.bg_player_tabs.insert(bg_idx, bg);
             match action {
                 MiniPlayerAction::Expand => {
-                    self.switch_player_tab_to(tab_idx);
+                    self.switch_player_tab_to(target_tab);
                     self.page = Page::Watch;
                     self.watch_scrolled_into_pip = false;
                     self.scroll_watch_to_top = true;
@@ -46,8 +56,13 @@ impl YtApp {
                     self.sync_background_tab_video_decoders();
                 }
                 MiniPlayerAction::PopOutWinPip => {
-                    self.switch_player_tab_to(tab_idx);
+                    self.switch_player_tab_to(target_tab);
                     self.enter_win_pip(ctx);
+                }
+                MiniPlayerAction::SelectTab(next_tab) => {
+                    self.mini_pip_tab = Some(next_tab);
+                    self.mini_player_dismissed = false;
+                    self.sync_background_tab_video_decoders();
                 }
                 MiniPlayerAction::None => {}
             }
@@ -58,6 +73,7 @@ impl YtApp {
         &mut self,
         ctx: &egui::Context,
         previewing_bg_tab: Option<usize>,
+        media_tabs: &[(usize, bool)],
     ) -> MiniPlayerAction {
         let Some(w) = self.watch.as_ref() else {
             return MiniPlayerAction::None;
@@ -268,28 +284,17 @@ impl YtApp {
                             }
 
                             if !self.bg_player_tabs.is_empty() || previewing_bg_tab.is_some() {
-                                let tab_num =
-                                    (previewing_bg_tab.unwrap_or(self.active_player_tab) + 1)
-                                        .to_string();
-                                let tab_lbl = i18n::tf("watch.tabs.tab_num", &[("num", &tab_num)]);
-                                let tw = ui
-                                    .painter()
-                                    .layout_no_wrap(tab_lbl.clone(), theme::semibold(10.0), Color32::WHITE)
-                                    .size()
-                                    .x;
-                                let chip_r = Rect::from_min_size(
+                                let cur_tab = previewing_bg_tab.unwrap_or(self.active_player_tab);
+                                if let Some(next_tab) = draw_mini_pip_tab_badge(
+                                    ui,
                                     pos2(left_badge_x, vrect.top() + 13.0),
-                                    vec2((tw + 14.0).max(44.0), 20.0),
-                                );
-                                ui.painter()
-                                    .rect_filled(chip_r, 6.0, Color32::from_black_alpha(180));
-                                ui.painter().text(
-                                    chip_r.center(),
-                                    Align2::CENTER_CENTER,
-                                    tab_lbl,
-                                    theme::semibold(10.0),
-                                    Color32::WHITE,
-                                );
+                                    cur_tab,
+                                    media_tabs,
+                                    true,
+                                ) {
+                                    overlay_clicked = true;
+                                    mini_action = MiniPlayerAction::SelectTab(next_tab);
+                                }
                             }
 
                             // Top-right Close (X) on hover
@@ -439,28 +444,17 @@ impl YtApp {
                                 );
                             }
                         } else if !self.bg_player_tabs.is_empty() || previewing_bg_tab.is_some() {
-                            let tab_num =
-                                (previewing_bg_tab.unwrap_or(self.active_player_tab) + 1)
-                                    .to_string();
-                            let tab_lbl = i18n::tf("watch.tabs.tab_num", &[("num", &tab_num)]);
-                            let tw = ui
-                                .painter()
-                                .layout_no_wrap(tab_lbl.clone(), theme::semibold(10.0), Color32::WHITE)
-                                .size()
-                                .x;
-                            let chip_r = Rect::from_min_size(
+                            let cur_tab = previewing_bg_tab.unwrap_or(self.active_player_tab);
+                            if let Some(next_tab) = draw_mini_pip_tab_badge(
+                                ui,
                                 pos2(vrect.left() + 8.0, vrect.top() + 8.0),
-                                vec2((tw + 14.0).max(44.0), 20.0),
-                            );
-                            ui.painter()
-                                .rect_filled(chip_r, 6.0, Color32::from_black_alpha(180));
-                            ui.painter().text(
-                                chip_r.center(),
-                                Align2::CENTER_CENTER,
-                                tab_lbl,
-                                theme::semibold(10.0),
-                                Color32::WHITE,
-                            );
+                                cur_tab,
+                                media_tabs,
+                                false,
+                            ) {
+                                overlay_clicked = true;
+                                mini_action = MiniPlayerAction::SelectTab(next_tab);
+                            }
                         }
 
                         if vresp.clicked() && !overlay_clicked {
@@ -1941,6 +1935,63 @@ enum MiniPlayerAction {
     Expand,
     Close,
     PopOutWinPip,
+    SelectTab(usize),
+}
+
+fn draw_mini_pip_tab_badge(
+    ui: &mut egui::Ui,
+    origin: egui::Pos2,
+    cur_tab: usize,
+    media_tabs: &[(usize, bool)],
+    interactive: bool,
+) -> Option<usize> {
+    let tab_num = (cur_tab + 1).to_string();
+    let multi = media_tabs.len() > 1;
+    let tab_lbl = i18n::tf("watch.tabs.tab_num", &[("num", &tab_num)]);
+    let tw = ui
+        .painter()
+        .layout_no_wrap(tab_lbl.clone(), theme::semibold(10.0), Color32::WHITE)
+        .size()
+        .x;
+    let chip_r = Rect::from_min_size(origin, vec2((tw + 14.0).max(44.0), 20.0));
+    let mut picked = None;
+    let mut bg = Color32::from_black_alpha(180);
+    if multi && interactive {
+        let resp = ui
+            .interact(
+                chip_r,
+                ui.scope_id().with("mini_pip_tab_switch"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if resp.hovered() {
+            bg = Color32::from_black_alpha(225);
+        }
+        let pos_idx = media_tabs
+            .iter()
+            .position(|&(idx, _)| idx == cur_tab)
+            .unwrap_or(0)
+            + 1;
+        let tip = i18n::tf(
+            "watch.pip.switch_tab_tip",
+            &[
+                ("idx", &pos_idx.to_string()),
+                ("total", &media_tabs.len().to_string()),
+            ],
+        );
+        if resp.on_hover_text(tip).clicked() {
+            picked = super::super::tabs::cycle_mini_pip_tab(cur_tab, media_tabs, 1);
+        }
+    }
+    ui.painter().rect_filled(chip_r, 6.0, bg);
+    ui.painter().text(
+        chip_r.center(),
+        Align2::CENTER_CENTER,
+        tab_lbl,
+        theme::semibold(10.0),
+        Color32::WHITE,
+    );
+    picked
 }
 
 pub(super) fn draw_pip_dock_placeholder(ui: &mut egui::Ui, size: Vec2, radius: f32) -> bool {

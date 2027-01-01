@@ -430,6 +430,7 @@ pub struct YtApp {
     pub(super) active_player_tab: usize,
     pub(super) bg_player_tabs: Vec<Box<PlayerSlot>>,
     pub(super) mini_player_dismissed: bool,
+    pub(super) mini_pip_tab: Option<usize>,
     pub(super) shorts_slot: Box<PlayerSlot>,
     pub(super) shorts_feed_mode: ShortsFeedMode,
     pub(super) shorts_sequence_continuation: Option<String>,
@@ -1502,6 +1503,7 @@ impl YtApp {
             active_player_tab: 0,
             bg_player_tabs: Vec::new(),
             mini_player_dismissed: false,
+            mini_pip_tab: None,
             shorts_slot: {
                 let mut s = Box::new(PlayerSlot::new(1.0));
                 s.volume = volume;
