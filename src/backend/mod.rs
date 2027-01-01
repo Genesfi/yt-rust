@@ -159,6 +159,8 @@ impl Backend {
         let cursor_bg = cursor.clone();
         let auth_epoch = Arc::new(AtomicU64::new(0));
         let auth_epoch_bg = auth_epoch.clone();
+        let saved_accounts_lock = Arc::new(std::sync::Mutex::new(()));
+        let saved_accounts_gen = Arc::new(AtomicU64::new(0));
         let dir_clone = data_dir.clone();
 
         let tokio_workers = std::thread::available_parallelism()
@@ -294,6 +296,9 @@ impl Backend {
                             let cfg_acc = cfg.clone();
                             let mut s_acc = s.clone();
                             let epoch = auth_epoch_bg.clone();
+                            let saved_lock = saved_accounts_lock.clone();
+                            let saved_gen = saved_accounts_gen.clone();
+                            let initial_saved_gen = saved_gen.load(Ordering::SeqCst);
                             let current = shared_session.clone();
                             let dir_acc = dir_clone.clone();
                             let tx_acc = resp_tx.clone();
@@ -339,7 +344,7 @@ impl Backend {
                                 let discovered =
                                     innertube::fetch_accounts_list(&http_acc, &cfg_acc, &s_acc)
                                         .await;
-                                if !discovered.is_empty() && epoch.load(Ordering::SeqCst) == 0 {
+                                if !discovered.is_empty() {
                                     let extra: Vec<Session> = discovered
                                         .into_iter()
                                         .map(|opt| {
@@ -354,9 +359,17 @@ impl Backend {
                                             item
                                         })
                                         .collect();
-                                    let saved = Session::merge_discovered_accounts(
-                                        &extra, &s_acc, &dir_acc,
-                                    );
+                                    let saved = {
+                                        let _guard = saved_lock.lock().unwrap();
+                                        if epoch.load(Ordering::SeqCst) != 0
+                                            || saved_gen.load(Ordering::SeqCst) != initial_saved_gen
+                                        {
+                                            return;
+                                        }
+                                        Session::merge_discovered_accounts(
+                                            &extra, &s_acc, &dir_acc,
+                                        )
+                                    };
                                     let _ = tx_acc.send(Response::SavedAccountsUpdated(saved));
                                     wake_acc();
                                 }
@@ -4132,11 +4145,15 @@ impl Backend {
                                 wake();
                             }
                             Request::RemoveSavedAccount { channel_id, name } => {
-                                let rem = Session::remove_saved_account(
-                                    channel_id.as_deref(),
-                                    name.as_deref(),
-                                    &data_dir,
-                                );
+                                let rem = {
+                                    let _guard = saved_accounts_lock.lock().unwrap();
+                                    saved_accounts_gen.fetch_add(1, Ordering::SeqCst);
+                                    Session::remove_saved_account(
+                                        channel_id.as_deref(),
+                                        name.as_deref(),
+                                        &data_dir,
+                                    )
+                                };
                                 let _ = resp_tx.send(Response::SavedAccountsUpdated(rem));
                                 wake();
                             }
@@ -4211,7 +4228,11 @@ impl Backend {
                             }
                             Request::ForgetLoginBrowser => {
                                 let dir = data_dir.clone();
-                                Session::clear_saved_accounts(&dir);
+                                {
+                                    let _guard = saved_accounts_lock.lock().unwrap();
+                                    saved_accounts_gen.fetch_add(1, Ordering::SeqCst);
+                                    Session::clear_saved_accounts(&dir);
+                                }
                                 let _ = resp_tx.send(Response::SavedAccountsUpdated(Vec::new()));
                                 let tx = resp_tx.clone();
                                 let wk = wake.clone();

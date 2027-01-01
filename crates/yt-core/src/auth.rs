@@ -12,6 +12,41 @@ const SAVED_ACCOUNTS_FILE: &str = "saved_accounts.json";
 const TV_ACCOUNT_KEY: &str = "youtube_tv_oauth";
 const TV_FALLBACK_FILE: &str = "tv_oauth.json";
 const ACCOUNTS_ORIGIN: &str = "https://accounts.youtube.com";
+
+#[cfg(all(test, feature = "keyring"))]
+std::thread_local! {
+    static TEST_DISABLE_KEYRING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "keyring")]
+fn keyring_enabled() -> bool {
+    #[cfg(test)]
+    if TEST_DISABLE_KEYRING.with(|c| c.get()) {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+fn without_keyring<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "keyring")]
+    {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_DISABLE_KEYRING.with(|c| c.set(self.0));
+            }
+        }
+        let prev = TEST_DISABLE_KEYRING.with(|c| c.replace(true));
+        let _reset = Reset(prev);
+        f()
+    }
+    #[cfg(not(feature = "keyring"))]
+    {
+        f()
+    }
+}
+
 const TV_OAUTH_UA: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
 // Public YouTube TV OAuth device-flow client (same public client used by SmartTube / yt-dlp / Kodi);
 // split to avoid false-positive secret-scanner alerts on public OAuth identifiers.
@@ -189,10 +224,12 @@ impl Session {
 
     pub fn load_saved_accounts(data_dir: &Path) -> Vec<Self> {
         #[cfg(feature = "keyring")]
-        if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
-            if let Ok(json) = entry.get_password() {
-                if let Ok(list) = serde_json::from_str::<Vec<Self>>(&json) {
-                    return list;
+        if keyring_enabled() {
+            if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
+                if let Ok(json) = entry.get_password() {
+                    if let Ok(list) = serde_json::from_str::<Vec<Self>>(&json) {
+                        return list;
+                    }
                 }
             }
         }
@@ -210,10 +247,12 @@ impl Session {
         }
         if let Ok(json) = serde_json::to_string(list) {
             #[cfg(feature = "keyring")]
-            if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
-                if entry.set_password(&json).is_ok() {
-                    let _ = std::fs::remove_file(data_dir.join(SAVED_ACCOUNTS_FILE));
-                    return;
+            if keyring_enabled() {
+                if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
+                    if entry.set_password(&json).is_ok() {
+                        let _ = std::fs::remove_file(data_dir.join(SAVED_ACCOUNTS_FILE));
+                        return;
+                    }
                 }
             }
             write_private_file(data_dir, SAVED_ACCOUNTS_FILE, &json);
@@ -234,6 +273,28 @@ impl Session {
         summaries_of(&list)
     }
 
+    fn has_known_channel_id(&self) -> bool {
+        self.account_channel_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+    }
+
+    fn matches_discovered(&self, other: &Self, require_same_cookie: bool) -> bool {
+        if self.has_known_channel_id() && other.has_known_channel_id() {
+            return self.account_channel_id.as_deref().map(str::trim)
+                == other.account_channel_id.as_deref().map(str::trim);
+        }
+        if self.matches_account(
+            other.account_channel_id.as_deref(),
+            other.account_name.as_deref(),
+        ) {
+            return true;
+        }
+        self.session_index == other.session_index
+            && self.delegated_session_id == other.delegated_session_id
+            && (!require_same_cookie || self.cookie == other.cookie)
+    }
+
     /// Merge channels discovered via `account/accounts_list` (including Brand Accounts)
     /// into the saved accounts list without disturbing the active session's position at index 0.
     pub fn merge_discovered_accounts(
@@ -243,22 +304,18 @@ impl Session {
     ) -> Vec<SavedAccountSummary> {
         let mut list = Self::load_saved_accounts(data_dir);
         for item in discovered {
-            let matches_active = item.matches_account(
-                active.account_channel_id.as_deref(),
-                active.account_name.as_deref(),
-            ) || (item.session_index == active.session_index
-                && item.delegated_session_id == active.delegated_session_id);
-            if matches_active {
+            if item.matches_discovered(active, false) {
+                if let Some(existing) = list.iter_mut().find(|e| e.matches_discovered(active, true))
+                {
+                    if existing.delegated_session_id.is_none()
+                        && item.delegated_session_id.is_some()
+                    {
+                        existing.delegated_session_id = item.delegated_session_id.clone();
+                    }
+                }
                 continue;
             }
-            if let Some(existing) = list.iter_mut().find(|e| {
-                e.matches_account(
-                    item.account_channel_id.as_deref(),
-                    item.account_name.as_deref(),
-                ) || (e.session_index == item.session_index
-                    && e.delegated_session_id == item.delegated_session_id
-                    && e.cookie == item.cookie)
-            }) {
+            if let Some(existing) = list.iter_mut().find(|e| e.matches_discovered(item, true)) {
                 existing.cookie = item.cookie.clone();
                 existing.session_index = item.session_index;
                 if item.delegated_session_id.is_some() {
@@ -301,8 +358,10 @@ impl Session {
 
     pub fn clear_saved_accounts(data_dir: &Path) {
         #[cfg(feature = "keyring")]
-        if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
-            let _ = entry.delete_credential();
+        if keyring_enabled() {
+            if let Ok(entry) = keyring::Entry::new(SERVICE, SAVED_ACCOUNTS_KEY) {
+                let _ = entry.delete_credential();
+            }
         }
         let _ = std::fs::remove_file(data_dir.join(SAVED_ACCOUNTS_FILE));
     }
@@ -783,21 +842,69 @@ mod tests {
             Some("10987654321")
         );
 
-        let dir = std::env::temp_dir().join(format!(
-            "yt_rust_brand_test_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        Session::save_account_snapshot(&primary, &dir);
-        let merged = Session::merge_discovered_accounts(&[primary.clone(), brand.clone()], &primary, &dir);
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].channel_id.as_deref(), Some("UC_PRIMARY"));
-        assert_eq!(merged[1].channel_id.as_deref(), Some("UC_BRAND"));
-        let loaded = Session::load_saved_accounts(&dir);
-        assert_eq!(loaded[1].delegated_session_id.as_deref(), Some("10987654321"));
-        let _ = std::fs::remove_dir_all(&dir);
+        super::without_keyring(|| {
+            let dir = std::env::temp_dir().join(format!(
+                "yt_rust_brand_test_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            Session::save_account_snapshot(&primary, &dir);
+            let merged = Session::merge_discovered_accounts(
+                &[primary.clone(), brand.clone()],
+                &primary,
+                &dir,
+            );
+            assert_eq!(merged.len(), 2);
+            assert_eq!(merged[0].channel_id.as_deref(), Some("UC_PRIMARY"));
+            assert_eq!(merged[1].channel_id.as_deref(), Some("UC_BRAND"));
+            let loaded = Session::load_saved_accounts(&dir);
+            assert_eq!(loaded[1].delegated_session_id.as_deref(), Some("10987654321"));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn legacy_brand_account_keeps_primary_and_backfills_delegated_id() {
+        super::without_keyring(|| {
+            let mut legacy_brand = Session::from_cookie_with_index("SAPISID=same".to_owned(), 0);
+            legacy_brand.account_name = Some("Second Brand".to_owned());
+            legacy_brand.account_channel_id = Some("UC_BRAND".to_owned());
+
+            let mut discovered_primary =
+                Session::from_cookie_with_index("SAPISID=same".to_owned(), 0);
+            discovered_primary.account_name = Some("Primary".to_owned());
+            discovered_primary.account_channel_id = Some("UC_PRIMARY".to_owned());
+
+            let mut discovered_brand =
+                Session::from_cookie_with_index("SAPISID=same".to_owned(), 0);
+            discovered_brand.delegated_session_id = Some("10987654321".to_owned());
+            discovered_brand.account_name = Some("Second Brand".to_owned());
+            discovered_brand.account_channel_id = Some("UC_BRAND".to_owned());
+
+            let dir = std::env::temp_dir().join(format!(
+                "yt_rust_legacy_brand_test_{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::create_dir_all(&dir);
+            Session::save_account_snapshot(&legacy_brand, &dir);
+            let merged = Session::merge_discovered_accounts(
+                &[discovered_primary, discovered_brand],
+                &legacy_brand,
+                &dir,
+            );
+            assert_eq!(merged.len(), 2);
+            assert_eq!(merged[0].channel_id.as_deref(), Some("UC_BRAND"));
+            assert_eq!(merged[1].channel_id.as_deref(), Some("UC_PRIMARY"));
+            let loaded = Session::load_saved_accounts(&dir);
+            assert_eq!(loaded[0].delegated_session_id.as_deref(), Some("10987654321"));
+            assert_eq!(loaded[1].delegated_session_id, None);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 }
