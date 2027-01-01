@@ -163,7 +163,7 @@ class YtRepository(context: Context) {
 
                 val encryptedCookie = secureStore.loadCookie()
                 if (!encryptedCookie.isNullOrBlank() && !client.isSignedIn()) {
-                    client.setSessionCookie(encryptedCookie, savedIndex())
+                    client.setSessionCookie(encryptedCookie, savedIndex(), savedPageId())
                 }
                 initialized = true
             }
@@ -564,7 +564,16 @@ class YtRepository(context: Context) {
         client.isSignedIn()
     }
 
+    data class SavedAccountItem(
+        val id: String,
+        val name: String,
+        val avatarUrl: String? = null,
+    )
+
     private fun savedIndex() = secureStore.loadSecret("active_index")?.toUIntOrNull() ?: 0u
+
+    private fun savedPageId(): String? =
+        secureStore.loadSecret("active_page_id")?.takeIf { it.isNotBlank() }
 
     private fun accounts(): List<org.json.JSONObject> {
         val data = secureStore.loadSecret("accounts") ?: return emptyList()
@@ -572,16 +581,103 @@ class YtRepository(context: Context) {
         return List(array.length()) { array.getJSONObject(it) }
     }
 
-    private fun rememberAccount(info: AndroidAccountInfo, cookie: String, index: UInt) {
-        val id = info.channelId?.takeIf { it.isNotBlank() } ?: return
+    private fun toSavedItem(row: org.json.JSONObject): SavedAccountItem = SavedAccountItem(
+        id = row.getString("id"),
+        name = row.getString("name"),
+        avatarUrl = row.optString("avatar").takeIf { it.isNotBlank() },
+    )
+
+    private fun rememberAccount(
+        info: AndroidAccountInfo,
+        cookie: String,
+        index: UInt,
+        pageId: String?,
+    ) {
+        val id = info.channelId?.takeIf { it.isNotBlank() }
+            ?: pageId?.takeIf { it.isNotBlank() }?.let { "page:$it" }
+            ?: return
         val record = org.json.JSONObject().put("id", id).put("name", info.name)
             .put("cookie", cookie).put("index", index.toString())
-        val list = listOf(record) + accounts().filter { it.getString("id") != id }.take(4)
+            .put("page_id", pageId.orEmpty())
+            .put("avatar", info.avatarUrl.orEmpty())
+        val existing = accounts().filter { row ->
+            val rowId = row.optString("id")
+            val rowPageId = row.optString("page_id").takeIf { it.isNotBlank() }
+            rowId != id && !(pageId != null && rowPageId == pageId && row.optString("cookie") == cookie)
+        }
+        val list = (listOf(record) + existing).take(10)
         secureStore.saveSecret("accounts", org.json.JSONArray(list).toString())
     }
 
-    suspend fun savedAccounts(): List<Pair<String, String>> = withContext(Dispatchers.IO) {
-        accountMutex.withLock { accounts().map { it.getString("id") to it.getString("name") } }
+    suspend fun savedAccounts(): List<SavedAccountItem> = withContext(Dispatchers.IO) {
+        accountMutex.withLock { accounts().map(::toSavedItem) }
+    }
+
+    private fun mergeDiscoveredIntoAccounts(
+        discovered: List<uniffi.yt_core_ffi.AndroidAccountOption>,
+        cookie: String,
+    ): List<org.json.JSONObject> {
+        val current = accounts().toMutableList()
+        for (opt in discovered) {
+            val pageId = opt.delegatedSessionId?.takeIf { it.isNotBlank() }
+            val id = opt.channelId?.takeIf { it.isNotBlank() }
+                ?: pageId?.let { "page:$it" }
+                ?: continue
+            val existingIdx = current.indexOfFirst { row ->
+                val rowId = row.optString("id")
+                val rowPageId = row.optString("page_id").takeIf { it.isNotBlank() }
+                rowId == id || (pageId != null && rowPageId == pageId && row.optString("cookie") == cookie)
+            }
+            if (existingIdx >= 0) {
+                val prev = current[existingIdx]
+                val mergedId = if (opt.channelId.isNullOrBlank()) {
+                    prev.optString("id").takeIf { it.isNotBlank() } ?: id
+                } else {
+                    id
+                }
+                val mergedPageId = pageId ?: prev.optString("page_id").takeIf { it.isNotBlank() }
+                val mergedAvatar = opt.avatarUrl?.takeIf { it.isNotBlank() }
+                    ?: prev.optString("avatar").takeIf { it.isNotBlank() }
+                // Preserve an already-saved separate cookie/slot when refreshing a primary account
+                // from another account's accounts_list so quick-switching never regresses.
+                val keepPrevCookie = pageId == null &&
+                    prev.optString("cookie").isNotBlank() &&
+                    prev.optString("cookie") != cookie
+                val record = org.json.JSONObject()
+                    .put("id", mergedId)
+                    .put("name", opt.name)
+                    .put("cookie", if (keepPrevCookie) prev.getString("cookie") else cookie)
+                    .put("index", if (keepPrevCookie) prev.getString("index") else opt.sessionIndex.toString())
+                    .put("page_id", mergedPageId.orEmpty())
+                    .put("avatar", mergedAvatar.orEmpty())
+                current[existingIdx] = record
+            } else {
+                current.add(
+                    org.json.JSONObject()
+                        .put("id", id)
+                        .put("name", opt.name)
+                        .put("cookie", cookie)
+                        .put("index", opt.sessionIndex.toString())
+                        .put("page_id", pageId.orEmpty())
+                        .put("avatar", opt.avatarUrl.orEmpty()),
+                )
+            }
+        }
+        val capped = current.take(10)
+        secureStore.saveSecret("accounts", org.json.JSONArray(capped).toString())
+        return capped
+    }
+
+    suspend fun discoverBrandAccounts(): List<SavedAccountItem> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        accountMutex.withLock {
+            val cookie = secureStore.loadCookie()?.takeIf { it.isNotBlank() } ?: return@withLock emptyList()
+            val discovered = runCatching { client.fetchAccountsList() }.getOrDefault(emptyList())
+            if (discovered.isEmpty()) {
+                return@withLock accounts().map(::toSavedItem)
+            }
+            mergeDiscoveredIntoAccounts(discovered, cookie).map(::toSavedItem)
+        }
     }
 
     private fun resetAccountData() {
@@ -592,32 +688,80 @@ class YtRepository(context: Context) {
         prefs.edit().remove("watched_short_ids").remove("seen_notif_ids").apply()
     }
 
-    private suspend fun activate(cookie: String, index: UInt, expected: String?): AndroidAccountInfo {
-        val info = client.signInAccount(cookie, index, expected)
+    private suspend fun activate(
+        cookie: String,
+        index: UInt,
+        pageId: String?,
+        expected: String?,
+    ): AndroidAccountInfo {
+        val normalizedPageId = pageId?.takeIf { it.isNotBlank() }
+        val info = client.signInAccount(cookie, index, normalizedPageId, expected)
         resetAccountData()
         secureStore.saveCookie(cookie)
         secureStore.saveSecret("active_index", index.toString())
-        rememberAccount(info, cookie, index)
+        secureStore.saveSecret("active_page_id", normalizedPageId.orEmpty())
+        rememberAccount(info, cookie, index, normalizedPageId)
         return info
     }
 
     suspend fun switchAccount(id: String): AndroidAccountInfo = withContext(Dispatchers.IO) {
         ensureInitialized()
         accountMutex.withLock {
-            val row = accounts().first { it.getString("id") == id }
-            activate(row.getString("cookie"), row.getString("index").toUInt(), id)
+            val all = accounts()
+            val row = all.first { it.getString("id") == id }
+            val pageId = row.optString("page_id").takeIf { it.isNotBlank() }
+            val expected = id.takeIf { it.startsWith("UC") }
+            val activeCookie = secureStore.loadCookie()?.takeIf { it.isNotBlank() }
+            val cookieCandidates = buildList {
+                add(row.getString("cookie"))
+                if (activeCookie != null && activeCookie !in this) add(activeCookie)
+            }
+            val savedIdx = row.getString("index").toUIntOrNull() ?: 0u
+            val slotCandidates = buildList {
+                add(savedIdx)
+                add(0u)
+                add(1u)
+                all.forEach { other ->
+                    other.optString("index").toUIntOrNull()?.let { add(it) }
+                }
+            }.distinct()
+
+            var lastErr: Exception? = null
+            val tried = mutableSetOf<Pair<String, UInt>>()
+            for (cookie in cookieCandidates) {
+                for (slot in slotCandidates) {
+                    if (!tried.add(cookie to slot)) continue
+                    try {
+                        return@withLock activate(cookie, slot, pageId, expected)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastErr = e
+                        if (expected == null) break
+                    }
+                }
+            }
+            throw (lastErr ?: IllegalStateException("Could not verify account"))
         }
     }
 
     suspend fun signInWithCookie(cookie: String, index: UInt): AndroidAccountInfo = withContext(Dispatchers.IO) {
         ensureInitialized()
-        accountMutex.withLock { activate(cookie, index, null) }
+        accountMutex.withLock {
+            val info = activate(cookie, index, null, null)
+            runCatching { client.fetchAccountsList() }.getOrNull()?.let { discovered ->
+                if (discovered.isNotEmpty()) {
+                    mergeDiscoveredIntoAccounts(discovered, cookie)
+                }
+            }
+            info
+        }
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
         ensureInitialized()
         accountMutex.withLock {
-            client.setSessionCookie(null, 0u)
+            client.setSessionCookie(null, 0u, null)
             resetAccountData()
             secureStore.clear()
         }
@@ -635,7 +779,7 @@ class YtRepository(context: Context) {
         val info = client.fetchAccountInfo() ?: return@withContext null
         accountMutex.withLock {
             if (start != generation) return@withLock null
-            secureStore.loadCookie()?.let { rememberAccount(info, it, savedIndex()) }
+            secureStore.loadCookie()?.let { rememberAccount(info, it, savedIndex(), savedPageId()) }
             info
         }
     }

@@ -74,10 +74,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.foundation.rememberScrollState
@@ -757,60 +759,238 @@ fun YouScreen(
     }
 
     if (showAccountsSheet) {
-        var saved by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+        var saved by remember { mutableStateOf(emptyList<YtRepository.SavedAccountItem>()) }
         LaunchedEffect(accountInfo?.channelId) {
             saved = repository.savedAccounts()
+            val refreshed = repository.discoverBrandAccounts()
+            if (refreshed.isNotEmpty()) {
+                saved = refreshed
+            }
+        }
+        val activeId = accountInfo?.channelId
+        val displayedAccounts = remember(saved, activeId, accountInfo?.name, accountInfo?.avatarUrl) {
+            val activeItem = if (activeId != null || accountInfo?.name != null) {
+                YtRepository.SavedAccountItem(
+                    id = activeId ?: "",
+                    name = accountInfo?.name ?: "Account",
+                    avatarUrl = accountInfo?.avatarUrl,
+                )
+            } else {
+                null
+            }
+            if (activeItem == null) {
+                saved
+            } else {
+                val others = saved.filter { item ->
+                    if (activeId != null && activeId.isNotBlank()) {
+                        item.id != activeId
+                    } else {
+                        !item.name.equals(activeItem.name, ignoreCase = true)
+                    }
+                }
+                listOf(activeItem) + others
+            }
         }
         AlertDialog(
             onDismissRequest = { showAccountsSheet = false },
             containerColor = colors.surfaceElevated,
-            title = { Text(accountInfo?.name ?: "Account", color = colors.textPrimary) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AccountAvatarBadge(
+                        name = accountInfo?.name ?: "Account",
+                        avatarUrl = accountInfo?.avatarUrl,
+                        size = 42.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = accountInfo?.name ?: "Account",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Active account",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
                     accountInfo?.channelId?.let { cid ->
-                        SettingsRow(
-                            icon = Icons.Outlined.AccountCircle,
-                            title = "View channel",
-                            subtitle = "Open your channel page",
+                        Surface(
                             onClick = {
                                 showAccountsSheet = false
                                 onOpenChannel(cid)
                             },
-                        )
+                            color = colors.chipUnselectedBg,
+                            shape = RoundedCornerShape(16.dp),
+                        ) {
+                            Text(
+                                text = "Channel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
                     }
-                    saved.filter { it.first != accountInfo?.channelId }.forEach { (id, name) ->
-                        SettingsRow(
-                            icon = Icons.Outlined.SwitchAccount,
-                            title = name,
-                            subtitle = "Switch account",
-                            onClick = {
-                                showAccountsSheet = false
-                                onSwitchAccount(id)
-                            },
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "ACCOUNTS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
-                    }
-                    SettingsRow(
-                        icon = Icons.Outlined.SwitchAccount,
-                        title = "Add account",
-                        subtitle = "Choose another Google account",
-                        onClick = {
-                            showAccountsSheet = false
-                            onOpenSignIn(true)
-                        },
-                    )
-                    SettingsRow(
-                        icon = Icons.Outlined.DeleteOutline,
-                        title = "Sign out",
-                        subtitle = "Remove all saved accounts from this device",
-                        onClick = {
-                            showAccountsSheet = false
-                            scope.launch {
-                                repository.signOut()
-                                viewModel.clearOnSignOut()
-                                onAuthChanged()
+                        Surface(
+                            color = colors.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                            ) {
+                                displayedAccounts.forEachIndexed { idx, acct ->
+                                    val isCurrent = idx == 0 && (activeId != null || accountInfo?.name != null)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                if (isCurrent) {
+                                                    colors.linkBlue.copy(alpha = 0.14f)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                            )
+                                            .clickable(enabled = !isCurrent) {
+                                                showAccountsSheet = false
+                                                onSwitchAccount(acct.id)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        AccountAvatarBadge(
+                                            name = acct.name,
+                                            avatarUrl = acct.avatarUrl,
+                                            size = 34.dp,
+                                        )
+                                        Text(
+                                            text = acct.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isCurrent) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = "Active",
+                                                tint = colors.linkBlue,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (idx < displayedAccounts.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = colors.divider,
+                                            modifier = Modifier.padding(start = 58.dp),
+                                        )
+                                    }
+                                }
                             }
-                        },
-                    )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showAccountsSheet = false
+                                    onOpenSignIn(true)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.chipUnselectedBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Text(
+                                text = "Add account",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textPrimary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showAccountsSheet = false
+                                    scope.launch {
+                                        repository.signOut()
+                                        viewModel.clearOnSignOut()
+                                        onAuthChanged()
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.ytRed.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = colors.ytRed,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                            Text(
+                                text = "Sign out",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ytRed,
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -2617,6 +2797,50 @@ private fun SettingsRow(
                 text = subtitle,
                 color = colors.textSecondary,
                 fontSize = 12.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountAvatarBadge(
+    name: String,
+    avatarUrl: String?,
+    size: Dp,
+) {
+    val palette = listOf(
+        Color(0xFF0F766E),
+        Color(0xFF2563EB),
+        Color(0xFF7C3AED),
+        Color(0xFFB45309),
+        Color(0xFFBE123C),
+        Color(0xFF15803D),
+    )
+    val fallbackColor = palette[(name.hashCode() and 0x7fffffff) % palette.size]
+    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+    if (!avatarUrl.isNullOrBlank()) {
+        AsyncImage(
+            model = avatarUrl,
+            contentDescription = name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(fallbackColor),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(fallbackColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = initial,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = (size.value * 0.44f).sp,
             )
         }
     }
