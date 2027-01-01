@@ -1520,6 +1520,7 @@ impl YtApp {
                 mpv.set_audio_filters_with_loudness(
                     self.loudnorm_enabled,
                     self.eq_preset,
+                    self.audio_tuning,
                     data.loudness_db,
                 );
                 // Continuous fMP4 (`/lcat/`) uses the `mov` demuxer rather than HLS, so clear

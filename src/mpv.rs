@@ -1499,9 +1499,10 @@ impl MpvPlayer {
         &self,
         loudnorm: bool,
         eq: crate::model::EqPreset,
+        tuning: AudioTuning,
         loudness_db: Option<f64>,
     ) {
-        self.set_property_str("af", &build_mpv_af_chain_with_loudness(loudnorm, eq, loudness_db));
+        self.set_property_str("af", &tuned_filters(loudnorm, eq, loudness_db, tuning));
     }
 
     pub fn set_aspect_mode(&self, mode: crate::model::AspectMode) {
@@ -3261,15 +3262,56 @@ pub fn build_mpv_af_chain(loudnorm: bool, eq: crate::model::EqPreset) -> String 
 
 /// Builds the mpv `af` chain. When YouTube provides `loudnessDb`, uses a zero-CPU static
 /// attenuation filter (`volume=-XdB`, matching youtube.com) instead of dynamic `loudnorm`.
+#[cfg(test)]
 pub fn build_mpv_af_chain_with_loudness(
     loudnorm: bool,
     eq: crate::model::EqPreset,
     loudness_db: Option<f64>,
 ) -> String {
+    tuned_filters(loudnorm, eq, loudness_db, AudioTuning::default())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AudioTuning {
+    pub bands: [i8; 5],
+    pub gain: u8,
+}
+
+impl Default for AudioTuning {
+    fn default() -> Self {
+        Self { bands: [0; 5], gain: 100 }
+    }
+}
+
+impl AudioTuning {
+    pub const HZ: [u32; 5] = [60, 250, 1000, 4000, 10000];
+
+    pub fn bounded(self) -> Self {
+        Self {
+            bands: self.bands.map(|g| g.clamp(-12, 12)),
+            gain: self.gain.clamp(100, 200),
+        }
+    }
+}
+
+fn tuned_filters(
+    loudnorm: bool,
+    eq: crate::model::EqPreset,
+    loudness_db: Option<f64>,
+    tuning: AudioTuning,
+) -> String {
     use crate::model::EqPreset;
+    let tuning = tuning.bounded();
     let mut parts: Vec<String> = Vec::new();
     match eq {
         EqPreset::Flat => {}
+        EqPreset::Custom => {
+            for (hz, gain) in AudioTuning::HZ.into_iter().zip(tuning.bands) {
+                if gain != 0 {
+                    parts.push(format!("equalizer=f={hz}:t=q:w=1:g={gain}"));
+                }
+            }
+        }
         EqPreset::VoiceClarity => {
             parts.push("highpass=f=95".into());
             parts.push("equalizer=f=250:t=q:w=1.0:g=-2".into());
@@ -3299,6 +3341,12 @@ pub fn build_mpv_af_chain_with_loudness(
             // on live streams and videos without `loudnessDb`).
             parts.push("dynaudnorm=f=150:g=15:p=0.9:m=6".into());
         }
+    }
+    if tuning.gain > 100 {
+        parts.push(format!("volume={:.2}", f64::from(tuning.gain) / 100.0));
+    }
+    if tuning.gain > 100 || (eq == EqPreset::Custom && tuning.bands.iter().any(|&g| g > 0)) {
+        parts.push("alimiter=limit=0.97:level=false:latency=true".into());
     }
     if parts.is_empty() {
         String::new()
@@ -3480,6 +3528,15 @@ mod tests {
         assert_eq!(format_mpv_sub_back_color(1.0), "#FF000000");
         assert_eq!(format_mpv_sub_back_color(0.5), "#80000000");
         assert_eq!(format_mpv_sub_back_color(1.5), "#FF000000");
+    }
+
+    #[test]
+    fn bounds_custom_gain_and_limits_peaks_after_boost() {
+        let tuning = super::AudioTuning { bands: [-30, 0, 0, 0, 30], gain: 255 };
+        let chain = super::tuned_filters(false, EqPreset::Custom, None, tuning);
+        assert!(chain.contains("equalizer=f=60:t=q:w=1:g=-12"));
+        assert!(chain.contains("equalizer=f=10000:t=q:w=1:g=12,volume=2.00,alimiter"));
+        assert_eq!(build_mpv_af_chain(false, EqPreset::Custom), "");
     }
 
     #[test]

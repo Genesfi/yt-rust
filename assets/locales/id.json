@@ -566,6 +566,7 @@
       "super_wide_32_9": "32:9 (Superwide)"
     },
     "eq_preset": {
+      "custom": "Kustom",
       "flat": "Datar",
       "voice_clarity": "Suara Jernih",
       "bass_boost": "Bass Boost",
@@ -1436,6 +1437,11 @@
     "popovers": {
       "audio_only_bg": "Audio saja (latar belakang)",
       "norm": "Norm",
+      "boost": "Penguat volume",
+      "bookmarks": "Penanda",
+      "add_bookmark": "Tambah penanda",
+      "note": "Catatan",
+      "delete_bookmark": "Hapus penanda",
       "equalizer": "Ekualizer",
       "aspect_ratio": "Rasio aspek",
       "ambient_mode": "Mode ambien",

@@ -1248,7 +1248,7 @@ impl YtApp {
         let m_loudnorm = settings_match(
             words,
             group,
-            "Volume loudness normalization loudnorm equalizer eq bass voice music",
+            "Volume boost loudness normalization loudnorm equalizer eq bass voice music custom",
         );
         let m_hover = settings_match(
             words,
@@ -1565,6 +1565,7 @@ impl YtApp {
                         );
                     },
                 );
+                self.draw_audio_tuning(ui);
                 if self.loudnorm_enabled != prev_ln || self.eq_preset != prev_eq {
                     self.apply_audio_filters_all();
                     let ln_state = if self.loudnorm_enabled {
@@ -1601,6 +1602,7 @@ impl YtApp {
             }
             self.loudnorm_enabled = false;
             self.eq_preset = crate::model::EqPreset::Flat;
+            self.audio_tuning = Default::default();
             self.apply_audio_filters_all();
             self.toast(i18n::t("settings.playback.reset_toast"));
         }

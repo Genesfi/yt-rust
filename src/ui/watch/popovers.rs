@@ -10,6 +10,70 @@ use crate::theme::{self, icon};
 use crate::ui::{PlayerMenu, SleepTimer, YtApp, format_duration};
 
 impl YtApp {
+    pub(in crate::ui) fn draw_audio_tuning(&mut self, ui: &mut egui::Ui) {
+        let before = self.audio_tuning;
+        ui.separator();
+        if self.eq_preset == crate::model::EqPreset::Custom {
+            for (hz, band) in crate::mpv::AudioTuning::HZ.into_iter().zip(&mut self.audio_tuning.bands) {
+                ui.horizontal(|ui| {
+                    ui.add_sized([62., 20.], egui::Label::new(format!("{hz} Hz")));
+                    ui.add(egui::Slider::new(band, -12..=12).suffix(" dB"));
+                });
+            }
+        }
+        ui.label(i18n::t("watch.popovers.boost"));
+        ui.add(egui::Slider::new(&mut self.audio_tuning.gain, 100..=200).suffix("%"));
+        if self.audio_tuning != Default::default() && ui.small_button(i18n::t("common.reset_defaults")).clicked() {
+            self.audio_tuning = Default::default();
+        }
+        if before != self.audio_tuning {
+            self.apply_audio_filters_all();
+        }
+    }
+
+    fn draw_bookmarks(&mut self, ui: &mut egui::Ui, height: f32) {
+        let Some(watch) = self.watch.as_ref().filter(|w| !w.is_live && !self.incognito_mode) else {
+            self.player_menu = PlayerMenu::None;
+            return;
+        };
+        let id = &watch.id;
+        let second = self.playback.time_pos.max(0.0) as u64;
+        let label = format!("+ {}  ·  {}", i18n::t("watch.popovers.add_bookmark"), format_duration(second as f64));
+        if ui.button(label).clicked() {
+            self.bookmarks.entry(id.clone()).or_default().entry(second).or_default();
+        }
+        let Some(entries) = self.bookmarks.get_mut(id) else { return };
+        let mut remove = None;
+        let mut seek = None;
+        ScrollArea::vertical().id_salt(("bookmarks", id)).max_height(height).show(ui, |ui| {
+            for (&time, note) in entries.iter_mut() {
+                ui.push_id((id, time), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button(format_duration(time as f64)).clicked() {
+                            seek = Some(time);
+                        }
+                        let width = (ui.available_width() - 36.).max(50.);
+                        ui.add(egui::TextEdit::singleline(note).desired_width(width)
+                            .hint_text(i18n::t("watch.popovers.note")).char_limit(240));
+                        if ui.small_button("×").on_hover_text(i18n::t("watch.popovers.delete_bookmark")).clicked() {
+                            remove = Some(time);
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(time) = remove {
+            entries.remove(&time);
+            if entries.is_empty() {
+                self.bookmarks.remove(id);
+            }
+        }
+        if let (Some(time), Some(mpv)) = (seek, &self.mpv) {
+            mpv.seek_abs(time as f64);
+            self.player_menu = PlayerMenu::None;
+        }
+    }
+
     pub(super) fn draw_player_popovers(
         &mut self,
         ctx: &egui::Context,
@@ -64,222 +128,233 @@ impl YtApp {
                         ui.set_width(inner_w);
                         match self.player_menu {
                             PlayerMenu::Settings => {
-                                // YouTube-style compact main settings menu
-                                let audio_only_val = if self.audio_only_mode {
-                                    i18n::t("common.on")
-                                } else {
-                                    i18n::t("common.off")
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::AudioOnly,
-                                    i18n::t("watch.popovers.audio_only_bg"),
-                                    audio_only_val,
-                                    self.audio_only_mode,
-                                ) {
-                                    self.toggle_audio_only_mode();
-                                    interacted = true;
-                                }
-
-                                let eq_val = if self.eq_preset == crate::model::EqPreset::Flat
-                                    && !self.loudnorm_enabled
-                                {
-                                    i18n::t("common.off").to_owned()
-                                } else if self.eq_preset == crate::model::EqPreset::Flat {
-                                    i18n::t("watch.popovers.norm").to_owned()
-                                } else {
-                                    self.eq_preset.label().to_owned()
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Equalizer,
-                                    i18n::t("watch.popovers.equalizer"),
-                                    &eq_val,
-                                    self.eq_preset != crate::model::EqPreset::Flat,
-                                ) {
-                                    self.player_menu = PlayerMenu::SettingsEqualizer;
-                                    interacted = true;
-                                }
-
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Aspect,
-                                    i18n::t("watch.popovers.aspect_ratio"),
-                                    self.aspect_mode.label(),
-                                    self.aspect_mode != crate::model::AspectMode::Original,
-                                ) {
-                                    self.player_menu = PlayerMenu::SettingsAspect;
-                                    interacted = true;
-                                }
-
-                                let amb_val = if self.ambient_glow {
-                                    i18n::t("common.on")
-                                } else {
-                                    i18n::t("common.off")
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Ambient,
-                                    i18n::t("watch.popovers.ambient_mode"),
-                                    amb_val,
-                                    self.ambient_glow,
-                                ) {
-                                    self.ambient_glow = !self.ambient_glow;
-                                    interacted = true;
-                                }
-
-                                if let Some(w) = &self.watch {
-                                    if w.audio_tracks.len() > 1 {
-                                        let tr_lbl = w
-                                            .audio_tracks
-                                            .get(self.selected_audio_idx)
-                                            .map(|t| {
-                                                let s = t.label.trim();
-                                                if s.chars().count() > 14 {
-                                                    format!(
-                                                        "{}…",
-                                                        s.chars().take(13).collect::<String>()
-                                                    )
-                                                } else {
-                                                    s.to_owned()
-                                                }
-                                            })
-                                            .unwrap_or_else(|| i18n::t("common.default").to_owned());
-                                        if popover_yt_menu_row(
-                                            ui,
-                                            YtMenuIcon::AudioTrack,
-                                            i18n::t("watch.popovers.audio_track"),
-                                            &tr_lbl,
-                                            false,
-                                        ) {
-                                            self.player_menu = PlayerMenu::SettingsAudioTrack;
-                                            interacted = true;
-                                        }
-                                    }
-                                    if !w.captions.is_empty() {
-                                        let cc_val = self
-                                            .selected_caption_idx
-                                            .and_then(|i| w.captions.get(i))
-                                            .map(|c| c.language_code.to_uppercase())
-                                            .unwrap_or_else(|| i18n::t("common.off").to_owned());
-                                        if popover_yt_menu_row(
-                                            ui,
-                                            YtMenuIcon::Captions,
-                                            i18n::t("watch.popovers.subtitles_cc"),
-                                            &cc_val,
-                                            self.selected_caption_idx.is_some(),
-                                        ) {
-                                            self.player_menu = PlayerMenu::Captions;
-                                            interacted = true;
-                                        }
-                                    }
-                                }
-
-                                // Clean formatting like "Normal", "1.25x", "1.5x", "2x"
-                                let speed_val = if (self.speed - 1.0).abs() < 0.01 {
-                                    i18n::t("watch.popovers.normal").to_owned()
-                                } else {
-                                    let s = format!("{:.2}", self.speed);
-                                    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-                                    format!("{trimmed}x")
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Speed,
-                                    i18n::t("watch.popovers.playback_speed"),
-                                    &speed_val,
-                                    (self.speed - 1.0).abs() >= 0.01,
-                                ) {
-                                    self.player_menu = PlayerMenu::SettingsSpeed;
-                                    interacted = true;
-                                }
-
-                                let qual_val = if let Some(f) = self
-                                    .selected_format_idx
-                                    .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
-                                {
-                                    let (lbl, badge) = f.yt_label();
-                                    match badge {
-                                        Some("4K") => format!("{lbl} 4K"),
-                                        _ => lbl,
-                                    }
-                                } else if self.playback.video_h > 0 {
-                                    let h = self.playback.video_h;
-                                    let cls = if h >= 2100 {
-                                        2160
-                                    } else if h >= 1400 {
-                                        1440
-                                    } else if h >= 1000 {
-                                        1080
-                                    } else if h >= 680 {
-                                        720
-                                    } else if h >= 440 {
-                                        480
-                                    } else if h >= 320 {
-                                        360
-                                    } else if h >= 210 {
-                                        240
+                                ScrollArea::vertical().id_salt("player_settings").max_height(max_pop_h).show(ui, |ui| {
+                                    // YouTube-style compact main settings menu
+                                    let audio_only_val = if self.audio_only_mode {
+                                        i18n::t("common.on")
                                     } else {
-                                        144
+                                        i18n::t("common.off")
                                     };
-                                    i18n::tf("watch.popovers.auto_res", &[("res", &cls.to_string())])
-                                } else {
-                                    i18n::t("watch.popovers.auto").to_owned()
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Quality,
-                                    i18n::t("watch.popovers.quality"),
-                                    &qual_val,
-                                    false,
-                                ) {
-                                    self.player_menu = PlayerMenu::SettingsQuality;
-                                    interacted = true;
-                                }
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::AudioOnly,
+                                        i18n::t("watch.popovers.audio_only_bg"),
+                                        audio_only_val,
+                                        self.audio_only_mode,
+                                    ) {
+                                        self.toggle_audio_only_mode();
+                                        interacted = true;
+                                    }
 
-                                let ab_val = match (self.ab_loop_a, self.ab_loop_b) {
-                                    (Some(_), Some(_)) => i18n::t("common.active"),
-                                    (Some(_), None) => i18n::t("watch.popovers.a_set"),
-                                    _ => i18n::t("common.off"),
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Loop,
-                                    i18n::t("watch.popovers.ab_loop_frame"),
-                                    ab_val,
-                                    self.ab_loop_a.is_some(),
-                                ) {
-                                    self.player_menu = PlayerMenu::SettingsTools;
-                                    interacted = true;
-                                }
+                                    let eq_val = if self.eq_preset == crate::model::EqPreset::Flat
+                                        && !self.loudnorm_enabled
+                                    {
+                                        i18n::t("common.off").to_owned()
+                                    } else if self.eq_preset == crate::model::EqPreset::Flat {
+                                        i18n::t("watch.popovers.norm").to_owned()
+                                    } else {
+                                        self.eq_preset.label().to_owned()
+                                    };
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Equalizer,
+                                        i18n::t("watch.popovers.equalizer"),
+                                        &eq_val,
+                                        self.eq_preset != crate::model::EqPreset::Flat,
+                                    ) {
+                                        self.player_menu = PlayerMenu::SettingsEqualizer;
+                                        interacted = true;
+                                    }
 
-                                if self.can_toggle_native_window() && popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Aspect,
-                                    i18n::t("watch.popovers.d3d_window"),
-                                    if self.playback.native_window { i18n::t("common.on") } else { i18n::t("common.off") },
-                                    self.playback.native_window,
-                                ) {
-                                    self.toggle_native_window();
-                                    self.player_menu = PlayerMenu::None;
-                                    interacted = true;
-                                }
-                                let stats_val = if self.show_stats_for_nerds {
-                                    i18n::t("common.on")
-                                } else {
-                                    i18n::t("common.off")
-                                };
-                                if popover_yt_menu_row(
-                                    ui,
-                                    YtMenuIcon::Stats,
-                                    i18n::t("watch.popovers.stats_for_nerds"),
-                                    stats_val,
-                                    self.show_stats_for_nerds,
-                                ) {
-                                    self.show_stats_for_nerds = !self.show_stats_for_nerds;
-                                    self.player_menu = PlayerMenu::None;
-                                    interacted = true;
-                                }
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Aspect,
+                                        i18n::t("watch.popovers.aspect_ratio"),
+                                        self.aspect_mode.label(),
+                                        self.aspect_mode != crate::model::AspectMode::Original,
+                                    ) {
+                                        self.player_menu = PlayerMenu::SettingsAspect;
+                                        interacted = true;
+                                    }
+
+                                    let amb_val = if self.ambient_glow {
+                                        i18n::t("common.on")
+                                    } else {
+                                        i18n::t("common.off")
+                                    };
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Ambient,
+                                        i18n::t("watch.popovers.ambient_mode"),
+                                        amb_val,
+                                        self.ambient_glow,
+                                    ) {
+                                        self.ambient_glow = !self.ambient_glow;
+                                        interacted = true;
+                                    }
+
+                                    if let Some(w) = &self.watch {
+                                        if w.audio_tracks.len() > 1 {
+                                            let tr_lbl = w
+                                                .audio_tracks
+                                                .get(self.selected_audio_idx)
+                                                .map(|t| {
+                                                    let s = t.label.trim();
+                                                    if s.chars().count() > 14 {
+                                                        format!(
+                                                            "{}…",
+                                                            s.chars().take(13).collect::<String>()
+                                                        )
+                                                    } else {
+                                                        s.to_owned()
+                                                    }
+                                                })
+                                                .unwrap_or_else(|| i18n::t("common.default").to_owned());
+                                            if popover_yt_menu_row(
+                                                ui,
+                                                YtMenuIcon::AudioTrack,
+                                                i18n::t("watch.popovers.audio_track"),
+                                                &tr_lbl,
+                                                false,
+                                            ) {
+                                                self.player_menu = PlayerMenu::SettingsAudioTrack;
+                                                interacted = true;
+                                            }
+                                        }
+                                        if !w.captions.is_empty() {
+                                            let cc_val = self
+                                                .selected_caption_idx
+                                                .and_then(|i| w.captions.get(i))
+                                                .map(|c| c.language_code.to_uppercase())
+                                                .unwrap_or_else(|| i18n::t("common.off").to_owned());
+                                            if popover_yt_menu_row(
+                                                ui,
+                                                YtMenuIcon::Captions,
+                                                i18n::t("watch.popovers.subtitles_cc"),
+                                                &cc_val,
+                                                self.selected_caption_idx.is_some(),
+                                            ) {
+                                                self.player_menu = PlayerMenu::Captions;
+                                                interacted = true;
+                                            }
+                                        }
+                                    }
+
+                                    // Clean formatting like "Normal", "1.25x", "1.5x", "2x"
+                                    let speed_val = if (self.speed - 1.0).abs() < 0.01 {
+                                        i18n::t("watch.popovers.normal").to_owned()
+                                    } else {
+                                        let s = format!("{:.2}", self.speed);
+                                        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+                                        format!("{trimmed}x")
+                                    };
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Speed,
+                                        i18n::t("watch.popovers.playback_speed"),
+                                        &speed_val,
+                                        (self.speed - 1.0).abs() >= 0.01,
+                                    ) {
+                                        self.player_menu = PlayerMenu::SettingsSpeed;
+                                        interacted = true;
+                                    }
+
+                                    let qual_val = if let Some(f) = self
+                                        .selected_format_idx
+                                        .and_then(|i| self.watch.as_ref()?.video_formats.get(i))
+                                    {
+                                        let (lbl, badge) = f.yt_label();
+                                        match badge {
+                                            Some("4K") => format!("{lbl} 4K"),
+                                            _ => lbl,
+                                        }
+                                    } else if self.playback.video_h > 0 {
+                                        let h = self.playback.video_h;
+                                        let cls = if h >= 2100 {
+                                            2160
+                                        } else if h >= 1400 {
+                                            1440
+                                        } else if h >= 1000 {
+                                            1080
+                                        } else if h >= 680 {
+                                            720
+                                        } else if h >= 440 {
+                                            480
+                                        } else if h >= 320 {
+                                            360
+                                        } else if h >= 210 {
+                                            240
+                                        } else {
+                                            144
+                                        };
+                                        i18n::tf("watch.popovers.auto_res", &[("res", &cls.to_string())])
+                                    } else {
+                                        i18n::t("watch.popovers.auto").to_owned()
+                                    };
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Quality,
+                                        i18n::t("watch.popovers.quality"),
+                                        &qual_val,
+                                        false,
+                                    ) {
+                                        self.player_menu = PlayerMenu::SettingsQuality;
+                                        interacted = true;
+                                    }
+
+                                    let ab_val = match (self.ab_loop_a, self.ab_loop_b) {
+                                        (Some(_), Some(_)) => i18n::t("common.active"),
+                                        (Some(_), None) => i18n::t("watch.popovers.a_set"),
+                                        _ => i18n::t("common.off"),
+                                    };
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Loop,
+                                        i18n::t("watch.popovers.ab_loop_frame"),
+                                        ab_val,
+                                        self.ab_loop_a.is_some(),
+                                    ) {
+                                        self.player_menu = PlayerMenu::SettingsTools;
+                                        interacted = true;
+                                    }
+
+                                    if self.can_toggle_native_window() && popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Aspect,
+                                        i18n::t("watch.popovers.d3d_window"),
+                                        if self.playback.native_window { i18n::t("common.on") } else { i18n::t("common.off") },
+                                        self.playback.native_window,
+                                    ) {
+                                        self.toggle_native_window();
+                                        self.player_menu = PlayerMenu::None;
+                                        interacted = true;
+                                    }
+                                    let stats_val = if self.show_stats_for_nerds {
+                                        i18n::t("common.on")
+                                    } else {
+                                        i18n::t("common.off")
+                                    };
+                                    if popover_yt_menu_row(
+                                        ui,
+                                        YtMenuIcon::Stats,
+                                        i18n::t("watch.popovers.stats_for_nerds"),
+                                        stats_val,
+                                        self.show_stats_for_nerds,
+                                    ) {
+                                        self.show_stats_for_nerds = !self.show_stats_for_nerds;
+                                        self.player_menu = PlayerMenu::None;
+                                        interacted = true;
+                                    }
+                                    if !self.incognito_mode && let Some(w) = self.watch.as_ref().filter(|w| !w.is_live) {
+                                        let count = self.bookmarks.get(&w.id).map_or(0, |b| b.len());
+                                        if popover_yt_menu_row(ui, YtMenuIcon::Bookmark,
+                                            i18n::t("watch.popovers.bookmarks"), &count.to_string(), count > 0)
+                                        {
+                                            self.player_menu = PlayerMenu::SettingsBookmarks;
+                                            interacted = true;
+                                        }
+                                    }
+                                });
                             }
                             PlayerMenu::SettingsQuality => {
                                 if popover_submenu_header(ui, i18n::t("watch.popovers.quality")) {
@@ -400,35 +475,45 @@ impl YtApp {
                                     self.player_menu = PlayerMenu::Settings;
                                     interacted = true;
                                 }
-                                if popover_toggle_row(
-                                    ui,
-                                    i18n::t("watch.popovers.loudness_norm"),
-                                    self.loudnorm_enabled,
-                                ) {
-                                    self.loudnorm_enabled = !self.loudnorm_enabled;
-                                    self.apply_audio_filters_all();
-                                    self.toast(if self.loudnorm_enabled {
-                                        i18n::t("watch.popovers.loudnorm_on")
-                                    } else {
-                                        i18n::t("watch.popovers.loudnorm_off")
-                                    });
-                                    interacted = true;
-                                }
-                                ui.add_space(4.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-                                for &preset in &crate::model::EqPreset::ALL {
-                                    let active = self.eq_preset == preset;
-                                    if popover_quality_row(ui, preset.label(), None, active, "") {
-                                        self.eq_preset = preset;
+                                ScrollArea::vertical().id_salt("audio_settings").max_height(max_pop_h - 40.0).show(ui, |ui| {
+                                    if popover_toggle_row(
+                                        ui,
+                                        i18n::t("watch.popovers.loudness_norm"),
+                                        self.loudnorm_enabled,
+                                    ) {
+                                        self.loudnorm_enabled = !self.loudnorm_enabled;
                                         self.apply_audio_filters_all();
-                                        self.toast(i18n::tf(
-                                            "watch.popovers.eq_toast",
-                                            &[("preset", preset.label())],
-                                        ));
+                                        self.toast(if self.loudnorm_enabled {
+                                            i18n::t("watch.popovers.loudnorm_on")
+                                        } else {
+                                            i18n::t("watch.popovers.loudnorm_off")
+                                        });
                                         interacted = true;
                                     }
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    for &preset in &crate::model::EqPreset::ALL {
+                                        let active = self.eq_preset == preset;
+                                        if popover_quality_row(ui, preset.label(), None, active, "") {
+                                            self.eq_preset = preset;
+                                            self.apply_audio_filters_all();
+                                            self.toast(i18n::tf(
+                                                "watch.popovers.eq_toast",
+                                                &[("preset", preset.label())],
+                                            ));
+                                            interacted = true;
+                                        }
+                                    }
+                                    self.draw_audio_tuning(ui);
+                                });
+                            }
+                            PlayerMenu::SettingsBookmarks => {
+                                if popover_submenu_header(ui, i18n::t("watch.popovers.bookmarks")) {
+                                    self.player_menu = PlayerMenu::Settings;
+                                    interacted = true;
                                 }
+                                self.draw_bookmarks(ui, max_pop_h - 80.0);
                             }
                             PlayerMenu::SettingsAspect => {
                                 if popover_submenu_header(ui, i18n::t("watch.popovers.aspect_ratio")) {
@@ -1381,6 +1466,7 @@ fn popover_toggle_row(ui: &mut egui::Ui, label: &str, on: bool) -> bool {
 enum YtMenuIcon {
     AudioOnly,
     Equalizer,
+    Bookmark,
     Aspect,
     Ambient,
     AudioTrack,
@@ -1453,6 +1539,12 @@ fn draw_yt_menu_icon(painter: &egui::Painter, c: egui::Pos2, kind: YtMenuIcon, c
             painter.add(egui::Shape::line(pts, st));
             painter.line_segment([pos2(c.x, c.y + 2.5), pos2(c.x + 3.2, c.y - 2.2)], st);
             painter.circle_filled(pos2(c.x, c.y + 2.5), 1.5, col);
+        }
+        YtMenuIcon::Bookmark => {
+            let points = [(-5., -7.), (5., -7.), (5., 7.), (0., 3.), (-5., 7.), (-5., -7.)];
+            painter.add(egui::Shape::line(
+                points.into_iter().map(|(x, y)| c + vec2(x, y)).collect(), st,
+            ));
         }
         YtMenuIcon::Loop => {
             let r = Rect::from_center_size(c, vec2(13.0, 9.0));
