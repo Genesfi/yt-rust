@@ -795,7 +795,8 @@ impl YtApp {
                                                             );
                                                         }
                                                         if btn.clicked()
-                                                            && !is_active
+                                                            && (!is_active
+                                                                || self.page == Page::Shorts)
                                                             && !drag_blocked_click
                                                         {
                                                             *switch_to_tab = Some(tab_idx);

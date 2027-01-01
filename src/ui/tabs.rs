@@ -353,6 +353,9 @@ impl YtApp {
             if bg.audio_only_mode || bg.playback.native_window {
                 continue;
             }
+            if is_mini_pip && !self.video_track_hidden {
+                m.set_video_enabled(true);
+            }
             if should_keep_bg_video_warm(
                 bg.audio_only_mode,
                 bg.playback.paused,

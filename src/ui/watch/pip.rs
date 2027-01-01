@@ -50,6 +50,9 @@ impl YtApp {
                         if let Some(m) = &bg.mpv {
                             m.set_paused(true);
                         }
+                        if bg.watch_loading || bg.stream_recovering.is_some() {
+                            bg.start_paused = true;
+                        }
                         bg.playback.paused = true;
                     }
                     self.mini_player_dismissed = true;
@@ -63,6 +66,23 @@ impl YtApp {
                     self.mini_pip_tab = Some(next_tab);
                     self.mini_player_dismissed = false;
                     self.sync_background_tab_video_decoders();
+                }
+                MiniPlayerAction::PlayHistory(hi) => {
+                    self.switch_player_tab_to(target_tab);
+                    self.play_from_queue_history(hi);
+                }
+                MiniPlayerAction::PlayQueue(pi) => {
+                    self.switch_player_tab_to(target_tab);
+                    if let Some(next) = self.advance_queue_at(pi) {
+                        self.maybe_refill_mix_queue();
+                        self.open_video(next);
+                    }
+                }
+                MiniPlayerAction::PlayNext => {
+                    self.switch_player_tab_to(target_tab);
+                    if !self.queue.is_empty() {
+                        self.play_next_video();
+                    }
                 }
                 MiniPlayerAction::None => {}
             }
@@ -330,6 +350,9 @@ impl YtApp {
                                     } else {
                                         if let Some(m) = &self.mpv {
                                             m.set_paused(true);
+                                        }
+                                        if self.watch_loading || self.stream_recovering.is_some() {
+                                            self.start_paused = true;
                                         }
                                         self.playback.paused = true;
                                         self.watch_scrolled_into_pip = false;
@@ -1303,23 +1326,24 @@ impl YtApp {
                 self.persist_queue();
             }
         } else if let Some(hi) = play_hist_idx {
-            if let Some(target_tab) = previewing_bg_tab {
-                self.switch_player_tab_to(target_tab);
+            if previewing_bg_tab.is_some() {
+                mini_action = MiniPlayerAction::PlayHistory(hi);
+            } else {
+                self.play_from_queue_history(hi);
             }
-            self.play_from_queue_history(hi);
         } else if let Some(pi) = play_queue_idx {
-            if let Some(target_tab) = previewing_bg_tab {
-                self.switch_player_tab_to(target_tab);
-            }
-            if let Some(next) = self.advance_queue_at(pi) {
+            if previewing_bg_tab.is_some() {
+                mini_action = MiniPlayerAction::PlayQueue(pi);
+            } else if let Some(next) = self.advance_queue_at(pi) {
                 self.maybe_refill_mix_queue();
                 self.open_video(next);
             }
         } else if play_next_now && !self.queue.is_empty() {
-            if let Some(target_tab) = previewing_bg_tab {
-                self.switch_player_tab_to(target_tab);
+            if previewing_bg_tab.is_some() {
+                mini_action = MiniPlayerAction::PlayNext;
+            } else {
+                self.play_next_video();
             }
-            self.play_next_video();
         }
 
         if mini_action == MiniPlayerAction::PopOutWinPip && previewing_bg_tab.is_none() {
@@ -1918,6 +1942,9 @@ impl YtApp {
             if let Some(m) = &self.mpv {
                 m.set_paused(true);
             }
+            if self.watch_loading || self.stream_recovering.is_some() {
+                self.start_paused = true;
+            }
             self.playback.paused = true;
             if self.win_pip_saved_page != Page::Watch {
                 self.page = self.win_pip_saved_page;
@@ -1936,6 +1963,9 @@ enum MiniPlayerAction {
     Close,
     PopOutWinPip,
     SelectTab(usize),
+    PlayHistory(usize),
+    PlayQueue(usize),
+    PlayNext,
 }
 
 fn draw_mini_pip_tab_badge(
