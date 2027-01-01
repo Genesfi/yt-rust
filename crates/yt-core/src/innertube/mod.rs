@@ -213,7 +213,11 @@ pub async fn fetch_web_config(
         .or_else(|| extract_json_str(&html, "\"gl\":\""))
         .filter(|g| g.len() == 2)
         .unwrap_or_else(|| "US".to_owned());
-    let delegated_session_id = extract_json_str(&html, "\"DELEGATED_SESSION_ID\":\"");
+    let delegated_session_id = session
+        .and_then(|s| s.delegated_session_id.as_deref())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .or_else(|| extract_json_str(&html, "\"DELEGATED_SESSION_ID\":\""));
     let datasync_id = extract_json_str(&html, "\"DATASYNC_ID\":\"")
         .and_then(|raw| normalize_datasync_id(&raw));
 
@@ -281,12 +285,14 @@ pub async fn post_web(
 
     if let Some(s) = session {
         req = s.sign(req, ORIGIN);
-        if let Some(page_id) = cfg
-            .delegated_session_id
-            .as_deref()
-            .filter(|p| !p.is_empty())
-        {
-            req = req.header("X-Goog-PageId", page_id);
+        if s.delegated_session_id.as_deref().is_none_or(str::is_empty) {
+            if let Some(page_id) = cfg
+                .delegated_session_id
+                .as_deref()
+                .filter(|p| !p.is_empty())
+            {
+                req = req.header("X-Goog-PageId", page_id);
+            }
         }
     } else {
         req = req.header("Cookie", CONSENT_COOKIE);

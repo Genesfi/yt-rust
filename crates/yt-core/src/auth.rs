@@ -57,6 +57,9 @@ pub struct Session {
     pub account_avatar: Option<String>,
     #[serde(default)]
     pub account_channel_id: Option<String>,
+    /// Brand Account / delegated channel page ID sent as `X-Goog-PageId`.
+    #[serde(default)]
+    pub delegated_session_id: Option<String>,
 }
 
 /// Writes a credential fallback file (used when the OS keyring is unavailable).
@@ -106,6 +109,7 @@ impl Session {
             account_name: None,
             account_avatar: None,
             account_channel_id: None,
+            delegated_session_id: None,
         }
     }
 
@@ -225,7 +229,61 @@ impl Session {
             )
         });
         list.insert(0, session.clone());
-        list.truncate(5);
+        list.truncate(10);
+        Self::store_saved_accounts(&list, data_dir);
+        summaries_of(&list)
+    }
+
+    /// Merge channels discovered via `account/accounts_list` (including Brand Accounts)
+    /// into the saved accounts list without disturbing the active session's position at index 0.
+    pub fn merge_discovered_accounts(
+        discovered: &[Self],
+        active: &Self,
+        data_dir: &Path,
+    ) -> Vec<SavedAccountSummary> {
+        let mut list = Self::load_saved_accounts(data_dir);
+        for item in discovered {
+            let matches_active = item.matches_account(
+                active.account_channel_id.as_deref(),
+                active.account_name.as_deref(),
+            ) || (item.session_index == active.session_index
+                && item.delegated_session_id == active.delegated_session_id);
+            if matches_active {
+                continue;
+            }
+            if let Some(existing) = list.iter_mut().find(|e| {
+                e.matches_account(
+                    item.account_channel_id.as_deref(),
+                    item.account_name.as_deref(),
+                ) || (e.session_index == item.session_index
+                    && e.delegated_session_id == item.delegated_session_id
+                    && e.cookie == item.cookie)
+            }) {
+                existing.cookie = item.cookie.clone();
+                existing.session_index = item.session_index;
+                if item.delegated_session_id.is_some() {
+                    existing.delegated_session_id = item.delegated_session_id.clone();
+                }
+                if !item
+                    .account_name
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .is_empty()
+                {
+                    existing.account_name = item.account_name.clone();
+                }
+                if item.account_avatar.is_some() {
+                    existing.account_avatar = item.account_avatar.clone();
+                }
+                if item.account_channel_id.is_some() {
+                    existing.account_channel_id = item.account_channel_id.clone();
+                }
+            } else {
+                list.push(item.clone());
+            }
+        }
+        list.truncate(10);
         Self::store_saved_accounts(&list, data_dir);
         summaries_of(&list)
     }
@@ -276,6 +334,13 @@ impl Session {
         let mut r = req
             .header("Cookie", &self.cookie)
             .header("X-Goog-AuthUser", self.session_index.to_string());
+        if let Some(page_id) = self
+            .delegated_session_id
+            .as_deref()
+            .filter(|p| !p.is_empty())
+        {
+            r = r.header("X-Goog-PageId", page_id);
+        }
         if let Some(auth) = self.authorization(origin) {
             r = r.header("Authorization", auth);
         }
@@ -689,5 +754,50 @@ mod tests {
         assert_eq!(sum[0].name, "Yan Gustian");
         assert_eq!(sum[0].channel_id.as_deref(), Some("UC_YAN_123"));
         assert_eq!(sum[1].name, "Alt Account");
+    }
+
+    #[test]
+    fn signs_x_goog_pageid_and_merges_brand_accounts() {
+        let client = reqwest::Client::new();
+        let mut primary = Session::from_cookie_with_index("SAPISID=same".to_owned(), 0);
+        primary.account_name = Some("Primary".to_owned());
+        primary.account_channel_id = Some("UC_PRIMARY".to_owned());
+
+        let req_primary = primary
+            .sign(client.get("https://www.youtube.com/"), "https://www.youtube.com")
+            .build()
+            .unwrap();
+        assert!(req_primary.headers().get("X-Goog-PageId").is_none());
+
+        let mut brand = Session::from_cookie_with_index("SAPISID=same".to_owned(), 0);
+        brand.delegated_session_id = Some("10987654321".to_owned());
+        brand.account_name = Some("Second Brand".to_owned());
+        brand.account_channel_id = Some("UC_BRAND".to_owned());
+
+        let req_brand = brand
+            .sign(client.get("https://www.youtube.com/"), "https://www.youtube.com")
+            .build()
+            .unwrap();
+        assert_eq!(
+            req_brand.headers().get("X-Goog-PageId").and_then(|v| v.to_str().ok()),
+            Some("10987654321")
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "yt_rust_brand_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        Session::save_account_snapshot(&primary, &dir);
+        let merged = Session::merge_discovered_accounts(&[primary.clone(), brand.clone()], &primary, &dir);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].channel_id.as_deref(), Some("UC_PRIMARY"));
+        assert_eq!(merged[1].channel_id.as_deref(), Some("UC_BRAND"));
+        let loaded = Session::load_saved_accounts(&dir);
+        assert_eq!(loaded[1].delegated_session_id.as_deref(), Some("10987654321"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

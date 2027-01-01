@@ -304,7 +304,12 @@ impl Backend {
                                 {
                                     let mut active = current.lock().unwrap();
                                     if epoch.load(Ordering::SeqCst) != 0
-                                        || active.as_ref().is_none_or(|s| s.cookie != s_acc.cookie)
+                                        || active.as_ref().is_none_or(|s| {
+                                            s.cookie != s_acc.cookie
+                                                || s.session_index != s_acc.session_index
+                                                || s.delegated_session_id
+                                                    != s_acc.delegated_session_id
+                                        })
                                         || (s_acc.account_channel_id.is_some()
                                             && !s_acc.verifies_identity(channel_id.as_deref(), &name))
                                     {
@@ -330,6 +335,30 @@ impl Backend {
                                         });
                                         wake_acc();
                                     }
+                                }
+                                let discovered =
+                                    innertube::fetch_accounts_list(&http_acc, &cfg_acc, &s_acc)
+                                        .await;
+                                if !discovered.is_empty() && epoch.load(Ordering::SeqCst) == 0 {
+                                    let extra: Vec<Session> = discovered
+                                        .into_iter()
+                                        .map(|opt| {
+                                            let mut item = Session::from_cookie_with_index(
+                                                s_acc.cookie.clone(),
+                                                opt.session_index,
+                                            );
+                                            item.delegated_session_id = opt.delegated_session_id;
+                                            item.account_name = Some(opt.name);
+                                            item.account_avatar = opt.avatar;
+                                            item.account_channel_id = opt.channel_id;
+                                            item
+                                        })
+                                        .collect();
+                                    let saved = Session::merge_discovered_accounts(
+                                        &extra, &s_acc, &dir_acc,
+                                    );
+                                    let _ = tx_acc.send(Response::SavedAccountsUpdated(saved));
+                                    wake_acc();
                                 }
                             });
                         }
@@ -3786,11 +3815,13 @@ impl Backend {
                                         login::Outcome::Cookie {
                                             cookie,
                                             session_index,
+                                            delegated_session_id,
                                         } => {
                                             let mut s = Session::from_cookie_with_index(
                                                 cookie,
                                                 session_index,
                                             );
+                                            s.delegated_session_id = delegated_session_id;
                                             cfg = innertube::fetch_web_config(&http, Some(&s))
                                                 .await;
                                             detected_gl = cfg.gl.clone();
@@ -3807,12 +3838,34 @@ impl Backend {
                                                 s.account_avatar = avatar;
                                                 s.account_channel_id = channel_id;
                                             }
+                                            let discovered = innertube::fetch_accounts_list(
+                                                &http, &cfg, &s,
+                                            )
+                                            .await;
+                                            let extra: Vec<Session> = discovered
+                                                .into_iter()
+                                                .map(|opt| {
+                                                    let mut item = Session::from_cookie_with_index(
+                                                        s.cookie.clone(),
+                                                        opt.session_index,
+                                                    );
+                                                    item.delegated_session_id =
+                                                        opt.delegated_session_id;
+                                                    item.account_name = Some(opt.name);
+                                                    item.account_avatar = opt.avatar;
+                                                    item.account_channel_id = opt.channel_id;
+                                                    item
+                                                })
+                                                .collect();
                                             let saved = {
                                                 let mut active = shared_session.lock().unwrap();
                                                 s.save(&data_dir);
                                                 *active = Some(s.clone());
                                                 auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
-                                                Session::save_account_snapshot(&s, &data_dir)
+                                                Session::save_account_snapshot(&s, &data_dir);
+                                                Session::merge_discovered_accounts(
+                                                    &extra, &s, &data_dir,
+                                                )
                                             };
                                             let _ =
                                                 resp_tx.send(Response::SavedAccountsUpdated(saved));
@@ -3949,6 +4002,8 @@ impl Backend {
                                                     continue;
                                                 }
                                                 let mut candidate = Session::from_cookie_with_index(source.cookie.clone(), slot);
+                                                candidate.delegated_session_id =
+                                                    target.delegated_session_id.clone();
                                                 let config = innertube::fetch_web_config(&http, Some(&candidate)).await;
                                                 let Some((label, avatar, id)) =
                                                     innertube::fetch_account_info(&http, &config, &candidate).await

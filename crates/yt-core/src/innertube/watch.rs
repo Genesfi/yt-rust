@@ -1775,12 +1775,14 @@ async fn player_tv_profile(
         }
         if let Some(s) = session {
             req = s.sign(req, ORIGIN);
-            if let Some(page_id) = cfg
-                .delegated_session_id
-                .as_deref()
-                .filter(|p| !p.is_empty())
-            {
-                req = req.header("X-Goog-PageId", page_id);
+            if s.delegated_session_id.as_deref().is_none_or(str::is_empty) {
+                if let Some(page_id) = cfg
+                    .delegated_session_id
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                {
+                    req = req.header("X-Goog-PageId", page_id);
+                }
             }
         } else {
             req = req.header("Cookie", CONSENT_COOKIE);
@@ -1848,12 +1850,14 @@ pub async fn player_web_with_ua(
     }
     if let Some(s) = session {
         req = s.sign(req, ORIGIN);
-        if let Some(page_id) = cfg
-            .delegated_session_id
-            .as_deref()
-            .filter(|p| !p.is_empty())
-        {
-            req = req.header("X-Goog-PageId", page_id);
+        if s.delegated_session_id.as_deref().is_none_or(str::is_empty) {
+            if let Some(page_id) = cfg
+                .delegated_session_id
+                .as_deref()
+                .filter(|p| !p.is_empty())
+            {
+                req = req.header("X-Goog-PageId", page_id);
+            }
         }
     } else {
         req = req.header("Cookie", CONSENT_COOKIE);
