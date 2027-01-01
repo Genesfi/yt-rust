@@ -155,7 +155,14 @@ See [android/README.md](android/README.md) for setup details and [android/ROADMA
 
 ---
 
+## Desktop playback controls
+
+- Open **Equalizer** in the player gear or playback settings. Choose a preset and drag any of the five points up or down in 0.5 dB steps. The first edit switches to **Custom** and retains the preset’s frequencies. Double-click a point to return it to 0 dB. **Volume boost** applies across tabs from 100% to 200% with peak limiting. **Reset** restores the boost to 100%.
+- For a recorded video, open **Bookmarks** in the player gear. Select **Add bookmark** to save the current second. Type a note beside the timestamp, select the time to jump back, or use × to delete it. Bookmarks stay on this device and are hidden in Incognito.
+
 ## Build & Run
+
+Windows users can choose the per-user `*-windows-x86_64-setup.exe` installer or the portable executable or ZIP from [Releases](https://github.com/Genesfi/yt-rust/releases). The installer adds a Start menu shortcut.
 
 ### Desktop (Windows / macOS / Linux)
 - [Rust toolchain](https://rustup.rs/) (**Edition 2024**)
@@ -196,7 +203,7 @@ cd android
 
 ## Contributing
 
-Contributions are welcome! Whether improving InnerTube resilience, polishing UI/UX, or tackling items in [ROADMAP.md](ROADMAP.md):
+We welcome bug fixes, translations, UI improvements, and new features.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, commit format, and PR guidelines (**one PR = one focused change**).
 2. Want to translate **yt-rust** into your language? Check [TRANSLATING.md](TRANSLATING.md) — you can test live without compiling and open a single-file PR adding `assets/locales/<code>.json`.
