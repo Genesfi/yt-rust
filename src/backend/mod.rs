@@ -477,6 +477,9 @@ impl Backend {
                     > = Arc::new(std::sync::Mutex::new(HashMap::new()));
                     let download_controls: Arc<std::sync::Mutex<HashMap<u64, Arc<AtomicU8>>>> =
                         Arc::new(std::sync::Mutex::new(HashMap::new()));
+                    let ai_cut_tasks: Arc<
+                        std::sync::Mutex<HashMap<u64, tokio::task::AbortHandle>>,
+                    > = Arc::new(std::sync::Mutex::new(HashMap::new()));
                     {
                         let rot_http = http.clone();
                         let rot_sess = shared_session.clone();
@@ -510,6 +513,7 @@ impl Backend {
                         let watch_notify = watch_notify.clone();
                         let hover_cache = hover_cache.clone();
                         let hover_gen = hover_gen.clone();
+                        let ai_cut_tasks = ai_cut_tasks.clone();
 
                         match req {
                             Request::RefreshGuide => {
@@ -5089,6 +5093,7 @@ impl Backend {
                                 });
                             }
                             Request::AnalyzeAiCut {
+                                request_id,
                                 video_id,
                                 video_title,
                                 video_duration,
@@ -5096,8 +5101,10 @@ impl Backend {
                                 config,
                                 force_refresh,
                             } => {
-                                tokio::spawn(async move {
-                                    match crate::ai_cut::analyze_transcript_for_cuts(
+                                let tasks = ai_cut_tasks.clone();
+                                let tasks_done = ai_cut_tasks.clone();
+                                let handle = tokio::spawn(async move {
+                                    let res = crate::ai_cut::analyze_transcript_for_cuts(
                                         &http,
                                         &data_dir,
                                         &config,
@@ -5107,10 +5114,14 @@ impl Backend {
                                         &cues,
                                         force_refresh,
                                     )
-                                    .await
-                                    {
+                                    .await;
+                                    if let Ok(mut map) = tasks_done.lock() {
+                                        map.remove(&request_id);
+                                    }
+                                    match res {
                                         Ok((segments, keep_spans, model, from_cache)) => {
                                             let _ = resp_tx.send(Response::AiCutReady {
+                                                request_id,
                                                 video_id,
                                                 segments,
                                                 keep_spans,
@@ -5121,6 +5132,7 @@ impl Backend {
                                         }
                                         Err(e) => {
                                             let _ = resp_tx.send(Response::AiCutReady {
+                                                request_id,
                                                 video_id,
                                                 segments: Vec::new(),
                                                 keep_spans: Vec::new(),
@@ -5132,6 +5144,18 @@ impl Backend {
                                     }
                                     wake();
                                 });
+                                if let Ok(mut map) = tasks.lock() {
+                                    if !handle.is_finished() {
+                                        map.insert(request_id, handle.abort_handle());
+                                    }
+                                }
+                            }
+                            Request::CancelAiCut { request_id } => {
+                                if let Ok(mut map) = ai_cut_tasks.lock() {
+                                    if let Some(handle) = map.remove(&request_id) {
+                                        handle.abort();
+                                    }
+                                }
                             }
                             Request::SummarizeVideo {
                                 request_id,
