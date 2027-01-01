@@ -574,10 +574,10 @@ async fn verified_vod_master(
     http: &reqwest::Client,
     url: &str,
     target_height: u32,
+    ua: &str,
 ) -> Option<String> {
     // Match the desktop proxy's quality and audio selection. A readable
     // master alone does not mean the CDN will serve the selected segments.
-    let ua = innertube::VISIONOS_UA;
     let attempt = async {
         let master = innertube::fetch_hls_master_text_with_ua(
             &crate::proxy::client_for_url(http, url), url, ua,
@@ -623,9 +623,10 @@ async fn probe_selected_vod_hls(
     http: &reqwest::Client,
     url: &str,
     target_height: u32,
+    ua: &str,
     proxy: Option<&StreamProxy>,
 ) -> bool {
-    let Some(master) = verified_vod_master(http, url, target_height).await else {
+    let Some(master) = verified_vod_master(http, url, target_height, ua).await else {
         return false;
     };
     if let Some(proxy) = proxy {
@@ -666,7 +667,7 @@ async fn retry_visionos_hls(
     let hls = data.hls_url.as_deref()
         .and_then(|url| yt_core::botguard::apply_pot_to_hls_url(url, &pot.stream))
         .ok_or_else(|| anyhow::anyhow!("no HLS manifest"))?;
-    let master = verified_vod_master(http, &hls, target_h).await
+    let master = verified_vod_master(http, &hls, target_h, innertube::VISIONOS_UA).await
         .ok_or_else(|| anyhow::anyhow!("HLS preflight failed"))?;
     let (formats, audio) = innertube::parse_hls_master_variants(&master, &hls);
     let idx = pick_format_index(&formats, target_h)
@@ -757,6 +758,96 @@ async fn recover_visionos_vod(
     data.audio_content_length = 0;
     data.audio_tracks = tracks;
     Some(url)
+}
+
+/// Probes direct streams from an Android VR player response and applies them onto `data`
+/// (preserving existing watch metadata) only if both selected video and audio pass preflight.
+async fn probe_android_vr_vod_data(
+    http: &reqwest::Client,
+    data: &mut WatchData,
+    vr_data: WatchData,
+    quality: PreferredQuality,
+    target_h: u32,
+    proxy: Option<&StreamProxy>,
+    prefetch_blocks: usize,
+) -> Option<(String, Option<String>, Option<usize>, u32)> {
+    let ua = innertube::ANDROID_VR_UA;
+    let (_, _, idx, raw_v, raw_a) = select_and_wrap_watch_height(
+        &vr_data,
+        target_h,
+        quality != PreferredQuality::Best4K,
+        None,
+        Some(ua),
+        0,
+    )?;
+    let selected_idx = idx.or_else(|| pick_format_index(&vr_data.video_formats, target_h))?;
+    let video = vr_data.video_formats.get(selected_idx)?;
+    if !video.has_audio && raw_a.is_none() {
+        return None;
+    }
+    let ok = match raw_a.as_deref() {
+        Some(a) => {
+            let (vo, ao) = tokio::join!(
+                probe_url_ok(http, &raw_v, ua),
+                probe_url_ok(http, a, ua),
+            );
+            vo && ao
+        }
+        None => probe_url_ok(http, &raw_v, ua).await,
+    };
+    if !ok {
+        return None;
+    }
+    let max_h = max_watch_height(&vr_data);
+    data.hls_url = None;
+    data.video_formats = vr_data.video_formats;
+    data.audio_url = vr_data.audio_url;
+    data.audio_content_length = vr_data.audio_content_length;
+    data.audio_tracks = vr_data.audio_tracks;
+    let (v_url, a_url, _, _, _) =
+        wrap_selected_format(data, selected_idx, proxy, Some(ua), prefetch_blocks);
+    Some((v_url, a_url, Some(selected_idx), max_h))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn probe_android_vr_vod(
+    yt_http: &reqwest::Client,
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+    data: &mut WatchData,
+    quality: PreferredQuality,
+    target_h: u32,
+    proxy: Option<&StreamProxy>,
+    prefetch_blocks: usize,
+) -> Option<(String, Option<String>, Option<usize>, u32)> {
+    let vr_data = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        innertube::android_vr_vod(yt_http, video_id, cfg),
+    )
+    .await
+    {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            log::info!("Android VR direct fallback unavailable for {video_id}");
+            return None;
+        }
+        Err(_) => {
+            log::info!("Android VR direct fallback timed out for {video_id}");
+            return None;
+        }
+    };
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        probe_android_vr_vod_data(http, data, vr_data, quality, target_h, proxy, prefetch_blocks),
+    )
+    .await
+    .ok()
+    .flatten();
+    if res.is_none() {
+        log::warn!("Android VR direct fallback for {video_id} failed preflight");
+    }
+    res
 }
 
 // A recently ended broadcast can advertise the full duration in videoDetails,
@@ -1387,6 +1478,8 @@ pub(super) fn stream_ua_for_source(stream_source: &str, used_ytdlp: bool) -> Opt
         Some(innertube::TV_UA)
     } else if stream_source.contains("WEB_SAFARI") {
         Some(innertube::WEB_SAFARI_UA)
+    } else if stream_source.contains("Android VR") {
+        Some(innertube::ANDROID_VR_UA)
     } else if used_ytdlp || stream_source.contains("WEB") {
         Some(innertube::WEB_UA)
     } else {
@@ -1503,7 +1596,7 @@ pub(super) async fn probe_and_wrap_solved_watch(
     if let Some(hls) = data.hls_url.clone() {
         // Avoid returning a 403-blocked HLS manifest without falling through to PO / yt-dlp.
         let usable = if !data.is_live && proxy.is_some() {
-            probe_selected_vod_hls(http, &hls, quality.max_height(), proxy).await
+            probe_selected_vod_hls(http, &hls, quality.max_height(), ua, proxy).await
         } else {
             probe_url_ok(http, &hls, ua).await
         };
@@ -2260,7 +2353,10 @@ pub(super) async fn resolve_web_native(
                         );
                     }
                     log::warn!(
-                        "{client_tag}+jsc auth stream for {video_id} (po={used_po}) failed preflight"
+                        "{client_tag}+jsc auth stream for {video_id} (po={used_po}, fmts={}, max={}p, hls={}) failed preflight",
+                        data.video_formats.len(),
+                        max_h,
+                        data.hls_url.is_some(),
                     );
                     if allow_potoken && auth_pot.is_none() && po_mode == PoTokenMode::Auto {
                         auth_pot = mint_auth_po_tokens_if_needed(cfg, potoken, video_id).await;
@@ -2685,7 +2781,7 @@ pub(super) async fn resolve_watch_inner(
                 let ios_hls_failed = if client == innertube::PlayerClient::Ios && !data.is_live
                     && let Some(hls) = data.hls_url.as_deref()
                     {
-                    !probe_selected_vod_hls(http, hls, target_h, proxy).await
+                    !probe_selected_vod_hls(http, hls, target_h, innertube::VISIONOS_UA, proxy).await
                 } else {
                     false
                 };
@@ -2763,7 +2859,7 @@ pub(super) async fn resolve_watch_inner(
                         let hls_alive = if client == innertube::PlayerClient::Ios && !data.is_live {
                             !ios_hls_failed
                         } else if !data.is_live && proxy.is_some() {
-                            probe_selected_vod_hls(http, &hls, target_h, proxy).await
+                            probe_selected_vod_hls(http, &hls, target_h, innertube::VISIONOS_UA, proxy).await
                         } else {
                             upgraded_from_hls || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await
                         };
@@ -2784,9 +2880,14 @@ pub(super) async fn resolve_watch_inner(
                             } else if !data.is_live && !data.is_members_only
                                 && !cancel_check.is_some_and(|cancelled| cancelled())
                             {
-                                recover_visionos_vod(http, &mut data, target_h, None, async {
+                                log::info!("iOS HLS recovery unavailable for {video_id}; trying iOS Producer HLS");
+                                let prod = recover_visionos_vod(http, &mut data, target_h, None, async {
                                     innertube::producer_vod(&yt_http, video_id, cfg).await?.hls_url
-                                }).await.map(|url| (url, "InnerTube (iOS Producer) HLS".to_owned()))
+                                }).await.map(|url| (url, "InnerTube (iOS Producer) HLS".to_owned()));
+                                if prod.is_none() {
+                                    log::info!("iOS Producer HLS recovery unavailable for {video_id}");
+                                }
+                                prod
                             } else {
                                 None
                             }
@@ -2866,6 +2967,34 @@ pub(super) async fn resolve_watch_inner(
                                     potoken.close_if_running();
                                 }
                                 log::info!("{source_label} resolved {video_id} (max={max_h}p)");
+                                return Ok(resp);
+                            }
+                        } else if !data.is_live && !data.is_members_only
+                            && !cancel_check.is_some_and(|cancelled| cancelled())
+                            && let Some((v_url, a_url, idx, max_h)) = probe_android_vr_vod(
+                                &yt_http, http, video_id, cfg, &mut data, quality, target_h, proxy, prefetch_blocks,
+                            ).await
+                        {
+                            let is_sd_capped = keep_as_backup(target_h, max_h, original_height.map(|h| h.min(target_h)));
+                            let vr_source = innertube::PlayerClient::AndroidVr.label().to_owned();
+                            let resp = Response::WatchReady {
+                                selected_video_url: v_url,
+                                selected_audio_url: a_url,
+                                selected_format_idx: idx,
+                                data: Box::new(data),
+                                used_ytdlp: false,
+                                stream_source: vr_source.clone(),
+                            };
+                            if is_sd_capped {
+                                log::warn!(
+                                    "{vr_source} for {video_id} only returned {max_h}p; keeping as SD fallback while trying WEB+jsc / yt-dlp HD"
+                                );
+                                sd_fallback = Some(resp);
+                            } else {
+                                if po_mode == PoTokenMode::Auto {
+                                    potoken.close_if_running();
+                                }
+                                log::info!("{vr_source} direct fallback recovered {video_id} (max={max_h}p)");
                                 return Ok(resp);
                             }
                         } else {
@@ -3476,7 +3605,9 @@ mod tests {
         // The first rendition is gone. A working 360p selection must still play.
         assert!(!super::probe_url_ok(&http, &master_url, "test").await);
         for height in [360, 720, 1080] {
-            results.push(super::probe_selected_vod_hls(&http, &master_url, height, None).await);
+            results.push(
+                super::probe_selected_vod_hls(&http, &master_url, height, crate::innertube::VISIONOS_UA, None).await,
+            );
         }
         let mut data = crate::innertube::build_watch_data("sample", serde_json::json!({}), None);
         for (height, expected) in [(1080, false), (360, true)] {
@@ -3500,6 +3631,106 @@ mod tests {
         http.get(done).send().await.unwrap();
         server.join().unwrap();
         assert_eq!(results, [true, false, false]);
+    }
+
+    #[tokio::test]
+    async fn android_vr_direct_fallback_checks_video_and_audio_and_keeps_metadata() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(5) {
+                let mut socket = stream.unwrap();
+                let mut lines = BufReader::new(&socket).lines().map(Result::unwrap);
+                let request = lines.next().unwrap();
+                for line in lines {
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let path = request.split_whitespace().nth(1).unwrap_or_default();
+                let (status, body) = match path {
+                    p if p.starts_with("/denied") => ("403 Forbidden", ""),
+                    "/done" => ("200 OK", "ok"),
+                    _ => ("200 OK", "media"),
+                };
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                if path == "/done" {
+                    break;
+                }
+            }
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut data = crate::innertube::build_watch_data(
+            "2dSyXRzXVqY",
+            serde_json::json!({"videoDetails": {"title": "Original Title"}}),
+            None,
+        );
+        data.hls_url = Some(format!("{base}/broken.m3u8"));
+        let denied_vr = crate::innertube::build_watch_data(
+            "2dSyXRzXVqY",
+            serde_json::json!({
+                "videoDetails": {"title": "VR Title"},
+                "streamingData": {
+                    "adaptiveFormats": [
+                        {"itag": 137, "url": format!("{base}/denied-v"), "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080},
+                        {"itag": 140, "url": format!("{base}/ok-a"), "mimeType": "audio/mp4; codecs=\"mp4a\""}
+                    ]
+                }
+            }),
+            None,
+        );
+        assert!(
+            super::probe_android_vr_vod_data(
+                &http,
+                &mut data,
+                denied_vr,
+                crate::model::PreferredQuality::P1080,
+                1080,
+                None,
+                0,
+            )
+            .await
+            .is_none()
+        );
+        assert!(data.hls_url.is_some());
+        let ok_vr = crate::innertube::build_watch_data(
+            "2dSyXRzXVqY",
+            serde_json::json!({
+                "videoDetails": {"title": "VR Title"},
+                "streamingData": {
+                    "adaptiveFormats": [
+                        {"itag": 137, "url": format!("{base}/ok-v"), "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080},
+                        {"itag": 140, "url": format!("{base}/ok-a"), "mimeType": "audio/mp4; codecs=\"mp4a\""}
+                    ]
+                }
+            }),
+            None,
+        );
+        let recovered = super::probe_android_vr_vod_data(
+            &http,
+            &mut data,
+            ok_vr,
+            crate::model::PreferredQuality::P1080,
+            1080,
+            None,
+            0,
+        )
+        .await;
+        assert!(recovered.is_some());
+        let (v_url, a_url, idx, max_h) = recovered.unwrap();
+        assert!(v_url.ends_with("/ok-v"));
+        assert_eq!(a_url.as_deref(), Some(format!("{base}/ok-a").as_str()));
+        assert_eq!(idx, Some(0));
+        assert_eq!(max_h, 1080);
+        assert_eq!(data.title, "Original Title");
+        assert!(data.hls_url.is_none());
+        http.get(format!("{base}/done")).send().await.unwrap();
+        server.join().unwrap();
     }
 
     #[tokio::test]
