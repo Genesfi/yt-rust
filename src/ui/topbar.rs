@@ -21,8 +21,9 @@ use super::{NotifFilter, Page, YtApp};
 impl YtApp {
     pub(super) fn join_home_tab(&self) -> bool {
         self.tab_glow.enabled
-            && !self.fullscreen && !matches!(self.page, Page::Watch | Page::Shorts)
-            && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
+            && !self.fullscreen
+            && self.page != Page::Watch
+            && (self.watch.is_some() || self.watch_loading || !self.bg_player_tabs.is_empty())
     }
 
     pub(super) fn draw_top_bar(&mut self, ui: &mut egui::Ui) {

@@ -36,7 +36,14 @@ impl YtApp {
                     self.scroll_watch_to_top = true;
                 }
                 MiniPlayerAction::Close => {
-                    self.close_player_tab_at(tab_idx);
+                    if let Some(bg) = self.bg_player_tabs.get_mut(bg_idx) {
+                        if let Some(m) = &bg.mpv {
+                            m.set_paused(true);
+                        }
+                        bg.playback.paused = true;
+                    }
+                    self.mini_player_dismissed = true;
+                    self.sync_background_tab_video_decoders();
                 }
                 MiniPlayerAction::PopOutWinPip => {
                     self.switch_player_tab_to(tab_idx);
@@ -316,7 +323,12 @@ impl YtApp {
                                     if previewing_bg_tab.is_some() {
                                         mini_action = MiniPlayerAction::Close;
                                     } else {
-                                        self.close_player_tab_at(self.active_player_tab);
+                                        if let Some(m) = &self.mpv {
+                                            m.set_paused(true);
+                                        }
+                                        self.playback.paused = true;
+                                        self.watch_scrolled_into_pip = false;
+                                        self.mini_player_dismissed = true;
                                     }
                                 }
                             }
@@ -1909,10 +1921,13 @@ impl YtApp {
             self.reload_active_stream();
         } else if close_video {
             self.exit_win_pip(ctx);
-            let was_single = self.bg_player_tabs.is_empty();
-            self.close_player_tab_at(self.active_player_tab);
-            if was_single {
+            if let Some(m) = &self.mpv {
+                m.set_paused(true);
+            }
+            self.playback.paused = true;
+            if self.win_pip_saved_page != Page::Watch {
                 self.page = self.win_pip_saved_page;
+                self.mini_player_dismissed = true;
             }
         } else if exit_pip {
             self.exit_win_pip(ctx);

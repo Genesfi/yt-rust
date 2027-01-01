@@ -429,6 +429,7 @@ pub struct YtApp {
     pub(super) dropboard_last_check: Option<Instant>,
     pub(super) active_player_tab: usize,
     pub(super) bg_player_tabs: Vec<Box<PlayerSlot>>,
+    pub(super) mini_player_dismissed: bool,
     pub(super) shorts_slot: Box<PlayerSlot>,
     pub(super) shorts_feed_mode: ShortsFeedMode,
     pub(super) shorts_sequence_continuation: Option<String>,
@@ -1500,6 +1501,7 @@ impl YtApp {
             shorts_paused_video: false,
             active_player_tab: 0,
             bg_player_tabs: Vec::new(),
+            mini_player_dismissed: false,
             shorts_slot: {
                 let mut s = Box::new(PlayerSlot::new(1.0));
                 s.volume = volume;
@@ -4984,8 +4986,8 @@ impl eframe::App for YtApp {
                 }
 
                 if !self.fullscreen
-                    && !matches!(self.page, Page::Watch | Page::Shorts)
-                    && (self.watch.is_some() || !self.bg_player_tabs.is_empty())
+                    && self.page != Page::Watch
+                    && (self.watch.is_some() || self.watch_loading || !self.bg_player_tabs.is_empty())
                 {
                     if self.join_home_tab() {
                         // Match Watch's 6/16 insets without moving the feed below the tabs.
@@ -5072,9 +5074,13 @@ impl eframe::App for YtApp {
         self.end_hover_preview_frame(&ctx);
         self.end_dearrow_card_frame(&ctx);
 
+        if self.page == Page::Watch && !self.watch_scrolled_into_pip {
+            self.mini_player_dismissed = false;
+        }
         let has_video_player = self.watch.is_some() || self.has_any_bg_watch();
         if !self.fullscreen
             && has_video_player
+            && !self.mini_player_dismissed
             && self.page != Page::Shorts
             && (self.page != Page::Watch || self.watch_scrolled_into_pip)
         {

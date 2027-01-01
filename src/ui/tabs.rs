@@ -342,7 +342,7 @@ impl YtApp {
             let Some(m) = &bg.mpv else {
                 continue;
             };
-            let is_mini_pip = active_empty && !pip_assigned && bg.watch.is_some();
+            let is_mini_pip = active_empty && !pip_assigned && !self.mini_player_dismissed && bg.watch.is_some();
             if is_mini_pip {
                 pip_assigned = true;
             }
@@ -424,6 +424,7 @@ impl YtApp {
         self.sync_background_tab_video_decoders();
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
+        self.mini_player_dismissed = false;
         self.flush_last_watched_now();
     }
 
@@ -463,6 +464,7 @@ impl YtApp {
         self.active_watch_id = None;
         self.watch_loading = false;
         self.watch_scrolled_into_pip = false;
+        self.mini_player_dismissed = false;
         self.sync_background_tab_video_decoders();
         true
     }
@@ -1865,6 +1867,7 @@ impl YtApp {
         }
         self.page = Page::Watch;
         self.watch_scrolled_into_pip = false;
+        self.mini_player_dismissed = false;
         self.scroll_watch_to_top = true;
         if self.autoplay_played_ids.len() >= 200 {
             self.autoplay_played_ids.clear();

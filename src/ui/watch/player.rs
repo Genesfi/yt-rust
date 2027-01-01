@@ -435,6 +435,9 @@ impl YtApp {
                 StreamOverlayAction::None => {}
             }
             return open_channel;
+        } else if !is_shorts && self.watch.is_none() && !self.watch_loading {
+            ui.painter().rect_filled(rect, radius, theme::surface());
+            return open_channel;
         } else if (self.watch_loading || self.libmpv_installed)
             && self.mpv_error.is_none()
         {
