@@ -760,6 +760,10 @@ fun YouScreen(
         var saved by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
         LaunchedEffect(accountInfo?.channelId) {
             saved = repository.savedAccounts()
+            val refreshed = repository.discoverBrandAccounts()
+            if (refreshed.isNotEmpty()) {
+                saved = refreshed
+            }
         }
         AlertDialog(
             onDismissRequest = { showAccountsSheet = false },

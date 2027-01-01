@@ -84,6 +84,8 @@ class SecureSessionStore(context: Context) {
             .remove("accounts_data")
             .remove("active_index_iv")
             .remove("active_index_data")
+            .remove("active_page_id_iv")
+            .remove("active_page_id_data")
             .apply()
     }
 

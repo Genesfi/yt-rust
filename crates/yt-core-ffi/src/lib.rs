@@ -115,9 +115,13 @@ impl YtAndroidClient {
         &self,
         cookie: String,
         index: u32,
+        delegated_session_id: Option<String>,
         expected_channel: Option<String>,
     ) -> Result<AndroidAccountInfo, YtError> {
         let mut candidate = Session::from_cookie_with_index(cookie, index);
+        candidate.delegated_session_id = delegated_session_id
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
         let mut cfg = innertube::fetch_web_config(&self.http, Some(&candidate)).await;
         let (name, avatar_url, channel_id) =
             innertube::fetch_account_info(&self.http, &cfg, &candidate)
@@ -143,12 +147,20 @@ impl YtAndroidClient {
         Ok(AndroidAccountInfo { name, avatar_url, channel_id })
     }
 
-    pub async fn set_session_cookie(&self, cookie: Option<String>, index: u32) {
+    pub async fn set_session_cookie(
+        &self,
+        cookie: Option<String>,
+        index: u32,
+        delegated_session_id: Option<String>,
+    ) {
         let mut guard = self.session.write().await;
         let dir = self.data_dir.clone();
         match cookie.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
             Some(c) => {
-                let s = Session::from_cookie_with_index(c, index);
+                let mut s = Session::from_cookie_with_index(c, index);
+                s.delegated_session_id = delegated_session_id
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty());
                 let s_clone = s.clone();
                 let d_clone = dir.clone();
                 let _ = tokio::task::spawn_blocking(move || s_clone.save(&d_clone)).await;
@@ -167,6 +179,25 @@ impl YtAndroidClient {
             let _ = std::fs::remove_file(web_config_cache_path(&dir));
         })
         .await;
+    }
+
+    pub async fn fetch_accounts_list(&self) -> Result<Vec<AndroidAccountOption>, YtError> {
+        let (cfg, session) = self.ensure_config().await;
+        let Some(sess) = session.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let list = innertube::fetch_accounts_list(&self.http, &cfg, sess).await;
+        Ok(list
+            .into_iter()
+            .map(|opt| AndroidAccountOption {
+                name: opt.name,
+                avatar_url: opt.avatar,
+                channel_id: opt.channel_id,
+                session_index: opt.session_index,
+                delegated_session_id: opt.delegated_session_id,
+                is_selected: opt.is_selected,
+            })
+            .collect())
     }
 
     pub async fn fetch_account_info(&self) -> Result<Option<AndroidAccountInfo>, YtError> {
@@ -1984,7 +2015,11 @@ impl YtAndroidClient {
 
 fn same_session(a: Option<&Session>, b: Option<&Session>) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => a.cookie == b.cookie && a.session_index == b.session_index,
+        (Some(a), Some(b)) => {
+            a.cookie == b.cookie
+                && a.session_index == b.session_index
+                && a.delegated_session_id == b.delegated_session_id
+        }
         (None, None) => true,
         _ => false,
     }
