@@ -821,7 +821,7 @@ fun YtRustRoot(
             containerColor = colors.surfaceElevated,
             title = {
                 Text(
-                    text = "Update Available (${info.tagName})",
+                    text = AndroidUpdater.dialogTitle(info),
                     color = colors.textPrimary,
                     fontWeight = FontWeight.SemiBold,
                 )
