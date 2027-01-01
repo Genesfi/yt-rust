@@ -155,7 +155,14 @@ See [android/README.md](android/README.md) for setup details and [android/ROADMA
 
 ---
 
+## Desktop playback controls
+
+- Open the player gear and select **Equalizer → Custom** to adjust five bands from 60 Hz to 10 kHz. **Volume boost** applies across tabs and ranges from 100% to 200%. A peak limiter controls boosted output.
+- For a recorded video, open **Bookmarks** in the player gear. Select **Add bookmark** to save the current second. Type a note beside the timestamp, select the time to jump back, or use × to delete it. Bookmarks stay on this device and are hidden in Incognito.
+
 ## Build & Run
+
+Windows users can choose the per-user `*-windows-x86_64-setup.exe` installer or the portable executable or ZIP from [Releases](https://github.com/Genesfi/yt-rust/releases). The installer adds a Start menu shortcut.
 
 ### Desktop (Windows / macOS / Linux)
 - [Rust toolchain](https://rustup.rs/) (**Edition 2024**)
@@ -196,7 +203,7 @@ cd android
 
 ## Contributing
 
-Contributions are welcome! Whether improving InnerTube resilience, polishing UI/UX, or tackling items in [ROADMAP.md](ROADMAP.md):
+We welcome bug fixes, translations, UI improvements, and new features.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, code style, commit format, and PR guidelines (**one PR = one focused change**).
 2. Want to translate **yt-rust** into your language? Check [TRANSLATING.md](TRANSLATING.md) — you can test live without compiling and open a single-file PR adding `assets/locales/<code>.json`.
