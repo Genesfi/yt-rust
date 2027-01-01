@@ -6,6 +6,7 @@
     "translators": ["yt-rust"]
   },
   "common": {
+    "creator_pair": "{first} dan {second}",
     "active": "Aktif",
     "add": "Tambah",
     "all": "Semua",

@@ -1510,10 +1510,10 @@ impl YtApp {
         let actions_needed_w = like_w + dislike_w + 78.0 + 104.0 + 76.0 + 34.0 + 24.0 + 8.0;
         let ch_title_w = ui
             .painter()
-            .layout_no_wrap(w.channel.clone(), theme::semibold(15.0), theme::text())
+            .layout_no_wrap(super::cards::creator_byline(&w.creators, &w.channel), theme::semibold(15.0), theme::text())
             .size()
             .x;
-        let ch_sub_w = if w.subscribers_text.is_empty() {
+        let ch_sub_w = if w.creators.len() >= 2 || w.subscribers_text.is_empty() {
             0.0
         } else {
             ui.painter()
@@ -1822,11 +1822,11 @@ impl YtApp {
             };
             let name_max_w = (ui.available_width() - sub_reserve).clamp(64.0, 240.0);
             let raw_title_galley = ui.painter().layout_no_wrap(
-                if collab { format!("{} + {} ▾", w.creators[0].name, w.creators[1].name) } else { w.channel.clone() },
+                super::cards::creator_byline(&w.creators, &w.channel),
                 theme::semibold(15.0),
                 theme::text(),
             );
-            let sub_galley = (!w.subscribers_text.is_empty()).then(|| {
+            let sub_galley = (!collab && !w.subscribers_text.is_empty()).then(|| {
                 ui.painter().layout_no_wrap(
                     crate::region::localize_yt_meta(&w.subscribers_text),
                     theme::regular(12.0),

@@ -2709,7 +2709,7 @@ fn draw_video_card_row(
                         .on_hover_text(title_tip);
                         ui.add_space(2.0);
                         let byline = if item.creators.len() >= 2 {
-                            Some(format!("{} + {} ▾", item.creators[0].name, item.creators[1].name))
+                            Some(creator_byline(&item.creators, &item.channel))
                         } else { None };
                         let ch_lbl = ui.add(
                             egui::Label::new(
@@ -3337,6 +3337,15 @@ pub(super) fn paint_avatar_at(ui: &mut egui::Ui, rect: Rect, url: Option<&str>, 
             Color32::WHITE,
         );
     }
+}
+
+pub(super) fn creator_byline(creators: &[crate::model::VideoCreator], fallback: &str) -> String {
+    let [first, second, rest @ ..] = creators else { return fallback.to_owned() };
+    let mut label = i18n::tf("common.creator_pair", &[("first", &first.name), ("second", &second.name)]);
+    if !rest.is_empty() {
+        label.push_str(&format!(" +{}", rest.len()));
+    }
+    label
 }
 
 pub(super) fn paint_creators(ui: &mut egui::Ui, rect: Rect, creators: &[crate::model::VideoCreator]) {
