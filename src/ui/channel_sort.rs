@@ -1,6 +1,6 @@
 //! Channel ordering is separate from YouTube's audience filter chips.
 use crate::model::{FeedChip, VideoItem};
-use crate::{i18n, theme};
+use crate::{i18n, theme, theme::icon};
 use egui::{Color32, RichText};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -264,45 +264,70 @@ impl ChannelSort {
             .collect();
         ui.add_enabled_ui(!loading, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for order in [Order::Latest, Order::Oldest, Order::Most, Order::Least] {
-                    if pill(ui, order.label(), current == order, false)
-                        && current != order
-                        && !loading
-                    {
-                        clicked = self.choose(order, chips).map(ChannelAction::Chip);
-                        self.apply(items);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                let sort_btn = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(format!("{}  {}", current.label(), icon::CHEVRON_DOWN))
+                                .font(theme::semibold(12.5))
+                                .color(theme::text()),
+                        )
+                        .min_size(egui::vec2(0.0, 32.0))
+                        .fill(theme::chip())
+                        .corner_radius(9),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                egui::Popup::menu(&sort_btn).show(|ui| {
+                    ui.set_width(188.0);
+                    ui.set_max_width(188.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for order in [Order::Latest, Order::Most, Order::Oldest, Order::Least] {
+                        if crate::ui::cards::draw_menu_option_row(
+                            ui,
+                            order.label(),
+                            current == order,
+                            true,
+                        ) {
+                            if current != order && !loading {
+                                clicked = self.choose(order, chips).map(ChannelAction::Chip);
+                                self.apply(items);
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+
+                let mut rendered_active = false;
+                for (idx, chip) in filters {
+                    let kind = audience(&chip.title);
+                    let label = match kind {
+                        Some(Audience::Members) => i18n::t("pages.channel.members"),
+                        Some(Audience::Public) => i18n::t("pages.channel.public"),
+                        None => &chip.title,
+                    };
+                    let selected = if kind.is_some() {
+                        active == kind
+                    } else {
+                        chip.selected
+                    };
+                    if selected && kind == active && active.is_some() {
+                        rendered_active = true;
+                    }
+                    if pill(ui, label, selected) {
+                        clicked = Some(if selected {
+                            self.filter(chips, None)
+                        } else {
+                            self.filter(chips, Some(idx))
+                        });
                     }
                 }
-                let has_audience =
-                    active.is_some() || filters.iter().any(|(_, c)| audience(&c.title).is_some());
-                if has_audience || !filters.is_empty() {
-                    if ui.available_size_before_wrap().x < 220.0 {
-                        ui.end_row();
-                    } else {
-                        ui.separator();
-                    }
-                    if has_audience
-                        && pill(ui, i18n::t("common.all"), active.is_none(), true)
-                        && active.is_some()
-                    {
+                if let Some(kind) = active.filter(|_| !rendered_active) {
+                    let label = match kind {
+                        Audience::Members => i18n::t("pages.channel.members"),
+                        Audience::Public => i18n::t("pages.channel.public"),
+                    };
+                    if pill(ui, label, true) {
                         clicked = Some(self.filter(chips, None));
-                    }
-                    for (idx, chip) in filters {
-                        let kind = audience(&chip.title);
-                        let label = match kind {
-                            Some(Audience::Members) => i18n::t("pages.channel.members"),
-                            Some(Audience::Public) => i18n::t("pages.channel.public"),
-                            None => &chip.title,
-                        };
-                        let selected = if kind.is_some() {
-                            active == kind
-                        } else {
-                            chip.selected
-                        };
-                        if pill(ui, label, selected, true) && !selected {
-                            clicked = Some(self.filter(chips, Some(idx)));
-                        }
                     }
                 }
             });
@@ -338,39 +363,26 @@ impl ChannelSort {
     }
 }
 
-fn pill(ui: &mut egui::Ui, label: &str, selected: bool, filter: bool) -> bool {
-    let (bg, fg) = match (selected, filter) {
-        (true, true) => (theme::yt_blue().gamma_multiply(0.16), theme::yt_blue()),
-        (true, false) => (
+fn pill(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    let (bg, fg) = if selected {
+        (
             theme::text(),
             if theme::is_dark() {
                 Color32::from_gray(17)
             } else {
                 Color32::WHITE
             },
-        ),
-        (false, true) => (Color32::TRANSPARENT, theme::text()),
-        (false, false) => (theme::chip(), theme::text()),
-    };
-    let border = if filter {
-        egui::Stroke::new(
-            1.0,
-            if selected {
-                theme::yt_blue()
-            } else {
-                theme::border()
-            },
         )
     } else {
-        egui::Stroke::NONE
+        (theme::chip(), theme::text())
     };
     let label = RichText::new(label).font(theme::semibold(12.5)).color(fg);
     ui.add(
         egui::Button::new(label)
             .min_size(egui::vec2(0.0, 32.0))
             .fill(bg)
-            .stroke(border)
-            .corner_radius(if filter { 16 } else { 9 }),
+            .stroke(egui::Stroke::NONE)
+            .corner_radius(9),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
     .clicked()
