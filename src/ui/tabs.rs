@@ -114,6 +114,7 @@ impl YtApp {
             &mut slot.active_playing_playlist_id,
         );
         std::mem::swap(&mut self.pending_resume, &mut slot.pending_resume);
+        std::mem::swap(&mut self.link_start, &mut slot.link_start);
         std::mem::swap(&mut self.comments, &mut slot.comments);
         std::mem::swap(&mut self.comments_next_token, &mut slot.comments_next_token);
         std::mem::swap(&mut self.comments_loading, &mut slot.comments_loading);
@@ -468,7 +469,7 @@ impl YtApp {
     }
 
     pub(super) fn open_video_in_second_tab(&mut self, _ctx: &egui::Context, item: VideoItem) {
-        if self.watch.is_none() && self.bg_player_tabs.is_empty() {
+        if self.watch.is_none() && !self.watch_loading && self.bg_player_tabs.is_empty() {
             self.open_video(item);
             return;
         }
@@ -1405,12 +1406,19 @@ impl YtApp {
         self.last_abr_progress_pos = 0.0;
 
         let force_zero = std::mem::take(&mut self.force_start_from_zero);
+        // Explicit link timestamps can be at zero or near the end, where
+        // ordinary history resume points would be discarded.
+        let link_start = self.link_start.take().map(f64::from)
+            .filter(|&t| data.duration_secs <= 0.0 || t < data.duration_secs);
         let start_at = if data.is_live || is_shorts || force_zero {
             if force_zero {
                 self.pending_resume = None;
                 self.resume_positions.remove(&data.id);
             }
             None
+        } else if link_start.is_some() {
+            self.pending_resume = None;
+            link_start
         } else {
             let valid_resume = |s: f64| -> bool {
                 s > 2.0 && (data.duration_secs <= 0.0 || s < data.duration_secs * 0.94)
@@ -1875,6 +1883,7 @@ impl YtApp {
 
     // Background queues use the same stream reset and request without navigating the UI.
     pub(super) fn load_watch_in_slot(&mut self, video_id: &str) {
+        self.link_start = None;
         let prev_id = self
             .watch
             .as_ref()

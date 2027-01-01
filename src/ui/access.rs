@@ -323,9 +323,7 @@ impl Access<'_> {
         let open_clicked = show_open && button(open, open_w, true, true, false);
         let retry_clicked = button(retry, retry_w, !show_open, !checking, checking);
         if let Some(id) = video_id.filter(|_| open_clicked) {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-                "https://www.youtube.com/watch?v={id}"
-            )));
+            super::open_watch_in_browser(ui.ctx(), &format!("https://www.youtube.com/watch?v={id}"));
         }
         retry_clicked
     }

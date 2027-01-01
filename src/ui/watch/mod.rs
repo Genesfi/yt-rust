@@ -1931,7 +1931,7 @@ impl YtApp {
                         i18n::t("watch.actions.open_browser"),
                         false,
                     ) {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&watch_url));
+                        super::open_watch_in_browser(ui.ctx(), &watch_url);
                         ui.close();
                     }
                     if super::cards::draw_menu_action_row(

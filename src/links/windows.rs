@@ -273,6 +273,21 @@ pub unsafe fn receive(lp: isize) -> Option<Target> {
     }
 }
 
+// Explicit "Open in browser" actions must not go through the HTTP handler again.
+pub fn handles_https() -> bool {
+    association("https", ASSOCSTR_PROGID).is_some_and(|s| s.eq_ignore_ascii_case(PROG_ID))
+}
+
+pub fn open_browser(raw: &str) -> anyhow::Result<()> {
+    let url = url::Url::parse(raw)?;
+    anyhow::ensure!(matches!(url.scheme(), "https" | "http"), "Unsupported link");
+    let name = configured_browser()
+        .ok_or_else(|| anyhow::anyhow!("Choose a browser in YT-Rust settings"))?;
+    let path = browser(&name).ok_or_else(|| anyhow::anyhow!("Selected browser is unavailable"))?;
+    Command::new(path).arg(url.as_str()).spawn()?;
+    Ok(())
+}
+
 pub fn dispatch(raw: &str) -> anyhow::Result<Option<Target>> {
     match route(raw) {
         Some(Route::Player(target)) => {
@@ -287,12 +302,7 @@ pub fn dispatch(raw: &str) -> anyhow::Result<Option<Target>> {
             Ok((!forward(&link)?).then_some(target))
         }
         Some(Route::Browser(url)) => {
-            let name = configured_browser()
-                .ok_or_else(|| anyhow::anyhow!("Choose a browser in YT-Rust settings"))?;
-            let path =
-                browser(&name).ok_or_else(|| anyhow::anyhow!("Selected browser is unavailable"))?;
-            // Do not invoke the system URL handler here, which would recurse.
-            Command::new(path).arg(url.as_str()).spawn()?;
+            open_browser(url.as_str())?;
             Ok(None)
         }
         None => anyhow::bail!("Unsupported link"),

@@ -13,6 +13,17 @@ mod tabs;
 mod topbar;
 mod watch;
 
+fn open_watch_in_browser(ctx: &egui::Context, url: &str) {
+    #[cfg(windows)]
+    if crate::links::handles_https() {
+        if let Err(err) = crate::links::open_browser(url) {
+            crate::links::show_error(&err);
+        }
+        return;
+    }
+    ctx.open_url(egui::OpenUrl::new_tab(url));
+}
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -338,6 +349,7 @@ pub struct YtApp {
     pub(super) save_queue_title: String,
     pub(super) save_queue_privacy: PlaylistPrivacy,
     pub(super) resume_positions: HashMap<String, f64>,
+    pub(super) link_start: Option<u32>,
     pub(super) pending_resume: Option<(String, f64, Option<f32>)>,
     pub(super) force_start_from_zero: bool,
     pub(super) autoplay_played_ids: HashSet<String>,
@@ -1417,6 +1429,7 @@ impl YtApp {
             save_queue_title: String::new(),
             save_queue_privacy: PlaylistPrivacy::Private,
             resume_positions,
+            link_start: None,
             pending_resume: None,
             force_start_from_zero: false,
             autoplay_played_ids: HashSet::new(),
@@ -2946,8 +2959,7 @@ impl YtApp {
         };
         match target {
             Target::Video(id, start) => {
-                let mut video = item(id);
-                video.resume_secs = start.map(f64::from);
+                let video = item(id);
                 if crate::links::new_tab() && (self.watch.is_some() || self.watch_loading) {
                     if let Some(mpv) = &self.mpv {
                         mpv.set_paused(true);
@@ -2956,6 +2968,7 @@ impl YtApp {
                 } else {
                     self.open_video(video);
                 }
+                self.link_start = start;
             }
             Target::Short(id) => {
                 let mut video = item(id);
