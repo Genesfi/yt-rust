@@ -87,7 +87,7 @@ import com.ytrust.android.data.YtRepository
 import com.ytrust.android.ui.components.ChannelAvatar
 import com.ytrust.android.ui.components.FeedShimmerList
 import com.ytrust.android.ui.components.FullBleedVideoCard
-import com.ytrust.android.ui.components.ShortsShelfSection
+import com.ytrust.android.ui.components.ShortsHorizontalShelfSection
 import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.theme.YtTheme
@@ -802,7 +802,43 @@ fun SearchScreen(
                     }
 
                     else -> {
-                        items(state.channels, key = { "ch_${it.id}" }) { ch ->
+                        val isAllTab = state.filter.kind == AndroidSearchType.ALL
+                        val hasMediaResults = state.videos.isNotEmpty() || state.shorts.isNotEmpty()
+                        val capChannels = isAllTab && hasMediaResults && state.channels.size > 2
+                        val visibleChannels = if (capChannels) state.channels.take(2) else state.channels
+
+                        if (isAllTab && state.channels.size > 1) {
+                            item(key = "search_channels_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Channels",
+                                        color = colors.textPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    if (capChannels) {
+                                        Text(
+                                            text = "See all",
+                                            color = colors.linkBlue,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { viewModel.setTypeFilter(AndroidSearchType.CHANNELS) }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        items(visibleChannels, key = { "ch_${it.id}" }) { ch ->
                             val isSub = state.subscribedOverrides[ch.id] ?: ch.isSubscribed
                             SearchChannelCard(
                                 channel = ch,
@@ -818,7 +854,7 @@ fun SearchScreen(
 
                         if (state.shorts.isNotEmpty()) {
                             item(key = "search_shorts") {
-                                ShortsShelfSection(
+                                ShortsHorizontalShelfSection(
                                     shorts = state.shorts,
                                     onShortClick = onVideoClick,
                                     onMoreClick = onMoreClick,
