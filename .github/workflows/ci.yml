@@ -121,6 +121,19 @@ jobs:
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "exe=$exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         id: pkg_win
+      - name: Build per-user Windows installer
+        if: runner.os == 'Windows'
+        id: installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $compiler = Join-Path "${env:ProgramFiles(x86)}" 'Inno Setup 6/ISCC.exe'
+          & $compiler "/DAppVersion=$env:APP_VERSION" scripts/windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $file = "yt-rust-$env:APP_VERSION-windows-x86_64-setup.exe"
+          if (!(Test-Path $file)) { throw "Missing $file" }
+          "file=$file" >> $env:GITHUB_OUTPUT
       - name: Package Unix release archive
         if: runner.os != 'Windows'
         id: pkg_unix
@@ -153,6 +166,7 @@ jobs:
           path: |
             ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
             ${{ steps.pkg_win.outputs.exe }}
+            ${{ steps.installer.outputs.file }}
             ${{ steps.pkg_dmg.outputs.file }}
             ${{ steps.pkg_appimage.outputs.file }}
 - name: Attest build provenance
@@ -192,7 +206,7 @@ subject-path: 'yt-rust-*-${{ matrix.asset_suffix }}.*'
 
           {
             echo "### Quick Start"
-            echo "- **Windows (x64)**: Download \`yt-rust-*-windows-x86_64.exe\` directly (or extract \`yt-rust-*-windows-x86_64.zip\` and run \`yt-rust.exe\`). If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
+            echo "- **Windows (x64)**: Install with \`yt-rust-*-windows-x86_64-setup.exe\` or download the portable \`yt-rust-*-windows-x86_64.exe\` (or extract \`yt-rust-*-windows-x86_64.zip\` and run \`yt-rust.exe\`). If \`libmpv-2.dll\` is not installed yet, open **Settings › Downloads & Engine** and click **Download libmpv-2.dll**."
             echo "- **macOS (Apple Silicon / Intel)**: Install \`mpv\` via Homebrew (\`brew install mpv\`), open the \`.dmg\` and drag \`yt-rust.app\` to Applications (or extract the \`.tar.gz\` and run \`./yt-rust\`). If Gatekeeper blocks an unsigned build, run \`xattr -cr /Applications/yt-rust.app\` (or \`xattr -cr yt-rust\`)."
             echo "- **Linux (x64)**: Install \`libmpv\` (\`sudo apt install libmpv2\` on Debian/Ubuntu 24.04+, or \`mpv\` on Arch/Fedora; note that stock Ubuntu 22.04 ships \`libmpv1\` so a newer \`libmpv.so.2\` is required), extract the \`.tar.gz\`, then run \`./yt-rust\`. Or download the \`.AppImage\`, \`chmod +x\` it and run it (host \`libmpv\`, GTK 3, and WebKitGTK 4.1 are still required)."
             echo "- **Android (\`v0.1.1\`)**: Sideload \`yt-rust-android-v*.apk\` on Android 8.0+ (\`arm64-v8a\` / \`x86_64\`). Official release sharing the Rust \`yt-core\` engine via UniFFI."
@@ -270,6 +284,7 @@ subject-path: 'yt-rust-*-${{ matrix.asset_suffix }}.*'
           files: |
             ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
             ${{ steps.pkg_win.outputs.exe }}
+            ${{ steps.installer.outputs.file }}
             ${{ steps.pkg_dmg.outputs.file }}
             ${{ steps.pkg_appimage.outputs.file }}
 
