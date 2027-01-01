@@ -6514,6 +6514,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link",
+ "windows-result",
+ "windows-strings",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7116,6 +7127,8 @@ dependencies = [
  "tokio",
  "url",
  "windows",
+ "windows-registry",
+ "windows-sys 0.61.2",
  "winresource",
  "wry",
  "yt-core",

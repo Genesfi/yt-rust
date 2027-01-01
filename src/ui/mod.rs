@@ -138,6 +138,8 @@ pub struct YtApp {
     pub(super) mpv: Option<MpvPlayer>,
     pub(super) os_media: Option<OsMedia>,
     pub(super) win_shell: Option<WinShell>,
+    #[cfg(windows)]
+    pub(super) link_integration: Option<crate::links::Integration>,
     pub(super) mpv_error: Option<String>,
     pub(super) libmpv_installed: bool,
     pub(super) get_proc_address: Option<GlProcAddrFn>,
@@ -697,7 +699,11 @@ pub(super) const GUEST_TOPICS: &[(&str, Option<&str>)] = &[
 ];
 
 impl YtApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, backend: Backend) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        backend: Backend,
+        #[cfg(windows)] incoming: Option<crate::links::Target>,
+    ) -> Self {
         theme::install(&cc.egui_ctx);
 
         let wake_ctx = cc.egui_ctx.clone();
@@ -1225,6 +1231,8 @@ impl YtApp {
             mpv,
             os_media,
             win_shell,
+            #[cfg(windows)]
+            link_integration: None,
             mpv_error,
             libmpv_installed,
             get_proc_address,
@@ -1759,7 +1767,15 @@ impl YtApp {
             app.ingest_and_request_avatars(&mut queue);
             app.queue = queue;
         }
-        if app.auto_resume_on_start && app.last_watched.is_some() {
+        #[cfg(windows)]
+        let has_link = incoming.is_some();
+        #[cfg(not(windows))]
+        let has_link = false;
+        #[cfg(windows)]
+        if let Some(target) = incoming {
+            app.open_external_link(&cc.egui_ctx, target);
+        }
+        if !has_link && app.auto_resume_on_start && app.last_watched.is_some() {
             let ctx = cc.egui_ctx.clone();
             app.resume_last_watched(&ctx);
         }
@@ -2908,6 +2924,47 @@ impl YtApp {
             "settings.privacy.blocked_toast",
             &[("name", &label)],
         ));
+    }
+
+    #[cfg(windows)]
+    fn open_external_link(&mut self, ctx: &egui::Context, target: crate::links::Target) {
+        use crate::links::Target;
+        if self.win_pip_mode {
+            self.exit_win_pip(ctx);
+        }
+        if self.fullscreen {
+            self.toggle_fullscreen(ctx);
+        }
+        if self.page == Page::Shorts && !matches!(&target, Target::Short(_)) {
+            self.return_from_shorts_to_video();
+        }
+        let item = |id: String| VideoItem {
+            title: format!("YouTube · {id}"),
+            thumbnail_url: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+            id,
+            ..Default::default()
+        };
+        match target {
+            Target::Video(id, start) => {
+                let mut video = item(id);
+                video.resume_secs = start.map(f64::from);
+                if crate::links::new_tab() && (self.watch.is_some() || self.watch_loading) {
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_paused(true);
+                    }
+                    self.open_video_in_second_tab(ctx, video);
+                } else {
+                    self.open_video(video);
+                }
+            }
+            Target::Short(id) => {
+                let mut video = item(id);
+                video.duration_text = "Short".into();
+                self.open_short(video, Vec::new());
+            }
+            Target::Playlist(id) => self.open_playlist(format!("VL{id}"), String::new()),
+            Target::Channel(id) => self.open_channel(id, String::new()),
+        }
     }
 
     pub(super) fn open_video(&mut self, mut item: VideoItem) {

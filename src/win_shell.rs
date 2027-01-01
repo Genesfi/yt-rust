@@ -4,8 +4,10 @@
 //! - Main window restore helper when waking from tray
 
 #[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
+    #[cfg(windows)]
+    OpenLink(crate::links::Target),
     ShowWindow,
     TogglePlayPause,
     Prev,
@@ -1194,6 +1196,17 @@ mod imp {
         lp: isize,
     ) -> isize {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
+                // SAFETY: the sender's buffer is valid only within this message.
+                if let Some(st) = TRAY_STATE.get()
+                    && let Some(target) = unsafe { crate::links::receive(lp) }
+                    && st.tx.send(ShellEvent::OpenLink(target)).is_ok()
+                {
+                    (st.wake)();
+                    return 1;
+                }
+                0
+            }
             WM_APP_TRAY => {
                 let event = (lp & 0xFFFF) as u32;
                 match event {
@@ -1403,7 +1416,7 @@ mod imp {
                     let hwnd = CreateWindowExW(
                         0,
                         cls.as_ptr(),
-                        cls.as_ptr(),
+                        crate::links::window_title().as_ptr(),
                         0,
                         0,
                         0,

@@ -583,6 +583,61 @@ impl YtApp {
         }
     }
 
+    #[cfg(windows)]
+    fn draw_link_settings(&mut self, ui: &mut egui::Ui) {
+        let links = self.link_integration.get_or_insert_with(crate::links::Integration::load);
+        ui.label(RichText::new(i18n::t("settings.general.links_title")).strong());
+        ui.label(RichText::new(i18n::t("settings.general.links_desc")).color(theme::text_dim()));
+        ui.add_space(6.0);
+        if let Some((_, label)) = links.choices.iter().find(|(key, _)| key == &links.selected) {
+            settings_row(ui, i18n::t("settings.general.links_browser"), None, |ui| {
+                settings_dropdown_str(ui, "link_browser", 190.0, &mut links.selected, label, &links.choices);
+            });
+            settings_row(ui, i18n::t("settings.general.links_tab"), None, |ui| {
+                settings_toggle(ui, &mut links.new_tab, "link_tab");
+            });
+        } else {
+            ui.label(i18n::t("settings.general.links_missing"));
+        }
+        let mut notice = None;
+        ui.horizontal_wrapped(|ui| {
+            let action = if links.registered {
+                "settings.general.links_apply"
+            } else {
+                "settings.general.links_register"
+            };
+            if !links.selected.is_empty() && settings_pill_btn(ui, i18n::t(action), None).clicked() {
+                if links.register().is_ok() {
+                    open_path_in_os(std::path::Path::new("ms-settings:defaultapps"));
+                } else {
+                    notice = Some("settings.general.links_error");
+                }
+            }
+            if links.registered {
+                if settings_pill_btn(ui, i18n::t("settings.general.links_bookmark"), None).clicked() {
+                    ui.ctx().copy_text(crate::links::BOOKMARKLET.to_owned());
+                    notice = Some("settings.general.links_copied");
+                }
+                if settings_pill_btn(ui, i18n::t("settings.general.links_remove"), None).clicked() {
+                    notice = Some(match links.unregister() {
+                        Ok(true) => "settings.general.links_removed",
+                        Ok(false) => {
+                            open_path_in_os(std::path::Path::new("ms-settings:defaultapps"));
+                            "settings.general.links_restore"
+                        }
+                        Err(_) => "settings.general.links_error",
+                    });
+                }
+            }
+        });
+        if links.registered {
+            ui.label(RichText::new(i18n::t("settings.general.links_warning")).color(theme::text_dim()));
+        }
+        if let Some(key) = notice {
+            self.toast(i18n::t(key));
+        }
+    }
+
     fn draw_settings_general_group(
         &mut self,
         ui: &mut egui::Ui,
@@ -637,7 +692,12 @@ impl YtApp {
             "Minimize button system tray",
         );
 
-        if !m_lang && !m_loc && !m_aot && !m_close_tray && !m_min_tray {
+        let m_links = cfg!(windows) && settings_match_keys(
+            words, group,
+            &["settings.general.links_title", "settings.general.links_desc"],
+            "Windows browser link protocol handler bookmarklet tautan",
+        );
+        if !m_lang && !m_loc && !m_aot && !m_close_tray && !m_min_tray && !m_links {
             return false;
         }
 
@@ -872,6 +932,14 @@ impl YtApp {
                     );
                 }
 
+                #[cfg(windows)]
+                if m_links {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    self.draw_link_settings(ui);
+                }
                 if m_min_tray {
                     if count > 0 {
                         settings_divider(ui);

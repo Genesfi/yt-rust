@@ -489,6 +489,11 @@ impl YtApp {
         }
         for ev in events {
             match ev {
+                #[cfg(windows)]
+                ShellEvent::OpenLink(target) => {
+                    self.restore_from_tray(ctx);
+                    self.open_external_link(ctx, target);
+                }
                 ShellEvent::ShowWindow => {
                     if self.hidden_to_tray {
                         self.restore_from_tray(ctx);
