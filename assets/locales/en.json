@@ -1533,6 +1533,7 @@
     "pip": {
       "expand_full_tip": "Expand to full player",
       "close_player_tip": "Close player",
+      "switch_tab_tip": "Switch PiP tab ({idx}/{total})",
       "play_next_tip": "Play next in queue",
       "hide_queue": "Hide queue",
       "show_queue": "Show queue",

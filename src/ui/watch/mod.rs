@@ -690,7 +690,7 @@ impl YtApp {
                                                     if self.watch_loading {
                                                         i18n::t("common.loading").to_owned()
                                                     } else {
-                                                        i18n::t("watch.tabs.empty_picks").to_owned()
+                                                        i18n::t("watch.tabs.empty_tab").to_owned()
                                                     }
                                                 })
                                         } else if let Some(b) =
@@ -796,7 +796,8 @@ impl YtApp {
                                                             );
                                                         }
                                                         if btn.clicked()
-                                                            && !is_active
+                                                            && (!is_active
+                                                                || self.page == Page::Shorts)
                                                             && !drag_blocked_click
                                                         {
                                                             *switch_to_tab = Some(tab_idx);
@@ -1344,8 +1345,29 @@ impl YtApp {
                 }
             });
         } else if let Some(target) = switch_to_tab {
+            let from_shorts = self.page == Page::Shorts;
+            if from_shorts {
+                if let Some(m) = &self.shorts_slot.mpv {
+                    m.set_paused(true);
+                }
+                self.shorts_paused_video = false;
+            }
             self.switch_player_tab_to(target);
+            if self.watch.is_none() && !self.watch_loading {
+                if from_shorts || self.page == Page::Watch {
+                    self.page = Page::Home;
+                }
+            } else if from_shorts {
+                self.page = Page::Watch;
+            }
         } else if add_new_tab && self.add_new_player_tab() {
+            if self.page == Page::Shorts {
+                if let Some(m) = &self.shorts_slot.mpv {
+                    m.set_paused(true);
+                }
+                self.shorts_paused_video = false;
+            }
+            self.page = Page::Home;
             let num = (self.active_player_tab + 1).to_string();
             self.toast(i18n::tf("watch.tabs.ready_toast", &[("num", &num)]));
         }

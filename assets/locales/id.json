@@ -1533,6 +1533,7 @@
     "pip": {
       "expand_full_tip": "Perluas ke pemutar penuh",
       "close_player_tip": "Tutup pemutar",
+      "switch_tab_tip": "Ganti tab PiP ({idx}/{total})",
       "play_next_tip": "Putar berikutnya di antrean",
       "hide_queue": "Sembunyikan antrean",
       "show_queue": "Tampilkan antrean",

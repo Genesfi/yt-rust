@@ -337,19 +337,25 @@ impl YtApp {
         } else {
             Self::MAX_WARM_BG_VIDEO_TABS
         };
-        let active_empty = self.watch.is_none();
-        let mut pip_assigned = false;
-        for bg in &self.bg_player_tabs {
+        let selected_pip_bg = if !self.mini_player_dismissed
+            && (self.page != Page::Watch || self.watch_scrolled_into_pip)
+        {
+            self.selected_mini_pip_tab()
+                .and_then(|tab| self.bg_slot_index_for_tab(tab))
+        } else {
+            None
+        };
+        for (bg_idx, bg) in self.bg_player_tabs.iter().enumerate() {
             let Some(m) = &bg.mpv else {
                 continue;
             };
-            let is_mini_pip = active_empty && !pip_assigned && bg.watch.is_some();
-            if is_mini_pip {
-                pip_assigned = true;
-            }
+            let is_mini_pip = selected_pip_bg == Some(bg_idx);
             m.set_render_wake_enabled(is_mini_pip && !self.video_track_hidden);
             if bg.audio_only_mode || bg.playback.native_window {
                 continue;
+            }
+            if is_mini_pip && !self.video_track_hidden {
+                m.set_video_enabled(true);
             }
             if should_keep_bg_video_warm(
                 bg.audio_only_mode,
@@ -366,6 +372,26 @@ impl YtApp {
                 m.set_video_enabled(false);
             }
         }
+    }
+
+    /// Returns `(visual_tab_idx, is_playing)` for every player tab holding a video, sorted by visual order.
+    pub(super) fn mini_pip_media_tabs(&self) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        if self.watch.is_some() {
+            out.push((self.active_player_tab, !self.playback.paused));
+        }
+        for (bg_idx, bg) in self.bg_player_tabs.iter().enumerate() {
+            if bg.watch.is_some() {
+                out.push((self.tab_index_for_bg_slot(bg_idx), !bg.playback.paused));
+            }
+        }
+        out.sort_unstable_by_key(|&(idx, _)| idx);
+        out
+    }
+
+    pub(super) fn selected_mini_pip_tab(&self) -> Option<usize> {
+        let media = self.mini_pip_media_tabs();
+        pick_mini_pip_tab(self.active_player_tab, self.mini_pip_tab, &media)
     }
 
     pub(super) fn total_player_tabs(&self) -> usize {
@@ -425,6 +451,8 @@ impl YtApp {
         self.sync_background_tab_video_decoders();
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
+        self.mini_player_dismissed = false;
+        self.mini_pip_tab = None;
         self.flush_last_watched_now();
     }
 
@@ -440,6 +468,7 @@ impl YtApp {
             self.bg_player_tabs.insert(ins_bg, slot);
         }
         self.active_player_tab = new_active;
+        self.mini_pip_tab = None;
         true
     }
 
@@ -464,6 +493,7 @@ impl YtApp {
         self.active_watch_id = None;
         self.watch_loading = false;
         self.watch_scrolled_into_pip = false;
+        self.mini_player_dismissed = false;
         self.sync_background_tab_video_decoders();
         true
     }
@@ -773,6 +803,13 @@ impl YtApp {
         }
         self.cancel_orphaned_proxy_sessions();
         self.stop_history_if_unreferenced(closed_id.as_deref());
+        if let Some(pin) = self.mini_pip_tab {
+            if pin == tab_idx {
+                self.mini_pip_tab = None;
+            } else if tab_idx < pin {
+                self.mini_pip_tab = Some(pin - 1);
+            }
+        }
         if self.watch.is_some() || !self.bg_player_tabs.is_empty() {
             self.flush_last_watched_now();
         } else {
@@ -1898,6 +1935,8 @@ impl YtApp {
         }
         self.page = Page::Watch;
         self.watch_scrolled_into_pip = false;
+        self.mini_player_dismissed = false;
+        self.mini_pip_tab = None;
         self.scroll_watch_to_top = true;
         if self.autoplay_played_ids.len() >= 200 {
             self.autoplay_played_ids.clear();
@@ -2142,4 +2181,79 @@ pub(super) fn plan_tab_move(
         (to_tab - 1, active_after_remove)
     };
     Some((Some((rem_bg, ins_bg)), new_active))
+}
+
+/// Chooses which visual player tab the in-app mini-PiP should display.
+/// - Respects `pinned_tab` if it still holds a video.
+/// - Otherwise prefers `active_tab` if it is playing, then the first playing
+///   tab, then `active_tab` if it holds a video, then the first media tab.
+pub(super) fn pick_mini_pip_tab(
+    active_tab: usize,
+    pinned_tab: Option<usize>,
+    media_tabs: &[(usize, bool)],
+) -> Option<usize> {
+    if let Some(pin) = pinned_tab {
+        if media_tabs.iter().any(|&(idx, _)| idx == pin) {
+            return Some(pin);
+        }
+    }
+    if media_tabs
+        .iter()
+        .any(|&(idx, playing)| idx == active_tab && playing)
+    {
+        return Some(active_tab);
+    }
+    if let Some(&(idx, _)) = media_tabs.iter().find(|&&(_, playing)| playing) {
+        return Some(idx);
+    }
+    if media_tabs.iter().any(|&(idx, _)| idx == active_tab) {
+        return Some(active_tab);
+    }
+    media_tabs.first().map(|&(idx, _)| idx)
+}
+
+/// Cycles `current_tab` forward (`step > 0`) or backward (`step < 0`) across `media_tabs`.
+pub(super) fn cycle_mini_pip_tab(
+    current_tab: usize,
+    media_tabs: &[(usize, bool)],
+    step: isize,
+) -> Option<usize> {
+    let len = media_tabs.len();
+    if len <= 1 {
+        return None;
+    }
+    let pos = media_tabs
+        .iter()
+        .position(|&(idx, _)| idx == current_tab)
+        .unwrap_or(0) as isize;
+    let next = (pos + step).rem_euclid(len as isize) as usize;
+    Some(media_tabs[next].0)
+}
+
+#[cfg(test)]
+mod mini_pip_tab_tests {
+    use super::{cycle_mini_pip_tab, pick_mini_pip_tab};
+
+    #[test]
+    fn picks_playing_background_tab_when_active_is_empty_or_paused() {
+        let media = [(0, false), (2, true), (3, false)];
+        assert_eq!(pick_mini_pip_tab(1, None, &media), Some(2));
+        assert_eq!(pick_mini_pip_tab(0, None, &media), Some(2));
+    }
+
+    #[test]
+    fn honors_valid_pinned_tab_and_falls_back_when_removed() {
+        let media = [(0, true), (2, false)];
+        assert_eq!(pick_mini_pip_tab(0, Some(2), &media), Some(2));
+        assert_eq!(pick_mini_pip_tab(0, Some(1), &media), Some(0));
+    }
+
+    #[test]
+    fn cycles_forward_and_backward_with_wraparound() {
+        let media = [(0, false), (2, true), (4, false)];
+        assert_eq!(cycle_mini_pip_tab(0, &media, 1), Some(2));
+        assert_eq!(cycle_mini_pip_tab(4, &media, 1), Some(0));
+        assert_eq!(cycle_mini_pip_tab(0, &media, -1), Some(4));
+        assert_eq!(cycle_mini_pip_tab(0, &[(0, true)], 1), None);
+    }
 }

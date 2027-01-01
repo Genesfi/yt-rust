@@ -29,15 +29,18 @@ impl YtApp {
                 m.set_cache_pause_wait(0.3);
             }
         }
-        let resume_video_title = self
-            .watch
-            .as_ref()
-            .map(|w| w.title.clone())
-            .or_else(|| {
-                self.bg_player_tabs
-                    .iter()
-                    .find_map(|b| b.watch.as_ref().map(|w| w.title.clone()))
-            });
+        let resume_video_title = if self.fullscreen {
+            self.watch
+                .as_ref()
+                .map(|w| w.title.clone())
+                .or_else(|| {
+                    self.bg_player_tabs
+                        .iter()
+                        .find_map(|b| b.watch.as_ref().map(|w| w.title.clone()))
+                })
+        } else {
+            None
+        };
 
         let mut slot = Box::new(PlayerSlot::new(1.0));
         std::mem::swap(&mut self.shorts_slot, &mut slot);
