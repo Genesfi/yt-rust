@@ -3842,3 +3842,36 @@ fn collaborative_watch_keeps_the_uploader_and_ignores_other_panels() {
     assert_eq!(data.creators.len(),2);
     assert_eq!(data.creators[1].id,"UCsecond");
 }
+
+#[test]
+fn inline_collaborator_dialog_uses_title_links_and_stack_avatars() {
+    let row = |name: &str, id: &str| json!({"listItemViewModel":{
+        "title":{"content":name,"commandRuns":[{"onTap":{"innertubeCommand":{
+            "browseEndpoint":{"browseId":id}
+        }}}]},
+        "rendererContext":{"browseEndpoint":{"browseId":"UCunrelated"}}
+    }});
+    let mut first = row("Owner","UCfirst");
+    first["listItemViewModel"]["leadingAccessory"] = json!({"avatarViewModel":{
+        "image":{"sources":[{"url":"https://example.org/owner"}]}
+    }});
+    let dialog = json!({"showDialogCommand":{"panelLoadingStrategy":{"inlineContent":{
+        "dialogViewModel":{"customContent":{"listViewModel":{
+            "listItems":[first,row("Guest","UCsecond")]
+        }}}
+    }}}});
+    let stack = json!({"avatarStackViewModel":{
+        "avatars":[{},{"avatarViewModel":{"image":{"sources":[{"url":"https://example.org/guest"}]}}}],
+        "rendererContext":{"commandContext":{"onTap":{"innertubeCommand":dialog}}}
+    }});
+    let creators = video_creators(&stack);
+    assert_eq!(creators.len(), 2);
+    assert_eq!(creators[0].id, "UCfirst");
+    assert_eq!(creators[0].avatar.as_deref(), Some("https://example.org/owner"));
+    assert_eq!(creators[1].avatar.as_deref(), Some("https://example.org/guest"));
+    let owner = json!({"videoOwnerRenderer":{
+        "attributedTitle":{"commandRuns":[{"onTap":{"innertubeCommand":dialog}}]},
+        "avatarStack":stack
+    }});
+    assert_eq!(video_creators(&owner)[1].id, "UCsecond");
+}

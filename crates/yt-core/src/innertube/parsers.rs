@@ -1452,7 +1452,16 @@ pub(super) fn video_creators(source: &Value) -> Vec<crate::model::VideoCreator> 
             Value::Object(map) => {
                 if let Some(row) = map.get("listItemViewModel") {
                     if let Some(title) = text(&row["title"]) {
-                        add(result, row, &title, &row["leadingImage"]);
+                        // A row may also contain actions with unrelated endpoints.
+                        let link = &row["title"]["commandRuns"][0]["onTap"]["innertubeCommand"];
+                        let target = if link["browseEndpoint"].is_object() {
+                            link
+                        } else {
+                            &row["rendererContext"]
+                        };
+                        let avatar = row.get("leadingAccessory").filter(|v| !v.is_null())
+                            .unwrap_or(&row["leadingImage"]);
+                        add(result, target, &title, avatar);
                     }
                     return;
                 }
@@ -1487,6 +1496,19 @@ pub(super) fn video_creators(source: &Value) -> Vec<crate::model::VideoCreator> 
     let mut result = Vec::new();
     visit(source, &mut result);
     if result.len() < 2 { return Vec::new(); }
+    // AvatarStackView may carry images separately from the dialog. Only
+    // associate them by position when both lists describe the full stack.
+    let stack = source.get("avatarStackViewModel")
+        .or_else(|| source.pointer("/videoOwnerRenderer/avatarStack/avatarStackViewModel"));
+    if let Some(avatars) = stack.and_then(|v| v["avatars"].as_array())
+        && avatars.len() == result.len()
+    {
+        for (creator, avatar) in result.iter_mut().zip(avatars) {
+            if creator.avatar.is_none() {
+                creator.avatar = find_first_thumb_url(&avatar["avatarViewModel"]["image"]);
+            }
+        }
+    }
     result
 }
 
@@ -1919,10 +1941,15 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     let (not_interested_token, dont_recommend_channel_token) =
         extract_video_feedback_tokens(meta);
 
-    let mut creators = video_creators(&meta["metadata"]["contentMetadataViewModel"]["metadataRows"][0]);
+    let mut creators = video_creators(&meta["image"]);
     if creators.is_empty() {
-        creators = video_creators(&meta["image"]);
+        creators = video_creators(&meta["metadata"]["contentMetadataViewModel"]["metadataRows"][0]);
     }
+    let (channel, channel_id, channel_avatar_url) = if let Some(owner) = creators.first() {
+        (owner.name.clone(), Some(owner.id.clone()), owner.avatar.clone().or(channel_avatar_url))
+    } else {
+        (channel, channel_id, channel_avatar_url)
+    };
     Some(VideoItem {
         creators,
         id,

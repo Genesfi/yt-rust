@@ -347,8 +347,16 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
     ) = parse_next_metadata(&next, video_id);
     let resume_secs = as_secs_f64(&next["currentVideoEndpoint"]["watchEndpoint"]["startTimeSeconds"])
         .filter(|&s| s > 2.0);
+    let creators = watch_creators(next);
+    let (channel, channel_id, channel_avatar_url) = if let Some(owner) = creators.first()
+        && owner_run.is_none()
+    {
+        (owner.name.clone(), Some(owner.id.clone()), owner.avatar.clone().or(channel_avatar_url))
+    } else {
+        (channel, channel_id, channel_avatar_url)
+    };
     Some(WatchData {
-        creators: watch_creators(next),
+        creators,
         id: video_id.to_owned(),
         title,
         channel,
