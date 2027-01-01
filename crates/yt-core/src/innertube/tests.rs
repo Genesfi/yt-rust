@@ -3875,3 +3875,95 @@ fn inline_collaborator_dialog_uses_title_links_and_stack_avatars() {
     }});
     assert_eq!(video_creators(&owner)[1].id, "UCsecond");
 }
+
+#[test]
+fn collaborative_lockup_keeps_decorated_avatar_uploader_when_not_first() {
+    let row = json!({
+        "content": "Guest and Owner",
+        "commandRuns": [
+            {"startIndex": 0, "length": 5, "onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UCguest"}}}},
+            {"startIndex": 10, "length": 5, "onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UCowner"}}}}
+        ]
+    });
+    let card = parse_lockup_view_model(&json!({
+        "contentId": "abcdefghijk",
+        "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+        "metadata": {
+            "lockupMetadataViewModel": {
+                "title": {"content": "Collab"},
+                "image": {
+                    "decoratedAvatarViewModel": {
+                        "avatar": {
+                            "avatarViewModel": {
+                                "image": {"sources": [{"url": "https://example.org/owner.png"}]}
+                            }
+                        },
+                        "rendererContext": {
+                            "commandContext": {
+                                "onTap": {"innertubeCommand": {"browseEndpoint": {"browseId": "UCowner"}}}
+                            }
+                        }
+                    }
+                },
+                "metadata": {
+                    "contentMetadataViewModel": {
+                        "metadataRows": [{"metadataParts": [{"text": row}]}]
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    assert_eq!(card.channel_id.as_deref(), Some("UCowner"));
+    assert_eq!(card.channel, "Owner");
+    assert_eq!(
+        card.channel_avatar_url.as_deref(),
+        Some("https://example.org/owner.png")
+    );
+    assert_eq!(card.creators.len(), 2);
+}
+
+#[test]
+fn collaborative_watch_keeps_owner_block_id_when_owner_run_missing() {
+    let row = |name: &str, id: &str| {
+        json!({"listItemViewModel": {
+            "title": {"content": name},
+            "rendererContext": {"commandContext": {"onTap": {
+                "innertubeCommand": {"browseEndpoint": {"browseId": id}}
+            }}}
+        }})
+    };
+    let next = json!({
+        "contents": {
+            "twoColumnWatchNextResults": {
+                "results": {
+                    "results": {
+                        "contents": [
+                            {"videoPrimaryInfoRenderer": {"title": {"simpleText": "Collab"}}},
+                            {"videoSecondaryInfoRenderer": {
+                                "owner": {
+                                    "videoOwnerRenderer": {
+                                        "navigationEndpoint": {"browseEndpoint": {"browseId": "UCowner"}}
+                                    }
+                                }
+                            }}
+                        ]
+                    }
+                }
+            }
+        },
+        "engagementPanels": [{
+            "engagementPanelSectionListRenderer": {
+                "identifier": {"tag": "channel-actions-panel-test"},
+                "content": {"listViewModel": {"listItems": [
+                    row("Guest", "UCguest"),
+                    row("Owner", "UCowner")
+                ]}}
+            }
+        }]
+    });
+    let data = super::watch::watch_data_from_next("abcdefghijk", &next).unwrap();
+    assert_eq!(data.channel_id.as_deref(), Some("UCowner"));
+    assert_eq!(data.channel, "Owner");
+    assert_eq!(data.creators.len(), 2);
+}

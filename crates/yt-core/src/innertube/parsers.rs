@@ -1945,8 +1945,22 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     if creators.is_empty() {
         creators = video_creators(&meta["metadata"]["contentMetadataViewModel"]["metadataRows"][0]);
     }
-    let (channel, channel_id, channel_avatar_url) = if let Some(owner) = creators.first() {
-        (owner.name.clone(), Some(owner.id.clone()), owner.avatar.clone().or(channel_avatar_url))
+    let (channel, channel_id, channel_avatar_url) = if let Some(cid) = channel_id.as_deref() {
+        if let Some(owner) = creators.iter().find(|c| c.id == cid) {
+            (
+                owner.name.clone(),
+                Some(owner.id.clone()),
+                owner.avatar.clone().or(channel_avatar_url),
+            )
+        } else {
+            (channel, channel_id, channel_avatar_url)
+        }
+    } else if let Some(owner) = creators.first() {
+        (
+            owner.name.clone(),
+            Some(owner.id.clone()),
+            owner.avatar.clone().or(channel_avatar_url),
+        )
     } else {
         (channel, channel_id, channel_avatar_url)
     };

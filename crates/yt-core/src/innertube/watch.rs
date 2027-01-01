@@ -348,12 +348,37 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
     let resume_secs = as_secs_f64(&next["currentVideoEndpoint"]["watchEndpoint"]["startTimeSeconds"])
         .filter(|&s| s > 2.0);
     let creators = watch_creators(next);
-    let (channel, channel_id, channel_avatar_url) = if let Some(owner) = creators.first()
-        && owner_run.is_none()
-    {
-        (owner.name.clone(), Some(owner.id.clone()), owner.avatar.clone().or(channel_avatar_url))
-    } else {
-        (channel, channel_id, channel_avatar_url)
+    let (channel, channel_id, channel_avatar_url) = match channel_id.as_deref() {
+        Some(cid) => {
+            if let Some(owner) = creators.iter().find(|c| c.id == cid) {
+                let name = if owner_run.is_none() {
+                    owner.name.clone()
+                } else {
+                    channel
+                };
+                let avatar = if owner_run.is_none() {
+                    owner.avatar.clone().or(channel_avatar_url)
+                } else {
+                    channel_avatar_url.or_else(|| owner.avatar.clone())
+                };
+                (name, channel_id, avatar)
+            } else {
+                (channel, channel_id, channel_avatar_url)
+            }
+        }
+        None => {
+            if owner_run.is_none()
+                && let Some(owner) = creators.first()
+            {
+                (
+                    owner.name.clone(),
+                    Some(owner.id.clone()),
+                    owner.avatar.clone().or(channel_avatar_url),
+                )
+            } else {
+                (channel, channel_id, channel_avatar_url)
+            }
+        }
     };
     Some(WatchData {
         creators,

@@ -1286,9 +1286,21 @@ impl YtApp {
         is_shorts: bool,
     ) {
         if data.creators.is_empty()
-            && let Some(item) = self.home_items.iter().chain(&self.subs_items)
-                .chain(&self.channel_items).chain(&self.search_items).chain(&self.queue)
-                .chain(&self.history).find(|item| item.id == data.id && item.creators.len() >= 2)
+            && let Some(item) = self
+                .home_items
+                .iter()
+                .chain(&self.subs_items)
+                .chain(&self.trending_items)
+                .chain(&self.playlist_items)
+                .chain(&self.channel_items)
+                .chain(&self.search_items)
+                .chain(&self.related_base)
+                .chain(&self.saved)
+                .chain(&self.queue)
+                .chain(&self.queue_history)
+                .chain(&self.remote_history)
+                .chain(&self.history)
+                .find(|item| item.id == data.id && item.creators.len() >= 2)
         {
             data.creators.clone_from(&item.creators);
         }
@@ -1481,6 +1493,9 @@ impl YtApp {
                 cur.upcoming_waiting_message = data.upcoming_waiting_message;
                 if !data.title.is_empty() && !data.title.starts_with("Upcoming Live (") {
                     cur.title = data.title;
+                }
+                if !data.creators.is_empty() {
+                    cur.creators = data.creators;
                 }
             }
             self.last_error = None;

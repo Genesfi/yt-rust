@@ -2058,6 +2058,7 @@ impl YtApp {
                         playlist_browse_id: None,
                         mix_playlist_id: None,
                         playlist_set_video_id: None,
+                        creators: w.creators.clone(),
                         ..Default::default()
                     });
                 }

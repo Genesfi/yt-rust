@@ -462,16 +462,26 @@ pub fn t(key: &'static str) -> &'static str {
     })
 }
 
-/// Looks up a localized string and substitutes `{name}` placeholders cleanly.
+/// Looks up a localized string and substitutes `{name}` placeholders cleanly in a single pass.
 pub fn tf(key: &'static str, args: &[(&str, &str)]) -> String {
     let template = t(key);
-    let mut out = template.to_owned();
-    for (name, val) in args {
-        let needle = format!("{{{name}}}");
-        if out.contains(&needle) {
-            out = out.replace(&needle, val);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 1..];
+        if let Some(end) = after_open.find('}') {
+            let name = &after_open[..end];
+            if let Some((_, val)) = args.iter().find(|(k, _)| *k == name) {
+                out.push_str(val);
+                rest = &after_open[end + 1..];
+                continue;
+            }
         }
+        out.push('{');
+        rest = after_open;
     }
+    out.push_str(rest);
     out
 }
 
@@ -709,5 +719,20 @@ mod tests {
         assert_eq!(t("common.save"), "Save");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tf_does_not_reexpand_inserted_placeholders() {
+        let _guard = TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("yt_rust_i18n_tf_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        init("en", &tmp);
+        assert_eq!(
+            tf(
+                "common.creator_pair",
+                &[("first", "{second} Studio"), ("second", "Beta")],
+            ),
+            "{second} Studio and Beta"
+        );
     }
 }
