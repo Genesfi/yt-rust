@@ -162,10 +162,120 @@ pub fn rescue_offscreen_window_pos(
     Some(primary.clamp_pos(l, t, w, h, 16))
 }
 
+/// Clamps a video aspect ratio (`width / height`) to a safe floating-PiP range,
+/// falling back to `16:9` when metadata is missing or invalid.
+pub fn sanitize_pip_aspect(aspect: f64) -> f64 {
+    if aspect.is_finite() && aspect > 0.0 {
+        aspect.clamp(0.5, 2.5)
+    } else {
+        16.0 / 9.0
+    }
+}
+
+/// Computes effective `(min_size, max_size)` that both preserve `aspect` and stay inside
+/// `[min_box, max_box]`.
+pub fn pip_size_bounds_for_aspect(
+    aspect: f64,
+    min_box: (f32, f32),
+    max_box: (f32, f32),
+) -> ((f32, f32), (f32, f32)) {
+    let a = sanitize_pip_aspect(aspect) as f32;
+    let max_w_box = max_box.0.max(1.0);
+    let max_h_box = max_box.1.max(1.0);
+    let min_w_box = min_box.0.clamp(1.0, max_w_box);
+    let min_h_box = min_box.1.clamp(1.0, max_h_box);
+
+    let max_w = max_w_box.min(max_h_box * a).max(1.0);
+    let min_w = min_w_box.max(min_h_box * a).min(max_w).max(1.0);
+    let max_h = (max_w / a).round().clamp(1.0, max_h_box);
+    let min_h = (min_w / a).round().clamp(1.0, max_h);
+    ((min_w.round(), min_h), (max_w.round(), max_h))
+}
+
+/// Fits a proposed `(w, h)` size to `aspect` while preserving perceived area and staying
+/// within `pip_size_bounds_for_aspect`.
+pub fn fit_pip_size_to_aspect(
+    proposed: (f32, f32),
+    aspect: f64,
+    min_box: (f32, f32),
+    max_box: (f32, f32),
+) -> (f32, f32) {
+    let a = sanitize_pip_aspect(aspect) as f32;
+    let ((min_w, _), (max_w, _)) = pip_size_bounds_for_aspect(a as f64, min_box, max_box);
+    let area = proposed.0.max(1.0) * proposed.1.max(1.0);
+    let target_w = (area * a).sqrt().clamp(min_w, max_w);
+    let target_h = (target_w / a).round().max(1.0);
+    (target_w.round(), target_h)
+}
+
+/// Adjusts a proposed Windows `WM_SIZING` window rectangle so its client area preserves `aspect`
+/// and stays inside `[min_client_box, max_client_box]`, anchoring the dragged edge's opposite side.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn lock_aspect_resize_rect(
+    edge: usize,
+    proposed: (i32, i32, i32, i32),
+    current: (i32, i32, i32, i32),
+    nc_overhead: (i32, i32),
+    aspect: f64,
+    min_client_box: (i32, i32),
+    max_client_box: (i32, i32),
+) -> (i32, i32, i32, i32) {
+    let a = sanitize_pip_aspect(aspect);
+    let (nc_w, nc_h) = (nc_overhead.0.max(0), nc_overhead.1.max(0));
+    let (l, t, r, b) = proposed;
+    let (old_l, old_t, old_r, old_b) = current;
+
+    let prop_w = (r - l - nc_w).max(1) as f64;
+    let prop_h = (b - t - nc_h).max(1) as f64;
+    let old_w = (old_r - old_l - nc_w).max(1) as f64;
+    let old_h = (old_b - old_t - nc_h).max(1) as f64;
+
+    let drive_by_width = match edge {
+        1 | 2 => true,  // WMSZ_LEFT | WMSZ_RIGHT
+        3 | 6 => false, // WMSZ_TOP | WMSZ_BOTTOM
+        _ => {
+            let dw = (prop_w - old_w).abs() / old_w;
+            let dh = (prop_h - old_h).abs() / old_h;
+            dw >= dh
+        }
+    };
+
+    let raw_w = if drive_by_width { prop_w } else { prop_h * a };
+    let ((min_w, _), (max_w, _)) = pip_size_bounds_for_aspect(
+        a,
+        (min_client_box.0 as f32, min_client_box.1 as f32),
+        (max_client_box.0 as f32, max_client_box.1 as f32),
+    );
+    let cw = raw_w.clamp(min_w as f64, max_w as f64).round() as i32;
+    let ch = ((cw as f64) / a).round().max(1.0) as i32;
+    let win_w = cw + nc_w;
+    let win_h = ch + nc_h;
+
+    let (out_l, out_r) = match edge {
+        1 | 4 | 7 => (r - win_w, r),
+        2 | 5 | 8 => (l, l + win_w),
+        _ => {
+            let cx = (old_l + old_r) / 2;
+            let nl = cx - win_w / 2;
+            (nl, nl + win_w)
+        }
+    };
+    let (out_t, out_b) = match edge {
+        3 | 4 | 5 => (b - win_h, b),
+        6 | 7 | 8 => (t, t + win_h),
+        _ => {
+            let cy = (old_t + old_b) / 2;
+            let nt = cy - win_h / 2;
+            (nt, nt + win_h)
+        }
+    };
+    (out_l, out_t, out_r, out_b)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
     use std::sync::{Arc, OnceLock};
 
     use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -185,6 +295,7 @@ mod imp {
     const WM_CLOSE: u32 = 0x0010;
     const WM_GETICON: u32 = 0x007F;
     const WM_DISPLAYCHANGE: u32 = 0x007E;
+    const WM_SIZING: u32 = 0x0214;
     const WM_POWERBROADCAST: u32 = 0x0218;
     const PBT_APMRESUMESUSPEND: usize = 0x0007;
     const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
@@ -476,6 +587,7 @@ mod imp {
         ) -> i32;
         fn GetMonitorInfoW(hmonitor: *mut c_void, lpmi: *mut MonitorInfo) -> i32;
         fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut WinRect) -> i32;
+        fn GetClientRect(hwnd: Hwnd, lp_rect: *mut WinRect) -> i32;
     }
 
     unsafe extern "system" fn enum_monitors_proc(
@@ -1133,10 +1245,33 @@ mod imp {
     static TRAY_STATE: OnceLock<Arc<SharedTrayState>> = OnceLock::new();
     static HOOK_STATE: OnceLock<HookState> = OnceLock::new();
 
+    struct HookAspectState {
+        enabled: AtomicBool,
+        aspect_x10000: AtomicU32,
+        min_w_px: AtomicI32,
+        min_h_px: AtomicI32,
+        max_w_px: AtomicI32,
+        max_h_px: AtomicI32,
+    }
+
+    impl HookAspectState {
+        fn new() -> Self {
+            Self {
+                enabled: AtomicBool::new(false),
+                aspect_x10000: AtomicU32::new(17_778),
+                min_w_px: AtomicI32::new(224),
+                min_h_px: AtomicI32::new(126),
+                max_w_px: AtomicI32::new(960),
+                max_h_px: AtomicI32::new(540),
+            }
+        }
+    }
+
     struct HookState {
         old_proc: isize,
         taskbar_created_msg: u32,
         buttons_need_init: AtomicBool,
+        pip_aspect: HookAspectState,
         tx: Sender<ShellEvent>,
         wake: Arc<dyn Fn() + Send + Sync>,
     }
@@ -1148,7 +1283,41 @@ mod imp {
         lp: isize,
     ) -> isize {
         if let Some(st) = HOOK_STATE.get() {
-            if msg == st.taskbar_created_msg && st.taskbar_created_msg != 0 {
+            if msg == WM_SIZING && lp != 0 && st.pip_aspect.enabled.load(Ordering::Acquire) {
+                let mut old_rect = WinRect::default();
+                let mut client_rect = WinRect::default();
+                if unsafe { GetWindowRect(hwnd, &mut old_rect) } != 0
+                    && unsafe { GetClientRect(hwnd, &mut client_rect) } != 0
+                {
+                    let nc_w = ((old_rect.right - old_rect.left)
+                        - (client_rect.right - client_rect.left))
+                        .max(0);
+                    let nc_h = ((old_rect.bottom - old_rect.top)
+                        - (client_rect.bottom - client_rect.top))
+                        .max(0);
+                    let rect = unsafe { &mut *(lp as *mut WinRect) };
+                    let aspect =
+                        (st.pip_aspect.aspect_x10000.load(Ordering::Relaxed) as f64) / 10_000.0;
+                    let min_w = st.pip_aspect.min_w_px.load(Ordering::Relaxed);
+                    let min_h = st.pip_aspect.min_h_px.load(Ordering::Relaxed);
+                    let max_w = st.pip_aspect.max_w_px.load(Ordering::Relaxed);
+                    let max_h = st.pip_aspect.max_h_px.load(Ordering::Relaxed);
+                    let (l, t, r, b) = super::lock_aspect_resize_rect(
+                        wp,
+                        (rect.left, rect.top, rect.right, rect.bottom),
+                        (old_rect.left, old_rect.top, old_rect.right, old_rect.bottom),
+                        (nc_w, nc_h),
+                        aspect,
+                        (min_w, min_h),
+                        (max_w, max_h),
+                    );
+                    rect.left = l;
+                    rect.top = t;
+                    rect.right = r;
+                    rect.bottom = b;
+                    return 1;
+                }
+            } else if msg == st.taskbar_created_msg && st.taskbar_created_msg != 0 {
                 st.buttons_need_init.store(true, Ordering::Relaxed);
                 (st.wake)();
             } else if msg == WM_DISPLAYCHANGE {
@@ -1443,6 +1612,7 @@ mod imp {
                         old_proc,
                         taskbar_created_msg: tb_msg,
                         buttons_need_init: AtomicBool::new(true),
+                        pip_aspect: HookAspectState::new(),
                         tx,
                         wake,
                     });
@@ -1627,6 +1797,33 @@ mod imp {
             enumerate_monitor_work_areas()
         }
 
+        pub fn set_pip_aspect_lock(&self, lock: Option<(f64, i32, i32, i32, i32)>) {
+            let Some(st) = HOOK_STATE.get() else {
+                return;
+            };
+            if let Some((aspect, min_w, min_h, max_w, max_h)) = lock {
+                let scaled = (super::sanitize_pip_aspect(aspect) * 10_000.0).round() as u32;
+                st.pip_aspect
+                    .aspect_x10000
+                    .store(scaled.max(1), Ordering::Relaxed);
+                st.pip_aspect
+                    .min_w_px
+                    .store(min_w.max(1), Ordering::Relaxed);
+                st.pip_aspect
+                    .min_h_px
+                    .store(min_h.max(1), Ordering::Relaxed);
+                st.pip_aspect
+                    .max_w_px
+                    .store(max_w.max(min_w.max(1)), Ordering::Relaxed);
+                st.pip_aspect
+                    .max_h_px
+                    .store(max_h.max(min_h.max(1)), Ordering::Relaxed);
+                st.pip_aspect.enabled.store(true, Ordering::Release);
+            } else {
+                st.pip_aspect.enabled.store(false, Ordering::Release);
+            }
+        }
+
         pub fn sync_window_material(
             &mut self,
             material: crate::model::WindowMaterial,
@@ -1762,6 +1959,8 @@ mod imp {
             Vec::new()
         }
 
+        pub fn set_pip_aspect_lock(&self, _lock: Option<(f64, i32, i32, i32, i32)>) {}
+
         pub fn sync_window_material(
             &mut self,
             _material: crate::model::WindowMaterial,
@@ -1791,7 +1990,10 @@ pub use imp::windows_backdrop_supported;
 
 #[cfg(test)]
 mod tests {
-    use super::{MonitorWorkArea, rescue_offscreen_window_pos, resolve_safe_window_pos};
+    use super::{
+        MonitorWorkArea, fit_pip_size_to_aspect, lock_aspect_resize_rect,
+        pip_size_bounds_for_aspect, rescue_offscreen_window_pos, resolve_safe_window_pos,
+    };
 
     fn dual_monitors() -> Vec<MonitorWorkArea> {
         vec![
@@ -1866,5 +2068,67 @@ mod tests {
         let pos =
             resolve_safe_window_pos(None, (448, 252), Some((2000, 100, 3200, 900)), &mons).unwrap();
         assert_eq!(pos, (3840 - 448 - 24, 1040 - 252 - 24));
+    }
+
+    #[test]
+    fn fits_distorted_pip_size_to_video_aspect() {
+        let fitted = fit_pip_size_to_aspect((224.0, 540.0), 16.0 / 9.0, (224.0, 126.0), (960.0, 540.0));
+        let ratio = fitted.0 / fitted.1;
+        assert!((ratio - 16.0 / 9.0).abs() < 0.02, "got {fitted:?}");
+        assert!(fitted.0 >= 224.0 && fitted.0 <= 960.0);
+        assert!(fitted.1 >= 126.0 && fitted.1 <= 540.0);
+
+        // Portrait Short (9:16) keeps readable min width and stays inside max height
+        let (min_s, max_s) = pip_size_bounds_for_aspect(9.0 / 16.0, (224.0, 126.0), (960.0, 540.0));
+        assert_eq!(min_s, (224.0, 398.0));
+        assert_eq!(max_s, (304.0, 540.0));
+    }
+
+    #[test]
+    fn locks_resize_rect_for_edges_and_corners_with_non_client_border() {
+        let cur = (100, 100, 548, 352); // 448x252
+        // User tries to stretch SouthEast into a tall narrow portrait (224x540)
+        let se = lock_aspect_resize_rect(
+            8,
+            (100, 100, 324, 640),
+            cur,
+            (0, 0),
+            16.0 / 9.0,
+            (224, 126),
+            (960, 540),
+        );
+        assert_eq!(se.0, 100);
+        assert_eq!(se.1, 100);
+        let se_w = (se.2 - se.0) as f64;
+        let se_h = (se.3 - se.1) as f64;
+        assert!((se_w / se_h - 16.0 / 9.0).abs() < 0.02, "got {se:?}");
+
+        // Dragging Left edge keeps right edge fixed and centers vertically
+        let left = lock_aspect_resize_rect(
+            1,
+            (0, 100, 548, 352),
+            cur,
+            (0, 0),
+            16.0 / 9.0,
+            (224, 126),
+            (960, 540),
+        );
+        assert_eq!(left.2, 548);
+        assert_eq!((left.1 + left.3) / 2, (cur.1 + cur.3) / 2);
+        assert!(((left.2 - left.0) as f64 / (left.3 - left.1) as f64 - 16.0 / 9.0).abs() < 0.02);
+
+        // Non-client overhead is preserved on top of exact aspect client area
+        let nc = lock_aspect_resize_rect(
+            2,
+            (100, 100, 628, 352),
+            (100, 100, 564, 368),
+            (16, 16),
+            16.0 / 9.0,
+            (224, 126),
+            (960, 540),
+        );
+        let cw = (nc.2 - nc.0 - 16) as f64;
+        let ch = (nc.3 - nc.1 - 16) as f64;
+        assert!((cw / ch - 16.0 / 9.0).abs() < 0.02, "got {nc:?}");
     }
 }

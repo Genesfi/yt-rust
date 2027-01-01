@@ -1065,6 +1065,61 @@ impl YtApp {
         (WIN_PIP_MIN_SIZE, max_sz)
     }
 
+    pub(super) fn pip_video_aspect(&self) -> f64 {
+        if !self.audio_only_mode && self.playback.video_w > 0 && self.playback.video_h > 0 {
+            crate::win_shell::sanitize_pip_aspect(
+                self.playback.video_w as f64 / self.playback.video_h as f64,
+            )
+        } else {
+            16.0 / 9.0
+        }
+    }
+
+    pub(super) fn effective_pip_aspect_bounds(
+        &self,
+        ctx: &egui::Context,
+    ) -> (f64, egui::Vec2, egui::Vec2) {
+        let aspect = self.pip_video_aspect();
+        let (min_box, max_box) = self.effective_pip_bounds(ctx);
+        let ((min_w, min_h), (max_w, max_h)) = crate::win_shell::pip_size_bounds_for_aspect(
+            aspect,
+            (min_box.x, min_box.y),
+            (max_box.x, max_box.y),
+        );
+        (aspect, egui::vec2(min_w, min_h), egui::vec2(max_w, max_h))
+    }
+
+    fn sync_win_pip_aspect_lock(
+        &self,
+        ctx: &egui::Context,
+        aspect: f64,
+        min_box: egui::Vec2,
+        max_box: egui::Vec2,
+    ) {
+        if let Some(ws) = &self.win_shell {
+            let ppp = ctx.pixels_per_point().max(0.5);
+            ws.set_pip_aspect_lock(Some((
+                aspect,
+                (min_box.x * ppp).round().max(1.0) as i32,
+                (min_box.y * ppp).round().max(1.0) as i32,
+                (max_box.x * ppp).round().max(1.0) as i32,
+                (max_box.y * ppp).round().max(1.0) as i32,
+            )));
+        }
+    }
+
+    fn fit_pip_size_for_ctx(&self, ctx: &egui::Context, size: egui::Vec2) -> egui::Vec2 {
+        let aspect = self.pip_video_aspect();
+        let (min_box, max_box) = self.effective_pip_bounds(ctx);
+        let (w, h) = crate::win_shell::fit_pip_size_to_aspect(
+            (size.x, size.y),
+            aspect,
+            (min_box.x, min_box.y),
+            (max_box.x, max_box.y),
+        );
+        egui::vec2(w, h)
+    }
+
     pub(super) fn enter_win_pip(&mut self, ctx: &egui::Context) {
         if self.win_pip_mode {
             return;
@@ -1101,13 +1156,13 @@ impl YtApp {
         self.notifications_open = false;
         self.win_pip_vol_dragging = false;
 
-        let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
-        let mut pip_size = self
+        let (raw_min_sz, raw_max_sz) = self.effective_pip_bounds(ctx);
+        let (aspect, min_sz, max_sz) = self.effective_pip_aspect_bounds(ctx);
+        let requested_size = self
             .win_pip_last_size
             .map(|[w, h]| egui::vec2(w, h))
             .unwrap_or(WIN_PIP_DEFAULT_SIZE);
-        pip_size.x = pip_size.x.clamp(min_sz.x, max_sz.x);
-        pip_size.y = pip_size.y.clamp(min_sz.y, max_sz.y);
+        let pip_size = self.fit_pip_size_for_ctx(ctx, requested_size);
 
         let monitors = self
             .win_shell
@@ -1161,7 +1216,9 @@ impl YtApp {
 
         self.win_pip_entered_at = Some(Instant::now());
         self.win_pip_last_ppp = ppp;
+        self.win_pip_last_aspect = aspect as f32;
         self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(700));
+        self.sync_win_pip_aspect_lock(ctx, aspect, raw_min_sz, raw_max_sz);
 
         if maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
@@ -1199,9 +1256,10 @@ impl YtApp {
                 && sz.x <= max_sz.x + 12.0
                 && sz.y <= max_sz.y + 12.0
             {
+                let fitted = self.fit_pip_size_for_ctx(ctx, sz);
                 self.win_pip_last_size = Some([
-                    sz.x.clamp(WIN_PIP_MIN_SIZE.x, WIN_PIP_MAX_SIZE.x),
-                    sz.y.clamp(WIN_PIP_MIN_SIZE.y, WIN_PIP_MAX_SIZE.y),
+                    fitted.x.clamp(WIN_PIP_MIN_SIZE.x, WIN_PIP_MAX_SIZE.x),
+                    fitted.y.clamp(WIN_PIP_MIN_SIZE.y, WIN_PIP_MAX_SIZE.y),
                 ]);
             }
         }
@@ -1240,15 +1298,16 @@ impl YtApp {
                 safe_y as f32 / ppp,
             )));
             self.win_pip_last_pos = Some((safe_x, safe_y));
-            let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+            let (raw_min_sz, raw_max_sz) = self.effective_pip_bounds(ctx);
+            let (aspect, min_sz, max_sz) = self.effective_pip_aspect_bounds(ctx);
+            self.sync_win_pip_aspect_lock(ctx, aspect, raw_min_sz, raw_max_sz);
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
             if let Some([w, h]) = self.win_pip_last_size {
-                let cw = w.clamp(min_sz.x, max_sz.x);
-                let ch = h.clamp(min_sz.y, max_sz.y);
-                if (cw - w).abs() > 1.0 || (ch - h).abs() > 1.0 {
-                    self.win_pip_last_size = Some([cw, ch]);
-                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(cw, ch)));
+                let fitted = self.fit_pip_size_for_ctx(ctx, egui::vec2(w, h));
+                if (fitted.x - w).abs() > 1.0 || (fitted.y - h).abs() > 1.0 {
+                    self.win_pip_last_size = Some([fitted.x, fitted.y]);
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(fitted));
                 }
             }
             self.toast(i18n::t("playback.pip_display_moved"));
@@ -1259,6 +1318,10 @@ impl YtApp {
         if !self.win_pip_mode {
             return;
         }
+        let (raw_min_sz, raw_max_sz) = self.effective_pip_bounds(ctx);
+        let (aspect, min_sz, max_sz) = self.effective_pip_aspect_bounds(ctx);
+        self.sync_win_pip_aspect_lock(ctx, aspect, raw_min_sz, raw_max_sz);
+
         if self.win_pip_pending_frames > 0 {
             self.win_pip_pending_frames -= 1;
             ctx.request_repaint();
@@ -1276,19 +1339,36 @@ impl YtApp {
         }
 
         let ppp = ctx.pixels_per_point().max(0.5);
-        if (ppp - self.win_pip_last_ppp).abs() > 0.01 {
+        let aspect_f32 = aspect as f32;
+        let ppp_changed = (ppp - self.win_pip_last_ppp).abs() > 0.01;
+        let aspect_changed = (aspect_f32 - self.win_pip_last_aspect).abs() > 0.01;
+        if ppp_changed || aspect_changed {
             self.win_pip_last_ppp = ppp;
-            let (min_sz, max_sz) = self.effective_pip_bounds(ctx);
+            self.win_pip_last_aspect = aspect_f32;
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_sz));
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(max_sz));
         }
 
         let pointer_down = ctx.input(|i| i.pointer.primary_down());
         if !pointer_down {
-            let due = self
-                .win_pip_monitor_check_at
-                .is_none_or(|t| Instant::now() >= t);
+            let due = aspect_changed
+                || self
+                    .win_pip_monitor_check_at
+                    .is_none_or(|t| Instant::now() >= t);
             if due {
+                if let Some(ir) = ctx.input(|i| i.viewport().inner_rect) {
+                    let cur = ir.size();
+                    let expected_h = cur.x / aspect_f32;
+                    let out_of_bounds = cur.x < min_sz.x - 4.0
+                        || cur.x > max_sz.x + 4.0
+                        || cur.y < min_sz.y - 4.0
+                        || cur.y > max_sz.y + 4.0;
+                    if (cur.y - expected_h).abs() > 4.0 || out_of_bounds {
+                        let fitted = self.fit_pip_size_for_ctx(ctx, cur);
+                        self.win_pip_last_size = Some([fitted.x, fitted.y]);
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(fitted));
+                    }
+                }
                 self.snapshot_win_pip_geometry(ctx);
                 self.ensure_pip_on_visible_monitor(ctx);
                 self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(1200));
@@ -1301,10 +1381,14 @@ impl YtApp {
             return;
         }
         self.snapshot_win_pip_geometry(ctx);
+        if let Some(ws) = &self.win_shell {
+            ws.set_pip_aspect_lock(None);
+        }
         self.win_pip_mode = false;
         self.win_pip_pending_pos = None;
         self.win_pip_pending_frames = 0;
         self.win_pip_entered_at = None;
+        self.win_pip_last_aspect = 0.0;
         self.win_pip_monitor_check_at = None;
         self.win_pip_vol_dragging = false;
         self.always_on_top = self.win_pip_saved_aot;
