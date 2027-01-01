@@ -1432,6 +1432,86 @@ pub(super) fn apply_upcoming_published_text(published_text: &mut String, upcomin
     }
 }
 
+// Only inspect author metadata. Related videos and feedback menus also carry
+// channel endpoints and must never be treated as co-authors.
+pub(super) fn video_creators(source: &Value) -> Vec<crate::model::VideoCreator> {
+    use crate::model::VideoCreator;
+    fn add(result: &mut Vec<VideoCreator>, node: &Value, name: &str, image: &Value) {
+        let Some(id) = find_first_uc_browse_id(node) else { return };
+        let name = name.trim();
+        if name.is_empty() || name == "&" { return; }
+        let avatar = find_first_thumb_url(image);
+        if let Some(old) = result.iter_mut().find(|c| c.id == id) {
+            if old.avatar.is_none() { old.avatar = avatar; }
+        } else {
+            result.push(VideoCreator { id, name: name.to_owned(), avatar });
+        }
+    }
+    fn visit(v: &Value, result: &mut Vec<VideoCreator>) {
+        match v {
+            Value::Object(map) => {
+                if let Some(row) = map.get("listItemViewModel") {
+                    if let Some(title) = text(&row["title"]) {
+                        // A row may also contain actions with unrelated endpoints.
+                        let link = &row["title"]["commandRuns"][0]["onTap"]["innertubeCommand"];
+                        let target = if link["browseEndpoint"].is_object() {
+                            link
+                        } else {
+                            &row["rendererContext"]
+                        };
+                        let avatar = row.get("leadingAccessory").filter(|v| !v.is_null())
+                            .unwrap_or(&row["leadingImage"]);
+                        add(result, target, &title, avatar);
+                    }
+                    return;
+                }
+                if let Some(runs) = v["runs"].as_array() {
+                    for run in runs {
+                        if let Some(name) = run["text"].as_str() {
+                            if run["navigationEndpoint"]["browseEndpoint"].is_object() {
+                                add(result, &run["navigationEndpoint"], name, &Value::Null);
+                            }
+                        }
+                    }
+                }
+                if let (Some(content), Some(runs)) = (v["content"].as_str(), v["commandRuns"].as_array()) {
+                    // AttributedString offsets count UTF-16 code units.
+                    let units: Vec<_> = content.encode_utf16().collect();
+                    for run in runs {
+                        let Some(len) = run["length"].as_u64() else { continue };
+                        let start = run["startIndex"].as_u64().unwrap_or(0) as usize;
+                        let Some(slice) = units.get(start..start.saturating_add(len as usize)) else { continue };
+                        let cmd = &run["onTap"]["innertubeCommand"];
+                        if cmd["browseEndpoint"].is_object() && let Ok(name) = String::from_utf16(slice) {
+                            add(result, cmd, &name, &Value::Null);
+                        }
+                    }
+                }
+                for child in map.values() { visit(child, result); }
+            }
+            Value::Array(items) => for item in items { visit(item, result); },
+            _ => {}
+        }
+    }
+    let mut result = Vec::new();
+    visit(source, &mut result);
+    if result.len() < 2 { return Vec::new(); }
+    // AvatarStackView may carry images separately from the dialog. Only
+    // associate them by position when both lists describe the full stack.
+    let stack = source.get("avatarStackViewModel")
+        .or_else(|| source.pointer("/videoOwnerRenderer/avatarStack/avatarStackViewModel"));
+    if let Some(avatars) = stack.and_then(|v| v["avatars"].as_array())
+        && avatars.len() == result.len()
+    {
+        for (creator, avatar) in result.iter_mut().zip(avatars) {
+            if creator.avatar.is_none() {
+                creator.avatar = find_first_thumb_url(&avatar["avatarViewModel"]["image"]);
+            }
+        }
+    }
+    result
+}
+
 pub(super) fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     if is_shorts_ad_endpoint(&vr["navigationEndpoint"]["reelWatchEndpoint"]) || has_ad_marker(vr) {
         return None;
@@ -1498,7 +1578,10 @@ pub(super) fn parse_video_renderer(vr: &Value) -> Option<VideoItem> {
     let (not_interested_token, dont_recommend_channel_token) =
         extract_video_feedback_tokens(&vr["menu"]);
 
+    let creators = ["ownerText", "longBylineText", "shortBylineText"].iter()
+        .map(|key| video_creators(&vr[*key])).find(|v| !v.is_empty()).unwrap_or_default();
     Some(VideoItem {
+        creators,
         id,
         title,
         channel,
@@ -1858,7 +1941,31 @@ pub(super) fn parse_lockup_view_model(lm: &Value) -> Option<VideoItem> {
     let (not_interested_token, dont_recommend_channel_token) =
         extract_video_feedback_tokens(meta);
 
+    let mut creators = video_creators(&meta["image"]);
+    if creators.is_empty() {
+        creators = video_creators(&meta["metadata"]["contentMetadataViewModel"]["metadataRows"][0]);
+    }
+    let (channel, channel_id, channel_avatar_url) = if let Some(cid) = channel_id.as_deref() {
+        if let Some(owner) = creators.iter().find(|c| c.id == cid) {
+            (
+                owner.name.clone(),
+                Some(owner.id.clone()),
+                owner.avatar.clone().or(channel_avatar_url),
+            )
+        } else {
+            (channel, channel_id, channel_avatar_url)
+        }
+    } else if let Some(owner) = creators.first() {
+        (
+            owner.name.clone(),
+            Some(owner.id.clone()),
+            owner.avatar.clone().or(channel_avatar_url),
+        )
+    } else {
+        (channel, channel_id, channel_avatar_url)
+    };
     Some(VideoItem {
+        creators,
         id,
         title,
         channel,

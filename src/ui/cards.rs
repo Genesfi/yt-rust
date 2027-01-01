@@ -2658,7 +2658,10 @@ fn draw_video_card_row(
                         || item.duration_text.eq_ignore_ascii_case("Mix");
                     let avatar_r = ui
                         .horizontal(|ui| {
-                            if is_mix_card && item.channel_avatar_url.is_none() {
+                            if item.creators.len() >= 2 {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
+                                paint_creators(ui, rect, &item.creators);
+                            } else if is_mix_card && item.channel_avatar_url.is_none() {
                                 draw_mix_avatar(ui, 34.0);
                             } else {
                                 draw_avatar(
@@ -2670,7 +2673,14 @@ fn draw_video_card_row(
                             }
                         })
                         .response;
-                    if item.channel_id.is_some()
+                    if item.creators.len() >= 2 {
+                        let trigger = avatar_r.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        child_clicked_override |= trigger.clicked();
+                        if let Some(c) = creator_menu(&trigger, &item.creators) {
+                            *action = Some(GridAction::OpenChannel { channel_id: c.id.clone(), name: c.name.clone() });
+                            child_clicked_override = true;
+                        }
+                    } else if item.channel_id.is_some()
                         && avatar_r.interact(Sense::click()).clicked()
                     {
                         if let Some(cid) = item.channel_id.clone() {
@@ -2698,19 +2708,28 @@ fn draw_video_card_row(
                         ))
                         .on_hover_text(title_tip);
                         ui.add_space(2.0);
+                        let byline = if item.creators.len() >= 2 {
+                            Some(creator_byline(&item.creators, &item.channel))
+                        } else { None };
                         let ch_lbl = ui.add(
                             egui::Label::new(
-                                RichText::new(&item.channel)
+                                RichText::new(byline.as_ref().unwrap_or(&item.channel))
                                     .font(theme::regular(12.2))
                                     .color(theme::text_dim()),
                             )
                             .truncate()
                             .sense(Sense::click()),
                         );
-                        if ch_lbl.hovered() && item.channel_id.is_some() {
+                        if ch_lbl.hovered() && (byline.is_some() || item.channel_id.is_some()) {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
-                        if ch_lbl.clicked() {
+                        if byline.is_some() {
+                            child_clicked_override |= ch_lbl.clicked();
+                            if let Some(c) = creator_menu(&ch_lbl, &item.creators) {
+                                *action = Some(GridAction::OpenChannel { channel_id: c.id.clone(), name: c.name.clone() });
+                                child_clicked_override = true;
+                            }
+                        } else if ch_lbl.clicked() {
                             if let Some(cid) = item.channel_id.clone() {
                                 *action = Some(GridAction::OpenChannel {
                                     channel_id: cid,
@@ -3318,6 +3337,53 @@ pub(super) fn paint_avatar_at(ui: &mut egui::Ui, rect: Rect, url: Option<&str>, 
             Color32::WHITE,
         );
     }
+}
+
+pub(super) fn creator_byline(creators: &[crate::model::VideoCreator], fallback: &str) -> String {
+    let [first, second, rest @ ..] = creators else { return fallback.to_owned() };
+    let mut label = i18n::tf("common.creator_pair", &[("first", &first.name), ("second", &second.name)]);
+    if !rest.is_empty() {
+        label.push_str(&format!(" +{}", rest.len()));
+    }
+    label
+}
+
+pub(super) fn paint_creators(ui: &mut egui::Ui, rect: Rect, creators: &[crate::model::VideoCreator]) {
+    let size = rect.width() * 0.74;
+    for (i, creator) in creators.iter().take(2).enumerate() {
+        let offset = (rect.width() - size) * i as f32;
+        let tile = Rect::from_min_size(rect.min + Vec2::splat(offset), Vec2::splat(size));
+        ui.painter().circle_filled(tile.center(), size / 2.0 + 1.5, theme::bg());
+        paint_avatar_at(ui, tile, creator.avatar.as_deref(), &creator.name);
+    }
+}
+
+pub(super) fn creator_menu<'a>(
+    trigger: &egui::Response,
+    creators: &'a [crate::model::VideoCreator],
+) -> Option<&'a crate::model::VideoCreator> {
+    let mut selected = None;
+    egui::Popup::menu(trigger).show(|ui| {
+        ui.set_width(240.0);
+        for creator in creators {
+            let (rect, response) = ui.allocate_exact_size(vec2(240.0, 42.0), Sense::click());
+            if response.hovered() {
+                ui.painter().rect_filled(rect, 8.0, theme::chip_hover());
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let avatar = Rect::from_min_size(rect.min + vec2(7., 6.), Vec2::splat(30.));
+            paint_avatar_at(ui, avatar, creator.avatar.as_deref(), &creator.name);
+            ui.painter().with_clip_rect(rect).text(
+                rect.left_center() + vec2(46., 0.), Align2::LEFT_CENTER,
+                &creator.name, theme::semibold(13.), theme::text(),
+            );
+            if response.on_hover_text(&creator.name).clicked() {
+                selected = Some(creator);
+                ui.close();
+            }
+        }
+    });
+    selected
 }
 
 pub(super) fn draw_avatar(ui: &mut egui::Ui, url: Option<&str>, name: &str, size: f32) {

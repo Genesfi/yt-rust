@@ -1285,6 +1285,25 @@ impl YtApp {
         stream_source: String,
         is_shorts: bool,
     ) {
+        if data.creators.is_empty()
+            && let Some(item) = self
+                .home_items
+                .iter()
+                .chain(&self.subs_items)
+                .chain(&self.trending_items)
+                .chain(&self.playlist_items)
+                .chain(&self.channel_items)
+                .chain(&self.search_items)
+                .chain(&self.related_base)
+                .chain(&self.saved)
+                .chain(&self.queue)
+                .chain(&self.queue_history)
+                .chain(&self.remote_history)
+                .chain(&self.history)
+                .find(|item| item.id == data.id && item.creators.len() >= 2)
+        {
+            data.creators.clone_from(&item.creators);
+        }
         if let (Some(cid), Some(av)) = (&data.channel_id, &data.channel_avatar_url) {
             self.channel_avatars.insert(cid.clone(), av.clone());
         } else if data.channel_avatar_url.is_none() {
@@ -1475,6 +1494,9 @@ impl YtApp {
                 if !data.title.is_empty() && !data.title.starts_with("Upcoming Live (") {
                     cur.title = data.title;
                 }
+                if !data.creators.is_empty() {
+                    cur.creators = data.creators;
+                }
             }
             self.last_error = None;
         self.net_online = None;
@@ -1583,6 +1605,7 @@ impl YtApp {
             }
         }
         let hist_item = VideoItem {
+            creators: data.creators.clone(),
             id: data.id.clone(),
             title: data.title.clone(),
             channel: data.channel.clone(),
@@ -1810,6 +1833,7 @@ impl YtApp {
             self.right_tab = RightTab::UpNext;
         }
         self.watch = Some(SharedWatch::from(WatchData {
+            creators: Vec::new(),
             id: format!("local:{}", title),
             title,
             channel: i18n::t("playback.offline_download").to_owned(),

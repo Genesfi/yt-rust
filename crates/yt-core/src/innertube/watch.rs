@@ -288,6 +288,23 @@ pub async fn fetch_next_chip(
     Ok((items, next_cont))
 }
 
+fn watch_creators(next: &Value) -> Vec<crate::model::VideoCreator> {
+    if let Some(panels) = next["engagementPanels"].as_array() {
+        for panel in panels {
+            let section = &panel["engagementPanelSectionListRenderer"];
+            let tag = section["identifier"]["tag"].as_str().or_else(|| section["panelIdentifier"].as_str());
+            if tag.is_some_and(|id| id.starts_with("channel-actions-panel-") || id.contains("collaborator")) {
+                let creators = video_creators(&section["content"]);
+                if !creators.is_empty() { return creators; }
+            }
+        }
+    }
+    next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"]
+        .as_array().into_iter().flatten()
+        .map(|row| video_creators(&row["videoSecondaryInfoRenderer"]["owner"]))
+        .find(|items| !items.is_empty()).unwrap_or_default()
+}
+
 pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
     let contents = next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"]
         .as_array()?;
@@ -330,7 +347,41 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
     ) = parse_next_metadata(&next, video_id);
     let resume_secs = as_secs_f64(&next["currentVideoEndpoint"]["watchEndpoint"]["startTimeSeconds"])
         .filter(|&s| s > 2.0);
+    let creators = watch_creators(next);
+    let (channel, channel_id, channel_avatar_url) = match channel_id.as_deref() {
+        Some(cid) => {
+            if let Some(owner) = creators.iter().find(|c| c.id == cid) {
+                let name = if owner_run.is_none() {
+                    owner.name.clone()
+                } else {
+                    channel
+                };
+                let avatar = if owner_run.is_none() {
+                    owner.avatar.clone().or(channel_avatar_url)
+                } else {
+                    channel_avatar_url.or_else(|| owner.avatar.clone())
+                };
+                (name, channel_id, avatar)
+            } else {
+                (channel, channel_id, channel_avatar_url)
+            }
+        }
+        None => {
+            if owner_run.is_none()
+                && let Some(owner) = creators.first()
+            {
+                (
+                    owner.name.clone(),
+                    Some(owner.id.clone()),
+                    owner.avatar.clone().or(channel_avatar_url),
+                )
+            } else {
+                (channel, channel_id, channel_avatar_url)
+            }
+        }
+    };
     Some(WatchData {
+        creators,
         id: video_id.to_owned(),
         title,
         channel,
@@ -787,6 +838,7 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
     };
 
     WatchData {
+        creators: next.as_ref().map(watch_creators).unwrap_or_default(),
         id: video_id.to_owned(),
         title,
         channel,
