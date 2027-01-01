@@ -213,6 +213,7 @@ pub(crate) enum PlayerMenu {
     SettingsSpeed,
     SettingsAudioTrack,
     SettingsEqualizer,
+    SettingsBookmarks,
     SettingsAspect,
     SettingsTools,
     Captions,
@@ -228,6 +229,7 @@ impl PlayerMenu {
                 | Self::SettingsSpeed
                 | Self::SettingsAudioTrack
                 | Self::SettingsEqualizer
+                | Self::SettingsBookmarks
                 | Self::SettingsAspect
                 | Self::SettingsTools
         )

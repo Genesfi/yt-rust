@@ -566,6 +566,7 @@
       "super_wide_32_9": "32:9 (Superwide)"
     },
     "eq_preset": {
+      "custom": "Custom",
       "flat": "Flat",
       "voice_clarity": "Voice Clarity",
       "bass_boost": "Bass Boost",
@@ -889,7 +890,7 @@
       "loudnorm": "Loudness normalization (loudnorm)",
       "loudnorm_desc": "Balance quiet speech and loud videos using libmpv EBU R128 loudness normalization.",
       "eq_preset": "Equalizer preset",
-      "eq_preset_desc": "Multi-band audio EQ applied live across playback tabs.",
+      "eq_preset_desc": "Drag a point to adjust audio across tabs. Double-click to reset a band to 0 dB.",
       "audio_toast": "Audio: {eq} · Loudnorm {state}",
       "reset_toast": "Playback settings reset to defaults"
     },
@@ -1445,6 +1446,11 @@
     "popovers": {
       "audio_only_bg": "Audio only (background)",
       "norm": "Norm",
+      "boost": "Volume boost",
+      "bookmarks": "Bookmarks",
+      "add_bookmark": "Add bookmark",
+      "note": "Note",
+      "delete_bookmark": "Delete bookmark",
       "equalizer": "Equalizer",
       "aspect_ratio": "Aspect ratio",
       "ambient_mode": "Ambient mode",

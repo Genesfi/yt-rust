@@ -542,7 +542,7 @@ impl YtApp {
             self.sec_sub_color,
         );
         let loudness = self.watch.as_ref().and_then(|w| w.loudness_db);
-        mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, loudness);
+        mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, self.audio_tuning, loudness);
         mpv.set_aspect_mode(self.aspect_mode);
         if self.audio_device != "auto" {
             mpv.reload_audio_device(&self.audio_device);
@@ -552,17 +552,17 @@ impl YtApp {
     pub(super) fn apply_audio_filters_all(&self) {
         if let Some(mpv) = &self.mpv {
             let l = self.watch.as_ref().and_then(|w| w.loudness_db);
-            mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
+            mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, self.audio_tuning, l);
         }
         for bg in &self.bg_player_tabs {
             if let Some(mpv) = &bg.mpv {
                 let l = bg.watch.as_ref().and_then(|w| w.loudness_db);
-                mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
+                mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, self.audio_tuning, l);
             }
         }
         if let Some(mpv) = &self.shorts_slot.mpv {
             let l = self.shorts_slot.watch.as_ref().and_then(|w| w.loudness_db);
-            mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, l);
+            mpv.set_audio_filters_with_loudness(self.loudnorm_enabled, self.eq_preset, self.audio_tuning, l);
         }
     }
 

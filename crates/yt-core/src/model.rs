@@ -711,10 +711,11 @@ pub enum EqPreset {
     VoiceClarity,
     BassBoost,
     Music,
+    Custom,
 }
 
 impl EqPreset {
-    pub const ALL: [Self; 4] = [Self::Flat, Self::VoiceClarity, Self::BassBoost, Self::Music];
+    pub const ALL: [Self; 5] = [Self::Flat, Self::VoiceClarity, Self::BassBoost, Self::Music, Self::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -722,6 +723,7 @@ impl EqPreset {
             Self::VoiceClarity => crate::i18n::t("models.eq_preset.voice_clarity"),
             Self::BassBoost => crate::i18n::t("models.eq_preset.bass_boost"),
             Self::Music => crate::i18n::t("models.eq_preset.music"),
+            Self::Custom => crate::i18n::t("models.eq_preset.custom"),
         }
     }
 
@@ -731,6 +733,7 @@ impl EqPreset {
             Self::VoiceClarity => "voice",
             Self::BassBoost => "bass",
             Self::Music => "music",
+            Self::Custom => "custom",
         }
     }
 

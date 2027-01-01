@@ -1,3 +1,4 @@
+mod equalizer;
 mod panels;
 mod pip;
 mod player;

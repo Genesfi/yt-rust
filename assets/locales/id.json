@@ -566,6 +566,7 @@
       "super_wide_32_9": "32:9 (Superwide)"
     },
     "eq_preset": {
+      "custom": "Kustom",
       "flat": "Datar",
       "voice_clarity": "Suara Jernih",
       "bass_boost": "Bass Boost",
@@ -889,7 +890,7 @@
       "loudnorm": "Normalisasi kenyaringan (loudnorm)",
       "loudnorm_desc": "Seimbangkan suara pelan dan video keras dengan normalisasi EBU R128 libmpv.",
       "eq_preset": "Preset Equalizer",
-      "eq_preset_desc": "EQ audio multi-band diterapkan langsung di semua tab pemutar.",
+      "eq_preset_desc": "Seret titik untuk mengatur suara di semua tab. Klik dua kali untuk kembali ke 0 dB.",
       "audio_toast": "Audio: {eq} · Loudnorm {state}",
       "reset_toast": "Pengaturan pemutaran direset ke bawaan"
     },
@@ -1445,6 +1446,11 @@
     "popovers": {
       "audio_only_bg": "Audio saja (latar belakang)",
       "norm": "Norm",
+      "boost": "Penguat volume",
+      "bookmarks": "Penanda",
+      "add_bookmark": "Tambah penanda",
+      "note": "Catatan",
+      "delete_bookmark": "Hapus penanda",
       "equalizer": "Ekualizer",
       "aspect_ratio": "Rasio aspek",
       "ambient_mode": "Mode ambien",
