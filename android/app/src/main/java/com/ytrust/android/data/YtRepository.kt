@@ -732,7 +732,7 @@ class YtRepository(context: Context) {
         val info = client.fetchAccountInfo() ?: return@withContext null
         accountMutex.withLock {
             if (start != generation) return@withLock null
-            secureStore.loadCookie()?.let { rememberAccount(info, it, savedIndex()) }
+            secureStore.loadCookie()?.let { rememberAccount(info, it, savedIndex(), savedPageId()) }
             info
         }
     }
