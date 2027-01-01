@@ -1068,23 +1068,53 @@ impl YtApp {
             0.0
         };
         let raw_pos = live_dvr_tl.map_or(self.playback.time_pos, |(p, _)| p);
+        let cur_vid = self.watch.as_ref().map(|w| w.id.as_str()).unwrap_or("");
         let smooth_key = egui::Id::unique((
             "live_premiere_timeline",
-            self.watch.as_ref().map(|w| w.id.as_str()).unwrap_or(""),
+            cur_vid,
             live_dvr_tl.is_some(),
         ));
-        let (stable_pos, dur) = if is_live
-            && self.seeking_pos.is_none()
-            && self.pending_key_seek.is_none()
-        {
+        let key_seek_id = smooth_key.with("last_key_seek");
+        let cur_key_seek = self
+            .last_key_seek
+            .as_ref()
+            .filter(|(id, _, _)| id == cur_vid)
+            .map(|(_, t, at)| (*t, *at));
+        let cur_key_seek_at = cur_key_seek.map(|(_, at)| at);
+        let is_seeking = self.seeking_pos.is_some() || self.pending_key_seek.is_some();
+        let (stable_pos, dur) = if is_live {
             let prev = ctx.data(|d| d.get_temp::<(f64, f64)>(smooth_key));
-            let next = yt_core::live_dvr::stabilize_live_timeline(raw_pos, raw_dur, watch_dur, prev);
-            ctx.data_mut(|d| d.insert_temp(smooth_key, next));
+            let prev_key_seek_at = ctx.data(|d| d.get_temp::<Instant>(key_seek_id));
+            let key_seek_changed = cur_key_seek_at.is_some() && cur_key_seek_at != prev_key_seek_at;
+            let next = if is_seeking || key_seek_changed {
+                let kept_dur = if raw_dur > 0.0 {
+                    raw_dur
+                } else {
+                    prev.map(|(_, d)| d).filter(|&d| d > 0.0).unwrap_or(watch_dur)
+                };
+                let next_pos = if let Some((target, _)) = cur_key_seek.filter(|_| key_seek_changed && !is_seeking) {
+                    if kept_dur > 0.0 {
+                        target.clamp(0.0, kept_dur)
+                    } else {
+                        target.max(0.0)
+                    }
+                } else {
+                    raw_pos
+                };
+                (next_pos, kept_dur)
+            } else {
+                yt_core::live_dvr::stabilize_live_timeline(raw_pos, raw_dur, watch_dur, prev)
+            };
+            ctx.data_mut(|d| {
+                d.insert_temp(smooth_key, next);
+                if let Some(at) = cur_key_seek_at {
+                    d.insert_temp(key_seek_id, at);
+                } else {
+                    d.remove::<Instant>(key_seek_id);
+                }
+            });
             next
         } else {
-            if self.seeking_pos.is_some() || self.pending_key_seek.is_some() {
-                ctx.data_mut(|d| d.remove::<(f64, f64)>(smooth_key));
-            }
             (raw_pos, if raw_dur > 0.0 { raw_dur } else { watch_dur })
         };
         let mut pos = self
@@ -1553,17 +1583,22 @@ impl YtApp {
             }
             if bar_resp.drag_stopped() || bar_resp.clicked() {
                 if let Some(target) = self.seeking_pos.take() {
-                    ctx.data_mut(|d| d.remove::<(f64, f64)>(smooth_key));
+                    let seek_bound = if is_live && raw_dur > 0.0 {
+                        raw_dur
+                    } else {
+                        dur
+                    };
                     let seek_to = if is_live {
-                        crate::ui::playback::clamp_live_seekbar_target(target, dur)
-                    } else if dur > 2.0 && target >= (dur - 0.25) {
-                        (dur - 0.25).max(0.0)
+                        crate::ui::playback::clamp_live_seekbar_target(target, seek_bound)
+                    } else if seek_bound > 2.0 && target >= (seek_bound - 0.25) {
+                        (seek_bound - 0.25).max(0.0)
                     } else {
                         target
                     };
+                    ctx.data_mut(|d| d.insert_temp(smooth_key, (seek_to, seek_bound)));
                     if let Some(dvr) = self.active_live_dvr.as_ref() {
                         if let Some(win) = self.backend.live_dvr_window(dvr.session_id) {
-                            let target_sq = if is_live && dur > 10.0 && seek_to >= (dur - 12.0) {
+                            let target_sq = if is_live && seek_bound > 10.0 && seek_to >= (seek_bound - 12.0) {
                                 win.head_sq.saturating_sub(2).max(win.start_sq)
                             } else {
                                 win.sq_for_offset_secs(seek_to)
@@ -1571,7 +1606,7 @@ impl YtApp {
                             self.seek_live_dvr_to_sq(target_sq);
                         }
                     } else if let Some(mpv) = &self.mpv {
-                        if is_live && dur > 10.0 && seek_to >= (dur - 12.0) {
+                        if is_live && seek_bound > 10.0 && seek_to >= (seek_bound - 12.0) {
                             mpv.seek_live_edge(seek_to);
                         } else if is_live {
                             mpv.seek_abs_keyframe(seek_to);
