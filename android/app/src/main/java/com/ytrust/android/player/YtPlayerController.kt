@@ -458,7 +458,7 @@ class YtPlayerController(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                syncProgressNow()
+                syncProgressNow(resetLiveBaseline = reason == Player.DISCONTINUITY_REASON_SEEK)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -641,14 +641,22 @@ class YtPlayerController(
                 val active = _state.value.activeVideo
                 val playing = exoPlayer.isPlaying
                 val playbackState = exoPlayer.playbackState
-                if (active != null && playbackState != Player.STATE_IDLE) {
-                    val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val rawExoDur = exoPlayer.duration
-                    val durMs = if (rawExoDur > 0L && rawExoDur != C.TIME_UNSET) {
-                        rawExoDur
-                    } else {
-                        ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong()
-                    }
+                if (active != null && playbackState != Player.STATE_IDLE &&
+                    exoPlayer.currentMediaItem?.mediaId == active.id
+                ) {
+                    val isLive = _state.value.watchData?.isLive == true || exoPlayer.isCurrentMediaItemLive
+                    val fallbackDurMs = ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                    val prevProg = _progressState.value
+                    val (stablePosMs, durMs) = stabilizeLiveProgress(
+                        isLive = isLive,
+                        rawPosMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                        rawExoDurMs = exoPlayer.duration,
+                        fallbackDurMs = fallbackDurMs,
+                        prevPosMs = prevProg.positionMs,
+                        prevDurMs = prevProg.durationMs,
+                        isSeeking = pendingSeekTargetMs != null,
+                    )
+                    val posMs = pendingSeekTargetMs ?: stablePosMs
                     val seekable = exoPlayer.isCurrentMediaItemSeekable && durMs > 0L
                     val atLive = durMs <= 0L || (durMs - posMs) <= 15_000L
 
@@ -675,10 +683,9 @@ class YtPlayerController(
                         }
                     }
 
-                    val displayedPosMs = pendingSeekTargetMs ?: posMs
                     _progressState.update {
                         it.copy(
-                            positionMs = displayedPosMs,
+                            positionMs = posMs,
                             durationMs = durMs.coerceAtLeast(0L),
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                             isLiveSeekable = seekable,
@@ -1254,17 +1261,49 @@ class YtPlayerController(
         }
     }
 
-    private fun syncProgressNow() {
+    private fun stabilizeLiveProgress(
+        isLive: Boolean,
+        rawPosMs: Long,
+        rawExoDurMs: Long,
+        fallbackDurMs: Long,
+        prevPosMs: Long,
+        prevDurMs: Long,
+        isSeeking: Boolean,
+    ): Pair<Long, Long> {
+        val validRawDur = if (rawExoDurMs > 0L && rawExoDurMs != C.TIME_UNSET) rawExoDurMs else 0L
+        if (!isLive || isSeeking) {
+            val dur = if (validRawDur > 0L) validRawDur else fallbackDurMs
+            val pos = if (dur > 0L) rawPosMs.coerceIn(0L, dur) else rawPosMs.coerceAtLeast(0L)
+            return pos to dur
+        }
+        val dur = when {
+            validRawDur > 0L && prevDurMs > validRawDur && (prevDurMs - validRawDur) <= 15_000L -> prevDurMs
+            validRawDur > 0L -> validRawDur
+            prevDurMs > 0L -> prevDurMs
+            else -> fallbackDurMs
+        }
+        val posBase = if (rawPosMs < prevPosMs && (prevPosMs - rawPosMs) <= 5_000L) prevPosMs else rawPosMs.coerceAtLeast(0L)
+        val pos = if (dur > 0L) posBase.coerceIn(0L, dur) else posBase
+        return pos to dur
+    }
+
+    private fun syncProgressNow(resetLiveBaseline: Boolean = false) {
         val active = _state.value.activeVideo ?: return
         if (exoPlayer.playbackState == Player.STATE_IDLE) return
-        val rawPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val rawExoDur = exoPlayer.duration
-        val durMs = if (rawExoDur > 0L && rawExoDur != C.TIME_UNSET) {
-            rawExoDur
-        } else {
-            ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong()
-        }.coerceAtLeast(0L)
-        val posMs = pendingSeekTargetMs ?: if (durMs > 0L) rawPosMs.coerceIn(0L, durMs) else rawPosMs
+        if (exoPlayer.currentMediaItem?.mediaId != active.id) return
+        val isLive = _state.value.watchData?.isLive == true || exoPlayer.isCurrentMediaItemLive
+        val fallbackDurMs = ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+        val prevProg = _progressState.value
+        val (stablePosMs, durMs) = stabilizeLiveProgress(
+            isLive = isLive,
+            rawPosMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            rawExoDurMs = exoPlayer.duration,
+            fallbackDurMs = fallbackDurMs,
+            prevPosMs = prevProg.positionMs,
+            prevDurMs = prevProg.durationMs,
+            isSeeking = pendingSeekTargetMs != null || resetLiveBaseline,
+        )
+        val posMs = pendingSeekTargetMs ?: stablePosMs
         val seekable = exoPlayer.isCurrentMediaItemSeekable && durMs > 0L
         val atLive = durMs <= 0L || (durMs - posMs) <= 15_000L
         val bufMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
