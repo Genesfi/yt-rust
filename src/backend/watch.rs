@@ -717,12 +717,11 @@ async fn recover_visionos_vod(
             &crate::proxy::client_for_url(http, &url), &url, ua,
         ).await?;
         let (formats, tracks) = innertube::parse_hls_master_variants(&master, &url);
-        let selected = expected_replay_secs.and_then(|_| crate::proxy::select_hls_master(&master, target_h));
-        let selected_streams = selected.as_ref()
-            .map(|m| innertube::parse_hls_master_variants(m, &url));
-        let (probe_formats, probe_tracks) = selected_streams.as_ref()
-            .map_or((&formats, &tracks), |(v, a)| (v, a));
-        let variant = &probe_formats[pick_format_index(probe_formats, target_h)?];
+        // Keep all formats in the picker but test only the video and audio
+        // group that the proxy will actually serve, including ordinary VOD.
+        let selected = crate::proxy::select_hls_master(&master, target_h)?;
+        let (probe_formats, probe_tracks) = innertube::parse_hls_master_variants(&selected, &url);
+        let variant = probe_formats.first()?;
         let check_media = |playlist: String| async move {
             let text = innertube::fetch_hls_master_text_with_ua(
                 &crate::proxy::client_for_url(http, &playlist), &playlist, ua,
@@ -2763,7 +2762,7 @@ pub(super) async fn resolve_watch_inner(
                     if let Some(hls) = data.hls_url.clone() {
                         let hls_alive = if client == innertube::PlayerClient::Ios && !data.is_live {
                             !ios_hls_failed
-                        } else if !data.is_live && !upgraded_from_hls && proxy.is_some() {
+                        } else if !data.is_live && proxy.is_some() {
                             probe_selected_vod_hls(http, &hls, target_h, proxy).await
                         } else {
                             upgraded_from_hls || probe_url_ok(http, &hls, innertube::VISIONOS_UA).await
@@ -3478,6 +3477,13 @@ mod tests {
         assert!(!super::probe_url_ok(&http, &master_url, "test").await);
         for height in [360, 720, 1080] {
             results.push(super::probe_selected_vod_hls(&http, &master_url, height, None).await);
+        }
+        let mut data = crate::innertube::build_watch_data("sample", serde_json::json!({}), None);
+        for (height, expected) in [(1080, false), (360, true)] {
+            let recovered = super::recover_visionos_vod(&http, &mut data, height, None, async {
+                Some(master_url.clone())
+            }).await;
+            assert_eq!(recovered.is_some(), expected);
         }
         let base = master_url.trim_end_matches("/master.m3u8");
         let ok = format!("{base}/ok");
