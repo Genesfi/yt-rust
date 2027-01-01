@@ -198,12 +198,14 @@ async fn send_complete_search(
 
     if let Some(s) = session {
         req = s.sign(req, ORIGIN);
-        if let Some(page_id) = cfg
-            .delegated_session_id
-            .as_deref()
-            .filter(|p| !p.is_empty())
-        {
-            req = req.header("X-Goog-PageId", page_id);
+        if s.delegated_session_id.as_deref().is_none_or(str::is_empty) {
+            if let Some(page_id) = cfg
+                .delegated_session_id
+                .as_deref()
+                .filter(|p| !p.is_empty())
+            {
+                req = req.header("X-Goog-PageId", page_id);
+            }
         }
     } else {
         req = req.header("Cookie", CONSENT_COOKIE);
@@ -302,12 +304,18 @@ pub async fn delete_search_history_item(
         .header("Referer", format!("{ORIGIN}/"))
         .timeout(Duration::from_secs(5));
     req = session.sign(req, ORIGIN);
-    if let Some(page_id) = cfg
+    if session
         .delegated_session_id
         .as_deref()
-        .filter(|p| !p.is_empty())
+        .is_none_or(str::is_empty)
     {
-        req = req.header("X-Goog-PageId", page_id);
+        if let Some(page_id) = cfg
+            .delegated_session_id
+            .as_deref()
+            .filter(|p| !p.is_empty())
+        {
+            req = req.header("X-Goog-PageId", page_id);
+        }
     }
     if let Some(vd) = cfg.visitor_data.as_deref().filter(|v| !v.is_empty()) {
         req = req.header("X-Goog-Visitor-Id", vd);

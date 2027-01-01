@@ -3798,3 +3798,107 @@ fn home_omits_custom_feed_even_with_a_token_but_other_chip_bars_are_unchanged() 
     assert_eq!(chips[1].continuation.as_deref(), Some("game"));
     assert_eq!(collect_chips(&response)[0].title, "Custom feed");
 }
+
+#[test]
+fn parses_accounts_list_with_brand_accounts() {
+    let response = json!({
+        "actions": [{
+            "getMultiPageMenuAction": {
+                "menu": {
+                    "multiPageMenuRenderer": {
+                        "sections": [{
+                            "accountSectionListRenderer": {
+                                "contents": [{
+                                    "accountItemSectionRenderer": {
+                                        "contents": [
+                                            {
+                                                "accountItem": {
+                                                    "accountName": { "simpleText": "Primary Channel" },
+                                                    "accountPhoto": { "thumbnails": [{ "url": "//yt3.ggpht.com/primary.jpg" }] },
+                                                    "isSelected": true,
+                                                    "externalChannelId": "UC_PRIMARY_001",
+                                                    "serviceEndpoint": {
+                                                        "selectActiveIdentityEndpoint": {
+                                                            "supportedTokens": [
+                                                                { "accountSigninToken": { "signinUrl": "/signin?action_handle_signin=true&authuser=0" } },
+                                                                { "offlineCacheKeyToken": { "clientCacheKey": "UC_PRIMARY_001" } }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "accountItem": {
+                                                    "accountName": { "simpleText": "Second Brand" },
+                                                    "accountPhoto": { "thumbnails": [{ "url": "https://yt3.ggpht.com/brand.jpg" }] },
+                                                    "isSelected": false,
+                                                    "serviceEndpoint": {
+                                                        "selectActiveIdentityEndpoint": {
+                                                            "supportedTokens": [
+                                                                { "pageIdToken": { "pageId": "112233445566" } },
+                                                                { "accountSigninToken": { "signinUrl": "/signin?action_handle_signin=true&authuser=0&pageid=112233445566" } },
+                                                                { "offlineCacheKeyToken": { "clientCacheKey": "UC_BRAND_002" } }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "accountItem": {
+                                                    "accountName": { "simpleText": "Third Fallback" },
+                                                    "isSelected": false,
+                                                    "serviceEndpoint": {
+                                                        "selectActiveIdentityEndpoint": {
+                                                            "supportedTokens": [
+                                                                { "accountSigninToken": { "signinUrl": "/signin?action_handle_signin=true&authuser=1&pageid=99887766" } },
+                                                                { "offlineCacheKeyToken": { "clientCacheKey": "123456" } }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            {
+                                                "accountItem": {
+                                                    "accountName": { "simpleText": "Duplicate Brand" },
+                                                    "isSelected": false,
+                                                    "serviceEndpoint": {
+                                                        "selectActiveIdentityEndpoint": {
+                                                            "supportedTokens": [
+                                                                { "pageIdToken": { "pageId": "112233445566" } }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }]
+                    }
+                }
+            }
+        }]
+    });
+
+    let accounts = parse_accounts_list(&response, 0);
+    assert_eq!(accounts.len(), 3);
+
+    assert_eq!(accounts[0].name, "Primary Channel");
+    assert_eq!(accounts[0].avatar.as_deref(), Some("https://yt3.ggpht.com/primary.jpg"));
+    assert_eq!(accounts[0].channel_id.as_deref(), Some("UC_PRIMARY_001"));
+    assert_eq!(accounts[0].session_index, 0);
+    assert_eq!(accounts[0].delegated_session_id, None);
+    assert!(accounts[0].is_selected);
+
+    assert_eq!(accounts[1].name, "Second Brand");
+    assert_eq!(accounts[1].channel_id.as_deref(), Some("UC_BRAND_002"));
+    assert_eq!(accounts[1].session_index, 0);
+    assert_eq!(accounts[1].delegated_session_id.as_deref(), Some("112233445566"));
+    assert!(!accounts[1].is_selected);
+
+    assert_eq!(accounts[2].name, "Third Fallback");
+    assert_eq!(accounts[2].channel_id, None); // non-UC cache key ignored
+    assert_eq!(accounts[2].session_index, 1);
+    assert_eq!(accounts[2].delegated_session_id.as_deref(), Some("99887766"));
+}
