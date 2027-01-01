@@ -123,6 +123,11 @@ impl YtAndroidClient {
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty());
         let mut cfg = innertube::fetch_web_config(&self.http, Some(&candidate)).await;
+        // If switching explicitly to a primary channel (no page ID), do not let a
+        // remembered Brand Account DELEGATED_SESSION_ID in landing HTML hijack it.
+        if candidate.delegated_session_id.is_none() {
+            cfg.delegated_session_id = None;
+        }
         let (name, avatar_url, channel_id) =
             innertube::fetch_account_info(&self.http, &cfg, &candidate)
                 .await
