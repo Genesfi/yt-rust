@@ -65,6 +65,7 @@ const OBSERVED_PROPS: &[(&str, c_int)] = &[
     ("core-idle", MPV_FORMAT_FLAG),
     ("video-params/w", MPV_FORMAT_DOUBLE),
     ("video-params/h", MPV_FORMAT_DOUBLE),
+    ("video-params/aspect", MPV_FORMAT_DOUBLE),
     ("estimated-vf-fps", MPV_FORMAT_DOUBLE),
     ("container-fps", MPV_FORMAT_DOUBLE),
     ("frame-drop-count", MPV_FORMAT_DOUBLE),
@@ -295,6 +296,7 @@ pub struct PlaybackState {
     pub idle: bool,
     pub video_w: i64,
     pub video_h: i64,
+    pub video_aspect: f64,
     pub fps: f64,
     pub dropped_frames: i64,
     pub hwdec: String,
@@ -540,6 +542,7 @@ impl ObservedState {
         self.state.seeking = false;
         self.state.video_w = 0;
         self.state.video_h = 0;
+        self.state.video_aspect = 0.0;
         self.state.fps = 0.0;
         self.state.dropped_frames = 0;
         self.state.cache_duration = 0.0;
@@ -2337,6 +2340,15 @@ fn spawn_mpv_event_thread(
                                 g.state.video_h = unsafe { *(prop.data as *const c_double) } as i64;
                                 should_wake = true;
                             }
+                            ("video-params/aspect", MPV_FORMAT_DOUBLE) => {
+                                let aspect = unsafe { *(prop.data as *const c_double) };
+                                g.state.video_aspect = if aspect.is_finite() && aspect > 0.0 {
+                                    aspect
+                                } else {
+                                    0.0
+                                };
+                                should_wake = true;
+                            }
                             ("estimated-vf-fps", MPV_FORMAT_DOUBLE) => {
                                 g.est_fps = unsafe { *(prop.data as *const c_double) };
                             }
@@ -2412,6 +2424,7 @@ fn spawn_mpv_event_thread(
                         match *name {
                             "video-params/w" => g.state.video_w = 0,
                             "video-params/h" => g.state.video_h = 0,
+                            "video-params/aspect" => g.state.video_aspect = 0.0,
                             "current-vo" => g.state.native_window = false,
                             "hwdec-current" => g.observe_decoder(String::new()),
                             "video-codec" => g.state.video_codec.clear(),

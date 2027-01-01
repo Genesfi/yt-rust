@@ -1066,13 +1066,17 @@ impl YtApp {
     }
 
     pub(super) fn pip_video_aspect(&self) -> f64 {
-        if !self.audio_only_mode && self.playback.video_w > 0 && self.playback.video_h > 0 {
-            crate::win_shell::sanitize_pip_aspect(
-                self.playback.video_w as f64 / self.playback.video_h as f64,
-            )
-        } else {
-            16.0 / 9.0
+        if !self.audio_only_mode {
+            if self.playback.video_aspect.is_finite() && self.playback.video_aspect > 0.0 {
+                return crate::win_shell::sanitize_pip_aspect(self.playback.video_aspect);
+            }
+            if self.playback.video_w > 0 && self.playback.video_h > 0 {
+                return crate::win_shell::sanitize_pip_aspect(
+                    self.playback.video_w as f64 / self.playback.video_h as f64,
+                );
+            }
         }
+        16.0 / 9.0
     }
 
     pub(super) fn effective_pip_aspect_bounds(
@@ -1351,11 +1355,13 @@ impl YtApp {
 
         let pointer_down = ctx.input(|i| i.pointer.primary_down());
         if !pointer_down {
-            let due = aspect_changed
-                || self
-                    .win_pip_monitor_check_at
-                    .is_none_or(|t| Instant::now() >= t);
+            let now = Instant::now();
+            let remaining = self
+                .win_pip_monitor_check_at
+                .map(|t| t.saturating_duration_since(now));
+            let due = aspect_changed || remaining.is_none_or(|d| d.is_zero());
             if due {
+                let mut resized = false;
                 if let Some(ir) = ctx.input(|i| i.viewport().inner_rect) {
                     let cur = ir.size();
                     let expected_h = cur.x / aspect_f32;
@@ -1366,12 +1372,52 @@ impl YtApp {
                     if (cur.y - expected_h).abs() > 4.0 || out_of_bounds {
                         let fitted = self.fit_pip_size_for_ctx(ctx, cur);
                         self.win_pip_last_size = Some([fitted.x, fitted.y]);
+                        if let Some(ws) = &self.win_shell {
+                            if let Some((l, t, _, _)) = ws.window_rect() {
+                                let monitors = ws.monitor_work_areas();
+                                let phys_size = (
+                                    (fitted.x * ppp).round().max(1.0) as i32,
+                                    (fitted.y * ppp).round().max(1.0) as i32,
+                                );
+                                if let Some((safe_x, safe_y)) =
+                                    crate::win_shell::resolve_safe_window_pos(
+                                        Some((l, t)),
+                                        phys_size,
+                                        None,
+                                        &monitors,
+                                    )
+                                {
+                                    if safe_x != l || safe_y != t {
+                                        self.win_pip_last_pos = Some((safe_x, safe_y));
+                                        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(
+                                            egui::pos2(safe_x as f32 / ppp, safe_y as f32 / ppp),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                         ctx.send_viewport_cmd(ViewportCommand::InnerSize(fitted));
+                        resized = true;
                     }
                 }
-                self.snapshot_win_pip_geometry(ctx);
-                self.ensure_pip_on_visible_monitor(ctx);
-                self.win_pip_monitor_check_at = Some(Instant::now() + Duration::from_millis(1200));
+                if !resized {
+                    self.snapshot_win_pip_geometry(ctx);
+                    self.ensure_pip_on_visible_monitor(ctx);
+                }
+                self.win_pip_monitor_check_at = Some(now + Duration::from_millis(1200));
+            } else if let Some(wait) = remaining {
+                let needs_fit = ctx.input(|i| i.viewport().inner_rect).is_some_and(|ir| {
+                    let cur = ir.size();
+                    let expected_h = cur.x / aspect_f32;
+                    let out_of_bounds = cur.x < min_sz.x - 4.0
+                        || cur.x > max_sz.x + 4.0
+                        || cur.y < min_sz.y - 4.0
+                        || cur.y > max_sz.y + 4.0;
+                    (cur.y - expected_h).abs() > 4.0 || out_of_bounds
+                });
+                if needs_fit {
+                    ctx.request_repaint_after(wait);
+                }
             }
         }
     }
