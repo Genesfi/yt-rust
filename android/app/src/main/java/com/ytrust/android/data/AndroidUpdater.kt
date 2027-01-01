@@ -281,9 +281,19 @@ object AndroidUpdater {
         }.getOrDefault(InstallApkResult.FAILED)
     }
 
+    fun dialogTitle(info: AndroidUpdateInfo): String {
+        val ver = info.apkVersion?.trim()?.trimStart('v', 'V')?.takeIf { it.isNotBlank() }
+        return when {
+            ver != null -> "Update Available (v$ver)"
+            info.channel == UpdateChannel.BETA -> "Beta Update Available"
+            else -> "Update Available"
+        }
+    }
+
     fun displayTitle(info: AndroidUpdateInfo): String {
-        return if (info.channel == UpdateChannel.STABLE && !info.apkVersion.isNullOrBlank()) {
-            "Android v${info.apkVersion} (Release ${info.tagName})"
+        val ver = info.apkVersion?.trim()?.trimStart('v', 'V')?.takeIf { it.isNotBlank() }
+        return if (info.channel == UpdateChannel.STABLE && ver != null) {
+            "Android v$ver"
         } else {
             info.releaseTitle
         }
