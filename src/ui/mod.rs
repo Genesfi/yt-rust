@@ -2208,6 +2208,7 @@ impl YtApp {
                     slot.active_watch_id = Some(format!("local:{title}"));
                     slot.active_stream_urls = (path_str.clone(), None);
                     slot.watch = Some(SharedWatch::from(WatchData {
+                        creators: Vec::new(),
                         id: format!("local:{title}"),
                         title,
                         channel: "Offline Download".to_owned(),

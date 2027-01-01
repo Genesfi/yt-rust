@@ -3798,3 +3798,47 @@ fn home_omits_custom_feed_even_with_a_token_but_other_chip_bars_are_unchanged() 
     assert_eq!(chips[1].continuation.as_deref(), Some("game"));
     assert_eq!(collect_chips(&response)[0].title, "Custom feed");
 }
+
+#[test]
+fn collaborative_byline_preserves_ids_without_splitting_names() {
+    let row = json!({"content": "🍜 A and B",
+        "commandRuns": [
+            {"startIndex": 0, "length": 4, "onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UCfirst"}}}},
+            {"startIndex": 9, "length": 1, "onTap":{"innertubeCommand":{"browseEndpoint":{"browseId":"UCsecond"}}}}
+        ]});
+    let card = parse_lockup_view_model(&json!({
+        "contentId":"abcdefghijk","contentType":"LOCKUP_CONTENT_TYPE_VIDEO",
+        "metadata":{"lockupMetadataViewModel":{"title":{"content":"Video"},
+            "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":row}]}]}}}}
+    })).unwrap();
+    assert_eq!(card.id, "abcdefghijk");
+    assert_eq!(card.creators.len(), 2);
+    assert_eq!(card.creators[0].name, "🍜 A");
+    assert_eq!(card.creators[1].name, "B");
+    assert_eq!(card.creators[1].id, "UCsecond");
+    assert!(video_creators(&json!({"content":"A and B"})).is_empty());
+    let owner = json!({"text":"A and B","navigationEndpoint":{"browseEndpoint":{"browseId":"UCfirst"}}});
+    assert!(video_creators(&json!({"runs":[owner,owner]})).is_empty());
+}
+
+#[test]
+fn collaborative_watch_keeps_the_uploader_and_ignores_other_panels() {
+    let row = |name: &str, id: &str| json!({"listItemViewModel": {
+        "title":{"content":name}, "rendererContext":{"commandContext":{"onTap":{
+            "innertubeCommand":{"browseEndpoint":{"browseId":id}}
+        }}}
+    }});
+    let panel = |tag: &str, rows: Value| json!({"engagementPanelSectionListRenderer":{
+        "identifier":{"tag":tag}, "content":{"listViewModel":{"listItems":rows}}
+    }});
+    let next = json!({"engagementPanels":[
+        panel("comments",json!([row("C","UCother"),row("D","UCfour")])),
+        panel("channel-actions-panel-test",json!([row("A","UCowner"),row("B","UCsecond")]))
+    ]});
+    let data = build_watch_data("abcdefghijk",json!({"videoDetails":{
+        "author":"A","channelId":"UCowner"
+    }}),Some(next));
+    assert_eq!(data.channel_id.as_deref(), Some("UCowner"));
+    assert_eq!(data.creators.len(),2);
+    assert_eq!(data.creators[1].id,"UCsecond");
+}

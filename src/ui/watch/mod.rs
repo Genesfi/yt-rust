@@ -1795,16 +1795,19 @@ impl YtApp {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (av_rect, av_resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
-            super::cards::paint_avatar_at(
-                ui,
-                av_rect,
-                w.channel_avatar_url.as_deref(),
-                &w.channel,
-            );
-            if av_resp.hovered() && w.channel_id.is_some() {
+            let collab = w.creators.len() >= 2;
+            if collab {
+                super::cards::paint_creators(ui, av_rect, &w.creators);
+                if let Some(c) = super::cards::creator_menu(&av_resp, &w.creators) {
+                    self.open_channel(c.id.clone(), c.name.clone());
+                }
+            } else {
+                super::cards::paint_avatar_at(ui, av_rect, w.channel_avatar_url.as_deref(), &w.channel);
+            }
+            if av_resp.hovered() && (collab || w.channel_id.is_some()) {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if av_resp.clicked() {
+            if !collab && av_resp.clicked() {
                 if let Some(cid) = w.channel_id.clone() {
                     self.open_channel(cid, w.channel.clone());
                 }
@@ -1819,7 +1822,7 @@ impl YtApp {
             };
             let name_max_w = (ui.available_width() - sub_reserve).clamp(64.0, 240.0);
             let raw_title_galley = ui.painter().layout_no_wrap(
-                w.channel.clone(),
+                if collab { format!("{} + {} ▾", w.creators[0].name, w.creators[1].name) } else { w.channel.clone() },
                 theme::semibold(15.0),
                 theme::text(),
             );
@@ -1836,8 +1839,9 @@ impl YtApp {
                 .max(sub_galley.as_ref().map_or(0.0, |g| g.size().x));
             let name_w = natural_w.min(name_max_w).max(40.0);
             let title_truncated = raw_title_galley.size().x > name_w + 0.5;
+            let full_title = title_truncated.then(|| raw_title_galley.text().to_owned());
             let title_galley = if title_truncated {
-                let mut s = w.channel.clone();
+                let mut s = raw_title_galley.text().to_owned();
                 while s.chars().count() > 2 {
                     s.pop();
                     let cand = format!("{}…", s.trim_end());
@@ -1859,13 +1863,17 @@ impl YtApp {
 
             let (name_rect, mut name_resp) =
                 ui.allocate_exact_size(Vec2::new(name_w, 40.0), Sense::click());
-            if title_truncated {
-                name_resp = name_resp.on_hover_text(&w.channel);
+            if let Some(title) = full_title {
+                name_resp = name_resp.on_hover_text(title);
             }
-            if name_resp.hovered() && w.channel_id.is_some() {
+            if name_resp.hovered() && (collab || w.channel_id.is_some()) {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if name_resp.clicked() {
+            if collab {
+                if let Some(c) = super::cards::creator_menu(&name_resp, &w.creators) {
+                    self.open_channel(c.id.clone(), c.name.clone());
+                }
+            } else if name_resp.clicked() {
                 if let Some(cid) = w.channel_id.clone() {
                     self.open_channel(cid, w.channel.clone());
                 }

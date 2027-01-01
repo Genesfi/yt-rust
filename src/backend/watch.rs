@@ -403,6 +403,7 @@ pub(super) async fn build_waiting_room_response(
     let mut data = next_ref
         .and_then(|n| innertube::watch_data_from_next(video_id, n))
         .unwrap_or_else(|| WatchData {
+            creators: Vec::new(),
             id: video_id.to_owned(),
             title: format!("Upcoming Live ({video_id})"),
             channel: String::new(),
@@ -3189,6 +3190,7 @@ pub(super) async fn resolve_watch_inner(
     }
     let next_opt = next_json.and_then(|v| innertube::watch_data_from_next(video_id, &v));
     let mut data = next_opt.unwrap_or_else(|| WatchData {
+        creators: Vec::new(),
         id: video_id.to_owned(),
         title: format!("Video {video_id}"),
         channel: "Unknown".to_owned(),

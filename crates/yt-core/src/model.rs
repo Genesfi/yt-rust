@@ -16,9 +16,18 @@ pub struct FeedChip {
     pub selected: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VideoCreator {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
 /// A video card shown in Home feed, Subscriptions, Trending, Search, History, Channel, or Related list.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct VideoItem {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creators: Vec<VideoCreator>,
     pub id: String,
     pub title: String,
     pub channel: String,
@@ -990,6 +999,7 @@ pub struct ReplayArchive {
 /// Full watch page data for a video.
 #[derive(Clone, Debug)]
 pub struct WatchData {
+    pub creators: Vec<VideoCreator>,
     pub id: String,
     pub title: String,
     pub channel: String,

@@ -288,6 +288,23 @@ pub async fn fetch_next_chip(
     Ok((items, next_cont))
 }
 
+fn watch_creators(next: &Value) -> Vec<crate::model::VideoCreator> {
+    if let Some(panels) = next["engagementPanels"].as_array() {
+        for panel in panels {
+            let section = &panel["engagementPanelSectionListRenderer"];
+            let tag = section["identifier"]["tag"].as_str().or_else(|| section["panelIdentifier"].as_str());
+            if tag.is_some_and(|id| id.starts_with("channel-actions-panel-") || id.contains("collaborator")) {
+                let creators = video_creators(&section["content"]);
+                if !creators.is_empty() { return creators; }
+            }
+        }
+    }
+    next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"]
+        .as_array().into_iter().flatten()
+        .map(|row| video_creators(&row["videoSecondaryInfoRenderer"]["owner"]))
+        .find(|items| !items.is_empty()).unwrap_or_default()
+}
+
 pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
     let contents = next["contents"]["twoColumnWatchNextResults"]["results"]["results"]["contents"]
         .as_array()?;
@@ -331,6 +348,7 @@ pub fn watch_data_from_next(video_id: &str, next: &Value) -> Option<WatchData> {
     let resume_secs = as_secs_f64(&next["currentVideoEndpoint"]["watchEndpoint"]["startTimeSeconds"])
         .filter(|&s| s > 2.0);
     Some(WatchData {
+        creators: watch_creators(next),
         id: video_id.to_owned(),
         title,
         channel,
@@ -787,6 +805,7 @@ pub fn build_watch_data(video_id: &str, player: Value, next: Option<Value>) -> W
     };
 
     WatchData {
+        creators: next.as_ref().map(watch_creators).unwrap_or_default(),
         id: video_id.to_owned(),
         title,
         channel,

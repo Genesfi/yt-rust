@@ -1285,6 +1285,13 @@ impl YtApp {
         stream_source: String,
         is_shorts: bool,
     ) {
+        if data.creators.is_empty()
+            && let Some(item) = self.home_items.iter().chain(&self.subs_items)
+                .chain(&self.channel_items).chain(&self.search_items).chain(&self.queue)
+                .chain(&self.history).find(|item| item.id == data.id && item.creators.len() >= 2)
+        {
+            data.creators.clone_from(&item.creators);
+        }
         if let (Some(cid), Some(av)) = (&data.channel_id, &data.channel_avatar_url) {
             self.channel_avatars.insert(cid.clone(), av.clone());
         } else if data.channel_avatar_url.is_none() {
@@ -1582,6 +1589,7 @@ impl YtApp {
             }
         }
         let hist_item = VideoItem {
+            creators: data.creators.clone(),
             id: data.id.clone(),
             title: data.title.clone(),
             channel: data.channel.clone(),
@@ -1809,6 +1817,7 @@ impl YtApp {
             self.right_tab = RightTab::UpNext;
         }
         self.watch = Some(SharedWatch::from(WatchData {
+            creators: Vec::new(),
             id: format!("local:{}", title),
             title,
             channel: i18n::t("playback.offline_download").to_owned(),
