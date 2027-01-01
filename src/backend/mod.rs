@@ -159,6 +159,8 @@ impl Backend {
         let cursor_bg = cursor.clone();
         let auth_epoch = Arc::new(AtomicU64::new(0));
         let auth_epoch_bg = auth_epoch.clone();
+        let saved_accounts_lock = Arc::new(std::sync::Mutex::new(()));
+        let saved_accounts_gen = Arc::new(AtomicU64::new(0));
         let dir_clone = data_dir.clone();
 
         let tokio_workers = std::thread::available_parallelism()
@@ -294,6 +296,9 @@ impl Backend {
                             let cfg_acc = cfg.clone();
                             let mut s_acc = s.clone();
                             let epoch = auth_epoch_bg.clone();
+                            let saved_lock = saved_accounts_lock.clone();
+                            let saved_gen = saved_accounts_gen.clone();
+                            let initial_saved_gen = saved_gen.load(Ordering::SeqCst);
                             let current = shared_session.clone();
                             let dir_acc = dir_clone.clone();
                             let tx_acc = resp_tx.clone();
@@ -304,7 +309,12 @@ impl Backend {
                                 {
                                     let mut active = current.lock().unwrap();
                                     if epoch.load(Ordering::SeqCst) != 0
-                                        || active.as_ref().is_none_or(|s| s.cookie != s_acc.cookie)
+                                        || active.as_ref().is_none_or(|s| {
+                                            s.cookie != s_acc.cookie
+                                                || s.session_index != s_acc.session_index
+                                                || s.delegated_session_id
+                                                    != s_acc.delegated_session_id
+                                        })
                                         || (s_acc.account_channel_id.is_some()
                                             && !s_acc.verifies_identity(channel_id.as_deref(), &name))
                                     {
@@ -330,6 +340,38 @@ impl Backend {
                                         });
                                         wake_acc();
                                     }
+                                }
+                                let discovered =
+                                    innertube::fetch_accounts_list(&http_acc, &cfg_acc, &s_acc)
+                                        .await;
+                                if !discovered.is_empty() {
+                                    let extra: Vec<Session> = discovered
+                                        .into_iter()
+                                        .map(|opt| {
+                                            let mut item = Session::from_cookie_with_index(
+                                                s_acc.cookie.clone(),
+                                                opt.session_index,
+                                            );
+                                            item.delegated_session_id = opt.delegated_session_id;
+                                            item.account_name = Some(opt.name);
+                                            item.account_avatar = opt.avatar;
+                                            item.account_channel_id = opt.channel_id;
+                                            item
+                                        })
+                                        .collect();
+                                    let saved = {
+                                        let _guard = saved_lock.lock().unwrap();
+                                        if epoch.load(Ordering::SeqCst) != 0
+                                            || saved_gen.load(Ordering::SeqCst) != initial_saved_gen
+                                        {
+                                            return;
+                                        }
+                                        Session::merge_discovered_accounts(
+                                            &extra, &s_acc, &dir_acc,
+                                        )
+                                    };
+                                    let _ = tx_acc.send(Response::SavedAccountsUpdated(saved));
+                                    wake_acc();
                                 }
                             });
                         }
@@ -435,6 +477,9 @@ impl Backend {
                     > = Arc::new(std::sync::Mutex::new(HashMap::new()));
                     let download_controls: Arc<std::sync::Mutex<HashMap<u64, Arc<AtomicU8>>>> =
                         Arc::new(std::sync::Mutex::new(HashMap::new()));
+                    let ai_cut_tasks: Arc<
+                        std::sync::Mutex<HashMap<u64, tokio::task::AbortHandle>>,
+                    > = Arc::new(std::sync::Mutex::new(HashMap::new()));
                     {
                         let rot_http = http.clone();
                         let rot_sess = shared_session.clone();
@@ -468,6 +513,7 @@ impl Backend {
                         let watch_notify = watch_notify.clone();
                         let hover_cache = hover_cache.clone();
                         let hover_gen = hover_gen.clone();
+                        let ai_cut_tasks = ai_cut_tasks.clone();
 
                         match req {
                             Request::RefreshGuide => {
@@ -3786,11 +3832,13 @@ impl Backend {
                                         login::Outcome::Cookie {
                                             cookie,
                                             session_index,
+                                            delegated_session_id,
                                         } => {
                                             let mut s = Session::from_cookie_with_index(
                                                 cookie,
                                                 session_index,
                                             );
+                                            s.delegated_session_id = delegated_session_id;
                                             cfg = innertube::fetch_web_config(&http, Some(&s))
                                                 .await;
                                             detected_gl = cfg.gl.clone();
@@ -3807,12 +3855,34 @@ impl Backend {
                                                 s.account_avatar = avatar;
                                                 s.account_channel_id = channel_id;
                                             }
+                                            let discovered = innertube::fetch_accounts_list(
+                                                &http, &cfg, &s,
+                                            )
+                                            .await;
+                                            let extra: Vec<Session> = discovered
+                                                .into_iter()
+                                                .map(|opt| {
+                                                    let mut item = Session::from_cookie_with_index(
+                                                        s.cookie.clone(),
+                                                        opt.session_index,
+                                                    );
+                                                    item.delegated_session_id =
+                                                        opt.delegated_session_id;
+                                                    item.account_name = Some(opt.name);
+                                                    item.account_avatar = opt.avatar;
+                                                    item.account_channel_id = opt.channel_id;
+                                                    item
+                                                })
+                                                .collect();
                                             let saved = {
                                                 let mut active = shared_session.lock().unwrap();
                                                 s.save(&data_dir);
                                                 *active = Some(s.clone());
                                                 auth_epoch_bg.fetch_add(1, Ordering::SeqCst);
-                                                Session::save_account_snapshot(&s, &data_dir)
+                                                Session::save_account_snapshot(&s, &data_dir);
+                                                Session::merge_discovered_accounts(
+                                                    &extra, &s, &data_dir,
+                                                )
                                             };
                                             let _ =
                                                 resp_tx.send(Response::SavedAccountsUpdated(saved));
@@ -3949,6 +4019,8 @@ impl Backend {
                                                     continue;
                                                 }
                                                 let mut candidate = Session::from_cookie_with_index(source.cookie.clone(), slot);
+                                                candidate.delegated_session_id =
+                                                    target.delegated_session_id.clone();
                                                 let config = innertube::fetch_web_config(&http, Some(&candidate)).await;
                                                 let Some((label, avatar, id)) =
                                                     innertube::fetch_account_info(&http, &config, &candidate).await
@@ -4077,11 +4149,15 @@ impl Backend {
                                 wake();
                             }
                             Request::RemoveSavedAccount { channel_id, name } => {
-                                let rem = Session::remove_saved_account(
-                                    channel_id.as_deref(),
-                                    name.as_deref(),
-                                    &data_dir,
-                                );
+                                let rem = {
+                                    let _guard = saved_accounts_lock.lock().unwrap();
+                                    saved_accounts_gen.fetch_add(1, Ordering::SeqCst);
+                                    Session::remove_saved_account(
+                                        channel_id.as_deref(),
+                                        name.as_deref(),
+                                        &data_dir,
+                                    )
+                                };
                                 let _ = resp_tx.send(Response::SavedAccountsUpdated(rem));
                                 wake();
                             }
@@ -4156,7 +4232,11 @@ impl Backend {
                             }
                             Request::ForgetLoginBrowser => {
                                 let dir = data_dir.clone();
-                                Session::clear_saved_accounts(&dir);
+                                {
+                                    let _guard = saved_accounts_lock.lock().unwrap();
+                                    saved_accounts_gen.fetch_add(1, Ordering::SeqCst);
+                                    Session::clear_saved_accounts(&dir);
+                                }
                                 let _ = resp_tx.send(Response::SavedAccountsUpdated(Vec::new()));
                                 let tx = resp_tx.clone();
                                 let wk = wake.clone();
@@ -5013,6 +5093,7 @@ impl Backend {
                                 });
                             }
                             Request::AnalyzeAiCut {
+                                request_id,
                                 video_id,
                                 video_title,
                                 video_duration,
@@ -5020,8 +5101,10 @@ impl Backend {
                                 config,
                                 force_refresh,
                             } => {
-                                tokio::spawn(async move {
-                                    match crate::ai_cut::analyze_transcript_for_cuts(
+                                let tasks = ai_cut_tasks.clone();
+                                let tasks_done = ai_cut_tasks.clone();
+                                let handle = tokio::spawn(async move {
+                                    let res = crate::ai_cut::analyze_transcript_for_cuts(
                                         &http,
                                         &data_dir,
                                         &config,
@@ -5031,10 +5114,14 @@ impl Backend {
                                         &cues,
                                         force_refresh,
                                     )
-                                    .await
-                                    {
+                                    .await;
+                                    if let Ok(mut map) = tasks_done.lock() {
+                                        map.remove(&request_id);
+                                    }
+                                    match res {
                                         Ok((segments, keep_spans, model, from_cache)) => {
                                             let _ = resp_tx.send(Response::AiCutReady {
+                                                request_id,
                                                 video_id,
                                                 segments,
                                                 keep_spans,
@@ -5045,6 +5132,7 @@ impl Backend {
                                         }
                                         Err(e) => {
                                             let _ = resp_tx.send(Response::AiCutReady {
+                                                request_id,
                                                 video_id,
                                                 segments: Vec::new(),
                                                 keep_spans: Vec::new(),
@@ -5056,6 +5144,18 @@ impl Backend {
                                     }
                                     wake();
                                 });
+                                if let Ok(mut map) = tasks.lock() {
+                                    if !handle.is_finished() {
+                                        map.insert(request_id, handle.abort_handle());
+                                    }
+                                }
+                            }
+                            Request::CancelAiCut { request_id } => {
+                                if let Ok(mut map) = ai_cut_tasks.lock() {
+                                    if let Some(handle) = map.remove(&request_id) {
+                                        handle.abort();
+                                    }
+                                }
                             }
                             Request::SummarizeVideo {
                                 request_id,

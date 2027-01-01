@@ -15,14 +15,21 @@ const CHOOSE_URL: &str = "https://accounts.google.com/AccountChooser?service=you
 const HOME_URL: &str = "https://www.youtube.com/";
 
 pub enum Outcome {
-    Cookie { cookie: String, session_index: u32 },
+    Cookie {
+        cookie: String,
+        session_index: u32,
+        delegated_session_id: Option<String>,
+    },
     Cancelled,
     Failed(String),
 }
 
 enum LoginEvent {
     PageLoaded,
-    SessionIndex(u32),
+    SessionContext {
+        session_index: u32,
+        delegated_session_id: Option<String>,
+    },
 }
 
 pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outcome) + Send + 'static) {
@@ -44,7 +51,21 @@ pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outco
                 Ok(out) => {
                     let text = String::from_utf8_lossy(&out.stdout);
                     let line = text.lines().last().unwrap_or_default();
-                    if let Some(rest) = line.strip_prefix("cookie_idx ") {
+                    if let Some(rest) = line.strip_prefix("cookie_ctx ") {
+                        let mut parts = rest.splitn(3, ' ');
+                        match (parts.next(), parts.next(), parts.next()) {
+                            (Some(idx_str), Some(page_str), Some(c)) => match idx_str.parse::<u32>() {
+                                Ok(session_index) => Outcome::Cookie {
+                                    cookie: c.to_owned(),
+                                    session_index,
+                                    delegated_session_id: (page_str != "-" && !page_str.is_empty())
+                                        .then(|| page_str.to_owned()),
+                                },
+                                Err(_) => Outcome::Failed("Malformed cookie_ctx output".to_owned()),
+                            },
+                            _ => Outcome::Failed("Malformed cookie_ctx output".to_owned()),
+                        }
+                    } else if let Some(rest) = line.strip_prefix("cookie_idx ") {
                         match rest
                             .split_once(' ')
                             .and_then(|(idx_str, c)| Some((idx_str.parse::<u32>().ok()?, c)))
@@ -52,6 +73,7 @@ pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outco
                             Some((session_index, c)) => Outcome::Cookie {
                                 cookie: c.to_owned(),
                                 session_index,
+                                delegated_session_id: None,
                             },
                             None => Outcome::Failed("Malformed cookie_idx output".to_owned()),
                         }
@@ -59,6 +81,7 @@ pub fn spawn(profile_dir: PathBuf, choose_account: bool, done: impl FnOnce(Outco
                         Outcome::Cookie {
                             cookie: c.to_owned(),
                             session_index: 0,
+                            delegated_session_id: None,
                         }
                     } else if let Some(e) = line.strip_prefix("failed ") {
                         Outcome::Failed(e.to_owned())
@@ -79,7 +102,14 @@ pub fn child_main(profile_dir: PathBuf) {
         Ok(Outcome::Cookie {
             cookie,
             session_index,
-        }) => println!("cookie_idx {session_index} {cookie}"),
+            delegated_session_id,
+        }) => {
+            let page_id = delegated_session_id
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.contains(' '))
+                .unwrap_or("-");
+            println!("cookie_ctx {session_index} {page_id} {cookie}");
+        }
         Ok(Outcome::Cancelled) => println!("cancelled"),
         Ok(Outcome::Failed(e)) => println!("failed {e}"),
         Err(e) => println!("failed {e:#}"),
@@ -154,36 +184,39 @@ fn run(profile_dir: PathBuf, choose_account: bool) -> anyhow::Result<Outcome> {
                                 .collect::<Vec<_>>()
                                 .join("; ");
                             let authuser = last_authuser.load(Ordering::Relaxed);
-                            if authuser >= 0 {
-                                outcome = Outcome::Cookie {
-                                    cookie: joined,
-                                    session_index: authuser as u32,
-                                };
-                                *flow = ControlFlow::Exit;
-                            } else {
-                                pending_cookie = Some(joined);
-                                let p = cb_proxy.clone();
-                                if webview
-                                    .evaluate_script_with_callback(
-                                        "(function(){try{var i=window.ytcfg&&ytcfg.get('SESSION_INDEX');return i!=null?String(i):'';}catch(e){return '';}})()",
-                                        move |res| {
-                                            let idx = res
-                                                .trim()
-                                                .trim_matches('"')
-                                                .parse::<u32>()
-                                                .unwrap_or(0);
-                                            let _ = p.send_event(LoginEvent::SessionIndex(idx));
-                                        },
-                                    )
-                                    .is_err()
-                                {
-                                    if let Some(cookie) = pending_cookie.take() {
-                                        outcome = Outcome::Cookie {
-                                            cookie,
-                                            session_index: 0,
+                            let fallback_idx = if authuser >= 0 { authuser as u32 } else { 0 };
+                            pending_cookie = Some(joined);
+                            let p = cb_proxy.clone();
+                            if webview
+                                .evaluate_script_with_callback(
+                                    "(function(){try{var i=window.ytcfg&&ytcfg.get('SESSION_INDEX');var d=window.ytcfg&&ytcfg.get('DELEGATED_SESSION_ID');return (i!=null?String(i):'')+'|'+(d!=null?String(d):'');}catch(e){return '|';}})()",
+                                    move |res| {
+                                        let raw = res.trim().trim_matches('"');
+                                        let (idx_s, page_s) = raw.split_once('|').unwrap_or((raw, ""));
+                                        let session_index = idx_s
+                                            .trim()
+                                            .parse::<u32>()
+                                            .unwrap_or(fallback_idx);
+                                        let delegated_session_id = {
+                                            let p = page_s.trim();
+                                            (!p.is_empty() && p != "null" && p != "undefined" && !p.contains(' '))
+                                                .then(|| p.to_owned())
                                         };
-                                        *flow = ControlFlow::Exit;
-                                    }
+                                        let _ = p.send_event(LoginEvent::SessionContext {
+                                            session_index,
+                                            delegated_session_id,
+                                        });
+                                    },
+                                )
+                                .is_err()
+                            {
+                                if let Some(cookie) = pending_cookie.take() {
+                                    outcome = Outcome::Cookie {
+                                        cookie,
+                                        session_index: fallback_idx,
+                                        delegated_session_id: None,
+                                    };
+                                    *flow = ControlFlow::Exit;
                                 }
                             }
                         }
@@ -194,11 +227,15 @@ fn run(profile_dir: PathBuf, choose_account: bool) -> anyhow::Result<Outcome> {
                     }
                 }
             }
-            Event::UserEvent(LoginEvent::SessionIndex(session_index)) => {
+            Event::UserEvent(LoginEvent::SessionContext {
+                session_index,
+                delegated_session_id,
+            }) => {
                 if let Some(cookie) = pending_cookie.take() {
                     outcome = Outcome::Cookie {
                         cookie,
                         session_index,
+                        delegated_session_id,
                     };
                     *flow = ControlFlow::Exit;
                 }

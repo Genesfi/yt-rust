@@ -1410,3 +1410,149 @@ pub async fn fetch_account_info(
     .or_else(|| find_first_uc_browse_id(&v));
     Some((name, avatar, channel_id))
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountOption {
+    pub name: String,
+    pub avatar: Option<String>,
+    pub channel_id: Option<String>,
+    pub session_index: u32,
+    pub delegated_session_id: Option<String>,
+    pub is_selected: bool,
+}
+
+fn parse_url_param(raw_url: &str, key: &str) -> Option<String> {
+    let query = raw_url.split_once('?')?.1.split('#').next().unwrap_or("");
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if k.eq_ignore_ascii_case(key) && !v.is_empty() {
+            return Some(v.to_owned());
+        }
+    }
+    None
+}
+
+fn collect_account_items<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(map) => {
+            if let Some(item) = map.get("accountItem").and_then(Value::as_object) {
+                if item.contains_key("accountName") || item.contains_key("channelHandle") {
+                    out.push(map.get("accountItem").unwrap());
+                    return;
+                }
+            }
+            for child in map.values() {
+                collect_account_items(child, out);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                collect_account_items(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parse YouTube's `account/accounts_list` response into selectable channels
+/// (primary channel plus any Brand Accounts under the same Google email).
+pub fn parse_accounts_list(v: &Value, default_session_index: u32) -> Vec<AccountOption> {
+    let mut raw_items = Vec::new();
+    collect_account_items(v, &mut raw_items);
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for item in raw_items {
+        let Some(name) = text(&item["accountName"]).or_else(|| text(&item["channelHandle"]))
+        else {
+            continue;
+        };
+        let avatar = item["accountPhoto"]["thumbnails"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(|t| t["url"].as_str())
+            .map(|u| {
+                if u.starts_with("//") {
+                    format!("https:{u}")
+                } else {
+                    u.to_owned()
+                }
+            });
+        let is_selected = item["isSelected"].as_bool().unwrap_or(false);
+
+        let mut delegated_session_id: Option<String> = None;
+        let mut session_index = default_session_index;
+        let mut channel_id = item["externalChannelId"]
+            .as_str()
+            .filter(|id| id.starts_with("UC"))
+            .map(str::to_owned);
+
+        if let Some(tokens) = item["serviceEndpoint"]["selectActiveIdentityEndpoint"]
+            ["supportedTokens"]
+            .as_array()
+        {
+            for tok in tokens {
+                if delegated_session_id.is_none() {
+                    delegated_session_id = tok["pageIdToken"]["pageId"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                if let Some(signin_url) = tok["accountSigninToken"]["signinUrl"].as_str() {
+                    if delegated_session_id.is_none() {
+                        delegated_session_id = parse_url_param(signin_url, "pageid")
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty());
+                    }
+                    if let Some(idx) = parse_url_param(signin_url, "authuser")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    {
+                        session_index = idx;
+                    }
+                }
+                if channel_id.is_none() {
+                    channel_id = tok["offlineCacheKeyToken"]["clientCacheKey"]
+                        .as_str()
+                        .filter(|id| id.starts_with("UC"))
+                        .map(str::to_owned);
+                }
+            }
+        }
+
+        let key = (session_index, delegated_session_id.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(AccountOption {
+            name,
+            avatar,
+            channel_id,
+            session_index,
+            delegated_session_id,
+            is_selected,
+        });
+    }
+    out
+}
+
+/// Discover all YouTube channels (including Brand Accounts) accessible under `session`.
+/// Clears `X-Goog-PageId` for this call so YouTube returns the full account switcher list.
+pub async fn fetch_accounts_list(
+    http: &reqwest::Client,
+    cfg: &WebConfig,
+    session: &Session,
+) -> Vec<AccountOption> {
+    let mut base_session = session.clone();
+    base_session.delegated_session_id = None;
+    let mut base_cfg = cfg.clone();
+    base_cfg.delegated_session_id = None;
+
+    let Ok(v) = post_web(http, "account/accounts_list", json!({}), &base_cfg, Some(&base_session))
+        .await
+    else {
+        return Vec::new();
+    };
+    parse_accounts_list(&v, session.session_index)
+}

@@ -1,3 +1,4 @@
+mod equalizer;
 mod panels;
 mod pip;
 mod player;
@@ -811,30 +812,25 @@ impl YtApp {
                                                                         } else {
                                                                             icon::PAUSE
                                                                         };
-                                                                    let p_resp = ui
-                                                                        .add(
-                                                                            egui::Button::new(
-                                                                                RichText::new(
-                                                                                    p_ico
-                                                                                        .to_string(),
-                                                                                )
-                                                                                .font(
-                                                                                    theme::icon_font(
-                                                                                        12.0,
-                                                                                    ),
-                                                                                )
-                                                                                .color(
-                                                                                    theme::text(),
-                                                                                ),
-                                                                            )
-                                                                            .fill(
-                                                                                Color32::TRANSPARENT,
-                                                                            )
-                                                                            .frame(false),
+                                                                    let (p_rect, p_resp) = ui
+                                                                        .allocate_exact_size(
+                                                                            Vec2::splat(16.0),
+                                                                            Sense::click(),
+                                                                        );
+                                                                    let p_resp = p_resp
+                                                                        .on_hover_cursor(
+                                                                            CursorIcon::PointingHand,
                                                                         )
                                                                         .on_hover_text(i18n::t(
                                                                             "watch.tabs.play_pause_bg",
                                                                         ));
+                                                                    theme::draw_icon_centered(
+                                                                        ui.painter(),
+                                                                        p_rect.center(),
+                                                                        p_ico,
+                                                                        12.0,
+                                                                        theme::text(),
+                                                                    );
                                                                     action_btn_rects[0] =
                                                                         Some(p_resp.rect);
                                                                     if p_resp.clicked()
@@ -1222,11 +1218,7 @@ impl YtApp {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             ui.label(ghost.label.clone());
                                             if let Some((p_ico, m_ico, muted)) = ghost.bg_icons {
-                                                ui.label(
-                                                    RichText::new(p_ico.to_string())
-                                                        .font(theme::icon_font(12.0))
-                                                        .color(theme::text()),
-                                                );
+                                                theme::draw_icon(ui, p_ico, 12.0, theme::text());
                                                 ui.label(
                                                     RichText::new(m_ico.to_string())
                                                         .font(theme::icon_font(12.0))

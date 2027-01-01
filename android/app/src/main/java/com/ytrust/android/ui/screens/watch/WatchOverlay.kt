@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -370,44 +371,76 @@ fun FloatingVideoMiniPlayer(
         modifier = modifier.fillMaxSize(),
     ) {
         val marginPx = with(density) { margin.toPx() }
-        val cardWPx = with(density) { cardWidth.toPx() }
-        val cardHPx = with(density) { cardHeight.toPx() }
-        val maxX = (constraints.maxWidth - cardWPx - marginPx * 2f).coerceAtLeast(0f)
-        val maxY = (constraints.maxHeight - cardHPx - marginPx * 2f).coerceAtLeast(0f)
+        val availW = constraints.maxWidth.toFloat().coerceAtLeast(0f)
+        val availH = constraints.maxHeight.toFloat().coerceAtLeast(0f)
+        val marginXPx = marginPx.coerceAtMost(availW * 0.5f)
+        val marginYPx = marginPx.coerceAtMost(availH * 0.5f)
+        val safeW = (availW - marginXPx * 2f).coerceAtLeast(0f)
+        val safeH = (availH - marginYPx * 2f).coerceAtLeast(0f)
+        val baseCardWPx = with(density) { cardWidth.toPx() }
+        val baseCardHPx = with(density) { cardHeight.toPx() }
+        val scale = minOf(
+            1f,
+            if (baseCardWPx > 0f) safeW / baseCardWPx else 1f,
+            if (baseCardHPx > 0f) safeH / baseCardHPx else 1f,
+        ).coerceAtLeast(0f)
+        val actualCardWPx = baseCardWPx * scale
+        val actualCardHPx = baseCardHPx * scale
+        val actualCardW = with(density) { actualCardWPx.toDp() }
+        val actualCardH = with(density) { actualCardHPx.toDp() }
+        val maxX = (safeW - actualCardWPx).coerceAtLeast(0f)
+        val maxY = (safeH - actualCardHPx).coerceAtLeast(0f)
 
-        // Anchor to bottom-right initially; negative-relative offset stays sane across rotation.
-        var offsetFromLeft by remember { mutableStateOf<Float?>(null) }
-        var offsetFromTop by remember { mutableStateOf<Float?>(null) }
-        val curX = (offsetFromLeft ?: maxX).coerceIn(0f, maxX)
-        val curY = (offsetFromTop ?: maxY).coerceIn(0f, maxY)
+        // Anchor to bottom-right initially; persist snapped edge and vertical fraction across bounds changes.
+        var snappedRight by remember { mutableStateOf(true) }
+        var verticalFraction by remember { mutableStateOf(1f) }
+        var dragX by remember { mutableStateOf<Float?>(null) }
+        var dragY by remember { mutableStateOf<Float?>(null) }
+        val curX = (dragX ?: if (snappedRight) maxX else 0f).coerceIn(0f, maxX)
+        val curY = (dragY ?: (verticalFraction * maxY)).coerceIn(0f, maxY)
 
         val shape = RoundedCornerShape(12.dp)
         Box(
             modifier = Modifier
-                .offset {
+                .absoluteOffset {
                     IntOffset(
-                        x = (marginPx + curX).roundToInt(),
-                        y = (marginPx + curY).roundToInt(),
+                        x = (marginXPx + curX).roundToInt(),
+                        y = (marginYPx + curY).roundToInt(),
                     )
                 }
-                .size(width = cardWidth, height = cardHeight)
+                .size(width = actualCardW, height = actualCardH)
                 .shadow(elevation = 10.dp, shape = shape, clip = false)
                 .clip(shape)
                 .background(Color.Black)
                 .border(0.75.dp, Color.White.copy(alpha = 0.16f), shape)
                 .pointerInput(maxX, maxY) {
                     detectDragGestures(
+                        onDragStart = {
+                            dragX = if (snappedRight) maxX else 0f
+                            dragY = (verticalFraction * maxY).coerceIn(0f, maxY)
+                        },
                         onDragEnd = {
-                            val snappedX = if ((offsetFromLeft ?: maxX) < maxX * 0.5f) 0f else maxX
-                            offsetFromLeft = snappedX.coerceIn(0f, maxX)
-                            offsetFromTop = (offsetFromTop ?: maxY).coerceIn(0f, maxY)
+                            val finalX = (dragX ?: if (snappedRight) maxX else 0f).coerceIn(0f, maxX)
+                            val finalY = (dragY ?: (verticalFraction * maxY)).coerceIn(0f, maxY)
+                            if (maxX > 0f) {
+                                snappedRight = finalX >= maxX * 0.5f
+                            }
+                            if (maxY > 0f) {
+                                verticalFraction = (finalY / maxY).coerceIn(0f, 1f)
+                            }
+                            dragX = null
+                            dragY = null
+                        },
+                        onDragCancel = {
+                            dragX = null
+                            dragY = null
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            val baseX = offsetFromLeft ?: maxX
-                            val baseY = offsetFromTop ?: maxY
-                            offsetFromLeft = (baseX + dragAmount.x).coerceIn(0f, maxX)
-                            offsetFromTop = (baseY + dragAmount.y).coerceIn(0f, maxY)
+                            val baseX = dragX ?: if (snappedRight) maxX else 0f
+                            val baseY = dragY ?: (verticalFraction * maxY)
+                            dragX = (baseX + dragAmount.x).coerceIn(0f, maxX)
+                            dragY = (baseY + dragAmount.y).coerceIn(0f, maxY)
                         },
                     )
                 }

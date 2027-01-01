@@ -1499,9 +1499,10 @@ impl MpvPlayer {
         &self,
         loudnorm: bool,
         eq: crate::model::EqPreset,
+        tuning: AudioTuning,
         loudness_db: Option<f64>,
     ) {
-        self.set_property_str("af", &build_mpv_af_chain_with_loudness(loudnorm, eq, loudness_db));
+        self.set_property_str("af", &tuned_filters(loudnorm, eq, loudness_db, tuning));
     }
 
     pub fn set_aspect_mode(&self, mode: crate::model::AspectMode) {
@@ -3261,32 +3262,79 @@ pub fn build_mpv_af_chain(loudnorm: bool, eq: crate::model::EqPreset) -> String 
 
 /// Builds the mpv `af` chain. When YouTube provides `loudnessDb`, uses a zero-CPU static
 /// attenuation filter (`volume=-XdB`, matching youtube.com) instead of dynamic `loudnorm`.
+#[cfg(test)]
 pub fn build_mpv_af_chain_with_loudness(
     loudnorm: bool,
     eq: crate::model::EqPreset,
     loudness_db: Option<f64>,
 ) -> String {
+    tuned_filters(loudnorm, eq, loudness_db, AudioTuning::default())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AudioTuning {
+    pub bands: [f32; 5],
+    pub gain: u8,
+    #[serde(default)]
+    pub base: crate::model::EqPreset,
+}
+
+impl Default for AudioTuning {
+    fn default() -> Self {
+        Self { bands: [0.0; 5], gain: 100, base: Default::default() }
+    }
+}
+
+/// The editor and libmpv share one profile, including the original Q values.
+/// Presets with three filters have two extra neutral bands for editing.
+pub struct EqProfile {
+    pub hz: [u32; 5],
+    pub db: [f32; 5],
+    q: [f32; 5],
+    highpass: bool,
+}
+
+impl AudioTuning {
+    pub fn profile(self, preset: crate::model::EqPreset) -> EqProfile {
+        use crate::model::EqPreset::*;
+        let base = if preset == Custom { self.base } else { preset };
+        let (hz, db, q) = match base {
+            VoiceClarity => ([100, 250, 1000, 2200, 4500], [0., -2., 0., 4.5, 3.], [1., 1., 1., 1.1, 1.2]),
+            BassBoost => ([60, 130, 250, 1000, 10000], [5.5, 4., 1.5, 0., 0.], [1., 1.1, 1.2, 1., 1.]),
+            Music => ([65, 250, 1000, 4000, 10000], [3.5, 1., -1., 2.5, 3.5], [1.1, 1.1, 1., 1.2, 1.1]),
+            Flat | Custom => ([60, 250, 1000, 4000, 10000], [0.; 5], [1.; 5]),
+        };
+        EqProfile {
+            hz, q, highpass: base == VoiceClarity,
+            db: if preset == Custom { self.bounded().bands } else { db },
+        }
+    }
+
+    pub fn bounded(self) -> Self {
+        Self {
+            bands: self.bands.map(|g| g.clamp(-12., 12.)),
+            gain: self.gain.clamp(100, 200),
+            base: self.base,
+        }
+    }
+}
+
+fn tuned_filters(
+    loudnorm: bool,
+    eq: crate::model::EqPreset,
+    loudness_db: Option<f64>,
+    tuning: AudioTuning,
+) -> String {
     use crate::model::EqPreset;
+    let tuning = tuning.bounded();
     let mut parts: Vec<String> = Vec::new();
-    match eq {
-        EqPreset::Flat => {}
-        EqPreset::VoiceClarity => {
-            parts.push("highpass=f=95".into());
-            parts.push("equalizer=f=250:t=q:w=1.0:g=-2".into());
-            parts.push("equalizer=f=2200:t=q:w=1.1:g=4.5".into());
-            parts.push("equalizer=f=4500:t=q:w=1.2:g=3".into());
-        }
-        EqPreset::BassBoost => {
-            parts.push("equalizer=f=60:t=q:w=1.0:g=5.5".into());
-            parts.push("equalizer=f=130:t=q:w=1.1:g=4".into());
-            parts.push("equalizer=f=250:t=q:w=1.2:g=1.5".into());
-        }
-        EqPreset::Music => {
-            parts.push("equalizer=f=65:t=q:w=1.1:g=3.5".into());
-            parts.push("equalizer=f=250:t=q:w=1.1:g=1".into());
-            parts.push("equalizer=f=1000:t=q:w=1.0:g=-1".into());
-            parts.push("equalizer=f=4000:t=q:w=1.2:g=2.5".into());
-            parts.push("equalizer=f=10000:t=q:w=1.1:g=3.5".into());
+    let profile = tuning.profile(eq);
+    if profile.highpass {
+        parts.push("highpass=f=95".into());
+    }
+    for ((hz, gain), q) in profile.hz.into_iter().zip(profile.db).zip(profile.q) {
+        if gain != 0.0 {
+            parts.push(format!("equalizer=f={hz}:t=q:w={q}:g={gain}"));
         }
     }
     if loudnorm {
@@ -3299,6 +3347,12 @@ pub fn build_mpv_af_chain_with_loudness(
             // on live streams and videos without `loudnessDb`).
             parts.push("dynaudnorm=f=150:g=15:p=0.9:m=6".into());
         }
+    }
+    if tuning.gain > 100 {
+        parts.push(format!("volume={:.2}", f64::from(tuning.gain) / 100.0));
+    }
+    if tuning.gain > 100 || (eq == EqPreset::Custom && tuning.bands.iter().any(|&g| g > 0.0)) {
+        parts.push("alimiter=limit=0.97:level=false:latency=true".into());
     }
     if parts.is_empty() {
         String::new()
@@ -3480,6 +3534,30 @@ mod tests {
         assert_eq!(format_mpv_sub_back_color(1.0), "#FF000000");
         assert_eq!(format_mpv_sub_back_color(0.5), "#80000000");
         assert_eq!(format_mpv_sub_back_color(1.5), "#FF000000");
+    }
+
+    #[test]
+    fn editing_a_preset_keeps_its_frequencies_and_other_filters() {
+        for preset in EqPreset::ALL {
+            let original = super::AudioTuning::default().profile(preset);
+            let mut tuning = super::AudioTuning { base: preset, bands: original.db, gain: 100 };
+            tuning.bands[2] = -7.5;
+            let edited = tuning.profile(EqPreset::Custom);
+            assert_eq!(original.hz, edited.hz);
+            assert_eq!(original.q, edited.q);
+            assert_eq!(edited.db[2], -7.5);
+            assert_eq!(edited.db[3], original.db[3]);
+            assert_eq!(original.highpass, edited.highpass);
+        }
+    }
+
+    #[test]
+    fn bounds_custom_gain_and_limits_peaks_after_boost() {
+        let tuning = super::AudioTuning { bands: [-30., 0., 0., 0., 30.], gain: 255, ..Default::default() };
+        let chain = super::tuned_filters(false, EqPreset::Custom, None, tuning);
+        assert!(chain.contains("equalizer=f=60:t=q:w=1:g=-12"));
+        assert!(chain.contains("equalizer=f=10000:t=q:w=1:g=12,volume=2.00,alimiter"));
+        assert_eq!(build_mpv_af_chain(false, EqPreset::Custom), "");
     }
 
     #[test]

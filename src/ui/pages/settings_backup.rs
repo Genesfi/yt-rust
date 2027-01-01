@@ -497,6 +497,7 @@ impl YtApp {
             shorts_feed_mode: self.shorts_feed_mode.key().to_owned(),
             loudnorm_enabled: self.loudnorm_enabled,
             eq_preset: self.eq_preset,
+            audio_tuning: self.audio_tuning,
             audio_device: self.audio_device.clone(),
             sub_font_size: self.sub_font_size,
             sub_bg_opacity: self.sub_bg_opacity,
@@ -722,6 +723,8 @@ impl YtApp {
         self.shorts_feed_mode = ShortsFeedMode::from_key(&s.shorts_feed_mode);
         self.loudnorm_enabled = s.loudnorm_enabled;
         self.eq_preset = s.eq_preset;
+        self.audio_tuning = s.audio_tuning.bounded();
+        self.apply_audio_filters_all();
         self.audio_device = s.audio_device.clone();
         self.sub_font_size = s.sub_font_size.clamp(12, 48);
         self.sub_bg_opacity = s.sub_bg_opacity.clamp(0.0, 1.0);

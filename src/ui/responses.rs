@@ -2431,6 +2431,7 @@ impl YtApp {
                     });
                 }
                 Response::AiCutReady {
+                    request_id,
                     video_id,
                     segments,
                     keep_spans,
@@ -2440,8 +2441,13 @@ impl YtApp {
                 } => {
                     let cfg = self.autocut_config;
                     let mut toast_msg: Option<String> = None;
-                    let silent_auto = self.autocut.auto_ran_for_video && !self.autocut.ai_panel_open;
                     self.with_matching_slot(&video_id, |app, _is_shorts| {
+                        if app.autocut.ai_req_id != Some(request_id) {
+                            return;
+                        }
+                        app.autocut.ai_req_id = None;
+                        let silent_auto =
+                            app.autocut.auto_ran_for_video && !app.autocut.ai_panel_open;
                         app.autocut.ai_loading = false;
                         app.autocut.ai_error = error.clone();
                         if error.is_none() {
@@ -2496,10 +2502,12 @@ impl YtApp {
                         |ai| ai.summary_req_id == Some(request_id),
                         |app| {
                             app.video_ai.summary_req_id = None;
+                            let req_lang = app.video_ai.summary_req_lang.take();
                             app.video_ai.summary_loading = false;
                             app.video_ai.summary_error = error.clone();
                             if let Some(res) = summary {
                                 app.video_ai.summary = Some(res);
+                                app.video_ai.summary_lang = req_lang;
                             }
                         },
                     );
@@ -2513,10 +2521,12 @@ impl YtApp {
                         |ai| ai.chapters_req_id == Some(request_id),
                         |app| {
                             app.video_ai.chapters_req_id = None;
+                            let req_lang = app.video_ai.chapters_req_lang.take();
                             app.video_ai.chapters_loading = false;
                             app.video_ai.chapters_error = error.clone();
                             if let Some(res) = chapters {
                                 app.video_ai.chapters = Some(res);
+                                app.video_ai.chapters_lang = req_lang;
                             }
                         },
                     );

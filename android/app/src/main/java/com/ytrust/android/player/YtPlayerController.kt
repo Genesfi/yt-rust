@@ -61,6 +61,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import uniffi.yt_core_ffi.AndroidLiveChatEmote
 import uniffi.yt_core_ffi.AndroidLiveChatMessage
+import uniffi.yt_core_ffi.AndroidLiveChatPage
 import uniffi.yt_core_ffi.AndroidLiveChatPoll
 import uniffi.yt_core_ffi.AndroidLiveChatPollAction
 import uniffi.yt_core_ffi.AndroidLiveChatViewOption
@@ -313,7 +314,7 @@ class YtPlayerController(
     private var lastCaptionsEnabled: Boolean? = null
     private var lastLiveHeightConstraint: Int = -1
     private var resyncSeekJob: Job? = null
-    private var liveChatJob: Job? = null
+    private val liveChatPoller = LiveChatPoller(scope)
     private var sponsorJob: Job? = null
     private var silenceCutJob: Job? = null
     private var aiCutJob: Job? = null
@@ -458,7 +459,7 @@ class YtPlayerController(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                syncProgressNow()
+                syncProgressNow(resetLiveBaseline = reason == Player.DISCONTINUITY_REASON_SEEK)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -549,8 +550,41 @@ class YtPlayerController(
                 val data = _state.value.watchData
                 if (vid == null || data == null || data.id != vid || exoPlayer.currentMediaItem?.mediaId != vid) return
                 val canRecoverFresh = recoveryAttemptedForVideoId != vid
-                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
-                    if (behindLiveWindowRetriesForVideo < 3) {
+                val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" ||
+                    playingTrimmedHlsProxy ||
+                    _state.value.audioOnlyMode ||
+                    playingBackgroundAudioOnlySource
+                val selectedOption = _state.value.qualities.firstOrNull {
+                    it.id == _state.value.selectedQualityId
+                }
+                val errorMessage = error.localizedMessage ?: error.message ?: error.errorCodeName
+                val decision = decidePlayerErrorAction(
+                    PlayerErrorContext(
+                        errorCode = error.errorCode,
+                        errorCodeName = error.errorCodeName,
+                        errorMessage = errorMessage,
+                        isBehindLiveWindow = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
+                        behindLiveWindowRetries = behindLiveWindowRetriesForVideo,
+                        canRecoverFresh = canRecoverFresh,
+                        httpStatusCode = httpError?.responseCode,
+                        isLocalProxy = local,
+                        isLive = data.isLive,
+                        hasHlsUrl = !data.hlsUrl.isNullOrBlank(),
+                        alreadyOnHls = alreadyOnHls,
+                        playingLiveDvrDash = playingLiveDvrDash,
+                        isIosClient = data.playerClientLabel == "InnerTube (iOS)",
+                        isDirectTvSource = data.playerClientLabel == DIRECT_TV_SOURCE,
+                        directRetryAttempted = retryDirectFor == vid,
+                        hasActiveProxyUrls = activeProxyUrls.isNotEmpty(),
+                        hasSelectedQualityOption = selectedOption != null,
+                        autoplayCandidate = autoplayCandidate,
+                        autoplayEnabled = _state.value.autoplayEnabled,
+                        consecutiveAutoplaySkips = consecutiveAutoplaySkips,
+                        isUnplayableOrMembers = isUnplayableOrMembersError(error.localizedMessage ?: error.message),
+                    ),
+                )
+                when (decision) {
+                    PlayerErrorDecision.RetryBehindLiveWindow -> {
                         behindLiveWindowRetriesForVideo++
                         val nowElapsed = SystemClock.elapsedRealtime()
                         lastSeekAtElapsedMs = nowElapsed
@@ -562,40 +596,28 @@ class YtPlayerController(
                         exoPlayer.seekToDefaultPosition()
                         exoPlayer.prepare()
                         exoPlayer.playWhenReady = true
-                        return
                     }
-                    if (canRecoverFresh) {
-                        recoverExpiredOrStalledStream(vid, forceFallback = false)
-                        return
-                    }
-                }
-                // Media3 groups I/O errors in 2xxx and parser errors in 3xxx.
-                val streamFailure = error.errorCode in 2000..3999
 
-                val alreadyOnHls = _state.value.selectedQualityId == "auto_hls" ||
-                    playingTrimmedHlsProxy ||
-                    _state.value.audioOnlyMode ||
-                    playingBackgroundAudioOnlySource
-                if (playingLiveDvrDash && !data.hlsUrl.isNullOrBlank()) {
-                    val causeMsg = error.cause?.message ?: error.message.orEmpty()
-                    AndroidDiagnostics.recordRebuffer(
-                        repository,
-                        vid,
-                        "LiveDvr DASH->HLS fallback: code=${error.errorCodeName} cause=$causeMsg",
-                    )
-                    liveDvrFallbackIds.add(vid)
-                    playingLiveDvrDash = false
-                    selectQuality("auto_hls", isAutoStepDown = true)
-                } else if (!data.hlsUrl.isNullOrBlank() && !alreadyOnHls) {
-                    selectQuality("auto_hls", isAutoStepDown = true)
-                } else if (local && httpError?.responseCode == 403 && !data.isLive &&
-                    data.hlsUrl.isNullOrBlank() && data.playerClientLabel == "InnerTube (iOS)" &&
-                    retryDirectFor != vid && activeProxyUrls.isNotEmpty()
-                ) {
-                    // A short probe may work even when the local block reader fails.
-                    // Let Media3 request the original tracks normally once for this item.
-                    val option = _state.value.qualities.firstOrNull { it.id == _state.value.selectedQualityId }
-                    if (option != null) {
+                    PlayerErrorDecision.FallbackLiveDvrToHls -> {
+                        val causeMsg = error.cause?.message ?: error.message.orEmpty()
+                        AndroidDiagnostics.recordRebuffer(
+                            repository,
+                            vid,
+                            "LiveDvr DASH->HLS fallback: code=${error.errorCodeName} cause=$causeMsg",
+                        )
+                        liveDvrFallbackIds.add(vid)
+                        playingLiveDvrDash = false
+                        selectQuality("auto_hls", isAutoStepDown = true)
+                    }
+
+                    PlayerErrorDecision.FallbackToAutoHls -> {
+                        selectQuality("auto_hls", isAutoStepDown = true)
+                    }
+
+                    PlayerErrorDecision.RetryDirectMedia3 -> {
+                        // A short probe may work even when the local block reader fails.
+                        // Let Media3 request the original tracks normally once for this item.
+                        val option = selectedOption ?: return
                         retryDirectFor = vid
                         hasStartedPlaybackForVideo = false
                         val pos = exoPlayer.currentPosition.takeIf { it > 0L } ?: _progressState.value.positionMs
@@ -603,34 +625,29 @@ class YtPlayerController(
                         clearQueuedNextMediaItem()
                         _state.update { it.copy(isBuffering = true, watchError = null) }
                         prepareStream(data, option, pos)
-                    } else if (canRecoverFresh) {
-                        recoverExpiredOrStalledStream(vid, forceFallback = true)
-                    } else {
-                        releaseBackgroundTransitionWakeLock()
-                        _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
                     }
-                } else if (data.playerClientLabel == DIRECT_TV_SOURCE && httpError?.responseCode == 403) {
-                    // All other sources were already exhausted. Do not retry the same
-                    // URLs or let autoplay skip the current item.
-                    releaseBackgroundTransitionWakeLock()
-                    _state.update { it.copy(isBuffering = false, watchError = "Stream unavailable. Retry to resume.") }
-                } else if (canRecoverFresh && streamFailure) {
-                    val directIosDenied = !local && httpError?.responseCode == 403 &&
-                        retryDirectFor == vid && data.playerClientLabel == "InnerTube (iOS)" &&
-                        !data.isLive && data.hlsUrl.isNullOrBlank()
-                    recoverExpiredOrStalledStream(vid, forceFallback = true, directIosDenied = directIosDenied)
-                } else if (autoplayCandidate && _state.value.autoplayEnabled &&
-                    consecutiveAutoplaySkips < 5 && isUnplayableOrMembersError(error.localizedMessage ?: error.message)
-                ) {
-                    recordUnplayableVideo(vid)
-                    advanceAfterAutoplayFailure(vid, showToast = true)
-                } else {
-                    releaseBackgroundTransitionWakeLock()
-                    _state.update {
-                        it.copy(
-                            isBuffering = false,
-                            watchError = "Playback error: ${error.localizedMessage ?: error.errorCodeName}",
+
+                    is PlayerErrorDecision.RecoverStream -> {
+                        recoverExpiredOrStalledStream(
+                            vid,
+                            forceFallback = decision.forceFallback,
+                            directIosDenied = decision.directIosDenied,
                         )
+                    }
+
+                    PlayerErrorDecision.AdvanceAutoplay -> {
+                        recordUnplayableVideo(vid)
+                        advanceAfterAutoplayFailure(vid, showToast = true)
+                    }
+
+                    is PlayerErrorDecision.ShowError -> {
+                        releaseBackgroundTransitionWakeLock()
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                watchError = decision.message,
+                            )
+                        }
                     }
                 }
             }
@@ -641,14 +658,22 @@ class YtPlayerController(
                 val active = _state.value.activeVideo
                 val playing = exoPlayer.isPlaying
                 val playbackState = exoPlayer.playbackState
-                if (active != null && playbackState != Player.STATE_IDLE) {
-                    val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val rawExoDur = exoPlayer.duration
-                    val durMs = if (rawExoDur > 0L && rawExoDur != C.TIME_UNSET) {
-                        rawExoDur
-                    } else {
-                        ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong()
-                    }
+                if (active != null && playbackState != Player.STATE_IDLE &&
+                    exoPlayer.currentMediaItem?.mediaId == active.id
+                ) {
+                    val isLive = _state.value.watchData?.isLive == true || exoPlayer.isCurrentMediaItemLive
+                    val fallbackDurMs = ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+                    val prevProg = _progressState.value
+                    val (stablePosMs, durMs) = stabilizeLiveProgress(
+                        isLive = isLive,
+                        rawPosMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                        rawExoDurMs = exoPlayer.duration,
+                        fallbackDurMs = fallbackDurMs,
+                        prevPosMs = prevProg.positionMs,
+                        prevDurMs = prevProg.durationMs,
+                        isSeeking = pendingSeekTargetMs != null,
+                    )
+                    val posMs = pendingSeekTargetMs ?: stablePosMs
                     val seekable = exoPlayer.isCurrentMediaItemSeekable && durMs > 0L
                     val atLive = durMs <= 0L || (durMs - posMs) <= 15_000L
 
@@ -675,10 +700,9 @@ class YtPlayerController(
                         }
                     }
 
-                    val displayedPosMs = pendingSeekTargetMs ?: posMs
                     _progressState.update {
                         it.copy(
-                            positionMs = displayedPosMs,
+                            positionMs = posMs,
                             durationMs = durMs.coerceAtLeast(0L),
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                             isLiveSeekable = seekable,
@@ -716,39 +740,35 @@ class YtPlayerController(
                         recentRebuffersElapsed.clear()
                     } else if (exoPlayer.playbackState == Player.STATE_BUFFERING && bufferingStartedElapsedMs > 0L) {
                         val stalledFor = nowElapsed - bufferingStartedElapsedMs
-                        val stallThresholdMs = if (posMs == 0L) 10_000L else 9_000L
-                        if (stalledFor >= stallThresholdMs && _state.value.watchData?.isLive != true) {
+                        val isLiveStream = _state.value.watchData?.isLive == true
+                        val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                        val plan = decideBufferingStallPlan(
+                            isLive = isLiveStream,
+                            stalledForMs = stalledFor,
+                            positionMs = posMs,
+                            bufferedAheadMs = bufPos - posMs,
+                            canRecoverFresh = recoveryAttemptedForVideoId != active.id,
+                            autoStepDownCount = autoStepDownCountForVideo,
+                        )
+                        if (plan != BufferingRecoveryPlan.None) {
                             bufferingStartedElapsedMs = nowElapsed
-                            val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                            val bufAhead = bufPos - posMs
                             AndroidDiagnostics.recordBufferingStall(
                                 appContext,
                                 repository,
                                 active.id,
                                 "stalled ${stalledFor}ms at ${posMs}ms (buf=${bufPos}ms)",
                             )
-                            val canRecover = recoveryAttemptedForVideoId != active.id
-                            if (canRecover && (posMs == 0L || bufAhead >= 2_000L || autoStepDownCountForVideo >= 1)) {
-                                // Startup stall, PTS/buffer desync, or repeated stall -> switch to TV OAuth / WEB+BotGuard
-                                // instead of stepping the same throttled stream down to 240p/144p.
-                                recoverExpiredOrStalledStream(active.id, forceFallback = true)
-                            } else if (autoStepDownCountForVideo < 1 && tryStepDownQuality(minQualityClass = 480u)) {
-                                autoStepDownCountForVideo++
-                            } else if (canRecover) {
-                                recoverExpiredOrStalledStream(active.id, forceFallback = true)
-                            } else {
-                                tryStepDownQuality(minQualityClass = 360u)
-                            }
+                            applyBufferingRecoveryPlan(active.id, plan)
                         }
-                    } else if (recentRebuffersElapsed.size >= 4 && _state.value.watchData?.isLive != true) {
+                    } else if (recentRebuffersElapsed.size >= REBUFFER_BURST_COUNT && _state.value.watchData?.isLive != true) {
+                        val plan = decideRebufferBurstPlan(
+                            isLive = false,
+                            recentRebufferCount = recentRebuffersElapsed.size,
+                            canRecoverFresh = recoveryAttemptedForVideoId != active.id,
+                            autoStepDownCount = autoStepDownCountForVideo,
+                        )
                         recentRebuffersElapsed.clear()
-                        if (autoStepDownCountForVideo < 1 && tryStepDownQuality(minQualityClass = 480u)) {
-                            autoStepDownCountForVideo++
-                        } else if (recoveryAttemptedForVideoId != active.id) {
-                            recoverExpiredOrStalledStream(active.id, forceFallback = true)
-                        } else {
-                            tryStepDownQuality(minQualityClass = 360u)
-                        }
+                        applyBufferingRecoveryPlan(active.id, plan)
                     }
 
                     // SponsorBlock monitoring & Undo pill expiry
@@ -893,6 +913,29 @@ class YtPlayerController(
                 iter.remove()
             } else {
                 break
+            }
+        }
+    }
+
+    private fun applyBufferingRecoveryPlan(videoId: String, plan: BufferingRecoveryPlan) {
+        when (plan) {
+            BufferingRecoveryPlan.None -> Unit
+            BufferingRecoveryPlan.RecoverStream -> {
+                recoverExpiredOrStalledStream(videoId, forceFallback = true)
+            }
+
+            is BufferingRecoveryPlan.StepDownThenRecover -> {
+                if (tryStepDownQuality(minQualityClass = plan.minQualityClass)) {
+                    autoStepDownCountForVideo++
+                } else if (plan.canRecoverFresh) {
+                    recoverExpiredOrStalledStream(videoId, forceFallback = true)
+                } else {
+                    tryStepDownQuality(minQualityClass = plan.fallbackMinQualityClass)
+                }
+            }
+
+            is BufferingRecoveryPlan.StepDownOnly -> {
+                tryStepDownQuality(minQualityClass = plan.minQualityClass)
             }
         }
     }
@@ -1052,7 +1095,7 @@ class YtPlayerController(
         prepareJob?.cancel()
         dislikesJob?.cancel()
         relatedJob?.cancel()
-        liveChatJob?.cancel()
+        liveChatPoller.cancel()
         sponsorJob?.cancel()
         silenceCutJob?.cancel()
         aiCutJob?.cancel()
@@ -1254,17 +1297,49 @@ class YtPlayerController(
         }
     }
 
-    private fun syncProgressNow() {
+    private fun stabilizeLiveProgress(
+        isLive: Boolean,
+        rawPosMs: Long,
+        rawExoDurMs: Long,
+        fallbackDurMs: Long,
+        prevPosMs: Long,
+        prevDurMs: Long,
+        isSeeking: Boolean,
+    ): Pair<Long, Long> {
+        val validRawDur = if (rawExoDurMs > 0L && rawExoDurMs != C.TIME_UNSET) rawExoDurMs else 0L
+        if (!isLive || isSeeking) {
+            val dur = if (validRawDur > 0L) validRawDur else fallbackDurMs
+            val pos = if (dur > 0L) rawPosMs.coerceIn(0L, dur) else rawPosMs.coerceAtLeast(0L)
+            return pos to dur
+        }
+        val dur = when {
+            validRawDur > 0L && prevDurMs > validRawDur && (prevDurMs - validRawDur) <= 15_000L -> prevDurMs
+            validRawDur > 0L -> validRawDur
+            prevDurMs > 0L -> prevDurMs
+            else -> fallbackDurMs
+        }
+        val posBase = if (rawPosMs < prevPosMs && (prevPosMs - rawPosMs) <= 5_000L) prevPosMs else rawPosMs.coerceAtLeast(0L)
+        val pos = if (dur > 0L) posBase.coerceIn(0L, dur) else posBase
+        return pos to dur
+    }
+
+    private fun syncProgressNow(resetLiveBaseline: Boolean = false) {
         val active = _state.value.activeVideo ?: return
         if (exoPlayer.playbackState == Player.STATE_IDLE) return
-        val rawPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val rawExoDur = exoPlayer.duration
-        val durMs = if (rawExoDur > 0L && rawExoDur != C.TIME_UNSET) {
-            rawExoDur
-        } else {
-            ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong()
-        }.coerceAtLeast(0L)
-        val posMs = pendingSeekTargetMs ?: if (durMs > 0L) rawPosMs.coerceIn(0L, durMs) else rawPosMs
+        if (exoPlayer.currentMediaItem?.mediaId != active.id) return
+        val isLive = _state.value.watchData?.isLive == true || exoPlayer.isCurrentMediaItemLive
+        val fallbackDurMs = ((_state.value.watchData?.durationSecs ?: 0.0) * 1000.0).toLong().coerceAtLeast(0L)
+        val prevProg = _progressState.value
+        val (stablePosMs, durMs) = stabilizeLiveProgress(
+            isLive = isLive,
+            rawPosMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            rawExoDurMs = exoPlayer.duration,
+            fallbackDurMs = fallbackDurMs,
+            prevPosMs = prevProg.positionMs,
+            prevDurMs = prevProg.durationMs,
+            isSeeking = pendingSeekTargetMs != null || resetLiveBaseline,
+        )
+        val posMs = pendingSeekTargetMs ?: stablePosMs
         val seekable = exoPlayer.isCurrentMediaItemSeekable && durMs > 0L
         val atLive = durMs <= 0L || (durMs - posMs) <= 15_000L
         val bufMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
@@ -2145,7 +2220,7 @@ class YtPlayerController(
         clearQueuedNextMediaItem()
         dislikesJob?.cancel()
         relatedJob?.cancel()
-        liveChatJob?.cancel()
+        liveChatPoller.cancel()
         sponsorJob?.cancel()
         silenceCutJob?.cancel()
         aiCutJob?.cancel()
@@ -3071,7 +3146,7 @@ class YtPlayerController(
         dislikesJob?.cancel()
         queueLoadJob?.cancel()
         relatedJob?.cancel()
-        liveChatJob?.cancel()
+        liveChatPoller.cancel()
         sponsorJob?.cancel()
         silenceCutJob?.cancel()
         aiCutJob?.cancel()
@@ -3436,14 +3511,13 @@ class YtPlayerController(
                 isLoadingLiveChat = it.liveChatMessages.isEmpty(),
             )
         }
-        if (_state.value.liveChatMessages.isEmpty() || liveChatJob == null || liveChatJob?.isActive != true) {
+        if (_state.value.liveChatMessages.isEmpty() || !liveChatPoller.isActive) {
             startLiveChatPolling(initialContinuation = tok, reset = _state.value.liveChatMessages.isEmpty())
         }
     }
 
     fun closeLiveChat() {
-        liveChatJob?.cancel()
-        liveChatJob = null
+        liveChatPoller.cancel()
         _state.update { it.copy(liveChatOpen = false) }
     }
 
@@ -3453,7 +3527,7 @@ class YtPlayerController(
     }
 
     private fun startLiveChatPolling(initialContinuation: String, reset: Boolean) {
-        liveChatJob?.cancel()
+        liveChatPoller.cancel()
         if (reset) {
             _state.update {
                 it.copy(
@@ -3467,12 +3541,15 @@ class YtPlayerController(
             }
         }
         val videoId = _state.value.activeVideo?.id ?: return
-        liveChatJob = scope.launch {
+        liveChatPoller.start {
             var token: String? = initialContinuation
             val seenIds = LiveChatSeenIds().apply {
                 if (!reset) seed(_state.value.liveChatMessages.map { it.id })
             }
-            val pendingReplay = mutableListOf<AndroidLiveChatMessage>()
+            val replayBuffer = LiveChatReplayBuffer<AndroidLiveChatMessage>(
+                idOf = { it.id },
+                offsetMsOf = { it.offsetMs?.toLong() },
+            )
             var lastReplayPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             var nextFetchAtMs = 0L
 
@@ -3480,9 +3557,9 @@ class YtPlayerController(
                 val isLive = _state.value.watchData?.isLive == true
                 if (!isLive) {
                     val curPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    if (kotlin.math.abs(curPosMs - lastReplayPosMs) > 8_000L) {
+                    if (shouldResetReplayChat(lastReplayPosMs, curPosMs)) {
                         // User seeked significantly: restart replay chat cleanly from the new position.
-                        pendingReplay.clear()
+                        replayBuffer.clear()
                         seenIds.clear()
                         token = initialContinuation
                         lastReplayPosMs = curPosMs
@@ -3500,141 +3577,107 @@ class YtPlayerController(
                     }
 
                     // Drain any buffered replay messages whose timestamp has been reached.
-                    if (pendingReplay.isNotEmpty()) {
-                        val cutoffMs = curPosMs + 500L
-                        var dueCount = 0
-                        while (dueCount < pendingReplay.size) {
-                            val msgOff = pendingReplay[dueCount].offsetMs?.toLong() ?: 0L
-                            if (msgOff <= cutoffMs) dueCount++ else break
-                        }
-                        if (dueCount > 0) {
-                            val dueMsgs = pendingReplay.subList(0, dueCount).toList()
-                            pendingReplay.subList(0, dueCount).clear()
-                            _state.update { st ->
-                                st.copy(
-                                    liveChatMessages = appendUniqueChatMessages(st.liveChatMessages, dueMsgs) { it.id },
-                                    isLoadingLiveChat = false,
-                                )
-                            }
+                    val dueMsgs = replayBuffer.drainDue(curPosMs)
+                    if (dueMsgs.isNotEmpty()) {
+                        _state.update { st ->
+                            st.copy(
+                                liveChatMessages = appendUniqueChatMessages(st.liveChatMessages, dueMsgs) { it.id },
+                                isLoadingLiveChat = false,
+                            )
                         }
                     }
 
-                    val furthestPendingMs = pendingReplay.lastOrNull()?.offsetMs?.toLong()
-                    val bufferLow = furthestPendingMs == null || curPosMs + 8_000L >= furthestPendingMs
                     val nowWallMs = System.currentTimeMillis()
                     val curTok = token
 
-                    if (curTok != null && bufferLow && nowWallMs >= nextFetchAtMs && (exoPlayer.isPlaying || _state.value.liveChatMessages.isEmpty())) {
+                    if (curTok != null &&
+                        replayBuffer.isBufferLow(curPosMs) &&
+                        nowWallMs >= nextFetchAtMs &&
+                        (exoPlayer.isPlaying || _state.value.liveChatMessages.isEmpty())
+                    ) {
                         val reqPosMs = curPosMs
-                        try {
-                            val page = repository.fetchLiveChat(curTok, reqPosMs)
+                        val page = runLiveChatRequest(
+                            onError = { msg ->
+                                _state.update {
+                                    it.copy(
+                                        isLoadingLiveChat = false,
+                                        liveChatError = if (it.liveChatMessages.isEmpty() && replayBuffer.isEmpty()) msg else null,
+                                    )
+                                }
+                                nextFetchAtMs = System.currentTimeMillis() + LIVE_CHAT_ERROR_RETRY_DELAY_MS
+                            },
+                        ) {
+                            repository.fetchLiveChat(curTok, reqPosMs)
+                        }
+                        if (page != null) {
                             val postPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                            if (kotlin.math.abs(postPosMs - reqPosMs) > 8_000L) {
+                            if (shouldDiscardReplayResponse(reqPosMs, postPosMs)) {
                                 // Seek happened while request was in flight; discard stale response and resync.
                                 continue
                             }
-                            val immCutoffMs = postPosMs + 1_500L
-                            val dueNow = mutableListOf<AndroidLiveChatMessage>()
-                            var addedPending = false
-                            for (m in page.messages) {
-                                if (!seenIds.add(m.id)) continue
-                                val off = m.offsetMs?.toLong()
-                                if (off == null || off <= immCutoffMs) {
-                                    dueNow += m
-                                } else {
-                                    pendingReplay += m
-                                    addedPending = true
-                                }
-                            }
-                            if (addedPending) {
-                                pendingReplay.sortBy { it.offsetMs?.toLong() ?: 0L }
-                                if (pendingReplay.size > MAX_LIVE_CHAT_REPLAY_PENDING) {
-                                    val dropped = pendingReplay.subList(MAX_LIVE_CHAT_REPLAY_PENDING, pendingReplay.size)
-                                    dropped.forEach { seenIds.remove(it.id) }
-                                    dropped.clear()
-                                }
-                            }
-                            _state.update { st ->
-                                val combined = appendUniqueChatMessages(st.liveChatMessages, dueNow) { it.id }
-                                val updatedPoll = when (val pa = page.pollAction) {
-                                    is AndroidLiveChatPollAction.Show -> pa.poll
-                                    is AndroidLiveChatPollAction.Update -> pa.poll
-                                    is AndroidLiveChatPollAction.Close -> null
-                                    null -> st.liveChatPoll
-                                }
-                                st.copy(
-                                    liveChatMessages = combined,
-                                    liveChatNextToken = page.nextToken,
-                                    liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
-                                    liveChatRestrictedMessage = page.restrictedMessage,
-                                    liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
-                                    liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
-                                    liveChatIsReplay = true,
-                                    liveChatPoll = updatedPoll,
-                                    liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
-                                    isLoadingLiveChat = false,
-                                    liveChatError = null,
-                                )
-                            }
+                            val dueNow = replayBuffer.ingest(page.messages, postPosMs, seenIds)
+                            applyLiveChatPage(page, dueNow, isReplayOverride = true)
                             token = page.nextToken
-                            val waitMs = page.pollIntervalMs.toLong().coerceIn(1500L, 4000L)
-                            nextFetchAtMs = System.currentTimeMillis() + waitMs
-                        } catch (e: Exception) {
-                            val msg = e.message ?: "Live chat unavailable"
+                            nextFetchAtMs = System.currentTimeMillis() +
+                                clampLiveChatPollIntervalMs(page.pollIntervalMs.toLong(), isReplay = true)
+                        }
+                    } else if (curTok == null && replayBuffer.isEmpty() && _state.value.isLoadingLiveChat) {
+                        _state.update { it.copy(isLoadingLiveChat = false) }
+                    }
+                    delay(LIVE_CHAT_REPLAY_LOOP_DELAY_MS)
+                } else {
+                    val curTok = token ?: break
+                    val page = runLiveChatRequest(
+                        onError = { msg ->
                             _state.update {
                                 it.copy(
                                     isLoadingLiveChat = false,
-                                    liveChatError = if (it.liveChatMessages.isEmpty() && pendingReplay.isEmpty()) msg else null,
+                                    liveChatError = if (it.liveChatMessages.isEmpty()) msg else null,
                                 )
                             }
-                            nextFetchAtMs = System.currentTimeMillis() + 3_000L
-                        }
-                    } else if (curTok == null && pendingReplay.isEmpty() && _state.value.isLoadingLiveChat) {
-                        _state.update { it.copy(isLoadingLiveChat = false) }
+                        },
+                    ) {
+                        repository.fetchLiveChat(curTok, null)
                     }
-                    delay(500L)
-                } else {
-                    val curTok = token ?: break
-                    try {
-                        val page = repository.fetchLiveChat(curTok, null)
+                    if (page != null) {
                         val freshMsgs = page.messages.filter { seenIds.add(it.id) }
-                        _state.update { st ->
-                            val combined = appendUniqueChatMessages(st.liveChatMessages, freshMsgs) { it.id }
-                            val updatedPoll = when (val pa = page.pollAction) {
-                                is AndroidLiveChatPollAction.Show -> pa.poll
-                                is AndroidLiveChatPollAction.Update -> pa.poll
-                                is AndroidLiveChatPollAction.Close -> null
-                                null -> st.liveChatPoll
-                            }
-                            st.copy(
-                                liveChatMessages = combined,
-                                liveChatNextToken = page.nextToken,
-                                liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
-                                liveChatRestrictedMessage = page.restrictedMessage,
-                                liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
-                                liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
-                                liveChatIsReplay = page.isReplay,
-                                liveChatPoll = updatedPoll,
-                                liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
-                                isLoadingLiveChat = false,
-                                liveChatError = null,
-                            )
-                        }
+                        applyLiveChatPage(page, freshMsgs, isReplayOverride = null)
                         token = page.nextToken
-                        val waitMs = page.pollIntervalMs.toLong().coerceIn(1000L, 4000L)
-                        delay(waitMs)
-                    } catch (e: Exception) {
-                        val msg = e.message ?: "Live chat unavailable"
-                        _state.update {
-                            it.copy(
-                                isLoadingLiveChat = false,
-                                liveChatError = if (it.liveChatMessages.isEmpty()) msg else null,
-                            )
-                        }
-                        delay(3000L)
+                        delay(clampLiveChatPollIntervalMs(page.pollIntervalMs.toLong(), isReplay = false))
+                    } else {
+                        delay(LIVE_CHAT_ERROR_RETRY_DELAY_MS)
                     }
                 }
             }
+        }
+    }
+
+    private fun applyLiveChatPage(
+        page: AndroidLiveChatPage,
+        incoming: List<AndroidLiveChatMessage>,
+        isReplayOverride: Boolean?,
+    ) {
+        _state.update { st ->
+            val combined = appendUniqueChatMessages(st.liveChatMessages, incoming) { it.id }
+            val updatedPoll = when (val pa = page.pollAction) {
+                is AndroidLiveChatPollAction.Show -> pa.poll
+                is AndroidLiveChatPollAction.Update -> pa.poll
+                is AndroidLiveChatPollAction.Close -> null
+                null -> st.liveChatPoll
+            }
+            st.copy(
+                liveChatMessages = combined,
+                liveChatNextToken = page.nextToken,
+                liveChatSendParams = page.sendParams ?: st.liveChatSendParams,
+                liveChatRestrictedMessage = page.restrictedMessage,
+                liveChatEmotes = if (page.emotes.isNotEmpty()) page.emotes else st.liveChatEmotes,
+                liveChatViewOptions = if (page.viewOptions.isNotEmpty()) page.viewOptions else st.liveChatViewOptions,
+                liveChatIsReplay = isReplayOverride ?: page.isReplay,
+                liveChatPoll = updatedPoll,
+                liveChatPinnedMessage = page.pinnedMessage ?: st.liveChatPinnedMessage,
+                isLoadingLiveChat = false,
+                liveChatError = null,
+            )
         }
     }
 
@@ -3909,7 +3952,7 @@ class YtPlayerController(
         queueLoadJob?.cancel()
         relatedJob?.cancel()
         progressJob?.cancel()
-        liveChatJob?.cancel()
+        liveChatPoller.cancel()
         sponsorJob?.cancel()
         silenceCutJob?.cancel()
         aiCutJob?.cancel()

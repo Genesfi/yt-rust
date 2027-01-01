@@ -1629,6 +1629,66 @@ fn producer_accepts_only_matching_playable_vod_with_secure_hls() {
     assert!(producer_data("example", p).is_none());
 }
 
+pub const ANDROID_VR_UA: &str =
+    "com.google.android.apps.youtube.vr.pico/1.73.21 (Linux; U; Android 10; A8110 Build/QKQ1) gzip";
+
+/// Anonymous direct-stream recovery via Android VR when HLS manifests fail preflight (e.g. HTTP 404).
+pub async fn android_vr_vod(
+    http: &reqwest::Client,
+    video_id: &str,
+    cfg: &WebConfig,
+) -> Option<WatchData> {
+    let gl = if cfg.gl.is_empty() { "US" } else { &cfg.gl };
+    let player = player_android_vr(http, video_id, cfg.visitor_data.as_deref(), gl, None)
+        .await
+        .ok()?;
+    android_vr_data(video_id, player)
+}
+
+fn android_vr_data(video_id: &str, player: Value) -> Option<WatchData> {
+    check_playability(&player).ok()?;
+    if player["videoDetails"]["videoId"].as_str()? != video_id
+        || player["videoDetails"]["isLive"].as_bool() == Some(true)
+    {
+        return None;
+    }
+    let data = build_watch_data(video_id, player, None);
+    if data.is_live || data.is_members_only {
+        return None;
+    }
+    let has_playable_direct = data
+        .video_formats
+        .iter()
+        .any(|f| f.has_audio || data.audio_url.is_some());
+    if !has_playable_direct {
+        return None;
+    }
+    Some(data)
+}
+
+#[cfg(test)]
+#[test]
+fn android_vr_accepts_only_matching_playable_vod_with_direct_streams() {
+    let mut p = json!({
+        "videoDetails": {"videoId": "example", "isLive": false},
+        "playabilityStatus": {"status": "OK"},
+        "streamingData": {
+            "adaptiveFormats": [
+                {"itag": 137, "url": "https://example.org/v.mp4", "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080},
+                {"itag": 140, "url": "https://example.org/a.m4a", "mimeType": "audio/mp4; codecs=\"mp4a\""}
+            ]
+        }
+    });
+    assert!(android_vr_data("example", p.clone()).is_some());
+    assert!(android_vr_data("other", p.clone()).is_none());
+    p["streamingData"]["adaptiveFormats"] = json!([
+        {"itag": 137, "url": "https://example.org/v.mp4", "mimeType": "video/mp4; codecs=\"avc1\"", "width": 1920, "height": 1080}
+    ]);
+    assert!(android_vr_data("example", p.clone()).is_none());
+    p["playabilityStatus"]["status"] = json!("LOGIN_REQUIRED");
+    assert!(android_vr_data("example", p).is_none());
+}
+
 async fn apple_player(
     http: &reqwest::Client,
     video_id: &str,
@@ -1827,12 +1887,14 @@ async fn player_tv_profile(
         }
         if let Some(s) = session {
             req = s.sign(req, ORIGIN);
-            if let Some(page_id) = cfg
-                .delegated_session_id
-                .as_deref()
-                .filter(|p| !p.is_empty())
-            {
-                req = req.header("X-Goog-PageId", page_id);
+            if s.delegated_session_id.as_deref().is_none_or(str::is_empty) {
+                if let Some(page_id) = cfg
+                    .delegated_session_id
+                    .as_deref()
+                    .filter(|p| !p.is_empty())
+                {
+                    req = req.header("X-Goog-PageId", page_id);
+                }
             }
         } else {
             req = req.header("Cookie", CONSENT_COOKIE);
@@ -1900,12 +1962,14 @@ pub async fn player_web_with_ua(
     }
     if let Some(s) = session {
         req = s.sign(req, ORIGIN);
-        if let Some(page_id) = cfg
-            .delegated_session_id
-            .as_deref()
-            .filter(|p| !p.is_empty())
-        {
-            req = req.header("X-Goog-PageId", page_id);
+        if s.delegated_session_id.as_deref().is_none_or(str::is_empty) {
+            if let Some(page_id) = cfg
+                .delegated_session_id
+                .as_deref()
+                .filter(|p| !p.is_empty())
+            {
+                req = req.header("X-Goog-PageId", page_id);
+            }
         }
     } else {
         req = req.header("Cookie", CONSENT_COOKIE);
@@ -2100,10 +2164,7 @@ pub(super) async fn player_android_vr(
     }
     let mut req = http
         .post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false")
-        .header(
-            "User-Agent",
-            format!("com.google.android.apps.youtube.vr.pico/{VERSION} (Linux; U; Android 10; A8110 Build/QKQ1) gzip"),
-        )
+        .header("User-Agent", ANDROID_VR_UA)
         .header("X-YouTube-Client-Name", "28")
         .header("X-YouTube-Client-Version", VERSION)
         .timeout(Duration::from_secs(14))

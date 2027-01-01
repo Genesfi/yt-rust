@@ -648,6 +648,8 @@ pub struct YtApp {
     pub(super) last_ao_recovery_at: Option<Instant>,
     pub(super) loudnorm_enabled: bool,
     pub(super) eq_preset: EqPreset,
+    audio_tuning: crate::mpv::AudioTuning,
+    bookmarks: std::collections::HashMap<String, std::collections::BTreeMap<u64, String>>,
     pub(super) shortcuts: ShortcutConfig,
     pub(super) rebinding_shortcut: Option<ShortcutSlot>,
     pub(super) watch_scrolled_into_pip: bool,
@@ -1723,6 +1725,11 @@ impl YtApp {
             last_ao_recovery_at: None,
             loudnorm_enabled,
             eq_preset,
+            audio_tuning: cc.storage.and_then(|s| s.get_string("audio_tuning"))
+                .and_then(|s| serde_json::from_str::<crate::mpv::AudioTuning>(&s).ok())
+                .unwrap_or_default().bounded(),
+            bookmarks: cc.storage.and_then(|s| s.get_string("video_bookmarks"))
+                .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             shortcuts,
             rebinding_shortcut: None,
             watch_scrolled_into_pip: false,
@@ -4522,6 +4529,12 @@ impl eframe::App for YtApp {
             "loudnorm_enabled",
             if self.loudnorm_enabled { "1" } else { "0" }.into(),
         );
+        if let Ok(json) = serde_json::to_string(&self.bookmarks) {
+            storage.set_string("video_bookmarks", json);
+        }
+        if let Ok(json) = serde_json::to_string(&self.audio_tuning) {
+            storage.set_string("audio_tuning", json);
+        }
         storage.set_string("eq_preset", self.eq_preset.key().into());
         if let Ok(sc) = serde_json::to_string(&self.shortcuts) {
             storage.set_string("shortcuts", sc);

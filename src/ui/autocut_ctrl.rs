@@ -136,6 +136,7 @@ impl YtApp {
         let request_id = self.alloc_video_ai_req_id();
         self.video_ai.summary_loading = true;
         self.video_ai.summary_req_id = Some(request_id);
+        self.video_ai.summary_req_lang = Some(self.ai_cut_config.output_language);
         self.video_ai.summary_error = None;
         let _ = self.backend.tx.send(Request::SummarizeVideo {
             request_id,
@@ -173,6 +174,7 @@ impl YtApp {
         let request_id = self.alloc_video_ai_req_id();
         self.video_ai.chapters_loading = true;
         self.video_ai.chapters_req_id = Some(request_id);
+        self.video_ai.chapters_req_lang = Some(self.ai_cut_config.output_language);
         self.video_ai.chapters_error = None;
         let _ = self.backend.tx.send(Request::GenerateVideoChapters {
             request_id,
@@ -230,6 +232,14 @@ impl YtApp {
         });
     }
 
+    pub(super) fn cancel_ai_cut(&mut self) {
+        if let Some(request_id) = self.autocut.ai_req_id.take() {
+            let _ = self.backend.tx.send(Request::CancelAiCut { request_id });
+        }
+        self.autocut.ai_loading = false;
+        self.autocut.ai_error = None;
+    }
+
     pub(super) fn request_ai_cut(&mut self, force_refresh: bool) {
         self.request_ai_cut_inner(force_refresh, true);
     }
@@ -257,12 +267,20 @@ impl YtApp {
             }
             return;
         }
+        if let Some(prev_req_id) = self.autocut.ai_req_id.take() {
+            let _ = self.backend.tx.send(Request::CancelAiCut {
+                request_id: prev_req_id,
+            });
+        }
+        let request_id = self.alloc_video_ai_req_id();
         self.autocut.ai_loading = true;
+        self.autocut.ai_req_id = Some(request_id);
         self.autocut.ai_error = None;
         if open_panel {
             self.autocut.ai_panel_open = true;
         }
         let _ = self.backend.tx.send(Request::AnalyzeAiCut {
+            request_id,
             video_id: w.id.clone(),
             video_title: w.title.clone(),
             video_duration: self.playback.duration,
@@ -328,9 +346,12 @@ impl YtApp {
             && !self.autocut.ai_loading
             && self.autocut.ai_segments.is_empty()
         {
+            let request_id = self.alloc_video_ai_req_id();
             self.autocut.ai_loading = true;
+            self.autocut.ai_req_id = Some(request_id);
             self.autocut.ai_error = None;
             let _ = self.backend.tx.send(Request::AnalyzeAiCut {
+                request_id,
                 video_id: w.id.clone(),
                 video_title: w.title.clone(),
                 video_duration: self.playback.duration,

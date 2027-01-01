@@ -35,3 +35,22 @@ $env:JAVA_HOME = "C:\Program Files\Android\Android Studio2\jbr"
 ```
 
 The debug APK is generated at `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+## CI & Physical Device Validation
+
+Pull requests touching `android/**`, `crates/yt-core/**`, or `crates/yt-core-ffi/**` run [`.github/workflows/android-pr.yml`](../.github/workflows/android-pr.yml) without any release credentials:
+
+- Builds matching `arm64-v8a` and `x86_64` `libyt_core_ffi.so` libraries and generates fresh UniFFI Kotlin bindings.
+- Runs `:app:testDebugUnitTest` (unit tests under `android/app/src/test/`).
+- Builds an installable debug APK (`com.ytrust.android.debug`, `:app:assembleDebug`) and uploads it as the `yt-rust-android-debug-apk` workflow artifact (7-day retention).
+
+### What Still Needs a Physical Device
+
+CI builds and unit tests catch compilation, FFI, and pure-logic regressions, but the following still require manual verification on a real device (or future emulator smoke tests):
+
+- Real YouTube stream extraction, adaptive switching, and live/premiere seekbar behavior.
+- Google WebView sign-in, Android Keystore persistence, and on-demand BotGuard PO Token minting.
+- Hardware `MediaCodec` video decoding, surface handoff smoothness (inline ↔ floating mini-player ↔ system PiP), and thermal/battery impact.
+- System PiP gestures, aspect-ratio transitions, rotation, IME/keyboard resizing, and RTL layout checks.
+- Background audio playback with screen off, Bluetooth/headset routing, and media notification controls.
+- Extended live chat memory profiling on busy streams (tracked in #135).

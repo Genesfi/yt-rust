@@ -43,6 +43,16 @@ pub struct AndroidAccountInfo {
     pub channel_id: Option<String>,
 }
 
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AndroidAccountOption {
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub channel_id: Option<String>,
+    pub session_index: u32,
+    pub delegated_session_id: Option<String>,
+    pub is_selected: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum AndroidNotificationLevel {
     All,
@@ -1490,6 +1500,7 @@ impl From<AndroidAiCutConfig> for AiCutConfig {
             fallback_secondary_provider: c.fallback_secondary_provider,
             preset: c.preset.into(),
             custom_prompt: c.custom_prompt,
+            output_language: Default::default(),
         }
     }
 }

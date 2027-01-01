@@ -1,10 +1,10 @@
 # Contributing to yt-rust
 
-Thank you for your interest in contributing to **yt-rust**! Contributions of all kinds — bug fixes, InnerTube parser improvements, UI polish, documentation, and roadmap features — are very welcome.
+Thank you for your interest in contributing to **yt-rust**! Contributions of all kinds — bug fixes, InnerTube parser improvements, UI polish, documentation, and new features — are very welcome.
 
 ## Finding Something to Work On & When to Open an Issue
 
-- Check [ROADMAP.md](ROADMAP.md) and [android/ROADMAP.md](android/ROADMAP.md) for the few remaining items (most of Phases 1–14 are complete; each open item is tagged by area and scoped for 1 PR = 1 change).
+- Browse [open issues](https://github.com/Genesfi/yt-rust/issues) and [pull requests](https://github.com/Genesfi/yt-rust/pulls) to find active work and avoid duplication.
 - Want to add a UI translation? See [TRANSLATING.md](TRANSLATING.md) — adding a language takes a single `assets/locales/<code>.json` file with zero Rust changes.
 - **No Issue needed for direct fixes & small PRs**: If you are fixing a bug, adding/updating a translation, polishing UI, or making small improvements, **open a Pull Request directly** instead of opening an Issue first (just glance at open PRs so work isn't duplicated).
 - **When to open an Issue**: Open an Issue when **reporting a bug you encountered as a user** (without a fix ready yet), or when **proposing a large feature / new architectural direction** that needs design discussion before implementation.
@@ -75,7 +75,7 @@ Common areas:
 - `UI:` — layout, themes, sidebar, topbar, modals, Settings, keyboard shortcuts
 - `i18n:` — translations in `assets/locales/*.json` or localization engine improvements
 - `Feed:` / `Search:` / `Channel:` / `Auth:` — InnerTube feeds, search filters, account/PO Token flows
-- `Docs:` — README, roadmap, and contributor documentation
+- `Docs:` — README and contributor documentation
 
 Examples:
 - `Shorts: add For You algorithm vs Subscribed feed mode toggle`

@@ -378,12 +378,16 @@ pub enum Request {
         fallback_vtt_url: Option<String>,
     },
     AnalyzeAiCut {
+        request_id: u64,
         video_id: String,
         video_title: String,
         video_duration: f64,
         cues: Vec<TranscriptCue>,
         config: crate::ai_cut::AiCutConfig,
         force_refresh: bool,
+    },
+    CancelAiCut {
+        request_id: u64,
     },
     SummarizeVideo {
         request_id: u64,
@@ -820,6 +824,7 @@ pub enum Response {
         error: Option<String>,
     },
     AiCutReady {
+        request_id: u64,
         video_id: String,
         segments: Vec<crate::ai_cut::AiCutSegment>,
         keep_spans: Vec<crate::ai_cut::AiKeepSpan>,
