@@ -4,8 +4,10 @@
 //! - Main window restore helper when waking from tray
 
 #[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellEvent {
+    #[cfg(windows)]
+    OpenLink(crate::links::Target),
     ShowWindow,
     TogglePlayPause,
     Prev,
@@ -314,6 +316,7 @@ mod imp {
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
     const IDI_APPLICATION: *const u16 = 32512 as *const u16;
+    const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
 
     const NIM_ADD: u32 = 0x0000_0000;
@@ -568,6 +571,8 @@ mod imp {
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
+        fn IsWindowVisible(hwnd: Hwnd) -> i32;
         fn CreateIconIndirect(info: *const IconInfo) -> Hicon;
         fn DestroyIcon(icon: Hicon) -> i32;
         fn RegisterWindowMessageW(name: *const u16) -> u32;
@@ -1363,6 +1368,17 @@ mod imp {
         lp: isize,
     ) -> isize {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
+                // SAFETY: the sender's buffer is valid only within this message.
+                if let Some(st) = TRAY_STATE.get()
+                    && let Some(target) = unsafe { crate::links::receive(lp) }
+                    && st.tx.send(ShellEvent::OpenLink(target)).is_ok()
+                {
+                    (st.wake)();
+                    return 1;
+                }
+                0
+            }
             WM_APP_TRAY => {
                 let event = (lp & 0xFFFF) as u32;
                 match event {
@@ -1572,7 +1588,7 @@ mod imp {
                     let hwnd = CreateWindowExW(
                         0,
                         cls.as_ptr(),
-                        cls.as_ptr(),
+                        crate::links::window_title().as_ptr(),
                         0,
                         0,
                         0,
@@ -1779,7 +1795,11 @@ mod imp {
 
         pub fn restore_main_window(&self) {
             unsafe {
-                ShowWindow(self.app_hwnd, SW_RESTORE);
+                if IsIconic(self.app_hwnd) != 0 {
+                    ShowWindow(self.app_hwnd, SW_RESTORE);
+                } else if IsWindowVisible(self.app_hwnd) == 0 {
+                    ShowWindow(self.app_hwnd, SW_SHOW);
+                }
                 SetForegroundWindow(self.app_hwnd);
             }
         }

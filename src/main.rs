@@ -6,6 +6,8 @@ mod backup;
 mod decoder;
 mod diag;
 mod images;
+#[cfg(any(windows, test))]
+mod links;
 mod login;
 mod mpv;
 mod os_media;
@@ -151,8 +153,24 @@ fn restart_if_requested(
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    let mut incoming = None;
     let mut args = std::env::args_os().skip(1);
     if let (Some(flag), Some(dir)) = (args.next(), args.next()) {
+        #[cfg(windows)]
+        if flag == "--open-link" {
+            if args.next().is_some() {
+                return Ok(());
+            }
+            match links::dispatch(dir.to_str().unwrap_or_default()) {
+                Ok(Some(target)) => incoming = Some(target),
+                Ok(None) => return Ok(()),
+                Err(err) => {
+                    links::show_error(&err);
+                    return Ok(());
+                }
+            }
+        }
         if flag == login::FLAG {
             login::child_main(dir.into());
             return Ok(());
@@ -222,7 +240,12 @@ fn main() -> eframe::Result {
             cc.egui_ctx
                 .add_texture_loader(Arc::new(images::Textures::default()));
 
-            Ok(Box::new(ui::YtApp::new(cc, backend)))
+            Ok(Box::new(ui::YtApp::new(
+                cc,
+                backend,
+                #[cfg(windows)]
+                incoming,
+            )))
         }),
     )?;
 

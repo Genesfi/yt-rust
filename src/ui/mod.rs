@@ -13,6 +13,17 @@ mod tabs;
 mod topbar;
 mod watch;
 
+fn open_watch_in_browser(ctx: &egui::Context, url: &str) {
+    #[cfg(windows)]
+    if crate::links::handles_https() {
+        if let Err(err) = crate::links::open_browser(url) {
+            crate::links::show_error(&err);
+        }
+        return;
+    }
+    ctx.open_url(egui::OpenUrl::new_tab(url));
+}
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -138,6 +149,8 @@ pub struct YtApp {
     pub(super) mpv: Option<MpvPlayer>,
     pub(super) os_media: Option<OsMedia>,
     pub(super) win_shell: Option<WinShell>,
+    #[cfg(windows)]
+    pub(super) link_integration: Option<crate::links::Integration>,
     pub(super) mpv_error: Option<String>,
     pub(super) libmpv_installed: bool,
     pub(super) get_proc_address: Option<GlProcAddrFn>,
@@ -336,6 +349,7 @@ pub struct YtApp {
     pub(super) save_queue_title: String,
     pub(super) save_queue_privacy: PlaylistPrivacy,
     pub(super) resume_positions: HashMap<String, f64>,
+    pub(super) link_start: Option<u32>,
     pub(super) pending_resume: Option<(String, f64, Option<f32>)>,
     pub(super) force_start_from_zero: bool,
     pub(super) autoplay_played_ids: HashSet<String>,
@@ -700,7 +714,11 @@ pub(super) const GUEST_TOPICS: &[(&str, Option<&str>)] = &[
 ];
 
 impl YtApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, backend: Backend) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        backend: Backend,
+        #[cfg(windows)] incoming: Option<crate::links::Target>,
+    ) -> Self {
         theme::install(&cc.egui_ctx);
 
         let wake_ctx = cc.egui_ctx.clone();
@@ -1228,6 +1246,8 @@ impl YtApp {
             mpv,
             os_media,
             win_shell,
+            #[cfg(windows)]
+            link_integration: None,
             mpv_error,
             libmpv_installed,
             get_proc_address,
@@ -1412,6 +1432,7 @@ impl YtApp {
             save_queue_title: String::new(),
             save_queue_privacy: PlaylistPrivacy::Private,
             resume_positions,
+            link_start: None,
             pending_resume: None,
             force_start_from_zero: false,
             autoplay_played_ids: HashSet::new(),
@@ -1768,7 +1789,15 @@ impl YtApp {
             app.ingest_and_request_avatars(&mut queue);
             app.queue = queue;
         }
-        if app.auto_resume_on_start && app.last_watched.is_some() {
+        #[cfg(windows)]
+        let has_link = incoming.is_some();
+        #[cfg(not(windows))]
+        let has_link = false;
+        #[cfg(windows)]
+        if let Some(target) = incoming {
+            app.open_external_link(&cc.egui_ctx, target);
+        }
+        if !has_link && app.auto_resume_on_start && app.last_watched.is_some() {
             let ctx = cc.egui_ctx.clone();
             app.resume_last_watched(&ctx);
         }
@@ -2918,6 +2947,51 @@ impl YtApp {
             "settings.privacy.blocked_toast",
             &[("name", &label)],
         ));
+    }
+
+    #[cfg(windows)]
+    fn open_external_link(&mut self, ctx: &egui::Context, target: crate::links::Target) {
+        use crate::links::Target;
+        if self.win_pip_mode {
+            self.exit_win_pip(ctx);
+        }
+        if self.fullscreen {
+            self.toggle_fullscreen(ctx);
+        }
+        if self.page == Page::Shorts && !matches!(&target, Target::Short(_)) {
+            self.return_from_shorts_to_video();
+        }
+        let item = |id: String| VideoItem {
+            title: format!("YouTube · {id}"),
+            thumbnail_url: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+            id,
+            ..Default::default()
+        };
+        match target {
+            Target::Video(id, start) => {
+                let video = item(id);
+                if crate::links::new_tab() && (self.watch.is_some() || self.watch_loading) {
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set_paused(true);
+                    }
+                    if self.watch_loading {
+                        self.start_paused = true;
+                    }
+                    self.open_video_in_second_tab(ctx, video);
+                } else {
+                    self.open_video(video);
+                }
+                self.force_start_from_zero = false;
+                self.link_start = start;
+            }
+            Target::Short(id) => {
+                let mut video = item(id);
+                video.duration_text = "Short".into();
+                self.open_short(video, Vec::new());
+            }
+            Target::Playlist(id) => self.open_playlist(format!("VL{id}"), String::new()),
+            Target::Channel(id) => self.open_channel(id, String::new()),
+        }
     }
 
     pub(super) fn open_video(&mut self, mut item: VideoItem) {

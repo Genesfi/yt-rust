@@ -183,6 +183,13 @@ cargo build --release
 
 > **Tip:** On Windows, if `libmpv-2.dll` is not yet installed, open **Settings › Downloads & Engine** in the app and click **Download libmpv-2.dll** (or place `libmpv-2.dll` beside `yt-rust.exe`).
 
+### Windows link handling (experimental)
+
+1. Keep the EXE in a stable location. Under **Settings → General → Open YouTube links in YT-Rust**, choose the browser for other websites and click **Register and open Default apps**.
+2. In Windows **Default apps**, choose **YT-Rust Links** for HTTP and HTTPS. This sends all external web links through this EXE. It forwards unsupported addresses directly to your selected browser. Video, Shorts, live, playlist and `/channel/UC…` links open in YT-Rust. Applications with their own browser may keep links inside the app.
+3. For links already open in a browser, use **Copy bookmarklet** in the same settings section. Paste it into a new bookmark’s URL field and click the bookmark on a YouTube video. Approve the browser prompt if shown. You can use this after registration even if your browser remains the Windows default.
+4. **Before moving or deleting this EXE**, switch both HTTP and HTTPS back to your browser in Windows, then click **Remove registration** in YT-Rust. Registration applies to the current Windows user.
+
 ### Portable Mode
 
 Create a folder named `data` next to the executable and `yt-rust` keeps its settings, session files, caches, downloaded tools and WebView2 profiles there instead of the per-user application data folder. Without that folder nothing changes. Existing data is not moved automatically: copy the contents of the old data folder (on Windows `%LOCALAPPDATA%\yt-rust\yt-rust\data`) into the new one. Credentials held in the OS credential store stay on the machine.

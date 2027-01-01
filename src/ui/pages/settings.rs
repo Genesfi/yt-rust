@@ -583,6 +583,200 @@ impl YtApp {
         }
     }
 
+    #[cfg(windows)]
+    fn draw_link_settings(&mut self, ui: &mut egui::Ui) {
+        let links = self
+            .link_integration
+            .get_or_insert_with(crate::links::Integration::load);
+        if links
+            .last_checked_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            links.refresh_status();
+        }
+        let fully_active = links.registered && links.http_active && links.https_active;
+        if links.registered && !fully_active {
+            // Poll gently while user switches HTTP/HTTPS inside Windows Settings.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+
+        let green = Color32::from_rgb(63, 185, 80);
+        let amber = Color32::from_rgb(210, 153, 34);
+        let muted = theme::text_dim();
+
+        let (badge_label, badge_color) = if fully_active {
+            (i18n::t("settings.general.links_status_active"), green)
+        } else if links.registered {
+            (i18n::t("settings.general.links_status_pending"), amber)
+        } else {
+            (i18n::t("settings.general.links_status_off"), muted)
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(i18n::t("settings.general.links_title")).strong());
+            Frame::new()
+                .fill(badge_color.gamma_multiply(0.16))
+                .stroke(Stroke::new(1.0, badge_color.gamma_multiply(0.45)))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(8, 2))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(badge_label).size(11.0).strong().color(badge_color));
+                });
+        });
+        ui.add_space(2.0);
+        ui.label(RichText::new(i18n::t("settings.general.links_desc")).color(theme::text_dim()));
+        ui.add_space(8.0);
+
+        let mut prefs_changed = false;
+        if let Some((_, label)) = links
+            .choices
+            .iter()
+            .find(|(key, _)| key == &links.selected)
+            .cloned()
+        {
+            let prev_browser = links.selected.clone();
+            settings_row(ui, i18n::t("settings.general.links_browser"), None, |ui| {
+                settings_dropdown_str(
+                    ui,
+                    "link_browser",
+                    190.0,
+                    &mut links.selected,
+                    &label,
+                    &links.choices,
+                );
+            });
+            if links.selected != prev_browser {
+                prefs_changed = true;
+            }
+            let prev_tab = links.new_tab;
+            settings_row(ui, i18n::t("settings.general.links_tab"), None, |ui| {
+                settings_toggle(ui, &mut links.new_tab, "link_tab");
+            });
+            if links.new_tab != prev_tab {
+                prefs_changed = true;
+            }
+        } else {
+            ui.label(i18n::t("settings.general.links_missing"));
+        }
+
+        let mut notice = None;
+        if prefs_changed && links.registered && links.save_prefs().is_err() {
+            notice = Some("settings.general.links_error");
+        }
+
+        // Compact 3-step visual setup guide for non-technical users.
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(theme::chip())
+            .stroke(Stroke::new(1.0, theme::card_stroke()))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let step_row = |ui: &mut egui::Ui, num: &str, text: &str, done: bool| {
+                    ui.horizontal_wrapped(|ui| {
+                        let (mark, col) = if done { ("✓", green) } else { (num, theme::text_dim()) };
+                        ui.label(RichText::new(mark).strong().color(col));
+                        ui.label(
+                            RichText::new(text)
+                                .size(12.0)
+                                .color(if done { theme::text_dim() } else { theme::text() }),
+                        );
+                    });
+                };
+                step_row(
+                    ui,
+                    "1.",
+                    i18n::t("settings.general.links_step_1"),
+                    !links.selected.is_empty(),
+                );
+                ui.add_space(3.0);
+                step_row(
+                    ui,
+                    "2.",
+                    i18n::t("settings.general.links_step_2"),
+                    links.registered,
+                );
+                ui.add_space(3.0);
+                step_row(
+                    ui,
+                    "3.",
+                    i18n::t("settings.general.links_step_3"),
+                    fully_active,
+                );
+                if links.registered {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, active) in [
+                            ("HTTP", links.http_active),
+                            ("HTTPS", links.https_active),
+                        ] {
+                            let (sym, col) = if active { ("✓", green) } else { ("!", amber) };
+                            Frame::new()
+                                .fill(col.gamma_multiply(0.14))
+                                .stroke(Stroke::new(1.0, col.gamma_multiply(0.4)))
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{sym} {name}"))
+                                            .size(11.0)
+                                            .strong()
+                                            .color(col),
+                                    );
+                                });
+                        }
+                    });
+                }
+            });
+
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let action = if fully_active {
+                "settings.general.links_open_defaults"
+            } else if links.registered {
+                "settings.general.links_finish"
+            } else {
+                "settings.general.links_register"
+            };
+            if !links.selected.is_empty() && settings_pill_btn(ui, i18n::t(action), None).clicked() {
+                if links.register().is_ok() {
+                    open_path_in_os(std::path::Path::new(crate::links::DEFAULT_APPS_URI));
+                } else {
+                    notice = Some("settings.general.links_error");
+                }
+            }
+            if links.registered {
+                if settings_pill_btn(ui, i18n::t("settings.general.links_bookmark"), None).clicked() {
+                    ui.ctx().copy_text(crate::links::BOOKMARKLET.to_owned());
+                    notice = Some("settings.general.links_copied");
+                }
+                if settings_pill_btn(ui, i18n::t("settings.general.links_remove"), None).clicked() {
+                    notice = Some(match links.unregister() {
+                        Ok(true) => "settings.general.links_removed",
+                        Ok(false) => {
+                            open_path_in_os(std::path::Path::new(crate::links::DEFAULT_APPS_URI));
+                            "settings.general.links_restore"
+                        }
+                        Err(_) => "settings.general.links_error",
+                    });
+                }
+            }
+        });
+        if links.registered {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(i18n::t("settings.general.links_warning"))
+                    .size(11.5)
+                    .color(theme::text_dim()),
+            );
+        }
+        if let Some(key) = notice {
+            self.toast(i18n::t(key));
+        }
+    }
+
     fn draw_settings_general_group(
         &mut self,
         ui: &mut egui::Ui,
@@ -637,7 +831,12 @@ impl YtApp {
             "Minimize button system tray",
         );
 
-        if !m_lang && !m_loc && !m_aot && !m_close_tray && !m_min_tray {
+        let m_links = cfg!(windows) && settings_match_keys(
+            words, group,
+            &["settings.general.links_title", "settings.general.links_desc"],
+            "Windows browser link protocol handler bookmarklet tautan",
+        );
+        if !m_lang && !m_loc && !m_aot && !m_close_tray && !m_min_tray && !m_links {
             return false;
         }
 
@@ -872,6 +1071,14 @@ impl YtApp {
                     );
                 }
 
+                #[cfg(windows)]
+                if m_links {
+                    if count > 0 {
+                        settings_divider(ui);
+                    }
+                    count += 1;
+                    self.draw_link_settings(ui);
+                }
                 if m_min_tray {
                     if count > 0 {
                         settings_divider(ui);

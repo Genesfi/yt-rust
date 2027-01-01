@@ -1590,7 +1590,9 @@ impl YtApp {
             self.toast(i18n::t("watch.player.reloading_stream"));
         } else if let Some(vid_id) = self.active_watch_id.clone() {
             if !vid_id.starts_with("local:") {
+                let retry_link_start = self.link_start;
                 self.open_video_id(&vid_id);
+                self.link_start = retry_link_start;
                 self.toast(i18n::t("playback.reloading_video"));
             }
         }
@@ -1656,10 +1658,16 @@ impl YtApp {
     }
 
     pub(super) fn restore_from_tray(&mut self, ctx: &egui::Context) {
+        let was_hidden = self.hidden_to_tray;
+        let was_minimized = self.was_minimized;
         self.hidden_to_tray = false;
         self.was_minimized = false;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        if was_hidden {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        }
+        if was_minimized {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
         ctx.send_viewport_cmd(ViewportCommand::Focus);
         if let Some(ws) = &self.win_shell {
             ws.restore_main_window();
