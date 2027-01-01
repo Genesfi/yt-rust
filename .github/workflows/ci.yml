@@ -169,11 +169,11 @@ jobs:
             ${{ steps.installer.outputs.file }}
             ${{ steps.pkg_dmg.outputs.file }}
             ${{ steps.pkg_appimage.outputs.file }}
-- name: Attest build provenance
-if: startsWith(github.ref, 'refs/tags/v')
-uses: actions/attest-build-provenance@v2
-with:
-subject-path: 'yt-rust-*-${{ matrix.asset_suffix }}.*'
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'yt-rust-*-${{ matrix.asset_suffix }}.*'
       - name: Generate release notes
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -395,11 +395,11 @@ subject-path: 'yt-rust-*-${{ matrix.asset_suffix }}.*'
         with:
           name: yt-rust-android-apk
           path: ${{ steps.pkg_android.outputs.apk }}
-  - name: Attest build provenance
-  if: startsWith(github.ref, 'refs/tags/v')
-  uses: actions/attest-build-provenance@v2
-  with:
-  subject-path: ${{ steps.pkg_android.outputs.apk }}
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.pkg_android.outputs.apk }}
       - name: Attach Android APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
