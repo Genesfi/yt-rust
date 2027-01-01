@@ -81,3 +81,13 @@ This page records desktop milestones. Follow [issues](https://github.com/Genesfi
 - [ ] **Custom Multi-Band EQ Sliders, Volume Boost (200%) & Video Bookmarks** `[Playback]` `[UI]` — Interactive multi-band EQ sliders alongside presets, safe gain boost for quiet videos, and timestamped local video bookmarks/notes (`src/mpv.rs`, `src/ui/watch/popovers.rs`).
 - [x] **In-App Update Checker & Self-Updater** `[Release]` — GitHub Releases update checker (startup & manual), release notes viewer, asset downloader with progress, Windows portable `.zip` in-place self-update/relaunch, and **Settings › About** tab (`src/updater.rs`, `src/ui/pages/settings_about.rs`).
 - [ ] **Native Installers** `[Release]` — Optional native installers (Inno Setup / DMG) in `.github/workflows/ci.yml`.
+
+---
+
+## Notes
+
+- Run tests & release builds from the workspace root:
+  ```powershell
+  cargo test --locked
+  cargo build --release
+  ```
