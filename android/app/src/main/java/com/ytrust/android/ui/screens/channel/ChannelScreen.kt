@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Share
@@ -56,8 +57,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -319,6 +323,7 @@ fun ChannelScreen(
     val colors = YtTheme.colors
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val shortsColumns = if (LocalConfiguration.current.screenWidthDp >= 600) 5 else 3
     val searchFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(viewModel, context) {
@@ -663,63 +668,92 @@ fun ChannelScreen(
                 }
 
                 else -> {
-                    items(state.videos, key = { "chv_${it.id}" }) { video ->
-                        CompactVideoCard(
-                            video = video,
-                            onClick = {
-                                val chInfo = state.info
-                                val activeTab = chInfo?.tabs?.getOrNull(state.selectedTabIndex)
-                                val isOnShortsTab = !state.isSearchMode &&
-                                    activeTab?.title?.equals("Shorts", ignoreCase = true) == true
-                                val isPlaylistOrMix = !video.playlistBrowseId.isNullOrBlank() ||
-                                    !video.mixPlaylistId.isNullOrBlank()
-                                if ((video.isShort || isOnShortsTab) && !isPlaylistOrMix) {
-                                    val shortsTabParams = chInfo?.tabs
-                                        ?.firstOrNull { it.title.equals("Shorts", ignoreCase = true) }
-                                        ?.params
-                                    val channelShorts = if (isOnShortsTab) {
-                                        state.videos.filter {
-                                            it.playlistBrowseId.isNullOrBlank() &&
-                                                it.mixPlaylistId.isNullOrBlank()
-                                        }
-                                    } else {
-                                        state.videos.filter {
-                                            (it.isShort || it.id == video.id) &&
-                                                it.playlistBrowseId.isNullOrBlank() &&
-                                                it.mixPlaylistId.isNullOrBlank()
-                                        }
-                                    }
-                                    onShortClick(
-                                        ChannelShortsLaunch(
-                                            tappedItem = video,
-                                            channelId = state.channelId,
-                                            channelName = chInfo?.name.orEmpty(),
-                                            items = channelShorts,
-                                            continuation = if (isOnShortsTab || state.isSearchMode) {
-                                                state.continuation
-                                            } else {
-                                                null
-                                            },
-                                            shortsTabParams = if (isOnShortsTab || state.isSearchMode) {
-                                                null
-                                            } else {
-                                                shortsTabParams
-                                            },
-                                            searchQuery = if (state.isSearchMode) {
-                                                state.searchQuery.trim().takeIf { it.isNotEmpty() }
-                                            } else {
-                                                null
-                                            },
-                                            fromShortsTab = isOnShortsTab,
-                                        ),
-                                    )
-                                } else {
-                                    onVideoClick(video)
+                    val activeTab = state.info?.tabs?.getOrNull(state.selectedTabIndex)
+                    val isOnShortsTab = !state.isSearchMode &&
+                        activeTab?.title?.equals("Shorts", ignoreCase = true) == true
+                    val handleVideoClick: (AndroidVideoItem) -> Unit = { video ->
+                        val chInfo = state.info
+                        val isPlaylistOrMix = !video.playlistBrowseId.isNullOrBlank() ||
+                            !video.mixPlaylistId.isNullOrBlank()
+                        if ((video.isShort || isOnShortsTab) && !isPlaylistOrMix) {
+                            val shortsTabParams = chInfo?.tabs
+                                ?.firstOrNull { it.title.equals("Shorts", ignoreCase = true) }
+                                ?.params
+                            val channelShorts = if (isOnShortsTab) {
+                                state.videos.filter {
+                                    it.playlistBrowseId.isNullOrBlank() &&
+                                        it.mixPlaylistId.isNullOrBlank()
                                 }
-                            },
-                            onMoreClick = { onMoreClick(video) },
-                            showChannel = false,
-                        )
+                            } else {
+                                state.videos.filter {
+                                    (it.isShort || it.id == video.id) &&
+                                        it.playlistBrowseId.isNullOrBlank() &&
+                                        it.mixPlaylistId.isNullOrBlank()
+                                }
+                            }
+                            onShortClick(
+                                ChannelShortsLaunch(
+                                    tappedItem = video,
+                                    channelId = state.channelId,
+                                    channelName = chInfo?.name.orEmpty(),
+                                    items = channelShorts,
+                                    continuation = if (isOnShortsTab || state.isSearchMode) {
+                                        state.continuation
+                                    } else {
+                                        null
+                                    },
+                                    shortsTabParams = if (isOnShortsTab || state.isSearchMode) {
+                                        null
+                                    } else {
+                                        shortsTabParams
+                                    },
+                                    searchQuery = if (state.isSearchMode) {
+                                        state.searchQuery.trim().takeIf { it.isNotEmpty() }
+                                    } else {
+                                        null
+                                    },
+                                    fromShortsTab = isOnShortsTab,
+                                ),
+                            )
+                        } else {
+                            onVideoClick(video)
+                        }
+                    }
+
+                    if (isOnShortsTab) {
+                        val rows = state.videos.chunked(shortsColumns)
+                        items(
+                            items = rows,
+                            key = { row -> "chs_row_${row.first().id}" },
+                        ) { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                rowItems.forEach { video ->
+                                    ChannelShortGridTile(
+                                        video = video,
+                                        onClick = { handleVideoClick(video) },
+                                        onMoreClick = { onMoreClick(video) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat((shortsColumns - rowItems.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        items(state.videos, key = { "chv_${it.id}" }) { video ->
+                            CompactVideoCard(
+                                video = video,
+                                onClick = { handleVideoClick(video) },
+                                onMoreClick = { onMoreClick(video) },
+                                showChannel = false,
+                            )
+                        }
                     }
                     if (state.isLoadingMore) {
                         item(key = "ch_more") {
@@ -739,6 +773,84 @@ fun ChannelScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChannelShortGridTile(
+    video: AndroidVideoItem,
+    onClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = YtTheme.colors
+    Box(
+        modifier = modifier
+            .aspectRatio(9f / 16f)
+            .background(colors.surfaceVariant)
+            .clickable(onClick = onClick),
+    ) {
+        AsyncImage(
+            model = video.thumbnailUrl,
+            contentDescription = video.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.58f to Color.Transparent,
+                        1.0f to Color(0xCC000000),
+                    ),
+                ),
+        )
+        if (video.isLive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(colors.liveRed)
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = "LIVE",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(32.dp)
+                .clickable(onClick = onMoreClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = "Options",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        val overlayLabel = video.viewsText.ifBlank { video.title }
+        if (overlayLabel.isNotBlank()) {
+            Text(
+                text = overlayLabel,
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = if (video.viewsText.isNotBlank()) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+            )
         }
     }
 }
