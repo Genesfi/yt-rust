@@ -10,27 +10,6 @@ use crate::theme::{self, icon};
 use crate::ui::{PlayerMenu, SleepTimer, YtApp, format_duration};
 
 impl YtApp {
-    pub(in crate::ui) fn draw_audio_tuning(&mut self, ui: &mut egui::Ui) {
-        let before = self.audio_tuning;
-        ui.separator();
-        if self.eq_preset == crate::model::EqPreset::Custom {
-            for (hz, band) in crate::mpv::AudioTuning::HZ.into_iter().zip(&mut self.audio_tuning.bands) {
-                ui.horizontal(|ui| {
-                    ui.add_sized([62., 20.], egui::Label::new(format!("{hz} Hz")));
-                    ui.add(egui::Slider::new(band, -12..=12).suffix(" dB"));
-                });
-            }
-        }
-        ui.label(i18n::t("watch.popovers.boost"));
-        ui.add(egui::Slider::new(&mut self.audio_tuning.gain, 100..=200).suffix("%"));
-        if self.audio_tuning != Default::default() && ui.small_button(i18n::t("common.reset_defaults")).clicked() {
-            self.audio_tuning = Default::default();
-        }
-        if before != self.audio_tuning {
-            self.apply_audio_filters_all();
-        }
-    }
-
     fn draw_bookmarks(&mut self, ui: &mut egui::Ui, height: f32) {
         let Some(watch) = self.watch.as_ref().filter(|w| !w.is_live && !self.incognito_mode) else {
             self.player_menu = PlayerMenu::None;
@@ -91,7 +70,7 @@ impl YtApp {
         let cursor_anchor = ctx.data(|d| d.get_temp::<egui::Pos2>(cursor_key));
         let mut interacted = false;
         let is_yt_settings = self.player_menu.is_settings_family();
-        let target_w: f32 = if is_yt_settings { 286.0 } else { 352.0 };
+        let target_w: f32 = if self.player_menu == PlayerMenu::SettingsEqualizer { 418.0 } else if is_yt_settings { 286.0 } else { 352.0 };
         let menu_w = target_w.min((video_rect.width() - 24.0).max(248.0));
         let max_pop_h = (video_rect.height() - 96.0).clamp(200.0, 560.0);
         let anchor_bottom_right = pos2(
@@ -493,19 +472,9 @@ impl YtApp {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(4.0);
-                                    for &preset in &crate::model::EqPreset::ALL {
-                                        let active = self.eq_preset == preset;
-                                        if popover_quality_row(ui, preset.label(), None, active, "") {
-                                            self.eq_preset = preset;
-                                            self.apply_audio_filters_all();
-                                            self.toast(i18n::tf(
-                                                "watch.popovers.eq_toast",
-                                                &[("preset", preset.label())],
-                                            ));
-                                            interacted = true;
-                                        }
-                                    }
-                                    self.draw_audio_tuning(ui);
+                                    egui::Frame::new().inner_margin(Margin::symmetric(9, 2)).show(ui, |ui| {
+                                        self.draw_audio_tuning(ui, true);
+                                    });
                                 });
                             }
                             PlayerMenu::SettingsBookmarks => {

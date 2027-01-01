@@ -881,7 +881,7 @@
       "loudnorm": "Loudness normalization (loudnorm)",
       "loudnorm_desc": "Balance quiet speech and loud videos using libmpv EBU R128 loudness normalization.",
       "eq_preset": "Equalizer preset",
-      "eq_preset_desc": "Multi-band audio EQ applied live across playback tabs.",
+      "eq_preset_desc": "Drag a point to adjust audio across tabs. Double-click to reset a band to 0 dB.",
       "audio_toast": "Audio: {eq} · Loudnorm {state}",
       "reset_toast": "Playback settings reset to defaults"
     },
