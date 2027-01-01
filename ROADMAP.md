@@ -114,7 +114,7 @@ Each checklist item below is scoped so **1 PR = 1 self-contained change** (see [
 - [x] **Download Queue & Batch Playlist Downloads** `[Downloads]` — Multi-item `yt-dlp` download queue with configurable parallelism (`1x`/`2x`/`3x`), pause/resume/cancel/retry controls, single & batch/playlist download modal with live size estimates, Video+Audio vs Audio-Only mode & resolution picker, multi-URL/playlist expansion, and `--embed-subs` / `--embed-thumbnail` toggles (`src/ytdlp.rs`, `src/backend/mod.rs`, `src/ui/pages/downloads.rs`).
 - [ ] **Custom Multi-Band EQ Sliders, Volume Boost (200%) & Video Bookmarks** `[Playback]` `[UI]` — Interactive multi-band EQ sliders alongside presets, safe gain boost for quiet videos, and timestamped local video bookmarks/notes (`src/mpv.rs`, `src/ui/watch/popovers.rs`).
 - [x] **In-App Update Checker & Self-Updater** `[Release]` — GitHub Releases update checker (startup & manual), release notes viewer, asset downloader with progress, Windows portable `.zip` in-place self-update/relaunch, and **Settings › About** tab (`src/updater.rs`, `src/ui/pages/settings_about.rs`).
-- [ ] **Native Installers** `[Release]` — Optional native installers (Inno Setup / DMG) in `.github/workflows/ci.yml`.
+- [x] **Native installers** — Per-user Inno Setup installer for Windows x64 and DMGs for Intel and Apple Silicon Macs. Portable builds remain available.
 
 ---
 

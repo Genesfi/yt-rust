@@ -119,6 +119,19 @@ jobs:
           "archive=$archive" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "exe=$exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
         id: pkg_win
+      - name: Build per-user Windows installer
+        if: runner.os == 'Windows'
+        id: installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $compiler = Join-Path "${env:ProgramFiles(x86)}" 'Inno Setup 6/ISCC.exe'
+          & $compiler "/DAppVersion=$env:APP_VERSION" scripts/windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $file = "yt-rust-$env:APP_VERSION-windows-x86_64-setup.exe"
+          if (!(Test-Path $file)) { throw "Missing $file" }
+          "file=$file" >> $env:GITHUB_OUTPUT
       - name: Package Unix release archive
         if: runner.os != 'Windows'
         id: pkg_unix
@@ -151,6 +164,7 @@ jobs:
           path: |
             ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
             ${{ steps.pkg_win.outputs.exe }}
+            ${{ steps.installer.outputs.file }}
             ${{ steps.pkg_dmg.outputs.file }}
             ${{ steps.pkg_appimage.outputs.file }}
       - name: Generate release notes
@@ -263,6 +277,7 @@ jobs:
           files: |
             ${{ runner.os == 'Windows' && steps.pkg_win.outputs.archive || steps.pkg_unix.outputs.archive }}
             ${{ steps.pkg_win.outputs.exe }}
+            ${{ steps.installer.outputs.file }}
             ${{ steps.pkg_dmg.outputs.file }}
             ${{ steps.pkg_appimage.outputs.file }}
 
