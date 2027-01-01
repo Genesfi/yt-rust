@@ -136,6 +136,7 @@ impl YtApp {
         let request_id = self.alloc_video_ai_req_id();
         self.video_ai.summary_loading = true;
         self.video_ai.summary_req_id = Some(request_id);
+        self.video_ai.summary_req_lang = Some(self.ai_cut_config.output_language);
         self.video_ai.summary_error = None;
         let _ = self.backend.tx.send(Request::SummarizeVideo {
             request_id,
@@ -173,6 +174,7 @@ impl YtApp {
         let request_id = self.alloc_video_ai_req_id();
         self.video_ai.chapters_loading = true;
         self.video_ai.chapters_req_id = Some(request_id);
+        self.video_ai.chapters_req_lang = Some(self.ai_cut_config.output_language);
         self.video_ai.chapters_error = None;
         let _ = self.backend.tx.send(Request::GenerateVideoChapters {
             request_id,

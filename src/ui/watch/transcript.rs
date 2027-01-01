@@ -476,6 +476,28 @@ impl YtApp {
                                         );
                                         if r.clicked() {
                                             self.video_ai.active_tab = tab;
+                                            if self.ai_cut_config.has_any_provider_configured() {
+                                                let desired = self.ai_cut_config.output_language;
+                                                match tab {
+                                                    VideoAiTab::Summary
+                                                        if self.video_ai.summary.is_some()
+                                                            && !self.video_ai.summary_loading
+                                                            && self.video_ai.summary_error.is_none()
+                                                            && self.video_ai.summary_lang != Some(desired) =>
+                                                    {
+                                                        trigger_summary = Some(false);
+                                                    }
+                                                    VideoAiTab::Chapters
+                                                        if self.video_ai.chapters.is_some()
+                                                            && !self.video_ai.chapters_loading
+                                                            && self.video_ai.chapters_error.is_none()
+                                                            && self.video_ai.chapters_lang != Some(desired) =>
+                                                    {
+                                                        trigger_chapters = Some(false);
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
                                         }
                                     }
                                     if matches!(
@@ -484,33 +506,38 @@ impl YtApp {
                                     ) {
                                         let cur_lang = self.ai_cut_config.output_language;
                                         let mut picked_lang = cur_lang;
-                                        egui::ComboBox::from_id_salt("ai_output_lang_pick")
-                                            .selected_text(i18n::t(cur_lang.locale_key()))
-                                            .width(104.0)
-                                            .show_ui(ui, |ui| {
-                                                for lang in AiOutputLanguage::ALL {
-                                                    ui.selectable_value(
-                                                        &mut picked_lang,
-                                                        lang,
-                                                        i18n::t(lang.locale_key()),
-                                                    );
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(i18n::t("watch.transcript.ai_output_lang_tip"));
-                                        if picked_lang != cur_lang {
+                                        let lang_busy = match self.video_ai.active_tab {
+                                            VideoAiTab::Summary => self.video_ai.summary_loading,
+                                            VideoAiTab::Chapters => self.video_ai.chapters_loading,
+                                            _ => false,
+                                        };
+                                        ui.add_enabled_ui(!lang_busy, |ui| {
+                                            egui::ComboBox::from_id_salt("ai_output_lang_pick")
+                                                .selected_text(i18n::t(cur_lang.locale_key()))
+                                                .width(104.0)
+                                                .show_ui(ui, |ui| {
+                                                    for lang in AiOutputLanguage::ALL {
+                                                        ui.selectable_value(
+                                                            &mut picked_lang,
+                                                            lang,
+                                                            i18n::t(lang.locale_key()),
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(i18n::t("watch.transcript.ai_output_lang_tip"));
+                                        });
+                                        if !lang_busy && picked_lang != cur_lang {
                                             self.ai_cut_config.output_language = picked_lang;
                                             if self.ai_cut_config.has_any_provider_configured() {
                                                 match self.video_ai.active_tab {
                                                     VideoAiTab::Summary
-                                                        if self.video_ai.summary.is_some()
-                                                            && !self.video_ai.summary_loading =>
+                                                        if self.video_ai.summary.is_some() =>
                                                     {
                                                         trigger_summary = Some(false);
                                                     }
                                                     VideoAiTab::Chapters
-                                                        if self.video_ai.chapters.is_some()
-                                                            && !self.video_ai.chapters_loading =>
+                                                        if self.video_ai.chapters.is_some() =>
                                                     {
                                                         trigger_chapters = Some(false);
                                                     }

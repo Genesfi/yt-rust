@@ -987,55 +987,55 @@ pub async fn summarize_transcript(
         {
             return Ok(cached);
         }
-        // Reuse an existing original summary in another language: return it directly
-        // for `Original`, or translate only the summary text for explicit target languages.
-        if let Some((source_lang, mut original)) =
-            find_original_cached_summary(data_dir, cfg, video_id, &lang, &transcript_hash)
-        {
-            if output_lang.is_original() {
-                original.from_cache = true;
-                return Ok(original);
-            }
-            let payload = serde_json::json!({
-                "overview": original.overview,
-                "key_points": original.key_points,
-            });
-            let system = format!(
-                "You translate existing YouTube video summaries into {lang}. Output strict JSON ONLY with schema:\n\
-                 {{\"overview\": \"...\", \"key_points\": [\"...\"]}}\n\
-                 Rules:\n\
-                 - Translate strictly into {lang}.\n\
-                 - Keep the exact same number and order of `key_points`.\n\
-                 - Preserve every inline `[M:SS]`, `[MM:SS]`, or `[H:MM:SS]` timestamp verbatim.\n\
-                 - Do not add, remove, or invent facts."
-            );
-            let user = serde_json::to_string(&payload).unwrap_or_default();
-            let (raw, model) = call_with_fallback(http, cfg, &system, &user, true).await?;
-            let (overview, key_points) = parse_summary_json(&raw)?;
-            if key_points.len() == original.key_points.len() {
-                let translated = AiSummaryResult {
-                    overview,
-                    key_points,
-                    model,
-                    language: lang.clone(),
-                    from_cache: false,
-                };
-                save_cached_summary_with_source(
-                    data_dir,
-                    cfg,
-                    video_id,
-                    &lang,
-                    &transcript_hash,
-                    Some(source_lang),
-                    &translated,
+        // For explicit target languages, reuse an existing original summary (preferring the
+        // "original" cache slot) by translating only the summary text. When `Original` is
+        // selected and its own cache slot missed above, generate in the transcript language
+        // instead of returning a possibly mismatched explicit-language cache.
+        if !output_lang.is_original() {
+            if let Some((source_lang, original)) =
+                find_original_cached_summary(data_dir, cfg, video_id, &lang, &transcript_hash)
+            {
+                let payload = serde_json::json!({
+                    "overview": original.overview,
+                    "key_points": original.key_points,
+                });
+                let system = format!(
+                    "You translate existing YouTube video summaries into {lang}. Output strict JSON ONLY with schema:\n\
+                     {{\"overview\": \"...\", \"key_points\": [\"...\"]}}\n\
+                     Rules:\n\
+                     - Translate strictly into {lang}.\n\
+                     - Keep the exact same number and order of `key_points`.\n\
+                     - Preserve every inline `[M:SS]`, `[MM:SS]`, or `[H:MM:SS]` timestamp verbatim.\n\
+                     - Do not add, remove, or invent facts."
                 );
-                return Ok(translated);
+                let user = serde_json::to_string(&payload).unwrap_or_default();
+                let (raw, model) = call_with_fallback(http, cfg, &system, &user, true).await?;
+                let (overview, key_points) = parse_summary_json(&raw)?;
+                if key_points.len() == original.key_points.len() {
+                    let translated = AiSummaryResult {
+                        overview,
+                        key_points,
+                        model,
+                        language: lang.clone(),
+                        from_cache: false,
+                    };
+                    save_cached_summary_with_source(
+                        data_dir,
+                        cfg,
+                        video_id,
+                        &lang,
+                        &transcript_hash,
+                        Some(source_lang),
+                        &translated,
+                    );
+                    return Ok(translated);
+                }
+                anyhow::bail!(
+                    "Summary translation returned {} key points, expected {}",
+                    key_points.len(),
+                    original.key_points.len()
+                );
             }
-            anyhow::bail!(
-                "Summary translation returned {} key points, expected {}",
-                key_points.len(),
-                original.key_points.len()
-            );
         }
     }
 
@@ -1134,54 +1134,54 @@ pub async fn generate_chapters_from_transcript(
         {
             return Ok(cached);
         }
-        // Return the existing original directly for `Original`, or translate only
-        // chapter titles/summaries while preserving every original timestamp verbatim.
-        if let Some((source_lang, mut original)) =
-            find_original_cached_chapters(data_dir, cfg, video_id, &lang, &transcript_hash)
-        {
-            if output_lang.is_original() {
-                original.from_cache = true;
-                return Ok(original);
-            }
-            let compact: Vec<serde_json::Value> = original
-                .chapters
-                .iter()
-                .map(|ch| {
-                    serde_json::json!({
-                        "title": ch.title,
-                        "summary": ch.summary,
+        // For explicit target languages, reuse an existing original chapters result
+        // (preferring the "original" cache slot) by translating titles/summaries while
+        // preserving every original timestamp verbatim. When `Original` is selected and
+        // its own cache slot missed above, generate in the transcript language instead.
+        if !output_lang.is_original() {
+            if let Some((source_lang, original)) =
+                find_original_cached_chapters(data_dir, cfg, video_id, &lang, &transcript_hash)
+            {
+                let compact: Vec<serde_json::Value> = original
+                    .chapters
+                    .iter()
+                    .map(|ch| {
+                        serde_json::json!({
+                            "title": ch.title,
+                            "summary": ch.summary,
+                        })
                     })
-                })
-                .collect();
-            let system = format!(
-                "You translate existing YouTube video chapter titles and summaries into {lang}. Output strict JSON ONLY with schema:\n\
-                 {{\"chapters\": [{{\"title\": \"...\", \"summary\": \"...\"}}]}}\n\
-                 Rules:\n\
-                 - Translate strictly into {lang}.\n\
-                 - Keep the exact same number and order of chapters ({}).\n\
-                 - Keep titles crisp (3-7 words) and summaries concise (under 18 words).\n\
-                 - Do not add, remove, merge, or invent chapters.",
-                original.chapters.len()
-            );
-            let user = serde_json::json!({ "chapters": compact }).to_string();
-            let (raw, model) = call_with_fallback(http, cfg, &system, &user, true).await?;
-            let chapters = apply_translated_chapters_json(&raw, &original.chapters)?;
-            let translated = AiChaptersResult {
-                chapters,
-                model,
-                language: lang.clone(),
-                from_cache: false,
-            };
-            save_cached_chapters_with_source(
-                data_dir,
-                cfg,
-                video_id,
-                &lang,
-                &transcript_hash,
-                Some(source_lang),
-                &translated,
-            );
-            return Ok(translated);
+                    .collect();
+                let system = format!(
+                    "You translate existing YouTube video chapter titles and summaries into {lang}. Output strict JSON ONLY with schema:\n\
+                     {{\"chapters\": [{{\"title\": \"...\", \"summary\": \"...\"}}]}}\n\
+                     Rules:\n\
+                     - Translate strictly into {lang}.\n\
+                     - Keep the exact same number and order of chapters ({}).\n\
+                     - Keep titles crisp (3-7 words) and summaries concise (under 18 words).\n\
+                     - Do not add, remove, merge, or invent chapters.",
+                    original.chapters.len()
+                );
+                let user = serde_json::json!({ "chapters": compact }).to_string();
+                let (raw, model) = call_with_fallback(http, cfg, &system, &user, true).await?;
+                let chapters = apply_translated_chapters_json(&raw, &original.chapters)?;
+                let translated = AiChaptersResult {
+                    chapters,
+                    model,
+                    language: lang.clone(),
+                    from_cache: false,
+                };
+                save_cached_chapters_with_source(
+                    data_dir,
+                    cfg,
+                    video_id,
+                    &lang,
+                    &transcript_hash,
+                    Some(source_lang),
+                    &translated,
+                );
+                return Ok(translated);
+            }
         }
     }
 
