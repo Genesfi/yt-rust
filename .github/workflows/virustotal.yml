@@ -20,7 +20,9 @@ jobs:
     permissions:
       contents: write # required to update the release body
     steps:
-      - name: Resolve release ID
+      - name: Checkout
+              uses: actions/checkout@v4
+              - name: Resolve release ID
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
