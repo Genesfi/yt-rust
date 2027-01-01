@@ -4,7 +4,9 @@ use std::time::Instant;
 
 use crate::autocut::AutoCutRuntime;
 use crate::stt::SttRuntime;
-use crate::video_ai::{AiChaptersResult, AiChatMessage, AiSummaryResult, VideoAiTab};
+use crate::video_ai::{
+    AiChaptersResult, AiChatMessage, AiOutputLanguage, AiSummaryResult, VideoAiTab,
+};
 use crate::model::{
     ChannelGroupMember, CommentItem, HwdecMode, LiveChatEmote, LiveChatMessage, LiveChatPoll, LiveChatViewOption,
     PlaylistHistoryEntry, SponsorCategory, SponsorSegment, TranscriptCue, VideoItem, WatchData,
@@ -15,12 +17,16 @@ use crate::mpv::{GlProcAddrFn, MpvPlayer, PlaybackState};
 pub struct VideoAiRuntime {
     pub active_tab: VideoAiTab,
     pub summary: Option<AiSummaryResult>,
+    pub summary_lang: Option<AiOutputLanguage>,
     pub summary_loading: bool,
     pub summary_req_id: Option<u64>,
+    pub summary_req_lang: Option<AiOutputLanguage>,
     pub summary_error: Option<String>,
     pub chapters: Option<AiChaptersResult>,
+    pub chapters_lang: Option<AiOutputLanguage>,
     pub chapters_loading: bool,
     pub chapters_req_id: Option<u64>,
+    pub chapters_req_lang: Option<AiOutputLanguage>,
     pub chapters_error: Option<String>,
     pub ask_messages: Vec<AiChatMessage>,
     pub ask_draft: String,
@@ -46,12 +52,16 @@ impl VideoAiRuntime {
 
     fn clear_analysis(&mut self) {
         self.summary = None;
+        self.summary_lang = None;
         self.summary_loading = false;
         self.summary_req_id = None;
+        self.summary_req_lang = None;
         self.summary_error = None;
         self.chapters = None;
+        self.chapters_lang = None;
         self.chapters_loading = false;
         self.chapters_req_id = None;
+        self.chapters_req_lang = None;
         self.chapters_error = None;
     }
 

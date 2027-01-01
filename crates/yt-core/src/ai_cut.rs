@@ -103,6 +103,71 @@ impl AiCutPreset {
     }
 }
 
+/// Output language preference for Video AI Summary and Timestamps.
+/// Audio recognition (STT) and Ask AI question-language matching remain separate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiOutputLanguage {
+    /// Follow the active application UI language.
+    #[default]
+    Auto,
+    /// Keep the video transcript's own language without translating existing originals.
+    Original,
+    Indonesian,
+    English,
+    Japanese,
+    Korean,
+    Spanish,
+}
+
+impl AiOutputLanguage {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Original,
+        Self::Indonesian,
+        Self::English,
+        Self::Japanese,
+        Self::Korean,
+        Self::Spanish,
+    ];
+
+    /// Normalized language key used for per-language disk caching.
+    pub fn cache_key_name(self) -> String {
+        match self {
+            Self::Auto => active_ai_language_name(),
+            Self::Original => "original".to_owned(),
+            Self::Indonesian => "Indonesian".to_owned(),
+            Self::English => "English".to_owned(),
+            Self::Japanese => "Japanese".to_owned(),
+            Self::Korean => "Korean".to_owned(),
+            Self::Spanish => "Spanish".to_owned(),
+        }
+    }
+
+    /// Language instruction inserted into LLM analysis prompts.
+    pub fn prompt_instruction(self) -> String {
+        match self {
+            Self::Original => "the same language as the video transcript".to_owned(),
+            other => other.cache_key_name(),
+        }
+    }
+
+    pub fn is_original(self) -> bool {
+        matches!(self, Self::Original)
+    }
+
+    pub fn locale_key(self) -> &'static str {
+        match self {
+            Self::Auto => "models.ai_output_lang.auto",
+            Self::Original => "models.ai_output_lang.original",
+            Self::Indonesian => "models.ai_output_lang.indonesian",
+            Self::English => "models.ai_output_lang.english",
+            Self::Japanese => "models.ai_output_lang.japanese",
+            Self::Korean => "models.ai_output_lang.korean",
+            Self::Spanish => "models.ai_output_lang.spanish",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AiCutConfig {
     #[serde(default)]
@@ -130,6 +195,9 @@ pub struct AiCutConfig {
     pub preset: AiCutPreset,
     #[serde(default = "default_custom_prompt")]
     pub custom_prompt: String,
+    /// Preferred output language for Video AI Summary and Timestamps.
+    #[serde(default)]
+    pub output_language: AiOutputLanguage,
 }
 
 fn default_gemini_model() -> String {
@@ -162,6 +230,7 @@ impl Default for AiCutConfig {
             fallback_secondary_provider: true,
             preset: AiCutPreset::StorytellingOnly,
             custom_prompt: default_custom_prompt(),
+            output_language: AiOutputLanguage::Auto,
         }
     }
 }

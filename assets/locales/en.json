@@ -744,6 +744,15 @@
       "highlights_short": "Highlights",
       "custom_short": "Custom"
     },
+    "ai_output_lang": {
+      "auto": "Auto (App)",
+      "original": "Original",
+      "indonesian": "Indonesian",
+      "english": "English",
+      "japanese": "Japanese",
+      "korean": "Korean",
+      "spanish": "Spanish"
+    },
     "stt_engine": {
       "gemini": "Gemini Audio (API)",
       "openai_whisper": "Whisper API (OpenAI / Groq)",
@@ -1555,6 +1564,7 @@
       "ai_tab_summary": "Summary",
       "ai_tab_chapters": "Timestamps",
       "ai_tab_ask": "Ask",
+      "ai_output_lang_tip": "Output language for Summary and Timestamps (reuses cache when switching; Ask keeps the question's language)",
       "ai_summarize": "Summarize",
       "ai_resummarize": "Re-summarize",
       "ai_generate_chapters": "Generate Timestamps",

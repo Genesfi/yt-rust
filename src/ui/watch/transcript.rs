@@ -12,8 +12,8 @@ use crate::ui::cards::icon_circle_button;
 use crate::ui::state::{Page, SettingsTab};
 use crate::ui::{HudIcon, YtApp, format_duration};
 use crate::video_ai::{
-    AnswerSegment, VideoAiTab, format_chapters_as_text, format_summary_as_text, format_timestamp,
-    parse_answer_segments,
+    AiOutputLanguage, AnswerSegment, VideoAiTab, format_chapters_as_text, format_summary_as_text,
+    format_timestamp, parse_answer_segments,
 };
 
 #[derive(Clone, Default)]
@@ -476,6 +476,74 @@ impl YtApp {
                                         );
                                         if r.clicked() {
                                             self.video_ai.active_tab = tab;
+                                            if self.ai_cut_config.has_any_provider_configured() {
+                                                let desired = self.ai_cut_config.output_language;
+                                                match tab {
+                                                    VideoAiTab::Summary
+                                                        if self.video_ai.summary.is_some()
+                                                            && !self.video_ai.summary_loading
+                                                            && self.video_ai.summary_error.is_none()
+                                                            && self.video_ai.summary_lang != Some(desired) =>
+                                                    {
+                                                        trigger_summary = Some(false);
+                                                    }
+                                                    VideoAiTab::Chapters
+                                                        if self.video_ai.chapters.is_some()
+                                                            && !self.video_ai.chapters_loading
+                                                            && self.video_ai.chapters_error.is_none()
+                                                            && self.video_ai.chapters_lang != Some(desired) =>
+                                                    {
+                                                        trigger_chapters = Some(false);
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if matches!(
+                                        self.video_ai.active_tab,
+                                        VideoAiTab::Summary | VideoAiTab::Chapters
+                                    ) {
+                                        let cur_lang = self.ai_cut_config.output_language;
+                                        let mut picked_lang = cur_lang;
+                                        let lang_busy = match self.video_ai.active_tab {
+                                            VideoAiTab::Summary => self.video_ai.summary_loading,
+                                            VideoAiTab::Chapters => self.video_ai.chapters_loading,
+                                            _ => false,
+                                        };
+                                        ui.add_enabled_ui(!lang_busy, |ui| {
+                                            egui::ComboBox::from_id_salt("ai_output_lang_pick")
+                                                .selected_text(i18n::t(cur_lang.locale_key()))
+                                                .width(104.0)
+                                                .show_ui(ui, |ui| {
+                                                    for lang in AiOutputLanguage::ALL {
+                                                        ui.selectable_value(
+                                                            &mut picked_lang,
+                                                            lang,
+                                                            i18n::t(lang.locale_key()),
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(i18n::t("watch.transcript.ai_output_lang_tip"));
+                                        });
+                                        if !lang_busy && picked_lang != cur_lang {
+                                            self.ai_cut_config.output_language = picked_lang;
+                                            if self.ai_cut_config.has_any_provider_configured() {
+                                                match self.video_ai.active_tab {
+                                                    VideoAiTab::Summary
+                                                        if self.video_ai.summary.is_some() =>
+                                                    {
+                                                        trigger_summary = Some(false);
+                                                    }
+                                                    VideoAiTab::Chapters
+                                                        if self.video_ai.chapters.is_some() =>
+                                                    {
+                                                        trigger_chapters = Some(false);
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
                                         }
                                     }
                                 });
@@ -787,6 +855,33 @@ impl YtApp {
                                                 if ui.add_enabled(configured, btn).clicked() {
                                                     trigger_summary = Some(has_res);
                                                 }
+                                                let summary_lang_mismatch = self
+                                                    .video_ai
+                                                    .summary
+                                                    .as_ref()
+                                                    .is_some_and(|r| {
+                                                        !r.language.is_empty()
+                                                            && !r.language.eq_ignore_ascii_case(
+                                                                &self
+                                                                    .ai_cut_config
+                                                                    .output_language
+                                                                    .cache_key_name(),
+                                                            )
+                                                    });
+                                                if summary_lang_mismatch
+                                                    && self.video_ai.summary_error.is_some()
+                                                {
+                                                    let retry_btn = egui::Button::new(
+                                                        RichText::new(i18n::t("common.retry"))
+                                                            .font(theme::medium(10.5))
+                                                            .color(theme::text()),
+                                                    )
+                                                    .fill(theme::chip())
+                                                    .corner_radius(7);
+                                                    if ui.add_enabled(configured, retry_btn).clicked() {
+                                                        trigger_summary = Some(false);
+                                                    }
+                                                }
                                                 if let Some(res) = &self.video_ai.summary {
                                                     let copy_btn = egui::Button::new(
                                                         RichText::new(i18n::t("watch.transcript.ai_copy"))
@@ -836,13 +931,20 @@ impl YtApp {
                                         }
                                         if let Some(res) = &self.video_ai.summary {
                                             ui.add_space(5.0);
+                                            let lang_tag = if res.language.is_empty() {
+                                                String::new()
+                                            } else if res.language.eq_ignore_ascii_case("original") {
+                                                format!(" · {}", i18n::t("models.ai_output_lang.original"))
+                                            } else {
+                                                format!(" · {}", res.language)
+                                            };
                                             let cache_tag = if res.from_cache {
                                                 i18n::t("watch.transcript.cached_tag")
                                             } else {
                                                 ""
                                             };
                                             ui.label(
-                                                RichText::new(format!("{}{}", res.model, cache_tag))
+                                                RichText::new(format!("{}{}{}", res.model, lang_tag, cache_tag))
                                                     .font(theme::regular(10.0))
                                                     .color(theme::text_dim()),
                                             );
@@ -919,6 +1021,33 @@ impl YtApp {
                                                 if ui.add_enabled(configured, btn).clicked() {
                                                     trigger_chapters = Some(has_res);
                                                 }
+                                                let chapters_lang_mismatch = self
+                                                    .video_ai
+                                                    .chapters
+                                                    .as_ref()
+                                                    .is_some_and(|r| {
+                                                        !r.language.is_empty()
+                                                            && !r.language.eq_ignore_ascii_case(
+                                                                &self
+                                                                    .ai_cut_config
+                                                                    .output_language
+                                                                    .cache_key_name(),
+                                                            )
+                                                    });
+                                                if chapters_lang_mismatch
+                                                    && self.video_ai.chapters_error.is_some()
+                                                {
+                                                    let retry_btn = egui::Button::new(
+                                                        RichText::new(i18n::t("common.retry"))
+                                                            .font(theme::medium(10.5))
+                                                            .color(theme::text()),
+                                                    )
+                                                    .fill(theme::chip())
+                                                    .corner_radius(7);
+                                                    if ui.add_enabled(configured, retry_btn).clicked() {
+                                                        trigger_chapters = Some(false);
+                                                    }
+                                                }
                                                 if let Some(res) = &self.video_ai.chapters {
                                                     let copy_btn = egui::Button::new(
                                                         RichText::new(i18n::t("watch.transcript.ai_copy"))
@@ -968,6 +1097,14 @@ impl YtApp {
                                         }
                                         if let Some(res) = &self.video_ai.chapters {
                                             ui.add_space(5.0);
+                                            let lang_tag = if res.language.is_empty() {
+                                                String::new()
+                                            } else if res.language.eq_ignore_ascii_case("original") {
+                                                format!(" · {}", i18n::t("models.ai_output_lang.original"))
+                                            } else {
+                                                format!(" · {}", res.language)
+                                            };
+                                            let model_with_lang = format!("{}{}", res.model, lang_tag);
                                             let cache_tag = if res.from_cache {
                                                 i18n::t("watch.transcript.cached_tag")
                                             } else {
@@ -979,7 +1116,7 @@ impl YtApp {
                                                     "watch.transcript.ai_topics_count",
                                                     &[
                                                         ("count", count_str.as_str()),
-                                                        ("model", res.model.as_str()),
+                                                        ("model", model_with_lang.as_str()),
                                                         ("cache", cache_tag),
                                                     ],
                                                 ))
