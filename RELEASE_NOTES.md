@@ -1,5 +1,64 @@
 # Release Notes
 
+## v0.4.0
+
+### Highlights
+- **Windows Playback Performance & D3D11 Rendering** (#113, #116) — Reduced desktop rendering overhead, added native D3D11 / shared D3D11 rendering modes, and added configurable **Renderer**, **Hardware Decoder**, and **Preferred Codec** settings with playback diagnostics.
+- **Video AI Assistant & Output Language** (#122, #142, #147) — Ask questions about videos, generate summaries and clickable timestamp chapters, choose an explicit output language with model-tied caching, and cancel in-flight AI Cut analysis.
+- **Desktop Audio Equalizer & Timestamp Bookmarks** (#157) — Responsive 5-point editable EQ graph across presets, peak-limited volume boost, and local timestamped notes/bookmarks.
+- **YouTube Brand Accounts** (#154, #160) — Discover and switch between YouTube Brand Accounts via `X-Goog-PageId` on both desktop and Android.
+- **Windows YouTube Link Handler** (#170) — Open external YouTube links from Discord, Telegram, and other apps straight into YT-Rust with guided setup UI and browser forwarding for non-YouTube links.
+- **Russian Localization** (#172) — Full Russian translation (`assets/locales/ru.json`).
+
+### New Features
+
+**Desktop UI, Tabs & Navigation**
+- Show the **player tab bar on Shorts**; clicking a tab or `+` from Shorts pauses Shorts and routes to Watch or Home (#171)
+- Route **empty/new tabs directly to Home** without the placeholder loading spinner, and unify empty tab labels (#171)
+- **Universal mini-PiP**: follows the currently playing tab instead of locking to Tab 1, and lets you cycle video tabs by clicking the `Tab N` badge (#171)
+- Show **co-creators / collaborators** on feeds and watch pages with a channel picker (#162)
+- YouTube-style **sort dropdown and toggleable filter chips** on channel pages (#130, #150)
+- **Volume mouse-scroll** control with an on-screen percentage popup (#123)
+- Solid vector **Play / Pause** icons across the player and app (#151)
+- Dedicated access-state screens and faster rechecks for members-only / restricted videos (#128, #141)
+- **Up Next** related video feed refinements (#118)
+
+**Playback, PiP & Windows**
+- Lock **floating OS PiP aspect ratio** during resize (using display aspect ratio, deferred paused fit, and work-area clamping) (#166)
+- Closing **floating PiP or mini-PiP** now pauses playback and keeps the tab open instead of closing the tab (#171)
+- Per-user **Windows Inno Setup installer** (`*-setup.exe`) packaged alongside portable `.exe` and `.zip` builds (#158)
+
+### Bug Fixes
+
+**Playback, Live Streams & Queue**
+- Stabilize live **premiere seek bar** position and duration on desktop and Android (#145)
+- Keep standalone **autoplay** from creating an implicit queue (#163)
+- Validate selected **VOD tracks & iOS HLS segments** with Android VR direct fallback and wider recovery (#91, #104, #161)
+- Fix active **Live DVR** reader handling (#105)
+- Fix **audio/video restore** timing and **queue Previous** navigation (#115, #126)
+- Prevent pending loads from unpausing after PiP close, re-enable video track for selected mini-PiP tab, and defer queue/history/Next actions off background tab swaps (#171)
+- Address Windows link handler fallback browser persistence, pending-load pause intent, forced-zero flag reset, and F5 retry timestamps (#170)
+
+**Feeds, Chat & UI**
+- Fix **search pagination**, **Home chip selection**, **Home card title clamping**, and **channel Popular metadata** (#124, #138, #139, #140)
+- Fix **live chat viewer badge** rendering (#134)
+
+### Android (`v0.1.2`)
+- **Draggable floating video mini player** with bounds clamping, snap persistence, and RTL drag support (#146, #148)
+- **PiP improvements**: single video surface, expanded-player auto-enter guard, `sourceRectHint`, and **background audio headphones** action (#143, #144)
+- **Brand Accounts switcher** with avatars in You screen (#160)
+- **Channel Shorts tab**: YouTube-style tight 3-column vertical grid (5 columns on tablets) (#169)
+- **Search layout**: horizontal Shorts shelf so regular videos appear right below, plus bounded **Channels** section (#168)
+- **Update dialog**: displays the Android APK version (`v0.1.2`) instead of the desktop release tag (#167)
+- **Shorts & Live Chat stability**: Shorts feed fixes, bounded Live Chat seen IDs, comment composer touch leak fix, extracted `PlaybackRecoveryPolicy` and `LiveChatPoller` with cancellation fix (#120, #121, #131, #155, #156)
+
+### CI & Packaging
+- Added **`yt-core` test workflow**, **Android PR debug APK & unit test workflow**, **VirusTotal release scan**, and **build provenance attestation** (#119, #152, #164)
+- Updated README benchmarks, Windows installer instructions, and archived completed desktop milestones (#149, #159)
+
+### Thanks to Contributors
+- @xThinkFreshx — Russian translation (#172)
+
 ## v0.3.9
 
 ### New Features
