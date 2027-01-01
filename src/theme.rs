@@ -300,6 +300,14 @@ pub fn draw_icon_centered(
     size: f32,
     color: Color32,
 ) {
+    if ico == icon::PLAY {
+        draw_play_icon(painter, center, size, color);
+        return;
+    }
+    if ico == icon::PAUSE {
+        draw_pause_icon(painter, center, size, color);
+        return;
+    }
     let galley = painter.layout_no_wrap(ico.to_string(), icon_font(size), color);
     let bounds = if galley.mesh_bounds.is_positive() {
         galley.mesh_bounds
@@ -783,6 +791,11 @@ pub fn draw_app_logo(painter: &egui::Painter, rect: egui::Rect, logo: crate::mod
 }
 
 pub fn draw_icon(ui: &mut egui::Ui, ch: char, size: f32, color: Color32) {
+    if ch == icon::PLAY || ch == icon::PAUSE {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+        draw_icon_centered(ui.painter(), rect.center(), ch, size, color);
+        return;
+    }
     ui.label(
         egui::RichText::new(ch.to_string())
             .font(icon_font(size))
@@ -992,6 +1005,34 @@ pub fn draw_select_all_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, colo
     };
     draw_round_line(c.x - s * 0.17, c.x + s * 0.17, c.y - s * 0.10);
     draw_round_line(c.x - s * 0.17, c.x + s * 0.10, c.y + s * 0.10);
+}
+
+/// Crisp solid Play triangle centered at `c` (optically shifted slightly right).
+pub fn draw_play_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
+    let tri = vec![
+        egui::pos2(c.x - s * 0.28, c.y - s * 0.36),
+        egui::pos2(c.x + s * 0.36, c.y),
+        egui::pos2(c.x - s * 0.28, c.y + s * 0.36),
+    ];
+    painter.add(egui::Shape::convex_polygon(tri, color, Stroke::NONE));
+}
+
+/// Crisp solid Pause bars centered at `c`.
+pub fn draw_pause_icon(painter: &egui::Painter, c: egui::Pos2, s: f32, color: Color32) {
+    let bar_w = (s * 0.22).max(2.0);
+    let bar_h = s * 0.70;
+    let gap = (s * 0.18).max(1.8);
+    let radius = (s * 0.07).max(0.8);
+    for dx in [-(bar_w + gap * 0.5), gap * 0.5] {
+        painter.rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(c.x + dx, c.y - bar_h * 0.5),
+                egui::vec2(bar_w, bar_h),
+            ),
+            radius,
+            color,
+        );
+    }
 }
 
 /// YouTube-style Next track (`|>|`) icon centered at `c`.
