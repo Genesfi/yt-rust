@@ -1603,9 +1603,10 @@ impl YtApp {
                 child.set_clip_rect(rclip);
                 child.horizontal(|ui| {
                     let thumb_size = Vec2::new(152.0, 86.0);
+                    let rel_cover = crate::ui::cards::card_cover(ui, item, rel_thumb, thumb_size);
                     let thumb_rect = draw_thumbnail(
                         ui,
-                        rel_thumb,
+                        &rel_cover,
                         &item.duration_text,
                         thumb_size,
                         8.0,

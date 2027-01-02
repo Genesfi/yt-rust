@@ -2081,7 +2081,7 @@ fn stalled_cover_advances_once_and_gives_each_frame_its_own_timeout() {
 }
 
 // Keep a successful fallback selected instead of polling the failed URL every frame.
-fn card_cover<'a>(
+pub(in crate::ui) fn card_cover<'a>(
     ui: &egui::Ui,
     item: &'a VideoItem,
     primary: &'a str,
