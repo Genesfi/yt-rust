@@ -7,7 +7,7 @@ use serde::Deserialize;
 pub const REPO_URL: &str = "https://github.com/Genesfi/yt-rust";
 pub const RELEASES_URL: &str = "https://github.com/Genesfi/yt-rust/releases";
 pub const ISSUES_URL: &str = "https://github.com/Genesfi/yt-rust/issues";
-const LATEST_API_URL: &str = "https://api.github.com/repos/Genesfi/yt-rust/releases/latest";
+const RELEASES_API_URL: &str = "https://api.github.com/repos/Genesfi/yt-rust/releases?per_page=30";
 
 #[derive(Clone, Debug)]
 pub struct UpdateInfo {
@@ -25,6 +25,10 @@ pub struct UpdateInfo {
 struct GhRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     published_at: String,
     #[serde(default)]
@@ -60,6 +64,10 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
     }
 }
 
+fn is_android_only_tag(tag_name: &str) -> bool {
+    tag_name.trim().to_ascii_lowercase().starts_with("android-")
+}
+
 fn pick_platform_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -85,9 +93,47 @@ fn pick_platform_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
     None
 }
 
+fn pick_latest_desktop_release_with<'a>(
+    releases: &'a [GhRelease],
+    has_platform_asset: impl Fn(&[GhAsset]) -> bool,
+) -> Option<&'a GhRelease> {
+    let mut best: Option<(&'a GhRelease, Option<(u32, u32, u32)>)> = None;
+
+    for rel in releases {
+        if rel.draft
+            || rel.prerelease
+            || rel.tag_name.trim().eq_ignore_ascii_case("beta")
+            || is_android_only_tag(&rel.tag_name)
+            || !has_platform_asset(&rel.assets)
+        {
+            continue;
+        }
+
+        let ver = parse_semver(&rel.tag_name);
+        let replace = match best {
+            None => true,
+            Some((_, best_ver)) => match (best_ver, ver) {
+                (None, Some(_)) => true,
+                (Some(bv), Some(v)) => v > bv,
+                _ => false,
+            },
+        };
+
+        if replace {
+            best = Some((rel, ver));
+        }
+    }
+
+    best.map(|(rel, _)| rel)
+}
+
+fn pick_latest_desktop_release(releases: &[GhRelease]) -> Option<&GhRelease> {
+    pick_latest_desktop_release_with(releases, |assets| pick_platform_asset(assets).is_some())
+}
+
 pub async fn check_latest_release(http: &reqwest::Client) -> Result<UpdateInfo, String> {
     let resp = http
-        .get(LATEST_API_URL)
+        .get(RELEASES_API_URL)
         .header(
             reqwest::header::USER_AGENT,
             format!("yt-rust/{}", env!("CARGO_PKG_VERSION")),
@@ -101,10 +147,13 @@ pub async fn check_latest_release(http: &reqwest::Client) -> Result<UpdateInfo, 
         return Err(format!("GitHub API returned HTTP {}", resp.status()));
     }
 
-    let rel: GhRelease = resp
+    let releases: Vec<GhRelease> = resp
         .json()
         .await
-        .map_err(|e| format!("Failed to parse GitHub release JSON: {e}"))?;
+        .map_err(|e| format!("Failed to parse GitHub releases JSON: {e}"))?;
+
+    let rel = pick_latest_desktop_release(&releases)
+        .ok_or_else(|| "No compatible desktop release found".to_owned())?;
 
     let current = env!("CARGO_PKG_VERSION");
     let is_newer = is_newer_version(current, &rel.tag_name);
@@ -113,14 +162,14 @@ pub async fn check_latest_release(http: &reqwest::Client) -> Result<UpdateInfo, 
     Ok(UpdateInfo {
         tag_name: rel.tag_name.clone(),
         is_newer,
-        html_url: rel.html_url,
+        html_url: rel.html_url.clone(),
         published_at: rel
             .published_at
             .split('T')
             .next()
             .unwrap_or(&rel.published_at)
             .to_owned(),
-        body: rel.body,
+        body: rel.body.clone(),
         asset_name: asset.map(|a| a.name.clone()),
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         asset_size: asset.map_or(0, |a| a.size),
@@ -289,6 +338,25 @@ pub fn install_downloaded_update_on_exit(_downloaded_path: &Path) -> Result<(), 
 mod tests {
     use super::*;
 
+    fn release(tag: &str, draft: bool, prerelease: bool, assets: &[&str]) -> GhRelease {
+        GhRelease {
+            tag_name: tag.to_owned(),
+            html_url: format!("https://github.com/Genesfi/yt-rust/releases/tag/{tag}"),
+            draft,
+            prerelease,
+            published_at: "2027-01-02T00:00:00Z".to_owned(),
+            body: String::new(),
+            assets: assets
+                .iter()
+                .map(|name| GhAsset {
+                    name: (*name).to_owned(),
+                    browser_download_url: format!("https://example.com/{name}"),
+                    size: 1024,
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn compares_semver_versions_correctly() {
         assert_eq!(parse_semver("v0.3.4"), Some((0, 3, 4)));
@@ -298,5 +366,56 @@ mod tests {
         assert!(is_newer_version("0.3.4", "1.0.0"));
         assert!(!is_newer_version("0.3.4", "v0.3.4"));
         assert!(!is_newer_version("0.3.4", "v0.3.3"));
+    }
+
+    #[test]
+    fn desktop_selector_skips_android_only_draft_prerelease_and_beta() {
+        let releases = vec![
+            release("android-v0.1.3", false, false, &["yt-rust-android-0.1.3.apk"]),
+            release("v0.5.0-draft", true, false, &["yt-rust-windows-x86_64.zip"]),
+            release("v0.5.0-rc1", false, true, &["yt-rust-windows-x86_64.zip"]),
+            release("beta", false, false, &["yt-rust-windows-x86_64.zip"]),
+            release("v0.4.2", false, false, &["yt-rust-android-0.1.4.apk"]),
+            release("v0.4.1", false, false, &["yt-rust-windows-x86_64.zip"]),
+            release("v0.4.0", false, false, &["yt-rust-windows-x86_64.zip"]),
+        ];
+
+        let picked = pick_latest_desktop_release_with(&releases, |assets| {
+            assets.iter().any(|a| a.name.contains("windows-x86_64.zip"))
+        })
+        .expect("should pick desktop release");
+
+        assert_eq!(picked.tag_name, "v0.4.1");
+    }
+
+    #[test]
+    fn desktop_selector_prefers_highest_semver_even_if_out_of_order() {
+        let releases = vec![
+            release("v0.4.0", false, false, &["yt-rust-linux-x86_64.tar.gz"]),
+            release("v0.4.2", false, false, &["yt-rust-linux-x86_64.tar.gz"]),
+            release("v0.4.1", false, false, &["yt-rust-linux-x86_64.tar.gz"]),
+        ];
+
+        let picked = pick_latest_desktop_release_with(&releases, |assets| {
+            assets.iter().any(|a| a.name.contains("linux"))
+        })
+        .expect("should pick highest desktop release");
+
+        assert_eq!(picked.tag_name, "v0.4.2");
+    }
+
+    #[test]
+    fn desktop_selector_skips_android_prefix_even_with_desktop_asset() {
+        let releases = vec![
+            release("android-v0.1.5", false, false, &["yt-rust-windows-x86_64.zip"]),
+            release("v0.4.0", false, false, &["yt-rust-windows-x86_64.zip"]),
+        ];
+
+        let picked = pick_latest_desktop_release_with(&releases, |assets| {
+            assets.iter().any(|a| a.name.contains("windows-x86_64.zip"))
+        })
+        .expect("should skip android-* tag");
+
+        assert_eq!(picked.tag_name, "v0.4.0");
     }
 }

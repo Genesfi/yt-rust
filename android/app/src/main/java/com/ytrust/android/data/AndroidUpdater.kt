@@ -10,6 +10,7 @@ import com.ytrust.android.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -41,6 +42,20 @@ data class AndroidUpdateInfo(
     val releaseKey: String,
 )
 
+data class AndroidReleaseCandidate(
+    val tagName: String,
+    val releaseTitle: String,
+    val htmlUrl: String,
+    val publishedAt: String,
+    val body: String,
+    val draft: Boolean,
+    val prerelease: Boolean,
+    val assetName: String?,
+    val assetUrl: String?,
+    val assetSize: Long,
+    val apkVersion: String?,
+)
+
 enum class InstallApkResult {
     LAUNCHED,
     PERMISSION_REQUESTED,
@@ -49,7 +64,7 @@ enum class InstallApkResult {
 
 object AndroidUpdater {
     const val RELEASES_URL = "https://github.com/Genesfi/yt-rust/releases"
-    private const val LATEST_API_URL = "https://api.github.com/repos/Genesfi/yt-rust/releases/latest"
+    private const val RELEASES_API_URL = "https://api.github.com/repos/Genesfi/yt-rust/releases?per_page=30"
     private const val BETA_API_URL = "https://api.github.com/repos/Genesfi/yt-rust/releases/tags/beta"
 
     private val apkVersionRegex = Regex("""v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)""")
@@ -138,9 +153,72 @@ object AndroidUpdater {
             ?: apks.first()
     }
 
+    fun selectBestStableAndroidRelease(
+        candidates: List<AndroidReleaseCandidate>,
+    ): AndroidReleaseCandidate? {
+        var best: AndroidReleaseCandidate? = null
+        for (candidate in candidates) {
+            if (candidate.draft ||
+                candidate.prerelease ||
+                candidate.tagName.equals("beta", ignoreCase = true) ||
+                candidate.assetName.isNullOrBlank() ||
+                candidate.assetUrl.isNullOrBlank()
+            ) {
+                continue
+            }
+
+            val currentBest = best
+            if (currentBest == null) {
+                best = candidate
+                continue
+            }
+
+            val bestVer = currentBest.apkVersion?.takeIf { parseSemver(it) != null }
+            val candVer = candidate.apkVersion?.takeIf { parseSemver(it) != null }
+            val shouldReplace = when {
+                bestVer == null && candVer != null -> true
+                bestVer != null && candVer != null -> isNewerVersion(bestVer, candVer)
+                else -> false
+            }
+            if (shouldReplace) {
+                best = candidate
+            }
+        }
+        return best
+    }
+
+    private fun parseReleaseCandidate(
+        json: JSONObject,
+        defaultTag: String = "",
+    ): AndroidReleaseCandidate {
+        val tagName = json.optString("tag_name", defaultTag)
+        val releaseTitle = json.optString("name", tagName).ifBlank { tagName }
+        val htmlUrl = json.optString("html_url", RELEASES_URL)
+        val publishedAt = json.optString("published_at", "").substringBefore('T')
+        val body = json.optString("body", "")
+        val draft = json.optBoolean("draft", false)
+        val prerelease = json.optBoolean("prerelease", false)
+        val apk = pickApkAsset(json.optJSONArray("assets"))
+        val apkVersion = apk?.first?.let(::extractApkVersion)
+            ?: tagName.takeIf { it.startsWith("android-", ignoreCase = true) }?.let(::extractApkVersion)
+        return AndroidReleaseCandidate(
+            tagName = tagName,
+            releaseTitle = releaseTitle,
+            htmlUrl = htmlUrl,
+            publishedAt = publishedAt,
+            body = body,
+            draft = draft,
+            prerelease = prerelease,
+            assetName = apk?.first,
+            assetUrl = apk?.second,
+            assetSize = apk?.third ?: 0L,
+            apkVersion = apkVersion,
+        )
+    }
+
     suspend fun checkLatestRelease(channel: UpdateChannel): AndroidUpdateInfo =
         withContext(Dispatchers.IO) {
-            val apiUrl = if (channel == UpdateChannel.BETA) BETA_API_URL else LATEST_API_URL
+            val apiUrl = if (channel == UpdateChannel.BETA) BETA_API_URL else RELEASES_API_URL
             val req = Request.Builder()
                 .url(apiUrl)
                 .header("User-Agent", "yt-rust-android/${BuildConfig.VERSION_NAME}")
@@ -152,31 +230,37 @@ object AndroidUpdater {
                     throw IllegalStateException("GitHub API returned HTTP ${resp.code}")
                 }
                 val raw = resp.body?.string().orEmpty()
-                val json = JSONObject(raw)
-                val tagName = json.optString("tag_name", if (channel == UpdateChannel.BETA) "beta" else "")
-                val releaseTitle = json.optString("name", tagName).ifBlank { tagName }
-                val htmlUrl = json.optString("html_url", RELEASES_URL)
-                val publishedAt = json.optString("published_at", "").substringBefore('T')
-                val body = json.optString("body", "")
-                val apk = pickApkAsset(json.optJSONArray("assets"))
-                val apkVersion = apk?.first?.let(::extractApkVersion)
-                val isNewer = when (channel) {
-                    UpdateChannel.STABLE -> apkVersion?.let { isNewerVersion(BuildConfig.VERSION_NAME, it) } ?: false
-                    UpdateChannel.BETA -> apk != null
+                val selected = when (channel) {
+                    UpdateChannel.BETA -> parseReleaseCandidate(JSONObject(raw), defaultTag = "beta")
+                    UpdateChannel.STABLE -> {
+                        val arr = JSONArray(raw)
+                        val candidates = buildList(arr.length()) {
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.optJSONObject(i) ?: continue
+                                add(parseReleaseCandidate(obj))
+                            }
+                        }
+                        selectBestStableAndroidRelease(candidates)
+                            ?: throw IllegalStateException("No stable Android release found")
+                    }
                 }
-                val releaseKey = "${channel.prefKey}:$tagName:$publishedAt:${apk?.first.orEmpty()}:${apk?.third ?: 0L}"
+                val isNewer = when (channel) {
+                    UpdateChannel.STABLE -> selected.apkVersion?.let { isNewerVersion(BuildConfig.VERSION_NAME, it) } ?: false
+                    UpdateChannel.BETA -> selected.assetName != null && selected.assetUrl != null
+                }
+                val releaseKey = "${channel.prefKey}:${selected.tagName}:${selected.publishedAt}:${selected.assetName.orEmpty()}:${selected.assetSize}"
                 AndroidUpdateInfo(
                     channel = channel,
-                    tagName = tagName,
-                    releaseTitle = releaseTitle,
+                    tagName = selected.tagName,
+                    releaseTitle = selected.releaseTitle,
                     isNewer = isNewer,
-                    htmlUrl = htmlUrl,
-                    publishedAt = publishedAt,
-                    body = body,
-                    assetName = apk?.first,
-                    assetUrl = apk?.second,
-                    assetSize = apk?.third ?: 0L,
-                    apkVersion = apkVersion,
+                    htmlUrl = selected.htmlUrl,
+                    publishedAt = selected.publishedAt,
+                    body = selected.body,
+                    assetName = selected.assetName,
+                    assetUrl = selected.assetUrl,
+                    assetSize = selected.assetSize,
+                    apkVersion = selected.apkVersion,
                     releaseKey = releaseKey,
                 )
             }
