@@ -206,6 +206,14 @@ impl YtApp {
                     .font(theme::regular(13.5))
                     .color(theme::text_dim()),
             );
+            ui.add_space(10.0);
+            if settings_pill_btn(ui, crate::i18n::t("common.refresh"), None)
+                .on_hover_text(crate::i18n::t("pages.playlists.refresh_tip"))
+                .clicked()
+            {
+                let _ = self.backend.tx.send(Request::RefreshGuide);
+                self.toast(crate::i18n::t("pages.playlists.refreshing_toast"));
+            }
             return;
         }
         if filtered.is_empty() {
@@ -1306,6 +1314,33 @@ impl YtApp {
                             ui.close();
                         }
                     });
+                }
+
+                if let Some(bid) = app.active_playlist_id.clone() {
+                    let (rrect, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                    if rresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().circle_filled(
+                        rrect.center(),
+                        16.0,
+                        if rresp.hovered() {
+                            Color32::from_white_alpha(38)
+                        } else {
+                            Color32::from_white_alpha(22)
+                        },
+                    );
+                    theme::draw_refresh_icon(ui.painter(), rrect.center(), 14.0, Color32::WHITE);
+                    if rresp
+                        .on_hover_text(crate::i18n::t("common.reload"))
+                        .clicked()
+                    {
+                        app.playlist_loading = true;
+                        let _ = app.backend.tx.send(Request::LoadPlaylist {
+                            browse_id: bid,
+                            continuation: None,
+                        });
+                    }
                 }
 
                 let (mrect, mresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
