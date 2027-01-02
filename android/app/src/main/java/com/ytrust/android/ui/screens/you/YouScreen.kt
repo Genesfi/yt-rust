@@ -1681,6 +1681,115 @@ private fun YouSettingsModalSheet(
                             subtitle = currentRegion,
                             onClick = onOpenRegion,
                         )
+                        var hideShorts by remember { mutableStateOf(repository.isHideShortsEnabled()) }
+                        var spoilerKeywords by remember { mutableStateOf(repository.getSpoilerKeywords()) }
+                        var showSpoilerDialog by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    hideShorts = !hideShorts
+                                    repository.setHideShortsEnabled(hideShorts)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Hide Shorts",
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "Hide Shorts from Home, Search, Subscriptions & Up Next (refresh feeds to apply)",
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = hideShorts,
+                                onCheckedChange = {
+                                    hideShorts = it
+                                    repository.setHideShortsEnabled(it)
+                                },
+                            )
+                        }
+                        SettingsRow(
+                            icon = Icons.Outlined.Tune,
+                            title = "Spoiler & keyword filter",
+                            subtitle = if (spoilerKeywords.isEmpty()) {
+                                "Hide videos whose title matches keywords"
+                            } else {
+                                "${spoilerKeywords.size} keyword(s): ${com.ytrust.android.data.formatSpoilerKeywords(spoilerKeywords)}"
+                            },
+                            onClick = { showSpoilerDialog = true },
+                        )
+                        if (showSpoilerDialog) {
+                            var draft by remember {
+                                mutableStateOf(
+                                    com.ytrust.android.data.formatSpoilerKeywords(spoilerKeywords),
+                                )
+                            }
+                            AlertDialog(
+                                onDismissRequest = { showSpoilerDialog = false },
+                                title = { Text("Spoiler & keyword filter") },
+                                text = {
+                                    OutlinedTextField(
+                                        value = draft,
+                                        onValueChange = { draft = it },
+                                        label = { Text("Keywords (comma or newline separated)") },
+                                        minLines = 3,
+                                        maxLines = 6,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                },
+                                confirmButton = {
+                                    TextButton(
+                                        onClick = {
+                                            val parsed = com.ytrust.android.data.parseSpoilerKeywords(draft)
+                                            spoilerKeywords = parsed
+                                            repository.setSpoilerKeywords(parsed)
+                                            showSpoilerDialog = false
+                                        },
+                                    ) {
+                                        Text("Save")
+                                    }
+                                },
+                                dismissButton = {
+                                    Row {
+                                        if (spoilerKeywords.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = {
+                                                    spoilerKeywords = emptyList()
+                                                    repository.setSpoilerKeywords(emptyList())
+                                                    showSpoilerDialog = false
+                                                },
+                                            ) {
+                                                Text("Clear")
+                                            }
+                                        }
+                                        TextButton(onClick = { showSpoilerDialog = false }) {
+                                            Text("Cancel")
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         SettingsRow(
                             icon = Icons.Outlined.DeleteOutline,
                             title = "Clear local search history",

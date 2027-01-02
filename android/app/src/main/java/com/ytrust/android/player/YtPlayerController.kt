@@ -1038,7 +1038,7 @@ class YtPlayerController(
         val defaultQuality = entry.quality
         val qualities = buildQualityOptions(data)
         val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
-        val baseRel = rankUpNextItems(data.related, data.id)
+        val baseRel = rankUpNextItems(repository.filterVideos(data.related), data.id)
         val eligibleBaseRel = baseRel.filter(::isAutoplayEligible)
         if (eligibleBaseRel.isNotEmpty()) {
             lastGoodRelatedPool = eligibleBaseRel
@@ -2171,7 +2171,8 @@ class YtPlayerController(
                     qualities.firstOrNull { it.id == _state.value.selectedQualityId }
                         ?: defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 } ?: error("No playable stream found during recovery")
-                val baseRel = data.related.filter { !it.isShort && it.id.isNotEmpty() && it.id != data.id }
+                val baseRel = repository.filterVideos(data.related)
+                    .filter { !it.isShort && it.id.isNotEmpty() && it.id != data.id }
                     .distinctBy { it.id }
                 relatedBase = baseRel
                 relatedBaseContinuation = data.relatedContinuation
@@ -2391,7 +2392,7 @@ class YtPlayerController(
                 val qualities = buildQualityOptions(data)
                 val defaultQuality = defaultWatchQuality(qualities, repository.getPreferredMaxQuality(), data.isLive)
                 val defaultAudioIdx = data.audioTracks.indexOfFirst { it.isDefault }.coerceAtLeast(0)
-                val baseRel = rankUpNextItems(data.related, data.id)
+                val baseRel = rankUpNextItems(repository.filterVideos(data.related), data.id)
                 val eligibleBaseRel = baseRel.filter(::isAutoplayEligible)
                 if (eligibleBaseRel.isNotEmpty()) {
                     lastGoodRelatedPool = eligibleBaseRel
