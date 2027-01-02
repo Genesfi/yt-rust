@@ -23,6 +23,8 @@ Desktop powered by [`eframe`](https://crates.io/crates/eframe) / [`egui`](https:
 
 ---
 
+[Privacy Policy](docs/privacy.md)
+
 ## Screenshots
 
 ### Highlights
