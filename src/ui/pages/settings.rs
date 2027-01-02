@@ -743,7 +743,7 @@ impl YtApp {
             if !links.selected.is_empty() && settings_pill_btn(ui, i18n::t(action), None).clicked() {
                 if links.register().is_ok() {
                     if !crate::links::open_default_apps() {
-                        notice = Some("settings.general.links_error");
+                        notice = Some("settings.general.links_open_settings_error");
                     }
                 } else {
                     notice = Some("settings.general.links_error");
@@ -761,7 +761,7 @@ impl YtApp {
                             if crate::links::open_default_apps() {
                                 "settings.general.links_restore"
                             } else {
-                                "settings.general.links_error"
+                                "settings.general.links_restore_manual"
                             }
                         }
                         Err(_) => "settings.general.links_error",

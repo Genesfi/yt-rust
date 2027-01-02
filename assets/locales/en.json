@@ -845,11 +845,13 @@
       "links_open_defaults": "Open Windows Settings",
       "links_remove": "Remove registration",
       "links_restore": "Change HTTP and HTTPS back to your browser in Windows Settings first, then click Remove registration again.",
+      "links_restore_manual": "Could not open Windows Settings. Open Settings -> Apps -> Default apps manually, change HTTP and HTTPS back to your browser, then click Remove registration again.",
       "links_removed": "Registration removed",
       "links_missing": "No supported browser found",
       "links_bookmark": "Copy bookmarklet",
       "links_copied": "Bookmarklet copied. Paste it into a bookmark’s URL and click it on a YouTube video.",
       "links_error": "Registration failed. Check permissions or whether another application owns the protocol.",
+      "links_open_settings_error": "Could not open Windows Settings. Open Settings -> Apps -> Default apps manually.",
       "links_warning": "Before moving or deleting this EXE: 1) switch HTTP and HTTPS back to your browser in Windows Settings, 2) click Remove registration.",
       "minimize_to_tray_desc": "Minimize button sends window to the Windows notification area.",
       "reset_toast": "General settings reset to defaults"
