@@ -334,10 +334,12 @@ impl YtApp {
                     {
                         let first = videos[pos].clone();
                         let mut head = videos[..pos].to_vec();
-                        if head.len() > 40 {
+                        self.queue_repeat_overflow = if head.len() > 40 {
                             let drop_n = head.len() - 40;
-                            head.drain(0..drop_n);
-                        }
+                            head.drain(0..drop_n).collect()
+                        } else {
+                            Vec::new()
+                        };
                         self.queue_history = head;
                         self.queue = videos[pos + 1..].to_vec();
                         self.persist_queue();
@@ -999,7 +1001,7 @@ impl YtApp {
                                 app.start_paused = false;
                                 mpv.set_video_enabled(!app.audio_only_mode);
                                 mpv.set_speed(app.speed);
-                                mpv.set_loop_file(is_shorts);
+                                mpv.set_loop_file(app.effective_loop_file(is_shorts));
                                 mpv.set_ab_loop(app.ab_loop_a, app.ab_loop_b);
                                 app.apply_active_subtitles();
                             }

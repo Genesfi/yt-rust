@@ -243,6 +243,26 @@ pub(crate) enum SleepTimer {
     Until(Instant),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    pub(crate) fn next(self, has_queue: bool) -> Self {
+        match (self, has_queue) {
+            (Self::Off, true) => Self::All,
+            (Self::All, true) => Self::One,
+            (Self::One, _) => Self::Off,
+            (Self::Off, false) => Self::One,
+            (Self::All, false) => Self::Off,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsTab {
     #[default]
@@ -575,6 +595,9 @@ pub(crate) struct PlayerSlot {
     pub up_next_loading: bool,
     pub queue: Vec<VideoItem>,
     pub queue_history: Vec<VideoItem>,
+    pub queue_repeat_overflow: Vec<VideoItem>,
+    pub repeat_mode: RepeatMode,
+    pub queue_shuffle: bool,
     pub active_mix_id: Option<String>,
     pub active_mix_title: String,
     pub active_mix_continuation: Option<String>,
@@ -701,6 +724,9 @@ impl PlayerSlot {
             up_next_loading: false,
             queue: Vec::new(),
             queue_history: Vec::new(),
+            queue_repeat_overflow: Vec::new(),
+            repeat_mode: RepeatMode::Off,
+            queue_shuffle: false,
             active_mix_id: None,
             active_mix_title: String::new(),
             active_mix_continuation: None,

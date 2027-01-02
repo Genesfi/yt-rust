@@ -2309,10 +2309,12 @@ impl YtApp {
                             .filter(|v| v.playlist_browse_id.is_none())
                             .cloned()
                             .collect();
-                        if head.len() > 40 {
+                        self.queue_repeat_overflow = if head.len() > 40 {
                             let drop_n = head.len() - 40;
-                            head.drain(0..drop_n);
-                        }
+                            head.drain(0..drop_n).collect()
+                        } else {
+                            Vec::new()
+                        };
                         let tail: Vec<VideoItem> = visible_items[pos + 1..]
                             .iter()
                             .filter(|v| v.playlist_browse_id.is_none())

@@ -1692,6 +1692,10 @@ impl MpvPlayer {
         );
     }
 
+    pub fn is_short(&self) -> bool {
+        self.is_short
+    }
+
     pub fn set_loop_file(&self, looped: bool) {
         self.set_property_str("loop-file", if looped { "inf" } else { "no" });
     }
