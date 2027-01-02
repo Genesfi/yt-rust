@@ -362,12 +362,12 @@ fun LiveChatPanel(
                         Icon(
                             imageVector = Icons.Filled.ArrowDownward,
                             contentDescription = null,
-                            tint = Color.Black,
+                            tint = colors.onAccent,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
                             text = "Jump to latest",
-                            color = Color.Black,
+                            color = colors.onAccent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )

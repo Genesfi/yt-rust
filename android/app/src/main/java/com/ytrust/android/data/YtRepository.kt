@@ -185,6 +185,12 @@ class YtRepository(context: Context) {
 
     fun getThemeMode(): String = prefs.getString("theme_mode", "dark") ?: "dark"
 
+    fun setAccentPreset(key: String) {
+        prefs.edit().putString("accent_preset", key).apply()
+    }
+
+    fun getAccentPreset(): String = prefs.getString("accent_preset", "default") ?: "default"
+
     fun getUpdateChannel(): String =
         if (prefs.getString("update_channel", "stable") == "beta") "beta" else "stable"
 

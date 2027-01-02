@@ -112,12 +112,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var themeMode by remember { mutableStateOf(repository.getThemeMode()) }
+            var accentPreset by remember { mutableStateOf(repository.getAccentPreset()) }
             val systemDark = isSystemInDarkTheme()
-            val darkTheme = when (themeMode) {
-                "dark" -> true
-                "light" -> false
-                else -> systemDark
-            }
+            val darkTheme = com.ytrust.android.ui.theme.isDarkThemeMode(themeMode, systemDark)
+            val oledTheme = themeMode == "oled"
             val isInPipMode by isInPipModeState.collectAsState()
             val pendingDeepLink by pendingDeepLinkState.collectAsState()
 
@@ -142,12 +140,18 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            YtRustTheme(darkTheme = darkTheme) {
+            YtRustTheme(
+                darkTheme = darkTheme,
+                oledTheme = oledTheme,
+                accentKey = accentPreset,
+            ) {
                 YtRustRoot(
                     repository = repository,
                     playerController = playerController,
                     themeMode = themeMode,
                     onThemeModeChange = { themeMode = it },
+                    accentPreset = accentPreset,
+                    onAccentPresetChange = { accentPreset = it },
                     onFullscreenChanged = { fullscreen ->
                         applyFullscreenSystemUi(fullscreen)
                     },

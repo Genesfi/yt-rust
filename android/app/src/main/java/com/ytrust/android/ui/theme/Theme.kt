@@ -34,7 +34,10 @@ data class YtColors(
     val shimmerBase: Color,
     val shimmerHighlight: Color,
     val isDark: Boolean,
-)
+) {
+    val onAccent: Color
+        get() = if (isDark) Color.Black else Color.White
+}
 
 val YtDarkColors = YtColors(
     background = Color(0xFF0F0F0F),
@@ -56,6 +59,64 @@ val YtDarkColors = YtColors(
     shimmerHighlight = Color(0xFF2E2E2E),
     isDark = true,
 )
+
+val YtOledColors = YtDarkColors.copy(
+    background = Color(0xFF000000),
+    surface = Color(0xFF000000),
+    surfaceElevated = Color(0xFF121212),
+    surfaceVariant = Color(0xFF1C1C1C),
+    chipSelectedText = Color(0xFF000000),
+    chipUnselectedBg = Color(0xFF1C1C1C),
+    divider = Color(0xFF1F1F1F),
+    shimmerBase = Color(0xFF111111),
+    shimmerHighlight = Color(0xFF222222),
+)
+
+enum class YtAccentPreset(
+    val key: String,
+    val label: String,
+    val darkColor: Color,
+    val lightColor: Color,
+) {
+    Default("default", "Blue (Default)", Color(0xFF3EA6FF), Color(0xFF065FD4)),
+    Red("red", "Red", Color(0xFFFF4E45), Color(0xFFCC0000)),
+    Emerald("emerald", "Emerald", Color(0xFF34D399), Color(0xFF047857)),
+    Violet("violet", "Violet", Color(0xFFA78BFA), Color(0xFF6D28D9)),
+    Amber("amber", "Amber", Color(0xFFFBBF24), Color(0xFFB45309)),
+    Cyan("cyan", "Cyan", Color(0xFF22D3EE), Color(0xFF0E7490)),
+    Rose("rose", "Rose", Color(0xFFFB7185), Color(0xFFBE123C)),
+}
+
+fun resolveAccentPreset(key: String): YtAccentPreset =
+    YtAccentPreset.entries.firstOrNull { it.key == key } ?: YtAccentPreset.Default
+
+fun isDarkThemeMode(themeMode: String, systemDark: Boolean): Boolean = when (themeMode) {
+    "dark", "oled" -> true
+    "light" -> false
+    else -> systemDark
+}
+
+fun nextThemeMode(current: String): String = when (current) {
+    "dark" -> "oled"
+    "oled" -> "light"
+    "light" -> "system"
+    else -> "dark"
+}
+
+fun resolveThemeColors(
+    darkTheme: Boolean,
+    oledTheme: Boolean = false,
+    accentKey: String = YtAccentPreset.Default.key,
+): YtColors {
+    val base = when {
+        darkTheme && oledTheme -> YtOledColors
+        darkTheme -> YtDarkColors
+        else -> YtLightColors
+    }
+    val preset = resolveAccentPreset(accentKey)
+    val accent = if (darkTheme) preset.darkColor else preset.lightColor
+    return base.copy(linkBlue = accent)
+}
 
 val YtLightColors = YtColors(
     background = Color(0xFFFFFFFF),
@@ -132,14 +193,21 @@ private val YtTypography = Typography(
 @Composable
 fun YtRustTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    oledTheme: Boolean = false,
+    accentKey: String = YtAccentPreset.Default.key,
     content: @Composable () -> Unit,
 ) {
-    val ytColors = if (darkTheme) YtDarkColors else YtLightColors
+    val ytColors = resolveThemeColors(
+        darkTheme = darkTheme,
+        oledTheme = oledTheme,
+        accentKey = accentKey,
+    )
     val m3Scheme = if (darkTheme) {
         darkColorScheme(
             primary = ytColors.textPrimary,
             onPrimary = ytColors.background,
             secondary = ytColors.ytRed,
+            tertiary = ytColors.linkBlue,
             background = ytColors.background,
             onBackground = ytColors.textPrimary,
             surface = ytColors.surface,
@@ -155,6 +223,7 @@ fun YtRustTheme(
             primary = ytColors.textPrimary,
             onPrimary = ytColors.background,
             secondary = ytColors.ytRed,
+            tertiary = ytColors.linkBlue,
             background = ytColors.background,
             onBackground = ytColors.textPrimary,
             surface = ytColors.surface,
