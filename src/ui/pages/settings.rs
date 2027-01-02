@@ -854,10 +854,17 @@ impl YtApp {
                     let locales = i18n::available_locales();
                     let sys_lang = i18n::system_resolved_locale_name();
                     let auto_label = i18n::tf("settings.general.language_auto", &[("lang", &sys_lang)]);
-                    let mut items: Vec<(String, String)> = Vec::with_capacity(locales.len() + 1);
-                    items.push(("auto".to_owned(), auto_label.clone()));
+                    let mut items: Vec<(String, String, Option<String>)> =
+                        Vec::with_capacity(locales.len() + 1);
+                    items.push(("auto".to_owned(), auto_label.clone(), None));
                     for loc in &locales {
-                        items.push((loc.code.clone(), i18n::locale_display_label(loc)));
+                        let credit = i18n::community_translators_label(loc).map(|names| {
+                            i18n::tf(
+                                "settings.general.language_translators",
+                                &[("translators", &names)],
+                            )
+                        });
+                        items.push((loc.code.clone(), i18n::locale_display_label(loc), credit));
                     }
 
                     let current_label = if self.language.eq_ignore_ascii_case("auto") {
@@ -876,7 +883,7 @@ impl YtApp {
                         i18n::t("settings.general.language"),
                         Some(i18n::t("settings.general.language_desc")),
                         |ui| {
-                            settings_dropdown_str(
+                            settings_dropdown_subtitles(
                                 ui,
                                 "settings_language",
                                 268.0,
@@ -4951,6 +4958,68 @@ fn settings_dropdown_str(
                     for (key, label) in items {
                         let selected = current_key == key;
                         if crate::ui::cards::draw_menu_option_row(ui, label, selected, true) {
+                            if !selected {
+                                *current_key = key.clone();
+                                changed = true;
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+        });
+    });
+    changed
+}
+
+fn settings_dropdown_subtitles(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    width: f32,
+    current_key: &mut String,
+    current_label: &str,
+    items: &[(String, String, Option<String>)],
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        let trigger = paint_dropdown_trigger(ui, width, current_label);
+        let max_item_w = items
+            .iter()
+            .map(|(_, label, subtitle)| {
+                let lw = ui
+                    .painter()
+                    .layout_no_wrap(label.clone(), theme::regular(13.0), theme::text())
+                    .size()
+                    .x;
+                let sw = subtitle
+                    .as_ref()
+                    .map_or(0.0, |s| {
+                        ui.painter()
+                            .layout_no_wrap(s.clone(), theme::regular(10.5), theme::text_faint())
+                            .size()
+                            .x
+                    });
+                lw.max(sw) + 54.0
+            })
+            .fold(0.0_f32, f32::max);
+        let menu_w = width.max(248.0).max(max_item_w).min(360.0);
+        egui::Popup::menu(&trigger).show(|ui| {
+            ui.set_width(menu_w);
+            ui.set_max_width(menu_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ScrollArea::vertical()
+                .id_salt(("settings_dd_scroll", id_salt))
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    ui.set_width(menu_w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (key, label, subtitle) in items {
+                        let selected = current_key == key;
+                        if crate::ui::cards::draw_menu_option_row_with_subtitle(
+                            ui,
+                            label,
+                            subtitle.as_deref(),
+                            selected,
+                        ) {
                             if !selected {
                                 *current_key = key.clone();
                                 changed = true;

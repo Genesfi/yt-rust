@@ -3013,6 +3013,81 @@ pub(super) fn draw_menu_option_row(
     draw_menu_action_row_ex(ui, None, label, selected, enabled, false)
 }
 
+pub(super) fn draw_menu_option_row_with_subtitle(
+    ui: &mut egui::Ui,
+    label: &str,
+    subtitle: Option<&str>,
+    selected: bool,
+) -> bool {
+    let Some(sub) = subtitle.filter(|s| !s.is_empty()) else {
+        return draw_menu_option_row(ui, label, selected, true);
+    };
+    let w = ui.available_width().max(140.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, 8.0, theme::hover_overlay(28));
+    } else if hovered {
+        let fill = if selected {
+            theme::yt_blue().gamma_multiply(0.24)
+        } else {
+            theme::hover_overlay(18)
+        };
+        ui.painter().rect_filled(rect, 8.0, fill);
+    } else if selected {
+        ui.painter()
+            .rect_filled(rect, 8.0, theme::yt_blue().gamma_multiply(0.14));
+    }
+    if selected {
+        theme::draw_icon_centered(
+            ui.painter(),
+            pos2(rect.left() + 18.0, rect.center().y),
+            icon::CHECK,
+            15.0,
+            theme::yt_blue(),
+        );
+    }
+    let text_x = rect.left() + 34.0;
+    let max_text_w = (rect.right() - text_x - 10.0).max(40.0);
+    let mut title_job = egui::text::LayoutJob::single_section(
+        label.to_owned(),
+        egui::TextFormat::simple(theme::regular(13.0), theme::text()),
+    );
+    title_job.wrap = egui::text::TextWrapping {
+        max_width: max_text_w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let title_g = ui.painter().layout_job(title_job);
+    ui.painter()
+        .galley(pos2(text_x, rect.top() + 7.0), title_g, theme::text());
+
+    let mut sub_job = egui::text::LayoutJob::single_section(
+        sub.to_owned(),
+        egui::TextFormat::simple(theme::regular(10.5), theme::text_faint()),
+    );
+    sub_job.wrap = egui::text::TextWrapping {
+        max_width: max_text_w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let sub_g = ui.painter().layout_job(sub_job);
+    ui.painter()
+        .galley(pos2(text_x, rect.top() + 24.5), sub_g, theme::text_faint());
+    if resp.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn draw_menu_action_row_custom(
     ui: &mut egui::Ui,
     label: &str,

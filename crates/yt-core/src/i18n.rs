@@ -503,6 +503,21 @@ pub fn locale_display_label(info: &LocaleInfo) -> String {
     label
 }
 
+/// Returns comma-separated community translator names, excluding the built-in `"yt-rust"` tag.
+pub fn community_translators_label(info: &LocaleInfo) -> Option<String> {
+    let names: Vec<&str> = info
+        .translators
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("yt-rust"))
+        .collect();
+    if names.is_empty() {
+        None
+    } else {
+        Some(names.join(", "))
+    }
+}
+
 #[cfg(test)]
 pub static TEST_LOCALE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -733,6 +748,28 @@ mod tests {
                 &[("first", "{second} Studio"), ("second", "Beta")],
             ),
             "{second} Studio and Beta"
+        );
+    }
+
+    #[test]
+    fn community_translators_label_filters_builtin_tag() {
+        let mk = |translators: &[&str]| LocaleInfo {
+            code: "ru".into(),
+            name: "Russian".into(),
+            native_name: "Русский".into(),
+            translators: translators.iter().map(|s| (*s).to_owned()).collect(),
+            coverage_pct: 98,
+            is_custom: false,
+        };
+        assert_eq!(community_translators_label(&mk(&[])), None);
+        assert_eq!(community_translators_label(&mk(&["yt-rust", "  "])), None);
+        assert_eq!(
+            community_translators_label(&mk(&["xThinkFreshx"])),
+            Some("xThinkFreshx".into())
+        );
+        assert_eq!(
+            community_translators_label(&mk(&["yt-rust", "Alice", "Bob"])),
+            Some("Alice, Bob".into())
         );
     }
 }
