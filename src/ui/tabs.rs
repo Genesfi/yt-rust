@@ -225,6 +225,10 @@ impl YtApp {
         std::mem::swap(&mut self.up_next_loading, &mut slot.up_next_loading);
         std::mem::swap(&mut self.queue, &mut slot.queue);
         std::mem::swap(&mut self.queue_history, &mut slot.queue_history);
+        std::mem::swap(
+            &mut self.queue_repeat_overflow,
+            &mut slot.queue_repeat_overflow,
+        );
         std::mem::swap(&mut self.repeat_mode, &mut slot.repeat_mode);
         std::mem::swap(&mut self.queue_shuffle, &mut slot.queue_shuffle);
         std::mem::swap(&mut self.active_mix_id, &mut slot.active_mix_id);
@@ -450,6 +454,7 @@ impl YtApp {
         }
         self.bg_player_tabs.insert(insert_idx, slot);
         self.active_player_tab = target_tab;
+        self.sync_loop_file();
         self.sync_background_tab_video_decoders();
         self.watch_scrolled_into_pip = false;
         self.scroll_watch_to_top = true;
@@ -1618,7 +1623,7 @@ impl YtApp {
                 );
                 mpv.set_video_enabled(!keep_audio);
                 mpv.set_speed(self.speed);
-                mpv.set_loop_file(self.effective_loop_file(is_shorts));
+                mpv.set_loop_file(self.effective_loop_file_for_live(is_shorts, data.is_live));
                 if self.start_paused || (is_shorts && (self.page != Page::Shorts || self.shorts_grid_view)) {
                     mpv.set_paused(true);
                     self.live_needs_resync = data.is_live;
@@ -1928,6 +1933,7 @@ impl YtApp {
             mpv.set_ab_loop(None, None);
             mpv.load_stream(&path_str, None, None);
             mpv.set_speed(self.speed);
+            mpv.set_loop_file(self.effective_loop_file_for_live(false, false));
         }
     }
 

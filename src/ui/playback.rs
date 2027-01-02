@@ -289,7 +289,7 @@ impl YtApp {
                 mpv.load_stream(&proxied, None, (!is_live).then_some(pos));
                 mpv.set_speed(self.speed);
                 mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                 self.apply_active_subtitles();
             }
             self.watch_started_at = Some(Instant::now());
@@ -322,7 +322,7 @@ impl YtApp {
             );
             mpv.set_speed(self.speed);
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
             self.apply_active_subtitles();
         }
         self.watch_started_at = Some(Instant::now());
@@ -371,7 +371,7 @@ impl YtApp {
             mpv.load_stream(&proxied_hls, None, (!is_live).then_some(pos));
             mpv.set_speed(self.speed);
             mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
             self.apply_active_subtitles();
             self.watch_started_at = Some(Instant::now());
             self.playing_hls_master = true;
@@ -427,7 +427,7 @@ impl YtApp {
                 mpv.set_video_enabled(false);
                 mpv.set_speed(self.speed);
                 mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                 self.apply_active_subtitles();
             }
             self.active_stream_urls = (audio, None);
@@ -440,7 +440,7 @@ impl YtApp {
                     mpv.load_stream(&video_url, Some(&audio), (!w.is_live).then_some(pos));
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                     self.apply_active_subtitles();
                 }
                 self.active_stream_urls = (video_url, Some(audio));
@@ -650,7 +650,7 @@ impl YtApp {
                     mpv.set_video_enabled(!next);
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                     if was_paused {
                         mpv.set_paused(true);
                     }
@@ -722,7 +722,7 @@ impl YtApp {
                     mpv.set_video_enabled(false);
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                     if was_paused {
                         mpv.set_paused(true);
                     }
@@ -738,7 +738,7 @@ impl YtApp {
                     mpv.set_video_enabled(false);
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                     if was_paused {
                         mpv.set_paused(true);
                     }
@@ -835,20 +835,32 @@ impl YtApp {
         }
     }
 
-    pub(super) fn effective_loop_file(&self, is_shorts: bool) -> bool {
+    pub(super) fn has_any_queue_items(&self) -> bool {
+        !self.queue.is_empty()
+            || !self.queue_history.is_empty()
+            || !self.queue_repeat_overflow.is_empty()
+    }
+
+    pub(super) fn effective_loop_file_for_live(&self, is_shorts: bool, is_live: bool) -> bool {
         should_loop_file(
             is_shorts,
-            self.watch.as_ref().is_some_and(|w| w.is_live),
+            is_live,
             self.sleep_timer == SleepTimer::EndOfVideo,
             self.repeat_mode,
-            !self.queue.is_empty() || !self.queue_history.is_empty(),
+            self.has_any_queue_items(),
+        )
+    }
+
+    pub(super) fn effective_loop_file(&self, is_shorts: bool) -> bool {
+        self.effective_loop_file_for_live(
+            is_shorts,
+            self.watch.as_ref().is_some_and(|w| w.is_live),
         )
     }
 
     pub(super) fn sync_loop_file(&self) {
-        let is_shorts = self.page == Page::Shorts;
         if let Some(mpv) = &self.mpv {
-            mpv.set_loop_file(self.effective_loop_file(is_shorts));
+            mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
         }
     }
 
@@ -856,7 +868,7 @@ impl YtApp {
         if self.watch.as_ref().is_some_and(|w| w.is_live) {
             return;
         }
-        let has_queue = !self.queue.is_empty() || !self.queue_history.is_empty();
+        let has_queue = self.has_any_queue_items();
         self.repeat_mode = self.repeat_mode.next(has_queue);
         self.sync_loop_file();
         let msg = match self.repeat_mode {
@@ -1581,7 +1593,7 @@ impl YtApp {
                     mpv.load_stream(&path, None, Some(pos));
                     mpv.set_speed(self.speed);
                     mpv.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                    mpv.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                    mpv.set_loop_file(self.effective_loop_file(mpv.is_short()));
                     self.apply_active_subtitles();
                 }
                 self.watch_started_at = Some(Instant::now());
@@ -1856,7 +1868,13 @@ impl YtApp {
 
     pub(super) fn advance_queue_at(&mut self, idx: usize) -> Option<VideoItem> {
         let cur = self.current_watch_as_queue_item();
-        let next = advance_queue_in_place(&mut self.queue_history, &mut self.queue, cur, idx)?;
+        let next = advance_queue_in_place_with_overflow(
+            &mut self.queue_repeat_overflow,
+            &mut self.queue_history,
+            &mut self.queue,
+            cur,
+            idx,
+        )?;
         self.persist_queue();
         if self.active_playing_playlist_id.is_some() {
             self.opening_from_playlist = true;
@@ -1875,6 +1893,7 @@ impl YtApp {
         ) else {
             return;
         };
+        self.queue_repeat_overflow.retain(|x| x.id != target.id);
         self.persist_queue();
         if self.active_playing_playlist_id.is_some() {
             self.opening_from_playlist = true;
@@ -1899,10 +1918,13 @@ impl YtApp {
         if let Some(next) = self.advance_queue_at(0) {
             self.maybe_refill_mix_queue();
             self.open_video(next);
-        } else if self.repeat_mode == RepeatMode::All {
+        } else if self.repeat_mode == RepeatMode::All
+            && (!self.queue_history.is_empty() || !self.queue_repeat_overflow.is_empty())
+        {
             let cur = self.current_watch_as_queue_item();
             let seed = self.queue_shuffle_seed();
             if let Some(next) = wrap_queue_for_repeat(
+                &mut self.queue_repeat_overflow,
                 &mut self.queue_history,
                 &mut self.queue,
                 cur,
@@ -1956,18 +1978,25 @@ impl YtApp {
         // The on-disk queue and hover preview belong to the foreground tab.
         let current = self.current_watch_as_queue_item();
         let seed = self.queue_shuffle_seed();
-        let next = advance_queue_in_place(&mut self.queue_history, &mut self.queue, current.clone(), 0)
-            .or_else(|| {
-                (self.repeat_mode == RepeatMode::All).then(|| {
-                    wrap_queue_for_repeat(
-                        &mut self.queue_history,
-                        &mut self.queue,
-                        current,
-                        self.queue_shuffle,
-                        seed,
-                    )
-                })?
-            });
+        let next = advance_queue_in_place_with_overflow(
+            &mut self.queue_repeat_overflow,
+            &mut self.queue_history,
+            &mut self.queue,
+            current.clone(),
+            0,
+        )
+        .or_else(|| {
+            (self.repeat_mode == RepeatMode::All).then(|| {
+                wrap_queue_for_repeat(
+                    &mut self.queue_repeat_overflow,
+                    &mut self.queue_history,
+                    &mut self.queue,
+                    current,
+                    self.queue_shuffle,
+                    seed,
+                )
+            })?
+        });
         if let Some(next) = next {
             self.update_active_playlist_last_video(&next);
             self.record_history(next.clone());
@@ -1981,7 +2010,8 @@ impl YtApp {
 
     fn queue_at_end(&self) -> bool {
         let can_advance = !self.queue.is_empty()
-            || (self.repeat_mode == RepeatMode::All && !self.queue_history.is_empty());
+            || (self.repeat_mode == RepeatMode::All
+                && (!self.queue_history.is_empty() || !self.queue_repeat_overflow.is_empty()));
         queue_eof_ready(
             &self.playback,
             self.watch.as_ref().is_none_or(|w| w.is_live),
@@ -2529,7 +2559,7 @@ impl YtApp {
                 m.load_stream(&v_url, a_url.as_deref(), Some(pos));
                 m.set_speed(self.speed);
                 m.set_ab_loop(self.ab_loop_a, self.ab_loop_b);
-                m.set_loop_file(self.effective_loop_file(self.page == Page::Shorts));
+                m.set_loop_file(self.effective_loop_file(m.is_short()));
             }
             self.apply_active_subtitles();
             self.watch_started_at = Some(Instant::now());
@@ -3039,7 +3069,7 @@ impl YtApp {
                                 self.playback.eof,
                                 self.autoplay_next
                                     || (self.repeat_mode == RepeatMode::All
-                                        && !self.queue_history.is_empty()),
+                                        && self.has_any_queue_items()),
                                 self.sleep_timer == SleepTimer::EndOfVideo,
                                 self.watch_started_at.map(|t| t.elapsed()),
                             )
@@ -3314,8 +3344,8 @@ impl YtApp {
         } else {
             false
         };
-        let repeat_all_active = self.repeat_mode == RepeatMode::All
-            && (!self.queue.is_empty() || !self.queue_history.is_empty());
+        let repeat_all_active =
+            self.repeat_mode == RepeatMode::All && self.has_any_queue_items();
         if !sleep_eof_triggered
             && !is_live
             && self.repeat_mode != RepeatMode::One
@@ -3333,6 +3363,7 @@ impl YtApp {
                 let cur = self.current_watch_as_queue_item();
                 let seed = self.queue_shuffle_seed();
                 let wrapped = wrap_queue_for_repeat(
+                    &mut self.queue_repeat_overflow,
                     &mut self.queue_history,
                     &mut self.queue,
                     cur,
@@ -3717,19 +3748,20 @@ fn queue_eof_ready(state: &PlaybackState, live: bool, busy: bool, queued: bool) 
 }
 
 fn wrap_queue_for_repeat(
+    overflow: &mut Vec<VideoItem>,
     history: &mut Vec<VideoItem>,
     queue: &mut Vec<VideoItem>,
     current: Option<VideoItem>,
     shuffle: bool,
     seed: u64,
 ) -> Option<VideoItem> {
-    if !queue.is_empty() || history.is_empty() {
+    if !queue.is_empty() || (overflow.is_empty() && history.is_empty()) {
         return None;
     }
-    let mut items = std::mem::take(history);
-    if let Some(cur) = current {
-        if !items.iter().any(|x| x.id == cur.id) {
-            items.push(cur);
+    let mut items = Vec::with_capacity(overflow.len() + history.len() + usize::from(current.is_some()));
+    for item in overflow.drain(..).chain(history.drain(..)).chain(current) {
+        if !items.iter().any(|x: &VideoItem| x.id == item.id) {
+            items.push(item);
         }
     }
     if shuffle && items.len() > 1 {
@@ -3762,7 +3794,8 @@ fn rewind_queue_in_place(
     Some(target)
 }
 
-fn advance_queue_in_place(
+fn advance_queue_in_place_with_overflow(
+    overflow: &mut Vec<VideoItem>,
     history: &mut Vec<VideoItem>,
     queue: &mut Vec<VideoItem>,
     current: Option<VideoItem>,
@@ -3772,8 +3805,42 @@ fn advance_queue_in_place(
         return None;
     }
     let next = queue.remove(idx);
-    record_queue_transition(history, current.into_iter().chain(queue.drain(..idx)), &next.id);
+    record_queue_transition_with_overflow(
+        overflow,
+        history,
+        current.into_iter().chain(queue.drain(..idx)),
+        &next.id,
+    );
     Some(next)
+}
+
+#[cfg(test)]
+fn advance_queue_in_place(
+    history: &mut Vec<VideoItem>,
+    queue: &mut Vec<VideoItem>,
+    current: Option<VideoItem>,
+    idx: usize,
+) -> Option<VideoItem> {
+    let mut overflow = Vec::new();
+    advance_queue_in_place_with_overflow(&mut overflow, history, queue, current, idx)
+}
+
+fn record_queue_transition_with_overflow(
+    overflow: &mut Vec<VideoItem>,
+    history: &mut Vec<VideoItem>,
+    previous: impl IntoIterator<Item = VideoItem>,
+    next_id: &str,
+) {
+    for item in previous {
+        overflow.retain(|x| x.id != item.id);
+        history.retain(|x| x.id != item.id);
+        history.push(item);
+    }
+    overflow.retain(|x| x.id != next_id);
+    history.retain(|x| x.id != next_id);
+    if history.len() > 40 {
+        overflow.extend(history.drain(..history.len() - 40));
+    }
 }
 
 fn record_queue_transition(
@@ -3781,14 +3848,8 @@ fn record_queue_transition(
     previous: impl IntoIterator<Item = VideoItem>,
     next_id: &str,
 ) {
-    for item in previous {
-        history.retain(|x| x.id != item.id);
-        history.push(item);
-    }
-    history.retain(|x| x.id != next_id);
-    if history.len() > 40 {
-        history.drain(..history.len() - 40);
-    }
+    let mut overflow = Vec::new();
+    record_queue_transition_with_overflow(&mut overflow, history, previous, next_id);
 }
 
 fn record_recommendation_if_in_queue(
@@ -3807,9 +3868,10 @@ fn record_recommendation_if_in_queue(
 #[cfg(test)]
 mod queue_tests {
     use super::{
-        RepeatMode, advance_queue_in_place, background_autoplay_due, queue_eof_ready,
-        record_queue_transition, record_recommendation_if_in_queue, rewind_queue_in_place,
-        should_loop_file, wrap_queue_for_repeat,
+        RepeatMode, advance_queue_in_place, advance_queue_in_place_with_overflow,
+        background_autoplay_due, queue_eof_ready, record_queue_transition,
+        record_recommendation_if_in_queue, rewind_queue_in_place, should_loop_file,
+        wrap_queue_for_repeat,
     };
     use std::time::Duration;
     use crate::model::VideoItem;
@@ -3838,28 +3900,104 @@ mod queue_tests {
 
     #[test]
     fn wrap_queue_restarts_from_history_and_optionally_shuffles() {
+        let mut overflow = Vec::new();
         let mut history = vec![vid("A"), vid("B")];
         let mut queue = Vec::new();
-        let next = wrap_queue_for_repeat(&mut history, &mut queue, Some(vid("C")), false, 42)
-            .unwrap();
+        let next = wrap_queue_for_repeat(
+            &mut overflow,
+            &mut history,
+            &mut queue,
+            Some(vid("C")),
+            false,
+            42,
+        )
+        .unwrap();
         assert_eq!(next.id, "A");
+        assert!(overflow.is_empty());
         assert!(history.is_empty());
         assert_eq!(queue.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), vec!["B", "C"]);
 
-        // Non-empty queue or empty history must not wrap.
-        assert!(wrap_queue_for_repeat(&mut vec![vid("A")], &mut vec![vid("B")], None, false, 1).is_none());
-        assert!(wrap_queue_for_repeat(&mut Vec::new(), &mut Vec::new(), Some(vid("A")), false, 1).is_none());
+        // Non-empty queue or empty history/overflow must not wrap.
+        assert!(
+            wrap_queue_for_repeat(
+                &mut Vec::new(),
+                &mut vec![vid("A")],
+                &mut vec![vid("B")],
+                None,
+                false,
+                1
+            )
+            .is_none()
+        );
+        assert!(
+            wrap_queue_for_repeat(
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                Some(vid("A")),
+                false,
+                1
+            )
+            .is_none()
+        );
 
-        // Shuffled wrap preserves all unique items and clears history.
+        // Shuffled wrap preserves all unique items and clears history/overflow.
+        let mut sh_overflow = Vec::new();
         let mut sh_hist = vec![vid("A"), vid("B"), vid("C"), vid("D")];
         let mut sh_queue = Vec::new();
-        let first = wrap_queue_for_repeat(&mut sh_hist, &mut sh_queue, Some(vid("E")), true, 1337)
-            .unwrap();
+        let first = wrap_queue_for_repeat(
+            &mut sh_overflow,
+            &mut sh_hist,
+            &mut sh_queue,
+            Some(vid("E")),
+            true,
+            1337,
+        )
+        .unwrap();
+        assert!(sh_overflow.is_empty());
         assert!(sh_hist.is_empty());
         let mut all_ids = vec![first.id];
         all_ids.extend(sh_queue.into_iter().map(|v| v.id));
         all_ids.sort();
         assert_eq!(all_ids, vec!["A", "B", "C", "D", "E"]);
+    }
+
+    #[test]
+    fn wrap_queue_preserves_full_playlist_beyond_40_history_cap() {
+        let mut overflow = Vec::new();
+        let mut history = Vec::new();
+        let mut queue: Vec<VideoItem> = (2..=45).map(|n| vid(&format!("V{n}"))).collect();
+        let mut current = Some(vid("V1"));
+
+        while !queue.is_empty() {
+            current = advance_queue_in_place_with_overflow(
+                &mut overflow,
+                &mut history,
+                &mut queue,
+                current.take(),
+                0,
+            );
+        }
+        assert_eq!(current.as_ref().map(|v| v.id.as_str()), Some("V45"));
+        assert!(queue.is_empty());
+        assert_eq!(history.len(), 40);
+        assert_eq!(overflow.len(), 4);
+
+        let wrapped = wrap_queue_for_repeat(
+            &mut overflow,
+            &mut history,
+            &mut queue,
+            current,
+            false,
+            0,
+        )
+        .unwrap();
+        assert_eq!(wrapped.id, "V1");
+        assert!(overflow.is_empty());
+        assert!(history.is_empty());
+        let expected: Vec<String> = (2..=45).map(|n| format!("V{n}")).collect();
+        let actual: Vec<String> = queue.into_iter().map(|v| v.id).collect();
+        assert_eq!(actual, expected);
     }
 
     #[test]

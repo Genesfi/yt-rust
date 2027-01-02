@@ -338,6 +338,7 @@ pub struct YtApp {
     pub(super) saved: Vec<VideoItem>,
     pub(super) queue: Vec<VideoItem>,
     pub(super) queue_history: Vec<VideoItem>,
+    pub(super) queue_repeat_overflow: Vec<VideoItem>,
     pub(super) active_mix_id: Option<String>,
     pub(super) active_mix_title: String,
     pub(super) active_mix_continuation: Option<String>,
@@ -1425,6 +1426,7 @@ impl YtApp {
             saved,
             queue: Vec::new(),
             queue_history: Vec::new(),
+            queue_repeat_overflow: Vec::new(),
             active_mix_id: None,
             active_mix_title: String::new(),
             active_mix_continuation: None,
@@ -2349,6 +2351,7 @@ impl YtApp {
 
     pub(super) fn persist_queue(&self) {
         save_queue_file(&self.backend.data_dir, &self.queue);
+        self.sync_loop_file();
     }
 
     pub(super) fn persist_live_poll_votes(&self) {
@@ -2837,6 +2840,7 @@ impl YtApp {
         let total_loaded = list.len();
         let first = list.remove(0);
         self.queue_history.clear();
+        self.queue_repeat_overflow.clear();
         self.queue = list;
         self.persist_queue();
         self.right_tab = RightTab::Queue;

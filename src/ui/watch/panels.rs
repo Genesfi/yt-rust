@@ -841,6 +841,7 @@ impl YtApp {
             if clear_queue {
                 self.queue.clear();
                 self.queue_history.clear();
+                self.queue_repeat_overflow.clear();
                 self.queue_shuffle = false;
                 self.active_mix_id = None;
                 self.active_mix_title.clear();

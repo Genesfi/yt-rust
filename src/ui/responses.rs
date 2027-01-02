@@ -334,10 +334,12 @@ impl YtApp {
                     {
                         let first = videos[pos].clone();
                         let mut head = videos[..pos].to_vec();
-                        if head.len() > 40 {
+                        self.queue_repeat_overflow = if head.len() > 40 {
                             let drop_n = head.len() - 40;
-                            head.drain(0..drop_n);
-                        }
+                            head.drain(0..drop_n).collect()
+                        } else {
+                            Vec::new()
+                        };
                         self.queue_history = head;
                         self.queue = videos[pos + 1..].to_vec();
                         self.persist_queue();
