@@ -215,6 +215,7 @@ pub struct YtApp {
 
     pub(super) guide_channels: Vec<SidebarChannel>,
     pub(super) guide_playlists: Vec<PlaylistSummary>,
+    pub(super) pending_created_playlists: Vec<(PlaylistSummary, Instant)>,
     pub(super) playlists_filter: PlaylistsLibraryFilter,
     pub(super) playlists_search: String,
     pub(super) playlist_create_modal_open: bool,
@@ -1309,6 +1310,7 @@ impl YtApp {
             search_history_synced_at: None,
             guide_channels: Vec::new(),
             guide_playlists: Vec::new(),
+            pending_created_playlists: Vec::new(),
             playlists_filter: PlaylistsLibraryFilter::RecentlyAdded,
             playlists_search: String::new(),
             playlist_create_modal_open: false,
@@ -2105,6 +2107,7 @@ impl YtApp {
         self.all_subs_loading = false;
         self.guide_channels.clear();
         self.guide_playlists.clear();
+        self.pending_created_playlists.clear();
         self.playlist_items.clear();
         self.active_playlist_id = None;
         self.remote_history.clear();

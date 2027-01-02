@@ -339,15 +339,15 @@ impl YtApp {
                             if you_anim > 0.01 {
                                 let you_eased = theme::ease_out_cubic(you_anim);
                                 let you_alpha = sec_alpha * you_eased;
-                                let has_playlists =
-                                    self.signed_in && !self.guide_playlists.is_empty();
+                                let has_playlists = self.signed_in;
+                                let has_playlist_items = !self.guide_playlists.is_empty();
                                 let pl_limit = if self.playlists_sidebar_expanded {
                                     self.guide_playlists.len()
                                 } else {
                                     4.min(self.guide_playlists.len())
                                 };
                                 let pl_has_more = self.guide_playlists.len() > 4;
-                                let pl_full_h = if has_playlists {
+                                let pl_full_h = if has_playlist_items {
                                     pl_limit as f32 * 40.0 + if pl_has_more { 42.0 } else { 0.0 }
                                 } else {
                                     0.0
@@ -391,16 +391,32 @@ impl YtApp {
                                         || (self.page == Page::Playlist
                                             && self.active_playlist_id.as_deref() != Some("VLWL")
                                             && self.active_playlist_id.as_deref() != Some("VLLL"));
-                                    let (open_pl_page, toggle_pl_list) = sidebar_expandable_item(
-                                        &mut acc_ui,
-                                        icon::LIST_MUSIC,
-                                        i18n::t("nav.playlists"),
-                                        pl_header_active,
-                                        self.playlists_section_open,
-                                        you_alpha,
-                                    );
+                                    let (open_pl_page, toggle_pl_list) = if has_playlist_items {
+                                        sidebar_expandable_item(
+                                            &mut acc_ui,
+                                            icon::LIST_MUSIC,
+                                            i18n::t("nav.playlists"),
+                                            pl_header_active,
+                                            self.playlists_section_open,
+                                            you_alpha,
+                                        )
+                                    } else {
+                                        (
+                                            sidebar_item_alpha(
+                                                &mut acc_ui,
+                                                icon::LIST_MUSIC,
+                                                i18n::t("nav.playlists"),
+                                                i18n::t("nav.playlists_short"),
+                                                pl_header_active,
+                                                expand_t,
+                                                you_alpha,
+                                            ),
+                                            false,
+                                        )
+                                    };
                                     if open_pl_page {
                                         self.page = Page::Playlists;
+                                        let _ = self.backend.tx.send(Request::RefreshGuide);
                                     }
                                     if toggle_pl_list {
                                         self.playlists_section_open = !self.playlists_section_open;
@@ -556,7 +572,6 @@ impl YtApp {
                                 self.open_history_page();
                             }
                             if self.signed_in
-                                && !self.guide_playlists.is_empty()
                                 && sidebar_item(
                                     ui,
                                     icon::LIST_MUSIC,
@@ -567,6 +582,7 @@ impl YtApp {
                                 )
                             {
                                 self.page = Page::Playlists;
+                                let _ = self.backend.tx.send(Request::RefreshGuide);
                             }
                             let wl_active = self.page == Page::Saved
                                 || (self.page == Page::Playlist

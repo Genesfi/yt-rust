@@ -1946,7 +1946,8 @@ impl Backend {
                                 let cfg_clone = cfg.clone();
                                 let guide_snap = latest_guide_channels.clone();
                                 tokio::spawn(async move {
-                                    match innertube::create_playlist(
+                                    let video_count = video_ids.len();
+                                    match innertube::create_playlist_with_id(
                                         &http,
                                         &title,
                                         description.as_deref(),
@@ -1957,9 +1958,12 @@ impl Backend {
                                     )
                                     .await
                                     {
-                                        Ok(()) => {
+                                        Ok(playlist_id) => {
                                             let _ = resp_tx.send(Response::PlaylistCreated {
+                                                playlist_id,
                                                 title,
+                                                privacy,
+                                                video_count,
                                             });
                                             load_guide_and_backfill_thumbs(
                                                 http,

@@ -472,7 +472,15 @@ pub async fn update_playlist_metadata(
     Ok(())
 }
 
-pub async fn create_playlist(
+fn extract_created_playlist_id(v: &Value) -> Option<String> {
+    v["playlistId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.strip_prefix("VL").unwrap_or(s).to_owned())
+}
+
+pub async fn create_playlist_with_id(
     http: &reqwest::Client,
     title: &str,
     description: Option<&str>,
@@ -480,7 +488,7 @@ pub async fn create_playlist(
     video_ids: &[String],
     cfg: &WebConfig,
     session: &Session,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     let mut body = json!({
         "title": title,
         "privacyStatus": privacy.api_value(),
@@ -491,7 +499,20 @@ pub async fn create_playlist(
     if !video_ids.is_empty() {
         body["videoIds"] = json!(video_ids);
     }
-    post_web(http, "playlist/create", body, cfg, Some(session)).await?;
+    let resp = post_web(http, "playlist/create", body, cfg, Some(session)).await?;
+    Ok(extract_created_playlist_id(&resp))
+}
+
+pub async fn create_playlist(
+    http: &reqwest::Client,
+    title: &str,
+    description: Option<&str>,
+    privacy: PlaylistPrivacy,
+    video_ids: &[String],
+    cfg: &WebConfig,
+    session: &Session,
+) -> anyhow::Result<()> {
+    create_playlist_with_id(http, title, description, privacy, video_ids, cfg, session).await?;
     Ok(())
 }
 
@@ -604,4 +625,26 @@ pub(super) fn parse_mix_queue_response(
         .or_else(|| find_continuation(playlist))
         .or_else(|| find_continuation(v));
     (title, items, continuation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_created_playlist_id_cleanly() {
+        assert_eq!(
+            extract_created_playlist_id(&json!({ "playlistId": "PLabc123" })),
+            Some("PLabc123".to_owned())
+        );
+        assert_eq!(
+            extract_created_playlist_id(&json!({ "playlistId": "VLPLxyz789" })),
+            Some("PLxyz789".to_owned())
+        );
+        assert_eq!(
+            extract_created_playlist_id(&json!({ "playlistId": "  " })),
+            None
+        );
+        assert_eq!(extract_created_playlist_id(&json!({})), None);
+    }
 }

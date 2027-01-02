@@ -692,7 +692,10 @@ pub enum Response {
     PlaylistThumbsResolved(HashMap<String, String>),
     ChannelAvatarsResolved(HashMap<String, String>),
     PlaylistCreated {
+        playlist_id: Option<String>,
         title: String,
+        privacy: PlaylistPrivacy,
+        video_count: usize,
     },
     PlaylistDeleted {
         playlist_id: String,

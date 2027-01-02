@@ -182,7 +182,27 @@ impl YtApp {
                         }
                     }
                     self.guide_channels = channels;
-                    self.guide_playlists = playlists;
+                    let mut merged_playlists = playlists;
+                    let now = Instant::now();
+                    self.pending_created_playlists.retain(|(pending, created_at)| {
+                        if now.duration_since(*created_at) >= Duration::from_secs(30) {
+                            return false;
+                        }
+                        let norm = pending
+                            .browse_id
+                            .strip_prefix("VL")
+                            .unwrap_or(&pending.browse_id);
+                        let present = merged_playlists.iter().any(|gp| {
+                            gp.browse_id.strip_prefix("VL").unwrap_or(&gp.browse_id) == norm
+                        });
+                        if !present {
+                            merged_playlists.insert(0, pending.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    self.guide_playlists = merged_playlists;
                     self.patch_all_channel_avatars();
                 }
                 Response::PlaylistLoaded {
@@ -1499,11 +1519,52 @@ impl YtApp {
                     }
                     self.patch_all_channel_avatars();
                 }
-                Response::PlaylistCreated { title } => {
+                Response::PlaylistCreated {
+                    playlist_id,
+                    title,
+                    privacy,
+                    video_count,
+                } => {
+                    if let Some(pid) = playlist_id.as_deref().filter(|s| !s.is_empty()) {
+                        let norm = pid.strip_prefix("VL").unwrap_or(pid);
+                        let browse_id = format!("VL{norm}");
+                        let video_count_text = match video_count {
+                            0 => String::new(),
+                            1 => i18n::tf("pages.playlists.video_count_one", &[("count", "1")]),
+                            n => {
+                                let ns = n.to_string();
+                                i18n::tf("pages.playlists.video_count_many", &[("count", &ns)])
+                            }
+                        };
+                        let summary = crate::model::PlaylistSummary {
+                            title: title.clone(),
+                            browse_id: browse_id.clone(),
+                            subtitle: video_count_text.clone(),
+                            thumbnail_url: None,
+                            video_count_text,
+                            privacy: Some(privacy),
+                            updated_text: String::new(),
+                            owner_name: self.account_name.clone().unwrap_or_default(),
+                            is_owned: true,
+                        };
+                        let already_listed = self.guide_playlists.iter().any(|gp| {
+                            gp.browse_id.strip_prefix("VL").unwrap_or(&gp.browse_id) == norm
+                        });
+                        if !already_listed {
+                            self.guide_playlists.insert(0, summary.clone());
+                        }
+                        self.pending_created_playlists.retain(|(p, _)| {
+                            p.browse_id.strip_prefix("VL").unwrap_or(&p.browse_id) != norm
+                        });
+                        self.pending_created_playlists.push((summary, Instant::now()));
+                    }
                     self.toast(i18n::tf("playback.created_playlist", &[("title", &title)]));
                 }
                 Response::PlaylistDeleted { playlist_id, title } => {
                     let norm_id = playlist_id.strip_prefix("VL").unwrap_or(&playlist_id);
+                    self.pending_created_playlists.retain(|(p, _)| {
+                        p.browse_id.strip_prefix("VL").unwrap_or(&p.browse_id) != norm_id
+                    });
                     self.guide_playlists.retain(|gp| {
                         gp.browse_id.strip_prefix("VL").unwrap_or(&gp.browse_id) != norm_id
                     });
@@ -2032,6 +2093,7 @@ impl YtApp {
                     if was_signed_in && !restored {
                         self.guide_channels.clear();
                         self.guide_playlists.clear();
+                        self.pending_created_playlists.clear();
                         self.subs_items.clear();
                         self.subs_continuation = None;
                         self.all_subs_channels.clear();
