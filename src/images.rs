@@ -21,9 +21,9 @@ const DISK_MAX_FILE: usize = 256 * 1024;
 const DISK_BUDGET: u64 = 48 * 1024 * 1024;
 const MAX_DOWNLOADS: usize = 8;
 const BYTES_BUDGET: usize = 4 * 1024 * 1024;
-const TEXTURE_BUDGET: usize = 14 * 1024 * 1024;
-const NAV_TRIM_BUDGET: usize = 6 * 1024 * 1024;
-const BIG: usize = 512 * 1024;
+const TEXTURE_BUDGET: usize = 48 * 1024 * 1024;
+const NAV_TRIM_BUDGET: usize = 24 * 1024 * 1024;
+const BIG: usize = 2 * 1024 * 1024;
 const BIG_UNUSED: Duration = Duration::from_secs(12);
 const MAX_THUMB_PIXELS: usize = 640 * 360;
 
@@ -370,7 +370,11 @@ impl TextureLoader for Textures {
                     let mut stale: Vec<(u64, u64, String)> = state
                         .cache
                         .iter()
-                        .filter(|(_, t)| t.nav_gen < cur_nav && t.last_used + 2 < pass_index)
+                        .filter(|(_, t)| {
+                            t.nav_gen < cur_nav
+                                && t.last_used + 8 < pass_index
+                                && t.drawn.elapsed() >= Duration::from_secs(2)
+                        })
                         .map(|(k, t)| (t.nav_gen, t.last_used, k.clone()))
                         .collect();
                     stale.sort_unstable();
@@ -392,7 +396,9 @@ impl TextureLoader for Textures {
         let mut old: Vec<(u64, String)> = state
             .cache
             .iter()
-            .filter(|(_, t)| t.last_used + 2 < pass_index)
+            .filter(|(_, t)| {
+                t.last_used + 8 < pass_index && t.drawn.elapsed() >= Duration::from_secs(2)
+            })
             .map(|(k, t)| (t.last_used, k.clone()))
             .collect();
         old.sort_unstable();
