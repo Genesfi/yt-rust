@@ -1,0 +1,117 @@
+name: Android Emulator Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: "Android emulator API level"
+        required: false
+        default: "34"
+        type: choice
+        options: ["31", "33", "34"]
+
+concurrency:
+  group: android-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  emulator-smoke-test:
+    name: Emulator Smoke Test (API ${{ inputs.api_level || '34' }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Enable KVM group permissions
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          else
+            echo "/dev/kvm not available on this runner" >&2
+            exit 1
+          fi
+
+      - name: Ensure Android NDK & Clang
+        id: ndk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK_HOME" ] || [ ! -d "$NDK_HOME" ]; then
+            NDK_HOME=$(ls -d "$SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$NDK_HOME" ] || [ ! -d "$NDK_HOME" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+            NDK_HOME="$SDK_ROOT/ndk/28.2.13676358"
+          fi
+          echo "ndk_home=$NDK_HOME" >> "$GITHUB_OUTPUT"
+
+      - name: Build x86_64 UniFFI library & Kotlin bindings
+        run: |
+          NDK_HOME="${{ steps.ndk.outputs.ndk_home }}"
+          TOOLCHAIN_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$SYSROOT"
+
+          clang="$TOOLCHAIN_BIN/x86_64-linux-android26-clang"
+          ar="$TOOLCHAIN_BIN/llvm-ar"
+          ranlib="$TOOLCHAIN_BIN/llvm-ranlib"
+
+          env \
+            CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$clang" \
+            CC_x86_64_linux_android="$clang" \
+            AR_x86_64_linux_android="$ar" \
+            RANLIB_x86_64_linux_android="$ranlib" \
+            TARGET_CC="$clang" \
+            TARGET_AR="$ar" \
+            cargo build -p yt-core-ffi --lib --release --locked --target x86_64-linux-android
+
+          mkdir -p android/app/src/main/jniLibs/x86_64
+          cp target/x86_64-linux-android/release/libyt_core_ffi.so android/app/src/main/jniLibs/x86_64/libyt_core_ffi.so
+
+          cargo build -p yt-core-ffi --lib --locked
+          mkdir -p android/app/src/main/java
+          cargo run -p yt-core-ffi --bin uniffi-bindgen --locked -- generate \
+            --library target/debug/libyt_core_ffi.so \
+            --language kotlin \
+            --out-dir android/app/src/main/java
+
+      - name: Build debug APK
+        run: |
+          chmod +x android/gradlew android/scripts/smoke-test.sh
+          (cd android && ./gradlew :app:assembleDebug --no-daemon)
+
+      - name: Run emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level || '34' }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-boot-anim
+          script: ./android/scripts/smoke-test.sh android/app/build/outputs/apk/debug/app-debug.apk android/smoke-artifacts
+
+      - name: Upload smoke test artifacts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-smoke-artifacts-api-${{ inputs.api_level || '34' }}
+          retention-days: 7
+          path: android/smoke-artifacts/
