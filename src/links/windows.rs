@@ -113,6 +113,94 @@ pub struct Integration {
     pub last_checked_at: Option<std::time::Instant>,
 }
 
+fn write_exe_paths(exe: &str) -> anyhow::Result<()> {
+    let icon = format!(r#""{exe}",0"#);
+    let cmd = format!(r#""{exe}" --open-link "%1""#);
+    let client = USER.create(CLIENT)?;
+    client.set_string(OWNER, APP)?;
+    client.set_string("", APP)?;
+    client.create("DefaultIcon")?.set_string("", &icon)?;
+    client
+        .create(r"shell\open\command")?
+        .set_string("", format!(r#""{exe}""#))?;
+    for path in &KEYS[..2] {
+        let key = USER.create(*path)?;
+        key.set_string(OWNER, APP)?;
+        key.set_string("", "URL:YT-Rust Links")?;
+        key.set_string("URL Protocol", "")?;
+        key.create("DefaultIcon")?.set_string("", &icon)?;
+        key.create(r"shell\open\command")?.set_string("", &cmd)?;
+    }
+    USER.create(CAPABILITIES)?
+        .set_string("ApplicationIcon", &icon)?;
+    Ok(())
+}
+
+/// When the user moves or upgrades the portable EXE, refresh the registered
+/// command and icon paths automatically while preserving browser preferences.
+pub fn refresh_exe_if_moved() {
+    let registered = USER
+        .open(REGISTERED)
+        .and_then(|k| k.get_string(APP))
+        .ok()
+        .as_deref()
+        == Some(CAPABILITIES);
+    if !registered {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(exe) = exe.to_str() else {
+        return;
+    };
+    let expected_client = format!(r#""{exe}""#);
+    let expected_cmd = format!(r#""{exe}" --open-link "%1""#);
+    let read_cmd = |path: &str| {
+        USER.open(format!(r"{path}\shell\open\command"))
+            .and_then(|k| k.get_string(""))
+            .ok()
+    };
+    if read_cmd(CLIENT).as_deref() == Some(expected_client.as_str())
+        && read_cmd(KEYS[0]).as_deref() == Some(expected_cmd.as_str())
+        && read_cmd(KEYS[1]).as_deref() == Some(expected_cmd.as_str())
+    {
+        return;
+    }
+    if let Err(err) = check_ownership().and_then(|()| write_exe_paths(exe)) {
+        log::warn!("Failed to refresh Windows link handler path: {err}");
+        return;
+    }
+    notify_shell();
+    log::info!("Refreshed Windows link handler path to {exe}");
+}
+
+/// Open Windows Settings → Default apps via ShellExecuteW so query-parameterized
+/// `ms-settings:` URIs are not rejected by `explorer.exe` (which falls back to Documents).
+pub fn open_default_apps() -> bool {
+    let verb = wide("open");
+    let uri = wide(DEFAULT_APPS_URI);
+    // SAFETY: all pointers remain valid for the duration of this synchronous call.
+    let res = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            uri.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let ok = (res as isize) > 32;
+    if !ok {
+        log::warn!(
+            "ShellExecuteW failed for {DEFAULT_APPS_URI} (code={})",
+            res as isize
+        );
+    }
+    ok
+}
+
 impl Integration {
     pub fn load() -> Self {
         let choices: Vec<_> = BROWSERS
@@ -182,33 +270,17 @@ impl Integration {
         let exe = exe
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("Invalid executable path"))?;
-        let icon = format!(r#""{exe}",0"#);
-        let cmd = format!(r#""{exe}" --open-link "%1""#);
         check_ownership()?;
+        write_exe_paths(exe)?;
         let client = USER.create(CLIENT)?;
-        client.set_string(OWNER, APP)?;
-        client.set_string("", APP)?;
         client.set_string("Browser", &self.selected)?;
         client.set_u32("NewTab", self.new_tab.into())?;
-        client.create("DefaultIcon")?.set_string("", &icon)?;
-        client
-            .create(r"shell\open\command")?
-            .set_string("", format!(r#""{exe}""#))?;
-        for path in &KEYS[..2] {
-            let key = USER.create(*path)?;
-            key.set_string(OWNER, APP)?;
-            key.set_string("", "URL:YT-Rust Links")?;
-            key.set_string("URL Protocol", "")?;
-            key.create("DefaultIcon")?.set_string("", &icon)?;
-            key.create(r"shell\open\command")?.set_string("", &cmd)?;
-        }
         let caps = USER.create(CAPABILITIES)?;
         caps.set_string("ApplicationName", APP)?;
         caps.set_string(
             "ApplicationDescription",
             "Open YouTube links in YT-Rust and other websites in your chosen browser.",
         )?;
-        caps.set_string("ApplicationIcon", &icon)?;
         let urls = caps.create("URLAssociations")?;
         for scheme in ["http", "https"] {
             urls.set_string(scheme, PROG_ID)?;
