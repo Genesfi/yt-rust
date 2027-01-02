@@ -83,7 +83,8 @@ impl YtApp {
         };
         let bounds = ctx.content_rect().shrink(6.0);
 
-        let area_resp = egui::Area::new(egui::Id::unique("watch_player_popover"))
+        let area_id = egui::Id::unique(("watch_player_popover", self.player_menu as u8));
+        let area_resp = egui::Area::new(area_id)
             .pivot(pivot)
             .fixed_pos(anchor_pos)
             .constrain_to(bounds)
@@ -105,6 +106,7 @@ impl YtApp {
                     .show(ui, |ui| {
                         let inner_w = menu_w - (margin_x as f32) * 2.0;
                         ui.set_width(inner_w);
+                        ui.set_max_height(max_pop_h);
                         match self.player_menu {
                             PlayerMenu::Settings => {
                                 ScrollArea::vertical().id_salt("player_settings").max_height(max_pop_h).show(ui, |ui| {
