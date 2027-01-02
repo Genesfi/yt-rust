@@ -157,6 +157,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -743,6 +744,7 @@ fun WatchPlayerOverlay(
         Box(
             modifier = playerMod
                 .zIndex(1f)
+                .clipToBounds()
                 .background(Color.Black)
                 .onGloballyPositioned { coords ->
                     val b = coords.boundsInWindow()
@@ -1466,7 +1468,9 @@ fun WatchPlayerOverlay(
                             .weight(1f),
                     )
                 } else {
+                    val feedListState = rememberLazyListState()
                     LazyColumn(
+                        state = feedListState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -3750,18 +3754,16 @@ private fun StatColumn(value: String, label: String) {
 }
 
 /**
- * Stops pointer events inside a full-screen overlay or panel from hitting siblings
- * underneath (such as Home Shorts shelves). Consuming on [PointerEventPass.Final]
- * lets all child controls, text fields, and scrollables handle gestures normally
- * first, without marking the container as a clickable node for accessibility.
+ * Stops pointer hits inside a full-screen overlay from falling through to siblings
+ * underneath (such as Home Shorts shelves). Keeping an active [pointerInput] node
+ * covering the overlay blocks sibling hit-testing in the parent [Box] without
+ * consuming events on the top-down [PointerEventPass.Final] pass, so child
+ * scrollables, chips, and text fields receive untouched gesture streams.
  */
 private fun Modifier.blockUnderlyingTouches(): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {
         while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Final)
-            event.changes.forEach { change ->
-                if (!change.isConsumed) change.consume()
-            }
+            awaitPointerEvent(PointerEventPass.Main)
         }
     }
 }
@@ -3816,7 +3818,6 @@ private fun CommentsPanel(
     Column(
         modifier = modifier
             .background(colors.background)
-            .blockUnderlyingTouches()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         Box(
@@ -3924,7 +3925,9 @@ private fun CommentsPanel(
         }
         HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
+        val commentsListState = rememberLazyListState()
         LazyColumn(
+            state = commentsListState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
