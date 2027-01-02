@@ -14,7 +14,7 @@ use crate::ui::cards::{
     draw_video_context_menu, icon_circle_button, join_meta, two_line_label,
 };
 use crate::ui::emoji::{EmojiPick, draw_emoji_picker_panel};
-use crate::ui::{RightTab, YtApp, format_duration};
+use crate::ui::{RepeatMode, RightTab, YtApp, format_duration};
 
 impl YtApp {
     pub(super) fn draw_comments(&mut self, ui: &mut egui::Ui, w: &crate::model::WatchData) {
@@ -548,17 +548,89 @@ impl YtApp {
                 acol,
             );
             let auto_w = (auto_galley.size().x + 34.0).max(76.0);
+            let icon_btn_w = 28.0_f32;
+            let extra_controls_w = icon_btn_w * 2.0 + 6.0 * 2.0;
             let btn_count = if self.signed_in { 3.0 } else { 2.0 };
-            let full_buttons_w = auto_w + save_w + clear_w + (btn_count - 1.0) * 6.0;
+            let full_buttons_w =
+                extra_controls_w + auto_w + save_w + clear_w + (btn_count - 1.0) * 6.0;
             let avail_w = ui.available_width();
             let compact_btns = queued_w + 10.0 + full_buttons_w > avail_w;
-            let icon_btn_w = 28.0_f32;
             let active_buttons_w = if compact_btns {
-                btn_count * icon_btn_w + (btn_count - 1.0) * 6.0
+                extra_controls_w + btn_count * icon_btn_w + (btn_count - 1.0) * 6.0
             } else {
                 full_buttons_w
             };
             let single_row = queued_w + 10.0 + active_buttons_w <= avail_w;
+
+            let mut cycle_loop = false;
+            let mut toggle_shuffle = false;
+            let draw_loop_btn = |ui: &mut egui::Ui, cycle_loop: &mut bool| {
+                let (lrect, lresp) =
+                    ui.allocate_exact_size(Vec2::new(icon_btn_w, 26.0), Sense::click());
+                let lhov = ui
+                    .ctx()
+                    .animate_bool_with_time(lresp.id, lresp.hovered(), 0.12);
+                if lresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let active = self.repeat_mode != RepeatMode::Off;
+                let lfill = if active {
+                    theme::yt_blue().gamma_multiply(0.22)
+                } else {
+                    theme::lerp_color(theme::chip(), theme::chip_hover(), lhov)
+                };
+                let lcol = if active {
+                    theme::yt_blue()
+                } else {
+                    theme::text()
+                };
+                ui.painter().rect_filled(lrect, 8.0, lfill);
+                super::popovers::draw_repeat_icon(
+                    ui.painter(),
+                    lrect.center(),
+                    self.repeat_mode == RepeatMode::One,
+                    lcol,
+                );
+                let tip = match self.repeat_mode {
+                    RepeatMode::Off => i18n::t("watch.panels.queue_loop_off_tip"),
+                    RepeatMode::All => i18n::t("watch.panels.queue_loop_all_tip"),
+                    RepeatMode::One => i18n::t("watch.panels.queue_loop_one_tip"),
+                };
+                if lresp.on_hover_text(tip).clicked() {
+                    *cycle_loop = true;
+                }
+            };
+
+            let draw_shuffle_btn = |ui: &mut egui::Ui, toggle_shuffle: &mut bool| {
+                let (shrect, shresp) =
+                    ui.allocate_exact_size(Vec2::new(icon_btn_w, 26.0), Sense::click());
+                let shhov = ui
+                    .ctx()
+                    .animate_bool_with_time(shresp.id, shresp.hovered(), 0.12);
+                if shresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let shfill = if self.queue_shuffle {
+                    theme::yt_blue().gamma_multiply(0.22)
+                } else {
+                    theme::lerp_color(theme::chip(), theme::chip_hover(), shhov)
+                };
+                let shcol = if self.queue_shuffle {
+                    theme::yt_blue()
+                } else {
+                    theme::text()
+                };
+                ui.painter().rect_filled(shrect, 8.0, shfill);
+                super::popovers::draw_shuffle_icon(ui.painter(), shrect.center(), shcol);
+                let tip = if self.queue_shuffle {
+                    i18n::t("watch.panels.queue_shuffle_on_tip")
+                } else {
+                    i18n::t("watch.panels.queue_shuffle_off_tip")
+                };
+                if shresp.on_hover_text(tip).clicked() {
+                    *toggle_shuffle = true;
+                }
+            };
 
             let draw_clear_btn = |ui: &mut egui::Ui, clear_queue: &mut bool| {
                 let w = if compact_btns { icon_btn_w } else { clear_w };
@@ -725,6 +797,8 @@ impl YtApp {
                                 draw_save_btn(ui);
                             }
                             draw_auto_btn(ui, &mut toggle_queue_auto);
+                            draw_shuffle_btn(ui, &mut toggle_shuffle);
+                            draw_loop_btn(ui, &mut cycle_loop);
                         });
                     },
                 );
@@ -737,12 +811,20 @@ impl YtApp {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    draw_loop_btn(ui, &mut cycle_loop);
+                    draw_shuffle_btn(ui, &mut toggle_shuffle);
                     draw_auto_btn(ui, &mut toggle_queue_auto);
                     if self.signed_in {
                         draw_save_btn(ui);
                     }
                     draw_clear_btn(ui, &mut clear_queue);
                 });
+            }
+            if cycle_loop {
+                self.cycle_repeat_mode();
+            }
+            if toggle_shuffle {
+                self.toggle_queue_shuffle();
             }
             if toggle_queue_auto {
                 use crate::autocut::AutoRunMode;
@@ -759,6 +841,7 @@ impl YtApp {
             if clear_queue {
                 self.queue.clear();
                 self.queue_history.clear();
+                self.queue_shuffle = false;
                 self.active_mix_id = None;
                 self.active_mix_title.clear();
                 self.active_mix_continuation = None;
@@ -767,6 +850,7 @@ impl YtApp {
                 self.queue_drag_origin = None;
                 self.queue_drag_active = false;
                 self.save_queue_open = false;
+                self.sync_loop_file();
                 self.persist_queue();
                 self.right_tab = RightTab::UpNext;
                 return;

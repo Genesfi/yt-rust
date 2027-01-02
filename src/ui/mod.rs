@@ -73,8 +73,8 @@ use playback::{
 use state::{
     ActiveDownload, BatchDownloadEntry, ChannelGroupModal, DownloadModalState, DownloadModalTarget,
     DownloadState, HistoryFilter, HudIcon, LastSponsorSkip, NavEntry, NotifFilter, Page,
-    PlayerMenu, PlayerSlot, RightTab, SettingsTab, SharedWatch, ShortsOutgoing, SleepTimer, SubsFilter,
-    WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
+    PlayerMenu, PlayerSlot, RepeatMode, RightTab, SettingsTab, SharedWatch, ShortsOutgoing,
+    SleepTimer, SubsFilter, WIN_PIP_MAX_SIZE, WIN_PIP_MIN_SIZE,
 };
 #[cfg(test)]
 use tabs::{bg_index_for_visual_tab, plan_tab_move, plan_tab_switch, visual_tab_for_bg_index};
@@ -365,6 +365,8 @@ pub struct YtApp {
     pub(super) audio_only_mode: bool,
     pub(super) ab_loop_a: Option<f64>,
     pub(super) ab_loop_b: Option<f64>,
+    pub(super) repeat_mode: RepeatMode,
+    pub(super) queue_shuffle: bool,
     pub(super) transcript: Vec<TranscriptCue>,
     pub(super) transcript_loading: bool,
     pub(super) transcript_error: Option<String>,
@@ -1449,6 +1451,8 @@ impl YtApp {
             audio_only_mode: default_audio_only,
             ab_loop_a: None,
             ab_loop_b: None,
+            repeat_mode: RepeatMode::Off,
+            queue_shuffle: false,
             transcript: Vec::new(),
             transcript_loading: false,
             transcript_error: None,

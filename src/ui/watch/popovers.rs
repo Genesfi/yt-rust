@@ -7,7 +7,7 @@ use egui::{
 
 use crate::i18n;
 use crate::theme::{self, icon};
-use crate::ui::{PlayerMenu, SleepTimer, YtApp, format_duration};
+use crate::ui::{PlayerMenu, RepeatMode, SleepTimer, YtApp, format_duration};
 
 impl YtApp {
     fn draw_bookmarks(&mut self, ui: &mut egui::Ui, height: f32) {
@@ -279,6 +279,32 @@ impl YtApp {
                                     ) {
                                         self.player_menu = PlayerMenu::SettingsQuality;
                                         interacted = true;
+                                    }
+
+                                    if !self.watch.as_ref().is_some_and(|w| w.is_live) {
+                                        let (rep_icon, rep_val) = match self.repeat_mode {
+                                            RepeatMode::Off => {
+                                                (YtMenuIcon::Repeat, i18n::t("common.off"))
+                                            }
+                                            RepeatMode::All => (
+                                                YtMenuIcon::Repeat,
+                                                i18n::t("playback.repeat_all"),
+                                            ),
+                                            RepeatMode::One => (
+                                                YtMenuIcon::RepeatOne,
+                                                i18n::t("playback.repeat_one"),
+                                            ),
+                                        };
+                                        if popover_yt_menu_row(
+                                            ui,
+                                            rep_icon,
+                                            i18n::t("playback.loop_label"),
+                                            rep_val,
+                                            self.repeat_mode != RepeatMode::Off,
+                                        ) {
+                                            self.cycle_repeat_mode();
+                                            interacted = true;
+                                        }
                                     }
 
                                     let ab_val = match (self.ab_loop_a, self.ab_loop_b) {
@@ -930,6 +956,7 @@ impl YtApp {
                                                             .clicked()
                                                         {
                                                             self.sleep_timer = SleepTimer::Off;
+                                                            self.sync_loop_file();
                                                             self.restore_sleep_volume();
                                                             self.toast(i18n::t("watch.popovers.sleep_off_toast"));
                                                             interacted = true;
@@ -1006,6 +1033,7 @@ impl YtApp {
                                                         ));
                                                     }
                                                 }
+                                                self.sync_loop_file();
                                                 self.player_menu = PlayerMenu::None;
                                                 interacted = true;
                                             }
@@ -1265,6 +1293,7 @@ impl YtApp {
                                     self.sleep_timer = SleepTimer::Until(
                                         Instant::now() + Duration::from_secs(total_secs),
                                     );
+                                    self.sync_loop_file();
                                     self.player_menu = PlayerMenu::None;
                                     self.toast(i18n::tf(
                                         "watch.popovers.sleep_set_for",
@@ -1442,8 +1471,43 @@ enum YtMenuIcon {
     Captions,
     Speed,
     Quality,
+    Repeat,
+    RepeatOne,
     Loop,
     Stats,
+}
+
+pub(super) fn draw_repeat_icon(painter: &egui::Painter, c: egui::Pos2, one: bool, col: Color32) {
+    let st = Stroke::new(1.4, col);
+    // Top rail pointing right
+    painter.line_segment([pos2(c.x - 5.5, c.y - 3.0), pos2(c.x + 5.0, c.y - 3.0)], st);
+    painter.line_segment([pos2(c.x + 2.5, c.y - 5.2), pos2(c.x + 5.2, c.y - 3.0)], st);
+    painter.line_segment([pos2(c.x + 2.5, c.y - 0.8), pos2(c.x + 5.2, c.y - 3.0)], st);
+    painter.line_segment([pos2(c.x - 5.5, c.y - 3.0), pos2(c.x - 5.5, c.y - 0.6)], st);
+    // Bottom rail pointing left
+    painter.line_segment([pos2(c.x + 5.5, c.y + 3.0), pos2(c.x - 5.0, c.y + 3.0)], st);
+    painter.line_segment([pos2(c.x - 2.5, c.y + 0.8), pos2(c.x - 5.2, c.y + 3.0)], st);
+    painter.line_segment([pos2(c.x - 2.5, c.y + 5.2), pos2(c.x - 5.2, c.y + 3.0)], st);
+    painter.line_segment([pos2(c.x + 5.5, c.y + 3.0), pos2(c.x + 5.5, c.y + 0.6)], st);
+    if one {
+        painter.text(c, Align2::CENTER_CENTER, "1", theme::bold(6.8), col);
+    }
+}
+
+pub(super) fn draw_shuffle_icon(painter: &egui::Painter, c: egui::Pos2, col: Color32) {
+    let st = Stroke::new(1.4, col);
+    // Crossing diagonal paths
+    painter.line_segment([pos2(c.x - 5.5, c.y - 3.5), pos2(c.x - 1.5, c.y - 3.5)], st);
+    painter.line_segment([pos2(c.x - 1.5, c.y - 3.5), pos2(c.x + 2.0, c.y + 3.5)], st);
+    painter.line_segment([pos2(c.x + 2.0, c.y + 3.5), pos2(c.x + 5.5, c.y + 3.5)], st);
+    painter.line_segment([pos2(c.x + 3.2, c.y + 1.5), pos2(c.x + 5.5, c.y + 3.5)], st);
+    painter.line_segment([pos2(c.x + 3.2, c.y + 5.5), pos2(c.x + 5.5, c.y + 3.5)], st);
+
+    painter.line_segment([pos2(c.x - 5.5, c.y + 3.5), pos2(c.x - 1.5, c.y + 3.5)], st);
+    painter.line_segment([pos2(c.x - 1.5, c.y + 3.5), pos2(c.x + 2.0, c.y - 3.5)], st);
+    painter.line_segment([pos2(c.x + 2.0, c.y - 3.5), pos2(c.x + 5.5, c.y - 3.5)], st);
+    painter.line_segment([pos2(c.x + 3.2, c.y - 5.5), pos2(c.x + 5.5, c.y - 3.5)], st);
+    painter.line_segment([pos2(c.x + 3.2, c.y - 1.5), pos2(c.x + 5.5, c.y - 3.5)], st);
 }
 
 fn draw_yt_menu_icon(painter: &egui::Painter, c: egui::Pos2, kind: YtMenuIcon, col: Color32) {
@@ -1515,6 +1579,8 @@ fn draw_yt_menu_icon(painter: &egui::Painter, c: egui::Pos2, kind: YtMenuIcon, c
                 points.into_iter().map(|(x, y)| c + vec2(x, y)).collect(), st,
             ));
         }
+        YtMenuIcon::Repeat => draw_repeat_icon(painter, c, false, col),
+        YtMenuIcon::RepeatOne => draw_repeat_icon(painter, c, true, col),
         YtMenuIcon::Loop => {
             let r = Rect::from_center_size(c, vec2(13.0, 9.0));
             painter.rect_stroke(r, 3.5, st, egui::StrokeKind::Middle);

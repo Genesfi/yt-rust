@@ -999,7 +999,7 @@ impl YtApp {
                                 app.start_paused = false;
                                 mpv.set_video_enabled(!app.audio_only_mode);
                                 mpv.set_speed(app.speed);
-                                mpv.set_loop_file(is_shorts);
+                                mpv.set_loop_file(app.effective_loop_file(is_shorts));
                                 mpv.set_ab_loop(app.ab_loop_a, app.ab_loop_b);
                                 app.apply_active_subtitles();
                             }
