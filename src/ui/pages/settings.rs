@@ -742,7 +742,9 @@ impl YtApp {
             };
             if !links.selected.is_empty() && settings_pill_btn(ui, i18n::t(action), None).clicked() {
                 if links.register().is_ok() {
-                    open_path_in_os(std::path::Path::new(crate::links::DEFAULT_APPS_URI));
+                    if !crate::links::open_default_apps() {
+                        notice = Some("settings.general.links_open_settings_error");
+                    }
                 } else {
                     notice = Some("settings.general.links_error");
                 }
@@ -756,8 +758,11 @@ impl YtApp {
                     notice = Some(match links.unregister() {
                         Ok(true) => "settings.general.links_removed",
                         Ok(false) => {
-                            open_path_in_os(std::path::Path::new(crate::links::DEFAULT_APPS_URI));
-                            "settings.general.links_restore"
+                            if crate::links::open_default_apps() {
+                                "settings.general.links_restore"
+                            } else {
+                                "settings.general.links_restore_manual"
+                            }
                         }
                         Err(_) => "settings.general.links_error",
                     });

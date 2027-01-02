@@ -191,6 +191,8 @@ fn main() -> eframe::Result {
         log_path.display()
     );
     install_crash_diagnostics(&dir);
+    #[cfg(windows)]
+    links::refresh_exe_if_moved();
     let saved = std::fs::read_to_string(dir.join("app.ron")).unwrap_or_default();
     let (saved_logo, material) = startup_appearance(&saved);
     let mut viewport = egui::ViewportBuilder::default()
