@@ -302,8 +302,8 @@ fun YtRustRoot(
         val savedOverlays = returnOverlayFromShorts
         returnTabFromShorts = null
         returnOverlayFromShorts = null
-        if (savedTab != null && shortsVm.state.value.isSeeded) {
-            selectedTab = savedTab
+        if ((savedTab != null || !savedOverlays.isNullOrEmpty()) && shortsVm.state.value.isSeeded) {
+            if (savedTab != null) selectedTab = savedTab
             if (!savedOverlays.isNullOrEmpty()) {
                 overlayStack.clear()
                 overlayStack.addAll(savedOverlays)
@@ -326,8 +326,10 @@ fun YtRustRoot(
             item.isShort -> {
                 playerController.exoPlayer.pause()
                 if (playerState.isExpanded) playerController.minimize()
-                returnTabFromShorts = null
-                returnOverlayFromShorts = null
+                if (selectedTab != BottomTab.Shorts || overlayStack.isNotEmpty()) {
+                    returnTabFromShorts = selectedTab
+                    returnOverlayFromShorts = overlayStack.toList().takeIf { it.isNotEmpty() }
+                }
                 overlayStack.clear()
                 selectedTab = BottomTab.Shorts
                 shortsVm.openSeededShort(item)
@@ -380,7 +382,9 @@ fun YtRustRoot(
             playerState.isFullscreen -> playerController.setFullscreen(false)
             playerState.isExpanded -> playerController.minimize()
             overlayStack.isNotEmpty() -> overlayStack.removeAt(overlayStack.lastIndex)
-            selectedTab == BottomTab.Shorts && !returnOverlayFromShorts.isNullOrEmpty() && shortsVm.state.value.isSeeded ->
+            selectedTab == BottomTab.Shorts &&
+                (returnTabFromShorts != null || !returnOverlayFromShorts.isNullOrEmpty()) &&
+                shortsVm.state.value.isSeeded ->
                 exitShortsToReturnTarget()
             selectedTab != BottomTab.Home -> selectedTab = BottomTab.Home
         }
