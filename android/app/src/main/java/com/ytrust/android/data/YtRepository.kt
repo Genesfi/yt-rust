@@ -223,6 +223,40 @@ class YtRepository(context: Context) {
         prefs.edit().putBoolean("autoplay_enabled", enabled).apply()
     }
 
+    fun isHideShortsEnabled(): Boolean =
+        prefs.getBoolean("hide_shorts", false)
+
+    fun setHideShortsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("hide_shorts", enabled).apply()
+    }
+
+    fun getSpoilerKeywords(): List<String> =
+        parseSpoilerKeywords(prefs.getString("spoiler_keywords", "").orEmpty())
+
+    fun setSpoilerKeywords(keywords: List<String>) {
+        prefs.edit().putString("spoiler_keywords", formatSpoilerKeywords(keywords)).apply()
+    }
+
+    fun getContentFilterSettings(): ContentFilterSettings = ContentFilterSettings(
+        hideShorts = isHideShortsEnabled(),
+        spoilerKeywords = getSpoilerKeywords(),
+    )
+
+    fun filterVideos(
+        items: List<AndroidVideoItem>,
+        respectHideShorts: Boolean = true,
+    ): List<AndroidVideoItem> = filterVideoItems(items, getContentFilterSettings(), respectHideShorts)
+
+    private fun filterFeedPage(page: AndroidFeedPage): AndroidFeedPage {
+        val filtered = filterVideos(page.items)
+        return if (filtered.size == page.items.size) page else page.copy(items = filtered)
+    }
+
+    private fun filterSearchPage(page: AndroidSearchPage): AndroidSearchPage {
+        val filtered = filterVideos(page.items)
+        return if (filtered.size == page.items.size) page else page.copy(items = filtered)
+    }
+
     fun getUpNextFilterMode(): AndroidUpNextFilterMode =
         when (prefs.getString("up_next_filter_mode", "all")) {
             "from_channel" -> AndroidUpNextFilterMode.FROM_CHANNEL
@@ -785,7 +819,7 @@ class YtRepository(context: Context) {
     }
 
     suspend fun loadCachedHome(): AndroidFeedPage? = withContext(Dispatchers.IO) {
-        feedCache.loadHome()
+        feedCache.loadHome()?.let(::filterFeedPage)
     }
 
     suspend fun fetchHome(
@@ -798,12 +832,12 @@ class YtRepository(context: Context) {
         if (params == null && continuation == null && page.items.isNotEmpty()) {
             cacheForAccount(start) { feedCache.saveHome(page) }
         }
-        page
+        filterFeedPage(page)
     }
 
     suspend fun fetchTrending(): AndroidFeedPage = withContext(Dispatchers.IO) {
         ensureInitialized()
-        client.fetchTrending()
+        filterFeedPage(client.fetchTrending())
     }
 
     suspend fun syncSearchHistory(force: Boolean = false) = withContext(Dispatchers.IO) {
@@ -857,13 +891,13 @@ class YtRepository(context: Context) {
         continuation: String? = null,
     ): AndroidSearchPage = withContext(Dispatchers.IO) {
         ensureInitialized()
-        client.search(query, filter, continuation)
+        filterSearchPage(client.search(query, filter, continuation))
     }
 
     suspend fun fetchSubscriptions(continuation: String? = null): AndroidFeedPage =
         withContext(Dispatchers.IO) {
             ensureInitialized()
-            client.fetchSubscriptions(continuation)
+            filterFeedPage(client.fetchSubscriptions(continuation))
         }
 
     suspend fun fetchSubscribedChannels(): List<AndroidSubscribedChannel> =
