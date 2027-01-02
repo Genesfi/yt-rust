@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -130,7 +131,10 @@ import com.ytrust.android.ui.components.CreatePlaylistDialog
 import com.ytrust.android.ui.components.SimpleChip
 import com.ytrust.android.ui.components.YouTubeFilterChipRow
 import com.ytrust.android.ui.screens.library.StackedPlaylistRow
+import com.ytrust.android.ui.theme.YtAccentPreset
 import com.ytrust.android.ui.theme.YtTheme
+import com.ytrust.android.ui.theme.nextThemeMode
+import com.ytrust.android.ui.theme.resolveAccentPreset
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -296,8 +300,10 @@ fun YouScreen(
     playerController: YtPlayerController,
     viewModel: YouViewModel,
     themeMode: String,
+    accentPreset: String = "default",
     authRefreshTrigger: Int,
     onThemeModeChange: (String) -> Unit,
+    onAccentPresetChange: (String) -> Unit = {},
     onOpenSignIn: (chooseAccount: Boolean) -> Unit,
     onSwitchAccount: (String) -> Unit,
     onAuthChanged: () -> Unit,
@@ -1006,6 +1012,7 @@ fun YouScreen(
             repository = repository,
             playerController = playerController,
             themeMode = themeMode,
+            accentPreset = accentPreset,
             currentRegion = currentRegion,
             tvLinked = tvLinked,
             sbEnabled = sbEnabled,
@@ -1013,6 +1020,7 @@ fun YouScreen(
             deArrowEnabled = deArrowEnabled,
             historyCleared = historyCleared,
             onThemeModeChange = onThemeModeChange,
+            onAccentPresetChange = onAccentPresetChange,
             onOpenRegion = {
                 showSettingsSheet = false
                 showRegionDialog = true
@@ -1352,6 +1360,7 @@ private fun YouSettingsModalSheet(
     repository: YtRepository,
     playerController: YtPlayerController,
     themeMode: String,
+    accentPreset: String,
     currentRegion: String,
     tvLinked: Boolean,
     sbEnabled: Boolean,
@@ -1359,6 +1368,7 @@ private fun YouSettingsModalSheet(
     deArrowEnabled: Boolean,
     historyCleared: Boolean,
     onThemeModeChange: (String) -> Unit,
+    onAccentPresetChange: (String) -> Unit,
     onOpenRegion: () -> Unit,
     onTvLinkClick: () -> Unit,
     onSbEnabledChange: (Boolean) -> Unit,
@@ -1621,19 +1631,87 @@ private fun YouSettingsModalSheet(
                             title = "Appearance",
                             subtitle = when (themeMode) {
                                 "dark" -> "Dark theme (YouTube default)"
+                                "oled" -> "OLED pure black (#000000)"
                                 "light" -> "Light theme"
                                 else -> "Use device theme"
                             },
                             onClick = {
-                                val next = when (themeMode) {
-                                    "dark" -> "light"
-                                    "light" -> "system"
-                                    else -> "dark"
-                                }
+                                val next = nextThemeMode(themeMode)
                                 repository.setThemeMode(next)
                                 onThemeModeChange(next)
                             },
                         )
+                        val activeAccent = resolveAccentPreset(accentPreset)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Palette,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Accent color",
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = activeAccent.label,
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 38.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                YtAccentPreset.entries.forEach { preset ->
+                                    val selected = preset.key == activeAccent.key
+                                    val swatch = if (colors.isDark) preset.darkColor else preset.lightColor
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(swatch)
+                                            .then(
+                                                if (selected) {
+                                                    Modifier.border(2.dp, colors.textPrimary, CircleShape)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clickable {
+                                                repository.setAccentPreset(preset.key)
+                                                onAccentPresetChange(preset.key)
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = preset.label,
+                                                tint = if (colors.isDark) Color.Black else Color.White,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         SettingsRow(
                             icon = Icons.Outlined.HighQuality,
                             title = "Preferred max video quality",
