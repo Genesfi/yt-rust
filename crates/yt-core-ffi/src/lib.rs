@@ -74,7 +74,14 @@ impl YtAndroidClient {
 
         let saved_session = Session::load(&dir);
         let saved_tv_auth = TvAuth::load(&dir);
-        let cached_cfg = load_cached_web_config(&dir, saved_session.is_some());
+        let mut cached_cfg = load_cached_web_config(&dir, saved_session.is_some());
+        if let Some(ref mut cfg) = cached_cfg {
+            let prev = cfg.delegated_session_id.clone();
+            apply_session_page_id_policy(cfg, saved_session.as_ref());
+            if cfg.delegated_session_id != prev {
+                save_cached_web_config(&dir, cfg, saved_session.is_some());
+            }
+        }
         let has_cached_cfg = cached_cfg.is_some();
 
         Ok(Arc::new(Self {
@@ -123,11 +130,7 @@ impl YtAndroidClient {
             .map(|p| p.trim().to_owned())
             .filter(|p| !p.is_empty());
         let mut cfg = innertube::fetch_web_config(&self.http, Some(&candidate)).await;
-        // If switching explicitly to a primary channel (no page ID), do not let a
-        // remembered Brand Account DELEGATED_SESSION_ID in landing HTML hijack it.
-        if candidate.delegated_session_id.is_none() {
-            cfg.delegated_session_id = None;
-        }
+        apply_session_page_id_policy(&mut cfg, Some(&candidate));
         let (name, avatar_url, channel_id) =
             innertube::fetch_account_info(&self.http, &cfg, &candidate)
                 .await
@@ -1992,9 +1995,13 @@ impl YtAndroidClient {
                 let mut fetched = if let Some(cached) =
                     load_cached_web_config(&self.data_dir, session.is_some())
                 {
+                    let mut cached = cached;
+                    apply_session_page_id_policy(&mut cached, session.as_ref());
                     cached
                 } else {
-                    let fresh = innertube::fetch_web_config(&self.http, session.as_ref()).await;
+                    let mut fresh =
+                        innertube::fetch_web_config(&self.http, session.as_ref()).await;
+                    apply_session_page_id_policy(&mut fresh, session.as_ref());
                     save_cached_web_config(&self.data_dir, &fresh, session.is_some());
                     fresh
                 };
@@ -2018,6 +2025,15 @@ impl YtAndroidClient {
     }
 }
 
+/// If signed into a primary account (no explicit Brand Account `delegated_session_id`),
+/// do not let a remembered `DELEGATED_SESSION_ID` in landing HTML or cached `web_config`
+/// inject `X-Goog-PageId` and silently switch requests back to a Brand Account on restart.
+fn apply_session_page_id_policy(cfg: &mut WebConfig, session: Option<&Session>) {
+    if session.is_some_and(|s| s.delegated_session_id.as_deref().is_none_or(|p| p.trim().is_empty())) {
+        cfg.delegated_session_id = None;
+    }
+}
+
 fn same_session(a: Option<&Session>, b: Option<&Session>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
@@ -2037,4 +2053,79 @@ fn account_slots_are_distinct_even_with_shared_cookies() {
     assert!(!same_session(Some(&a), Some(&b)));
     assert!(!same_session(Some(&a), None));
     assert!(same_session(Some(&a), Some(&a)));
+}
+
+#[test]
+fn primary_session_clears_landing_delegated_session_id() {
+    let mut primary = Session::from_cookie_with_index("cookie".into(), 0);
+    primary.delegated_session_id = None;
+    let mut cfg = WebConfig {
+        delegated_session_id: Some("10987654321".into()),
+        ..WebConfig::default()
+    };
+    apply_session_page_id_policy(&mut cfg, Some(&primary));
+    assert_eq!(cfg.delegated_session_id, None);
+
+    // Brand Account session keeps config untouched (session page ID takes precedence).
+    let mut brand = Session::from_cookie_with_index("cookie".into(), 0);
+    brand.delegated_session_id = Some("10987654321".into());
+    let mut brand_cfg = WebConfig {
+        delegated_session_id: Some("10987654321".into()),
+        ..WebConfig::default()
+    };
+    apply_session_page_id_policy(&mut brand_cfg, Some(&brand));
+    assert_eq!(
+        brand_cfg.delegated_session_id.as_deref(),
+        Some("10987654321")
+    );
+
+    // Blank/whitespace delegated_session_id is treated like primary.
+    let mut blank = Session::from_cookie_with_index("cookie".into(), 0);
+    blank.delegated_session_id = Some("   ".into());
+    let mut blank_cfg = WebConfig {
+        delegated_session_id: Some("10987654321".into()),
+        ..WebConfig::default()
+    };
+    apply_session_page_id_policy(&mut blank_cfg, Some(&blank));
+    assert_eq!(blank_cfg.delegated_session_id, None);
+
+    // Unauthenticated session is untouched.
+    let mut anon_cfg = WebConfig {
+        delegated_session_id: Some("10987654321".into()),
+        ..WebConfig::default()
+    };
+    apply_session_page_id_policy(&mut anon_cfg, None);
+    assert_eq!(
+        anon_cfg.delegated_session_id.as_deref(),
+        Some("10987654321")
+    );
+}
+
+#[test]
+fn new_client_sanitizes_cached_brand_page_id_for_primary_session() {
+    let dir = std::env::temp_dir().join(format!(
+        "yt-core-ffi-primary-restore-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut primary = Session::from_cookie_with_index("cookie".into(), 0);
+    primary.delegated_session_id = None;
+    primary.save(&dir);
+
+    let stale_cfg = WebConfig {
+        delegated_session_id: Some("10987654321".into()),
+        ..WebConfig::default()
+    };
+    save_cached_web_config(&dir, &stale_cfg, true);
+
+    let client = YtAndroidClient::new(dir.to_string_lossy().into_owned()).unwrap();
+    assert!(*client.cfg_initialized.blocking_read());
+    assert_eq!(client.cfg.blocking_read().delegated_session_id, None);
+
+    let reloaded = load_cached_web_config(&dir, true).unwrap();
+    assert_eq!(reloaded.delegated_session_id, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
