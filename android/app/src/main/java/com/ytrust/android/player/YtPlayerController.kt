@@ -331,14 +331,13 @@ class YtPlayerController(
     private var attachedSubUrl: String? = null
     private var streamFetchStartedMs: Long = 0L
     private var hasStartedPlaybackForVideo: Boolean = false
-    private var bufferingStartedElapsedMs: Long = 0L
+    private val bufferingTracker = PlaybackBufferingTracker()
     private var lastSeekAtElapsedMs: Long = 0L
     private var seekGraceUntilElapsedMs: Long = 0L
     private var pendingSeekTargetMs: Long? = null
     private var seekCommitJob: Job? = null
     private val sponsorUnskipped = mutableListOf<Pair<Double, Double>>()
     private val backHistory = ArrayDeque<AndroidVideoItem>()
-    private val recentRebuffersElapsed = ArrayDeque<Long>()
     private var recoveryAttemptedForVideoId: String? = null
     private var autoStepDownCountForVideo: Int = 0
     private var behindLiveWindowRetriesForVideo: Int = 0
@@ -409,8 +408,11 @@ class YtPlayerController(
                 val latest = _state.value
                 if (latest.activeVideo?.id != activeId || latest.isLoadingWatch) return@launch
                 val afterPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val isStuckBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING &&
-                    (afterPosMs <= beforePosMs + 250L)
+                val isStuckBuffering = isStuckBufferingAfterNetworkSwitch(
+                    isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
+                    beforePositionMs = beforePosMs,
+                    afterPositionMs = afterPosMs,
+                )
                 val hasError = latest.watchError != null
                 if (isStuckBuffering || hasError) {
                     repository.appendAppLog("WARN", "Network", "Recovering stalled stream for $activeId after network switch")
@@ -466,23 +468,19 @@ class YtPlayerController(
                 val isBuf = playbackState == Player.STATE_BUFFERING
                 val nowElapsed = SystemClock.elapsedRealtime()
                 val inSeekGrace = nowElapsed < seekGraceUntilElapsedMs || pendingSeekTargetMs != null
-                if (isBuf) {
-                    if (inSeekGrace) {
-                        bufferingStartedElapsedMs = 0L
-                    } else {
-                        if (bufferingStartedElapsedMs == 0L) bufferingStartedElapsedMs = nowElapsed
-                        if (hasStartedPlaybackForVideo && _progressState.value.positionMs > 0L) {
-                            _state.value.activeVideo?.id?.let { vid ->
-                                AndroidDiagnostics.recordRebuffer(repository, vid, "STATE_BUFFERING")
-                            }
-                            recentRebuffersElapsed.addLast(nowElapsed)
-                            while (recentRebuffersElapsed.isNotEmpty() && nowElapsed - recentRebuffersElapsed.first() > 25_000L) {
-                                recentRebuffersElapsed.removeFirst()
-                            }
-                        }
+                val shouldRecordRebuffer = bufferingTracker.onPlaybackStateChanged(
+                    isBuffering = isBuf,
+                    inSeekGrace = inSeekGrace,
+                    hasStartedPlayback = hasStartedPlaybackForVideo,
+                    positionMs = _progressState.value.positionMs,
+                    nowElapsedMs = nowElapsed,
+                )
+                if (shouldRecordRebuffer) {
+                    _state.value.activeVideo?.id?.let { vid ->
+                        AndroidDiagnostics.recordRebuffer(repository, vid, "STATE_BUFFERING")
                     }
-                } else {
-                    bufferingStartedElapsedMs = 0L
+                }
+                if (!isBuf) {
                     if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
                         releaseBackgroundTransitionWakeLock()
                     }
@@ -589,8 +587,7 @@ class YtPlayerController(
                         val nowElapsed = SystemClock.elapsedRealtime()
                         lastSeekAtElapsedMs = nowElapsed
                         seekGraceUntilElapsedMs = nowElapsed + 4_500L
-                        bufferingStartedElapsedMs = 0L
-                        recentRebuffersElapsed.clear()
+                        bufferingTracker.reset()
                         _state.update { it.copy(isBuffering = true, watchError = null) }
                         _progressState.update { it.copy(isAtLiveEdge = true) }
                         exoPlayer.seekToDefaultPosition()
@@ -735,40 +732,32 @@ class YtPlayerController(
                     // Buffering stall watchdog & smart stream recovery (skip during seek grace)
                     val nowElapsed = SystemClock.elapsedRealtime()
                     val inSeekGrace = nowElapsed < seekGraceUntilElapsedMs || pendingSeekTargetMs != null
-                    if (inSeekGrace) {
-                        bufferingStartedElapsedMs = 0L
-                        recentRebuffersElapsed.clear()
-                    } else if (exoPlayer.playbackState == Player.STATE_BUFFERING && bufferingStartedElapsedMs > 0L) {
-                        val stalledFor = nowElapsed - bufferingStartedElapsedMs
-                        val isLiveStream = _state.value.watchData?.isLive == true
-                        val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                        val plan = decideBufferingStallPlan(
-                            isLive = isLiveStream,
-                            stalledForMs = stalledFor,
+                    val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                    when (
+                        val action = bufferingTracker.evaluateWatchdog(
+                            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
+                            inSeekGrace = inSeekGrace,
+                            isLive = _state.value.watchData?.isLive == true,
                             positionMs = posMs,
-                            bufferedAheadMs = bufPos - posMs,
+                            bufferedPositionMs = bufPos,
                             canRecoverFresh = recoveryAttemptedForVideoId != active.id,
                             autoStepDownCount = autoStepDownCountForVideo,
+                            nowElapsedMs = nowElapsed,
                         )
-                        if (plan != BufferingRecoveryPlan.None) {
-                            bufferingStartedElapsedMs = nowElapsed
+                    ) {
+                        BufferingWatchdogAction.None -> Unit
+                        is BufferingWatchdogAction.Stall -> {
                             AndroidDiagnostics.recordBufferingStall(
                                 appContext,
                                 repository,
                                 active.id,
-                                "stalled ${stalledFor}ms at ${posMs}ms (buf=${bufPos}ms)",
+                                "stalled ${action.stalledForMs}ms at ${posMs}ms (buf=${bufPos}ms)",
                             )
-                            applyBufferingRecoveryPlan(active.id, plan)
+                            applyBufferingRecoveryPlan(active.id, action.plan)
                         }
-                    } else if (recentRebuffersElapsed.size >= REBUFFER_BURST_COUNT && _state.value.watchData?.isLive != true) {
-                        val plan = decideRebufferBurstPlan(
-                            isLive = false,
-                            recentRebufferCount = recentRebuffersElapsed.size,
-                            canRecoverFresh = recoveryAttemptedForVideoId != active.id,
-                            autoStepDownCount = autoStepDownCountForVideo,
-                        )
-                        recentRebuffersElapsed.clear()
-                        applyBufferingRecoveryPlan(active.id, plan)
+                        is BufferingWatchdogAction.RebufferBurst -> {
+                            applyBufferingRecoveryPlan(active.id, action.plan)
+                        }
                     }
 
                     // SponsorBlock monitoring & Undo pill expiry
@@ -1069,8 +1058,7 @@ class YtPlayerController(
         hasStartedPlaybackForVideo = true
         autoStepDownCountForVideo = 0
         behindLiveWindowRetriesForVideo = 0
-        bufferingStartedElapsedMs = 0L
-        recentRebuffersElapsed.clear()
+        bufferingTracker.reset()
         sponsorUnskipped.clear()
         lastAutoSkippedKey = null
         lastCutTargetSecs = -1.0
@@ -2123,8 +2111,7 @@ class YtPlayerController(
         autoStepDownCountForVideo = 0
         behindLiveWindowRetriesForVideo = 0
         hasStartedPlaybackForVideo = false
-        bufferingStartedElapsedMs = 0L
-        recentRebuffersElapsed.clear()
+        bufferingTracker.reset()
         val resumeMs = exoPlayer.currentPosition.coerceAtLeast(0L).takeIf { it > 0L }
             ?: _progressState.value.positionMs
         clearQueuedNextMediaItem()
@@ -2235,13 +2222,12 @@ class YtPlayerController(
         if (_state.value.activeVideo?.id != video.id) {
             liveDvrFallbackIds.remove(video.id)
         }
-        bufferingStartedElapsedMs = 0L
+        bufferingTracker.reset()
         lastSeekAtElapsedMs = 0L
         seekGraceUntilElapsedMs = 0L
         pendingSeekTargetMs = null
         seekCommitJob?.cancel()
         seekCommitJob = null
-        recentRebuffersElapsed.clear()
         sponsorUnskipped.clear()
         streamFetchStartedMs = SystemClock.elapsedRealtime()
         retryDirectFor = null
@@ -3026,8 +3012,7 @@ class YtPlayerController(
         val nowElapsed = SystemClock.elapsedRealtime()
         lastSeekAtElapsedMs = nowElapsed
         seekGraceUntilElapsedMs = nowElapsed + 4_500L
-        bufferingStartedElapsedMs = 0L
-        recentRebuffersElapsed.clear()
+        bufferingTracker.reset()
         val targetSecs = targetMs / 1000.0
         val insideCut = _state.value.activeCutSegments.firstOrNull {
             it.enabled && targetSecs >= it.startSecs && targetSecs <= it.endSecs
@@ -3048,8 +3033,7 @@ class YtPlayerController(
         val nowElapsed = SystemClock.elapsedRealtime()
         lastSeekAtElapsedMs = nowElapsed
         seekGraceUntilElapsedMs = nowElapsed + 4_500L
-        bufferingStartedElapsedMs = 0L
-        recentRebuffersElapsed.clear()
+        bufferingTracker.reset()
         exoPlayer.seekToDefaultPosition()
         val livePos = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: exoPlayer.currentPosition
         _progressState.update { it.copy(positionMs = livePos.coerceAtLeast(0L), isAtLiveEdge = true) }
@@ -3064,8 +3048,7 @@ class YtPlayerController(
         val isRapidRepeat = seekCommitJob?.isActive == true || (nowElapsed - lastSeekAtElapsedMs) < 350L
         lastSeekAtElapsedMs = nowElapsed
         seekGraceUntilElapsedMs = nowElapsed + 4_500L
-        bufferingStartedElapsedMs = 0L
-        recentRebuffersElapsed.clear()
+        bufferingTracker.reset()
         if (!isRapidRepeat) {
             seekTo(target)
         } else {
