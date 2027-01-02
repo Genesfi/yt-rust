@@ -74,7 +74,14 @@ impl YtAndroidClient {
 
         let saved_session = Session::load(&dir);
         let saved_tv_auth = TvAuth::load(&dir);
-        let cached_cfg = load_cached_web_config(&dir, saved_session.is_some());
+        let mut cached_cfg = load_cached_web_config(&dir, saved_session.is_some());
+        if let Some(ref mut cfg) = cached_cfg {
+            let prev = cfg.delegated_session_id.clone();
+            apply_session_page_id_policy(cfg, saved_session.as_ref());
+            if cfg.delegated_session_id != prev {
+                save_cached_web_config(&dir, cfg, saved_session.is_some());
+            }
+        }
         let has_cached_cfg = cached_cfg.is_some();
 
         Ok(Arc::new(Self {
@@ -2092,4 +2099,33 @@ fn primary_session_clears_landing_delegated_session_id() {
         anon_cfg.delegated_session_id.as_deref(),
         Some("10987654321")
     );
+}
+
+#[test]
+fn new_client_sanitizes_cached_brand_page_id_for_primary_session() {
+    let dir = std::env::temp_dir().join(format!(
+        "yt-core-ffi-primary-restore-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut primary = Session::from_cookie_with_index("cookie".into(), 0);
+    primary.delegated_session_id = None;
+    primary.save(&dir);
+
+    let stale_cfg = WebConfig {
+        delegated_session_id: Some("10987654321".into()),
+        ..WebConfig::default()
+    };
+    save_cached_web_config(&dir, &stale_cfg, true);
+
+    let client = YtAndroidClient::new(dir.to_string_lossy().into_owned()).unwrap();
+    assert!(*client.cfg_initialized.blocking_read());
+    assert_eq!(client.cfg.blocking_read().delegated_session_id, None);
+
+    let reloaded = load_cached_web_config(&dir, true).unwrap();
+    assert_eq!(reloaded.delegated_session_id, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
