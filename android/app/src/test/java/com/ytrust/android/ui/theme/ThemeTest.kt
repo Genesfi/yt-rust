@@ -36,6 +36,7 @@ class ThemeTest {
         assertEquals(Color(0xFF000000), oled.background)
         assertEquals(Color(0xFF000000), oled.surface)
         assertEquals(YtAccentPreset.Emerald.darkColor, oled.linkBlue)
+        assertEquals(Color.Black, oled.onAccent)
         assertTrue(oled.isDark)
 
         val light = resolveThemeColors(
@@ -45,6 +46,7 @@ class ThemeTest {
         )
         assertEquals(YtLightColors.background, light.background)
         assertEquals(YtAccentPreset.Violet.lightColor, light.linkBlue)
+        assertEquals(Color.White, light.onAccent)
         assertFalse(light.isDark)
 
         val fallback = resolveThemeColors(

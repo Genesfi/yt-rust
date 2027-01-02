@@ -84,6 +84,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.window.Dialog
@@ -108,6 +110,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1184,7 +1189,7 @@ fun YouScreen(
                                 shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.linkBlue,
-                                    contentColor = Color.Black,
+                                    contentColor = colors.onAccent,
                                 ),
                             ) {
                                 Text("Open youtube.com/activate", fontWeight = FontWeight.SemiBold)
@@ -1675,6 +1680,8 @@ private fun YouSettingsModalSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .selectableGroup()
                                     .padding(start = 38.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1694,17 +1701,22 @@ private fun YouSettingsModalSheet(
                                                     Modifier
                                                 },
                                             )
-                                            .clickable {
-                                                repository.setAccentPreset(preset.key)
-                                                onAccentPresetChange(preset.key)
-                                            },
+                                            .semantics { contentDescription = preset.label }
+                                            .selectable(
+                                                selected = selected,
+                                                role = Role.RadioButton,
+                                                onClick = {
+                                                    repository.setAccentPreset(preset.key)
+                                                    onAccentPresetChange(preset.key)
+                                                },
+                                            ),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (selected) {
                                             Icon(
                                                 imageVector = Icons.Filled.Check,
-                                                contentDescription = preset.label,
-                                                tint = if (colors.isDark) Color.Black else Color.White,
+                                                contentDescription = null,
+                                                tint = colors.onAccent,
                                                 modifier = Modifier.size(16.dp),
                                             )
                                         }

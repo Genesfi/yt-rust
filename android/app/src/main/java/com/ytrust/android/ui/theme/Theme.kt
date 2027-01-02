@@ -34,7 +34,10 @@ data class YtColors(
     val shimmerBase: Color,
     val shimmerHighlight: Color,
     val isDark: Boolean,
-)
+) {
+    val onAccent: Color
+        get() = if (isDark) Color.Black else Color.White
+}
 
 val YtDarkColors = YtColors(
     background = Color(0xFF0F0F0F),

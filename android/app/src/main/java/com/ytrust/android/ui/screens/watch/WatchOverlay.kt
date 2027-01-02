@@ -4611,13 +4611,13 @@ private fun AiCutBottomSheet(
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.linkBlue,
-                        contentColor = Color.Black,
+                        contentColor = colors.onAccent,
                     ),
                     modifier = Modifier.weight(1f),
                 ) {
                     if (state.isAnalyzingAiCut) {
                         CircularProgressIndicator(
-                            color = Color.Black,
+                            color = colors.onAccent,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(16.dp),
                         )
